@@ -12,6 +12,7 @@ import {
 } from '../../../../../../shared/package-attachment'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import type { FrameImageMessage } from '../PackageIntroductionFrame'
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
 const html = '\ufeff<!doctype html><h1>实验</h1><script>document.title = "Loaded"</script>'
@@ -81,9 +82,9 @@ function renderIntroduction(surface = 'workspace', size?: number): RenderResult 
 }
 
 type FramePort = {
-  postMessage: Mock<(message: { parts: (string | { blob: Blob })[] }) => void>
+  postMessage: Mock<(message: unknown) => void>
   close: Mock<() => void>
-  onmessage: (event: { data: string }) => void
+  onmessage: (event: { data: FrameImageMessage | string }) => void
 }
 
 async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePort }> {
@@ -91,7 +92,7 @@ async function connectFrame(): Promise<{ frame: HTMLIFrameElement; port: FramePo
   const port: FramePort = {
     postMessage: vi.fn(),
     close: vi.fn(),
-    onmessage: vi.fn<(event: { data: string }) => void>()
+    onmessage: vi.fn<(event: { data: unknown }) => void>()
   }
   await act(async () => {
     window.dispatchEvent(
@@ -191,40 +192,98 @@ describe('HTML package introduction preview', () => {
     }
   )
 
-  it('sends one verified image Blob for 33 package path aliases', async () => {
-    const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
-    const path = packageAttachmentPreviewPath(image.id, image.sha256)
-    const aliases = ['plot.png', './plot.png', 'attachment/plot.png', './attachment/plot.png']
-    read.mockResolvedValue(
-      encoded(
-        Array.from(
-          { length: 33 },
-          (_, i) => '<img src="' + aliases[i % aliases.length] + '">'
-        ).join('')
-      )
-    )
+  const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
+  const request: FrameImageMessage = { type: 'package-image-request', id: 'image-0', requestId: 1 }
+
+  it('shares a transformed preview across requested aliases and uses its actual size', async () => {
+    read.mockResolvedValue(encoded('<img src="plot.png"><img src="./plot.png">'))
     list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
     acquire.mockResolvedValueOnce(frameResource).mockResolvedValueOnce({
       id: 'image',
-      size: image.size,
+      size: 6,
       mimeType: image.mimeType
     })
-    readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
+    readRange.mockResolvedValue({ begin: 0, end: 6, total: 6, data: new Uint8Array(6) })
 
-    renderIntroduction()
+    const rendered = renderIntroduction()
     const { port } = await connectFrame()
+    expect(acquire.mock.calls).toEqual([[draftFrame]])
+    expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({
+      parts: [
+        '<img ',
+        { id: 'image-0', destination: 'plot.png' },
+        '><img ',
+        { id: 'image-1', destination: './plot.png' },
+        '>'
+      ]
+    })
+    const alias = { ...request, id: 'image-1', requestId: 2 }
+    await act(async () => {
+      port.onmessage({ data: request })
+      port.onmessage({ data: alias })
+    })
     expect(acquire.mock.calls).toEqual([
       [draftFrame],
-      [{ ...workspaceAttachment, path, maxBytes: image.size, mimeType: image.mimeType }]
+      [
+        {
+          ...workspaceAttachment,
+          path: packageAttachmentPreviewPath(image.id, image.sha256),
+          mimeType: image.mimeType,
+          imagePreview: true
+        }
+      ]
     ])
-    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 4 })
-    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image' })
-    expect(port.postMessage).toHaveBeenCalledOnce()
-    const { parts } = port.postMessage.mock.calls[0][0]
-    const images = parts.filter((part) => typeof part !== 'string')
-    expect(images).toHaveLength(33)
-    expect(new Set(images).size).toBe(1)
-    expect(images[0].blob).toMatchObject({ size: image.size, type: image.mimeType })
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 6 })
+    for (const message of [request, alias]) {
+      expect(port.postMessage).toHaveBeenCalledWith({
+        ...message,
+        type: 'package-image-response',
+        blob: expect.objectContaining({ size: 6 })
+      })
+      port.onmessage({ data: { ...message, type: 'package-image-release' } })
+    }
+    expect(release).toHaveBeenCalledWith({ resourceId: 'image' })
+    rendered.unmount()
+    await act(async () => port.onmessage({ data: { ...request, requestId: 3 } }))
+    expect(acquire).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases a late acquisition without replacing a newer lease for the same image', async () => {
+    read.mockResolvedValue(encoded('<img src="plot.png">'))
+    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
+    const pending = Promise.withResolvers<{ id: string }>()
+    acquire
+      .mockResolvedValueOnce(frameResource)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ id: 'current', size: 4, mimeType: image.mimeType })
+    readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
+    const rendered = renderIntroduction()
+    const { port } = await connectFrame()
+    // A message without a generation cannot own a lease.
+    await act(async () => {
+      // @ts-expect-error Exercise an invalid wire message.
+      port.onmessage({ data: { type: 'package-image-request', id: 'image-0' } })
+    })
+    expect(acquire).toHaveBeenCalledOnce()
+    await act(async () => port.onmessage({ data: request }))
+    await act(async () => {
+      port.onmessage({ data: { ...request, type: 'package-image-release' } })
+      port.onmessage({ data: { ...request, requestId: 2 } })
+      port.onmessage({ data: { ...request, requestId: 2 } })
+      port.onmessage({ data: { ...request, type: 'package-image-release' } })
+    })
+    await act(async () => pending.resolve({ id: 'stale' }))
+    expect(acquire).toHaveBeenCalledTimes(3)
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'current', begin: 0, end: 4 })
+    expect(release.mock.calls).toEqual([[{ resourceId: 'current' }], [{ resourceId: 'stale' }]])
+    expect(port.postMessage).toHaveBeenCalledTimes(2)
+    expect(port.postMessage).toHaveBeenLastCalledWith({
+      type: 'package-image-response',
+      id: 'image-0',
+      requestId: 2,
+      blob: expect.any(Blob)
+    })
+    rendered.unmount()
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

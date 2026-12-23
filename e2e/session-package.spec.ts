@@ -1737,8 +1737,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   expect(prompt).toContain('"label":"File 1"')
   expect(prompt).toContain(destination)
   expect(prompt).toContain('./methods.txt')
-  expect(prompt).toContain('32 distinct images')
-  expect(prompt).toContain('64 MiB')
+  expect(prompt).toContain('Images are loaded on demand.')
   expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
@@ -1806,6 +1805,231 @@ async function clickIntroductionLink(target: Locator): Promise<void> {
   await target.click()
 }
 
+async function importImageAtlas(
+  app: ElectronApp,
+  testInfo: TestInfo,
+  format: 'html' | 'md',
+  source: string
+): Promise<{ page: Page; open: Locator }> {
+  const { page, projectId, dialog } = await openIntroductionExport(app, 'Image atlas')
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const files = await Promise.all(
+    Array.from({ length: 40 }, async (_, i) => {
+      const path = testInfo.outputPath('chart-' + i + '.png')
+      await sharp({
+        create: {
+          width: 600,
+          height: 240,
+          channels: 3,
+          background: { r: 20, g: 100 + i * 3, b: 140 }
+        }
+      })
+        .png()
+        .toFile(path)
+      return path
+    })
+  )
+  const chooser = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (await chooser).setFiles(files)
+  await expect(dialog.getByTitle('chart-39.png')).toBeVisible()
+  if (format === 'html') {
+    await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+    await page.getByRole('option', { name: 'html', exact: true }).click()
+  }
+  await fillSource(dialog.getByRole('textbox', { name: 'introduction.' + format }), source)
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  return {
+    page,
+    open: importing.getByRole('button', { name: 'Open imported Session', exact: true })
+  }
+}
+
+test('keeps visible Markdown images stable and reloads released images', async ({
+  app
+}, testInfo) => {
+  const markdown = Array.from(
+    { length: 40 },
+    (_, i) => `## Figure ${i}\n\n![Chart ${i}](./chart-${i}.png)`
+  ).join('\n\n')
+  const { page, open } = await importImageAtlas(app, testInfo, 'md', markdown)
+  await open.click()
+  const note = page.locator('#main-content [data-package-introduction]')
+  const first = note.locator('img[alt="Chart 0"]')
+  const last = note.locator('img[alt="Chart 39"]')
+  await expect(first).toHaveJSProperty('naturalWidth', 600)
+  await expect(last).toHaveCount(0)
+  const src = await first.getAttribute('src')
+  await page.screenshot({ path: testInfo.outputPath('markdown-start.png') })
+  const spacing = (): Promise<number> =>
+    note
+      .locator('h2')
+      .evaluateAll(([a, b]) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
+  for (const width of [1600, 1200]) {
+    const initial = await spacing()
+    await note.getByRole('heading', { name: 'Figure 39' }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveCount(0)
+    expect(await spacing()).toBeCloseTo(initial, 0)
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(spacing).not.toBeCloseTo(initial, 0)
+    const reserved = await spacing()
+    await note.getByRole('heading', { name: 'Figure 0', exact: true }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    expect(await spacing()).toBeCloseTo(reserved, 0)
+  }
+  expect(await first.getAttribute('src')).not.toBe(src)
+  // Once the first viewport settles, images near its edge must stop cycling.
+  await expect(note.locator('img[alt="Chart 1"]')).toHaveJSProperty('naturalWidth', 600)
+  const stable = await note.evaluate(async (root) => {
+    let unchanged = 0
+    let previous = ''
+    for (let i = 0; i < 60; i++) {
+      await new Promise(requestAnimationFrame)
+      const sources = Array.from(root.querySelectorAll('img'), (img) => img.src).join()
+      unchanged = sources === previous ? unchanged + 1 : 0
+      if (unchanged === 12) return true
+      previous = sources
+    }
+    return false
+  })
+  expect(stable).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('markdown-return.png') })
+})
+
+for (const fixed of [false, true]) {
+  test(`keeps the reading position across delayed HTML images in ${fixed ? 'a fixed row' : 'inline flow'}`, async ({
+    app
+  }, testInfo) => {
+    const figures = Array.from(
+      { length: 40 },
+      (_, i) =>
+        `<h2>Figure ${i + 1}</h2><img ${i === 1 ? 'style="width:60%;aspect-ratio:2/1"' : ''} alt="Chart ${i || 1}" src="./chart-${i || 1}.png">`
+    )
+    const html = `<!doctype html><style>body{font:18px sans-serif}img{max-width:100%;height:auto}h2{margin:24px 0}</style>
+      <script>
+        const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+        URL.createObjectURL = blob => { const url = create(blob); console.log('created:'+url); return url };
+        URL.revokeObjectURL = url => { console.log('revoked:'+url); revoke(url) };
+      </script>
+      <h1 style="height:200px">Image atlas</h1><h2>Overview</h2>
+      <div style="min-height:${fixed ? 220 : 0}px"><img alt="Overview" style="width:80%" src="./chart-0.png"></div>
+      ${figures.join('')}`
+    const { page, open } = await importImageAtlas(app, testInfo, 'html', html)
+    const urls = new Set<string>()
+    page.on('console', (message) => {
+      const text = message.text()
+      if (text.startsWith('created:blob:')) urls.add(text.slice(8))
+      if (text.startsWith('revoked:blob:')) urls.delete(text.slice(8))
+    })
+    // Delay only the overview. Deliver the stale generation first with unusable bytes.
+    const probe = await page.evaluateHandle(() => {
+      const held: ((stale?: boolean) => void)[] = []
+      const active = new Set<number>()
+      window.addEventListener('message', function connect(event) {
+        if (!event.data?.htmlDraftFrame) return
+        window.removeEventListener('message', connect)
+        const port = event.ports[0]
+        port.addEventListener('message', ({ data }) => {
+          if (data?.type === 'package-image-request') active.add(data.requestId)
+          if (data?.type === 'package-image-release') active.delete(data.requestId)
+        })
+        const post = port.postMessage.bind(port)
+        port.postMessage = (data) => {
+          if (data?.type === 'package-image-response' && data.id === 'image-0')
+            held.push((stale) => post(stale ? { ...data, blob: new Blob() } : data))
+          else post(data)
+        }
+      })
+      return { held, active }
+    })
+    await open.click()
+    const panel = page.locator('#main-content')
+    const parent = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+    const frame = parent.frameLocator('iframe[srcdoc]')
+    const images = frame.locator('img')
+    const first = images.first()
+    const anchor = images.nth(1)
+    const held = (): Promise<number> => probe.evaluate(({ held }) => held.length)
+    const height = (img: Locator): Promise<number> =>
+      img.evaluate((el) => el.getBoundingClientRect().height)
+    const bottom = (): Promise<void> =>
+      first.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+    const back = (): Promise<void> =>
+      first.evaluate((img, y) => scrollBy(0, img.getBoundingClientRect().top - y), fixed ? 40 : 165)
+    await expect(images).toHaveCount(41)
+    await expect(frame.locator('img[alt="Chart 1"]')).toHaveCount(2)
+    await expect(anchor).toHaveJSProperty('naturalWidth', 600)
+    await expect.poll(held).toBe(1)
+    await expect(images.last()).not.toHaveAttribute('src', /blob:/)
+    expect(await height(images.nth(20))).toBeGreaterThan(100)
+    const estimate = await height(first)
+    const authored = await height(images.nth(2))
+    await bottom()
+    await expect(images.last()).toHaveJSProperty('naturalWidth', 600)
+    expect(await height(first)).toBe(estimate)
+    await back()
+    await expect.poll(held).toBe(2)
+    await expect(anchor).toHaveJSProperty('naturalWidth', 600)
+    expect(await height(images.nth(2))).toBe(authored)
+    const samples = await anchor.evaluateHandle((img) => {
+      const positions: number[] = []
+      let frame: number
+      const sample = (): void => {
+        positions.push(img.getBoundingClientRect().top)
+        frame = requestAnimationFrame(sample)
+      }
+      sample()
+      return () => {
+        cancelAnimationFrame(frame)
+        return positions
+      }
+    })
+    await page.screenshot({ path: testInfo.outputPath('before-response.png') })
+    await probe.evaluate(({ held }) => {
+      held.shift()!(true)
+      held.shift()!()
+    })
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    await page.screenshot({ path: testInfo.outputPath('after-response.png') })
+    const positions = await samples.evaluate((finish) => finish())
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(1)
+    expect(await first.evaluate((img) => img.style.width)).toBe('80%')
+    const loaded = await height(first)
+    await bottom()
+    await expect(first).not.toHaveAttribute('src', /blob:/)
+    expect(await height(first)).toBeCloseTo(loaded, 0)
+    await back()
+    await expect.poll(held).toBe(1)
+    const top = (): Promise<number> => anchor.evaluate((img) => img.getBoundingClientRect().top)
+    const before = await top()
+    await probe.evaluate(({ held }) => held.shift()!())
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
+    expect(urls.size).toBeGreaterThan(0)
+    if (!fixed) {
+      // Unload only the sandbox. The React preview and its port owner stay mounted.
+      const leases = (): Promise<number> => probe.evaluate(({ active }) => active.size)
+      expect(await leases()).toBeGreaterThan(0)
+      await parent.locator('iframe[srcdoc]').evaluate((el) => el.remove())
+      await expect.poll(leases).toBe(0)
+    }
+    await panel
+      .getByTestId('preview-card-header')
+      .getByRole('button', { name: 'Close preview of introduction.html' })
+      .click()
+    await expect(panel.locator('iframe[data-package-introduction]')).toHaveCount(0)
+    await expect.poll(() => urls.size).toBe(0)
+  })
+}
+
 test('opens duplicate image names and a large linked image from the copied prompt after import', async ({
   app
 }, testInfo) => {
@@ -1852,7 +2076,10 @@ test('opens duplicate image names and a large linked image from the copied promp
           sizeBytes: number
         }
     )
-  const images = entries.filter((entry) => entry.inlineImage)
+  const large = entries.find((entry) => entry.destination === './large.png')
+  expect(large).toMatchObject({ inlineImage: true, sizeBytes: expect.any(Number) })
+  expect(large!.sizeBytes).toBeGreaterThan(8 * 1024 * 1024)
+  const images = entries.filter((entry) => entry.inlineImage && entry !== large)
   expect(images).toHaveLength(2)
   for (const image of images) {
     expect(image.label).toMatch(/^Image \d+$/)
@@ -1860,13 +2087,10 @@ test('opens duplicate image names and a large linked image from the copied promp
   }
   expect(new Set(images.map((entry) => entry.label)).size).toBe(2)
   expect(new Set(images.map((entry) => entry.destination)).size).toBe(2)
-  expect(entries.filter((entry) => !entry.inlineImage)).toEqual([
-    { name: 'large.png', destination: './large.png', inlineImage: false }
-  ])
-  // Use only the clipboard metadata to author the introduction, as an external agent would.
+  // Inline eligibility still allows the author to link to the full-resolution file.
   const html = entries
     .map(({ inlineImage, destination }, i) =>
-      inlineImage
+      inlineImage && destination !== large!.destination
         ? '<img alt="Plot ' + i + '" src="' + destination + '">'
         : '<a href="' + destination + '">Full resolution</a>'
     )
@@ -1998,6 +2222,9 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
   await expect(previewFrame.locator('svg circle')).toBeVisible()
+  // The SVG can push the image below the preload margin. Its link role is set on decode.
+  const figure = previewFrame.locator('img[alt="figure & chart.png"]')
+  await figure.scrollIntoViewIfNeeded()
   const inlineImage = previewFrame.getByRole('link', { name: 'figure & chart.png', exact: true })
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
@@ -2046,6 +2273,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await figure.scrollIntoViewIfNeeded()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })

@@ -10,22 +10,65 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
   const channel = new MessageChannel();
   const port = channel.port1;
   let initialized = false;
+  const imageById = new Map();
+  const destinations = new Map();
+  const urls = new Map();
+  const requested = new Map();
+  let nextRequestId = 0;
+  const send = port.postMessage.bind(port);
+  const placeholders = new WeakMap();
+  // Typed OM preserves auto and percentages, including stylesheet rules and HTML hints.
+  const placeholderFor = image => {
+    const style = image.computedStyleMap?.();
+    if (!style) return;
+    const autoWidth = String(style.get('width')) === 'auto';
+    const autoHeight = String(style.get('height')) === 'auto';
+    const needsRatio = (autoWidth || autoHeight) && String(style.get('aspect-ratio')) === 'auto';
+    if (!needsRatio && !(autoWidth && autoHeight)) return;
+    // Start with the default replaced-element size until the first decode supplies a ratio.
+    const width = image.naturalWidth || 300;
+    const height = image.naturalHeight || 150;
+    return () => {
+      const saved = [];
+      const set = (name, value) => {
+        saved.push([name, image.style.getPropertyValue(name), image.style.getPropertyPriority(name)]);
+        image.style.setProperty(name, value);
+      };
+      if (autoWidth && autoHeight) set('width', width + 'px');
+      if (needsRatio) set('aspect-ratio', width + ' / ' + height);
+      placeholders.set(image, () => {
+        for (const args of saved) image.style.setProperty(...args);
+      });
+    };
+  };
+  const releaseImage = id => {
+    const image = imageById.get(id);
+    const url = urls.get(id);
+    if (url) {
+      if (!placeholders.has(image)) placeholderFor(image)?.();
+      URL.revokeObjectURL(url);
+      urls.delete(id);
+      image.removeAttribute('src');
+    }
+    const requestId = requested.get(id);
+    if (requested.delete(id)) send({ type: 'package-image-release', id, requestId });
+  };
+  const requestImage = id => {
+    if (!imageById.has(id) || requested.has(id)) return;
+    const requestId = ++nextRequestId;
+    requested.set(id, requestId);
+    send({ type: 'package-image-request', id, requestId });
+  };
   port.onmessage = ({ data }) => {
     if (!initialized && Array.isArray(data.parts)) {
       initialized = true;
       document.open();
-      const urls = new Map();
-      const destinations = new Map();
       const html = data.parts.map(part => {
         if (typeof part === 'string') return part;
-        if (!urls.has(part)) {
-          const url = URL.createObjectURL(part.blob);
-          urls.set(part, url);
-          destinations.set(url, part.destination);
-        }
-        return 'src="' + urls.get(part) + '"';
+        imageById.set(part.id, undefined);
+        destinations.set(part.id, part.destination);
+        return 'data-open-science-image-id="' + part.id + '"';
       }).join('');
-      const send = port.postMessage.bind(port);
       // An out-of-process frame can own the entire native drag. Capture its
       // browser FileList before authored scripts run, through the private port.
       // Never accept a path, a synthetic event, or a request from page script.
@@ -63,10 +106,73 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
       }
       const imageDestination = image => {
         if (image.tagName !== 'IMG' || !image.naturalWidth || image.closest('a,button,[role="button"]')) return;
-        return destinations.get(image.currentSrc);
+        return destinations.get(image.dataset.openScienceImageId);
       };
+      const images = () => Array.from(document.querySelectorAll('img[data-open-science-image-id]'));
+      const observer = typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(entries => {
+            for (const entry of entries) {
+              const id = entry.target.dataset.openScienceImageId;
+              if (!id) continue;
+              if (entry.isIntersecting) requestImage(id);
+              else releaseImage(id);
+            }
+          }, { rootMargin: '256px' })
+        : undefined;
+      const observeImages = () => {
+        const elements = images();
+        if (!elements.length) return;
+        // An inline img without src lays out as alt text. Give it a box before
+        // measuring CSS, with the same baseline as a decoded image. Author rules win.
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(':where(img[data-open-science-image-id]:not([src])){display:inline-block;overflow:hidden}');
+        document.adoptedStyleSheets.push(sheet);
+        // Batch reads before writes, including images skipped during a fast scroll.
+        for (const reserve of elements.map(placeholderFor)) reserve?.();
+        for (const image of elements) {
+          const id = image.dataset.openScienceImageId;
+          imageById.set(id, image);
+          if (observer) observer.observe(image);
+          else requestImage(id);
+        }
+      };
+      port.onmessage = ({ data }) => {
+        if (!data?.requestId || requested.get(data.id) !== data.requestId) return;
+        if (data.type === 'package-image-response' && data.blob instanceof Blob) {
+          if (urls.has(data.id)) return;
+          const url = URL.createObjectURL(data.blob);
+          urls.set(data.id, url);
+          imageById.get(data.id).src = url;
+        } else if (data.type === 'package-image-error') {
+          requested.delete(data.id);
+        }
+      };
+      window.addEventListener('pagehide', () => {
+        observer?.disconnect();
+        // The outer preview can outlive this document, including pending reads.
+        for (const [id, requestId] of requested) send({ type: 'package-image-release', id, requestId });
+        requested.clear();
+        for (const url of urls.values()) URL.revokeObjectURL(url);
+        urls.clear();
+        port.close();
+      }, { once: true });
       document.addEventListener('load', event => {
         const image = event.target;
+        const restore = placeholders.get(image);
+        if (restore && urls.get(image.dataset.openScienceImageId) === image.currentSrc) {
+          // Track the following content. An image can resize inside a fixed-height
+          // figure without moving the reader's position at all.
+          let block = image;
+          while (block && !block.nextElementSibling) block = block.parentElement;
+          const anchor = block?.nextElementSibling;
+          const top = scrollY > 0 && anchor ? anchor.getBoundingClientRect().top : undefined;
+          restore();
+          placeholders.delete(image);
+          if (top !== undefined && top < innerHeight) {
+            const delta = anchor.getBoundingClientRect().top - top;
+            if (Math.abs(delta) >= 1) scrollBy({ top: delta, behavior: 'instant' });
+          }
+        }
         if (!imageDestination(image)) return;
         image.tabIndex = 0;
         image.style.cursor = 'pointer';
@@ -94,6 +200,7 @@ const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
       }, true);
       document.write(html);
       document.close();
+      observeImages();
     }
   };
   parent.postMessage(null, '*', [channel.port2]);
