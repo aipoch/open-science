@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { usePackageOperationStore } from '../../stores/package-operation-store'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import type { BackgroundResultActivityItem } from '../../../../shared/background-result-delivery'
 import type { NotebookBackgroundTask, NotebookSessionReference } from '../../../../shared/notebook'
 import {
@@ -143,9 +144,29 @@ describe('useSessionBackgroundTasks', () => {
     act(() => root?.unmount())
     document.body.innerHTML = ''
     usePackageOperationStore.setState({ operation: null })
+    useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', closing: false })
     vi.useRealTimers()
     vi.unstubAllGlobals()
     latest = undefined
+  })
+
+  it('defers activity reads until reconnected, then refreshes once', async () => {
+    vi.useFakeTimers()
+    const activity = emptyDeliveryApi()
+    stubApi({ backgroundResultDelivery: activity })
+    useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected' })
+    await mount('session-1', 'project-1', undefined)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000)
+    })
+    expect(activity.getSessionActivity).not.toHaveBeenCalled()
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+    expect(activity.getSessionActivity).toHaveBeenCalledTimes(1)
+    await act(async () => useDesktopRuntimeRecoveryStore.setState({ closing: true }))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(activity.getSessionActivity).toHaveBeenCalledTimes(1)
   })
 
   it('refreshes task summaries on lifecycle changes and skips draft appends', async () => {

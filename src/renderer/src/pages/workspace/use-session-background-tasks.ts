@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { isComputeJobCancelled, isComputeJobTrackingStopped } from '@aipoch/compute'
 
 import { sessionExportLocked, usePackageOperationStore } from '../../stores/package-operation-store'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import type { BackgroundResultActivityItem } from '../../../../shared/background-result-delivery'
 import type { JobSummary } from '../../../../shared/compute'
 import type { NotebookBackgroundTask, NotebookSessionReference } from '../../../../shared/notebook'
@@ -50,6 +51,9 @@ const useSessionBackgroundTasks = (
   projectId: string | undefined,
   notebook: NotebookSessionReference | undefined
 ): SessionBackgroundTasks => {
+  const connected = useDesktopRuntimeRecoveryStore(
+    (state) => state.phase === 'connected' && !state.closing
+  )
   const exportLocked = usePackageOperationStore((state) =>
     sessionExportLocked(
       state.operation,
@@ -61,7 +65,7 @@ const useSessionBackgroundTasks = (
   const [now, setNow] = useState(() => Date.now())
 
   useEffect(() => {
-    if (!sessionId || !projectId || !identityKey) return
+    if (!connected || !sessionId || !projectId || !identityKey) return
     let active = true
     let requestVersion = 0
     let loading = false
@@ -136,7 +140,7 @@ const useSessionBackgroundTasks = (
       stopCompute?.()
       window.clearInterval(poll)
     }
-  }, [exportLocked, identityKey, notebook, projectId, sessionId])
+  }, [exportLocked, identityKey, notebook, projectId, sessionId, connected])
 
   const current = snapshot.identityKey === identityKey ? snapshot : EMPTY_TASK_SNAPSHOT
   const { runs, deliveries, computeJobs } = current

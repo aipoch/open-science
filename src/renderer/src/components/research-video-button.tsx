@@ -61,6 +61,7 @@ import type {
 } from '../../../shared/research-video-presentation'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useNavigationStore } from '@/stores/navigation-store'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
@@ -701,13 +702,16 @@ function ResearchVideoModeButton({
     setViewedFilm(target)
     return true
   })
+  const connected = useDesktopRuntimeRecoveryStore(
+    (state) => state.phase === 'connected' && !state.closing
+  )
   const shouldPoll = filmAvailable && (pollWhenIdle || open || watching || pending)
   useEffect(() => {
     if (!shouldPoll) return
     live.current = true
     let subscribed = true
     // Each mode can settle independently. A slow read for one film does not block the other.
-    const stopPolling = filmModes.map((target) => {
+    const stopPolling = (connected ? filmModes : []).map((target) => {
       let timer: ReturnType<typeof setTimeout>
       let failures = 0
       const targetRequest = filmRequest(projectId, sessionId, viewedBranchId, target)
@@ -755,7 +759,7 @@ function ResearchVideoModeButton({
       subscribed = false
       stopPolling.forEach((stop) => stop())
     }
-  }, [projectId, sessionId, viewedBranchId, shouldPoll, open, watching, remote])
+  }, [projectId, sessionId, viewedBranchId, shouldPoll, open, watching, remote, connected])
   const checkSelectedReadiness = useEffectEvent(() => {
     let current = true
     const version = ++statusVersion.current[mode]
@@ -781,9 +785,9 @@ function ResearchVideoModeButton({
     }
   })
   useEffect(() => {
-    if (open && filmAvailable) return checkSelectedReadiness()
+    if (connected && open && filmAvailable) return checkSelectedReadiness()
     return undefined
-  }, [open, filmAvailable, viewedBranchId, mode])
+  }, [open, filmAvailable, viewedBranchId, mode, connected])
   const selectMode = (next: ResearchFilmMode): void => {
     if (next === mode) return
     wasDeleting.current = false

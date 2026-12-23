@@ -975,9 +975,9 @@ async function startDesktop(): Promise<void> {
     'projects:list',
     'projects:list-deletion-cleanup',
     'settings:get-settings',
-    'settings:is-encryption-available',
+    'settings:encryption-available',
     'settings:get-preflight',
-    'settings:is-npm-available',
+    'settings:npm-available',
     'lifecycle:client-id',
     'acp:get-state',
     'compute:jobs:list',
@@ -1432,6 +1432,18 @@ async function startDesktop(): Promise<void> {
         else
           for (const window of BrowserWindow.getAllWindows())
             if (isMainWindow(window)) markStale(window.webContents)
+        // Only a retired hydrator loses all future events. An isolated consumer can still recover.
+        if (failure.kind === 'session-projection')
+          queueMicrotask(() => {
+            if (
+              ready &&
+              attached === client &&
+              !plannedRelaunch &&
+              !updateCommitted &&
+              !runtimeStopped
+            )
+              recovery.projectionLost(attached)
+          })
       },
       onDisconnect: () => {
         if (attached !== client || !attached) return
@@ -1562,6 +1574,7 @@ async function startDesktop(): Promise<void> {
       client: client!,
       startedProcess: launch.startedProcess,
       automatic: true,
+      timeoutMs: 150_000,
       reviewRestart: async (generation) => {
         // Manual reconnect may authorize only the already-observed stop of this generation.
         // A later stop/update or a replacement owner must still defeat this launch.
