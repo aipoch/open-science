@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   build: vi.fn(),
   popup: vi.fn(),
   closePopup: vi.fn(),
-  scale: vi.fn(),
+  applyScale: vi.fn(),
   openExternal: vi.fn()
 }))
 vi.mock('./ipc-handler-registry', () => ({
@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
   Menu: { buildFromTemplate: mocks.build },
   shell: { openExternal: mocks.openExternal }
 }))
-vi.mock('./window-shortcuts', () => ({ dispatchInterfaceScaleShortcut: mocks.scale }))
+vi.mock('./window-shortcuts', () => ({ applyInterfaceScaleShortcut: mocks.applyScale }))
 import { registerWindowsTitleBarIpc } from './windows-titlebar'
 
 describe('Windows title bar native adapter', () => {
@@ -143,7 +143,7 @@ describe('Windows title bar native adapter', () => {
     const selected = show(event, { ...request('view'), searchEnabled: false })
     expect(items()[0].enabled).toBe(false)
     ;(items()[2].click as () => void)()
-    expect(mocks.scale).toHaveBeenCalledWith(window.webContents, 'increase')
+    expect(mocks.applyScale).toHaveBeenCalledWith(window.webContents, 'increase')
     dismiss()
     await selected
   })

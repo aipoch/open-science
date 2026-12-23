@@ -17,7 +17,7 @@ import {
 import { ipcMainHandle } from './ipc-handler-registry'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { repositionFindOverlay } from './find-overlay-registry'
-import { dispatchInterfaceScaleShortcut } from './window-shortcuts'
+import { applyInterfaceScaleShortcut } from './window-shortcuts'
 
 type TitleBarDeps = {
   isMainWindow: (window: BrowserWindow) => boolean
@@ -170,7 +170,7 @@ export const registerWindowsTitleBarIpc = ({
                         request.labels[(['Zoom in', 'Zoom out', 'Reset zoom'] as const)[index]],
                       accelerator: ['Ctrl+Plus', 'Ctrl+-', 'Ctrl+0'][index],
                       registerAccelerator: false,
-                      click: () => dispatchInterfaceScaleShortcut(window.webContents, shortcut)
+                      click: () => applyInterfaceScaleShortcut(window.webContents, shortcut)
                     })),
                     separator,
                     { ...item('Full screen', 'togglefullscreen'), checked: window.isFullScreen() }

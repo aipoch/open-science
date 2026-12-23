@@ -243,7 +243,7 @@ const buildZoomSafeApplicationMenu = (
   applicationMenu: Menu | null,
   MenuConstructor: typeof import('electron').Menu,
   isMainWindow: (window: BrowserWindow) => boolean,
-  dispatchInterfaceScaleShortcut: (
+  applyInterfaceScaleShortcut: (
     webContents: BrowserWindow['webContents'],
     shortcut: InterfaceScaleShortcut
   ) => void
@@ -267,7 +267,7 @@ const buildZoomSafeApplicationMenu = (
             const browserWindow = focusedWindow as BrowserWindow
 
             if (isMainWindow(browserWindow)) {
-              dispatchInterfaceScaleShortcut(browserWindow.webContents, shortcut)
+              applyInterfaceScaleShortcut(browserWindow.webContents, shortcut)
               return
             }
 
@@ -757,8 +757,7 @@ async function startDesktop(): Promise<void> {
     isConnectMobileWindow,
     openConnectMobileWindow
   } = await import('./windows')
-  const { dispatchInterfaceScaleShortcut, installWindowShortcuts } =
-    await import('./window-shortcuts')
+  const { applyInterfaceScaleShortcut, installWindowShortcuts } = await import('./window-shortcuts')
   const {
     registerWindowZoomIpcHandler,
     registerWindowCloseIpcHandler,
@@ -804,7 +803,7 @@ async function startDesktop(): Promise<void> {
     Menu.getApplicationMenu(),
     Menu,
     isMainWindow,
-    dispatchInterfaceScaleShortcut
+    applyInterfaceScaleShortcut
   )
   if (menu) Menu.setApplicationMenu(menu)
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
