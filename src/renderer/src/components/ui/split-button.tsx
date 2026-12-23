@@ -218,12 +218,22 @@ const connectEdges = (group: HTMLElement, panel: HTMLElement): void => {
       )
       panel.style.setProperty(
         `--split-${vertical}-${horizontal}`,
-        panelTouch ? '0px' : 'var(--radius-lg)'
+        panelTouch ? '0px' : 'var(--split-panel-radius)'
       )
     }
   }
-  panel.style.setProperty('--split-contact-left', `${Math.max(0, start - floating.left)}px`)
-  panel.style.setProperty('--split-contact-width', `${Math.max(0, end - start)}px`)
+  // The panel's reveal clips its own shadow. Cast from the Radix positioner and
+  // exclude only the contact span so a wider panel still shades its exposed edge.
+  const positioner = panel.parentElement
+  if (!positioner?.hasAttribute('data-radix-popper-content-wrapper')) return
+  // Changes to this style also notify the positioning observer.
+  const setContact = (property: string, value: number): void => {
+    const offset = `${value}px`
+    if (positioner.style.getPropertyValue(property) !== offset)
+      positioner.style.setProperty(property, offset)
+  }
+  setContact('--split-contact-left', start - floating.left)
+  setContact('--split-contact-right', end - floating.left)
 }
 
 // The attached panel takes its name from the trigger unless the caller names it.
@@ -397,7 +407,7 @@ export const SplitButtonContent = ({
       side={side}
       align={align}
       alignOffset={alignOffset + offset}
-      sideOffset={-1}
+      sideOffset={0}
       onInteractOutside={(event) => {
         onInteractOutside?.(event)
         // The retained closing layer must not dismiss a reopen from its own trigger.

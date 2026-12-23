@@ -83,6 +83,13 @@ test('wide panel avoids the viewport and retains only exposed corner radii', asy
   await page.screenshot({ path: 'test-results/split-button-wide.png' })
 })
 
+// Hold Radix Presence during driver round trips. The clip animation and focus
+// handlers still run, and releasing the stylesheet restores normal dismissal.
+const holdExit = (page: Page) =>
+  page.addStyleTag({
+    content: '[data-split-panel][data-state="closed"] { animation-play-state: paused; }'
+  })
+
 test('reverses an in-flight close on the same panel without moving the anchor or scaling text', async ({
   page
 }) => {
@@ -91,21 +98,22 @@ test('reverses an in-flight close on the same panel without moving the anchor or
   await trigger.click()
   await expect(page.getByRole('menu')).toBeVisible()
   const before = await trigger.boundingBox()
-  await page.evaluate(() => {
-    ;(window as unknown as { originalPanel: Element }).originalPanel =
-      document.querySelector('[data-split-panel]')!
-  })
+  const original = await page.getByRole('menu').elementHandle()
+  const hold = await holdExit(page)
   const point = { x: before!.x + before!.width / 2, y: before!.y + before!.height / 2 }
   await page.mouse.click(point.x, point.y)
-  await page.waitForTimeout(50)
+  await original!.evaluate(async (node) => {
+    await new Promise(requestAnimationFrame)
+    const exit = node.getAnimations().find((animation) => !(animation instanceof CSSAnimation))
+    if (!exit || exit.effect?.getTiming().duration !== 160) throw new Error('Missing exit reveal')
+    exit.pause()
+    exit.currentTime = 50
+  })
   await page.mouse.click(point.x, point.y)
   await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await hold.evaluate((style) => style.remove())
   expect(
-    await page.evaluate(
-      () =>
-        document.querySelector('[data-split-panel]') ===
-        (window as unknown as { originalPanel: Element }).originalPanel
-    )
+    await original!.evaluate((node) => node === document.querySelector('[data-split-panel]'))
   ).toBe(true)
   expect(await trigger.boundingBox()).toEqual(before)
   expect(
@@ -246,8 +254,9 @@ for (const kind of ['menu', 'popover']) {
       await page.waitForTimeout(260)
       const panel = page.locator('[data-split-panel]')
       const original = await panel.elementHandle()
+      const hold = await holdExit(page)
       await page.keyboard.press('Escape')
-      // No retry: focus must return before the 160 ms exit completes.
+      // No retry: focus must return immediately, before unmount.
       expect(await trigger.evaluate((node) => node === document.activeElement)).toBe(true)
       expect(await original!.evaluate((node) => node.isConnected)).toBe(true)
       await original!.evaluate((node) => {
@@ -261,6 +270,7 @@ for (const kind of ['menu', 'popover']) {
         exact: true
       })
       await expect(destination).toBeFocused()
+      await hold.evaluate((style) => style.remove())
       await expect(panel).toHaveCount(0)
       await expect(destination).toBeFocused()
       await expect(page.getByTestId('result')).toBeEmpty()
@@ -401,3 +411,49 @@ test('interrupted conversation picker reopen focuses its search field', async ({
     await original!.evaluate((node) => node === document.querySelector('[data-split-panel]'))
   ).toBe(true)
 })
+
+for (const kind of ['menu', 'popover']) {
+  test(`borderless ${kind} keeps the arrow active while hovering other targets`, async ({
+    page
+  }) => {
+    const above = kind === 'popover'
+    await page.goto(
+      above ? '/split-button.html?ghost&popover&bottom&dark' : '/split-button.html?ghost&wide'
+    )
+    const group = page.locator('[data-split-group]')
+    const trigger = group.locator('[data-split-trigger]')
+    const primary = group.locator('[data-split-primary]')
+    const panel = page.locator('[data-split-panel]')
+    const readTrigger = () => trigger.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await expect(group).toBeVisible()
+    const idle = await readTrigger()
+    await expect(group).toHaveCSS('box-shadow', 'none')
+    await trigger.click()
+    await expect(panel).toHaveAttribute('data-connected', 'true')
+    for (const surface of [group, primary, trigger, panel])
+      await expect(surface).toHaveCSS('border-width', '0px')
+    await expect(group).not.toHaveCSS('box-shadow', 'none')
+    const positioner = panel.locator('..')
+    await expect(positioner).toHaveCSS('filter', /drop-shadow/)
+    await expect(positioner).toHaveCSS('clip-path', /^polygon/)
+    const edge = above ? 'top' : 'bottom'
+    await expect(trigger).toHaveCSS(`border-${edge}-right-radius`, '0px')
+    await expect(primary).toHaveCSS(`border-${edge}-left-radius`, '0px')
+    await panel.hover()
+    const active = await readTrigger()
+    expect(active).not.toEqual(idle)
+    await primary.hover()
+    await expect(trigger).toHaveCSS('background-color', active)
+    await trigger.hover()
+    await expect(trigger).not.toHaveCSS('background-color', active)
+    const hovered = await readTrigger()
+    expect(hovered).not.toBe(idle)
+    await panel.hover()
+    await expect(trigger).toHaveCSS('background-color', active)
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    await expect(trigger).toHaveCSS('background-color', idle)
+    await expect(trigger).not.toHaveCSS(`border-${edge}-right-radius`, '0px')
+    await expect(group).toHaveCSS('box-shadow', 'none')
+  })
+}

@@ -396,7 +396,13 @@ inside `SplitButton`. Labels arrive translated from the caller.
   `hideMenu` removes the arrow and panel when only the primary action is needed.
 - Both segments accept Button props, including `variant`, `size`, `className`, `ref` and
   `asChild`. Preserve existing colors and icons; custom filled segments use `border-0` to avoid
-  transparent gaps. Keep the shared separator and neutral panel background.
+  transparent gaps. The group, segments and panel have no border. Keep the short separator at
+  rest. While expanded, keep the arrow segment selected even when the pointer moves into the
+  panel. Hover and press strengthen its feedback independently of the primary action. Set
+  `data-split-filled="true"` on ghost triggers over a primary-colored group to preserve its tone.
+- Cast a soft shadow around the group and panel only while open. Hide the shadow at their contact
+  span and square only touching corners, including the segment hover backgrounds. Preserve
+  exposed corners and shadows after collision shifts or flips.
 - Use `matchWidth` for short menus. Give larger panels their own width and `align="start"` or
   `"end"`; content retains positioning, collision, portal `container` and layer props.
   The component handles connected corners, final placement and reversible 240/160 ms animation.
