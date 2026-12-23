@@ -355,8 +355,12 @@ export class HostedBrowsers {
             .catch(() => fail(existing))
           return
         }
+        if (input.child) {
+          // A short-lived popup can close after new-tab but before this socket attaches.
+          socket.send(JSON.stringify({ type: 'child-closed' }))
+          return socket.close()
+        }
         if (
-          input.child ||
           this.tabs.size >= 32 ||
           [...this.tabs.values()].filter((t) => t.principal === principal).length >= 12
         )

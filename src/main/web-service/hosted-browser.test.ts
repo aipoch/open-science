@@ -7,6 +7,30 @@ import { HostedBrowsers } from './hosted-browser'
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
 
+it('closes a stale popup tab when its callback finished before the client attached', async () => {
+  const service = new HostedBrowsers('test')
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN,
+    send: vi.fn(),
+    close: vi.fn()
+  })
+  service.connect(
+    socket as unknown as WebSocket,
+    'local',
+    'client',
+    () => true,
+    () => true
+  )
+  socket.emit(
+    'message',
+    JSON.stringify({ type: 'attach', id: randomUUID(), child: true, width: 640, height: 480 }),
+    false
+  )
+  expect(socket.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'child-closed' }))
+  expect(socket.close).toHaveBeenCalledOnce()
+  await service.close()
+})
+
 it.each([
   ['chrome', 'close'],
   ['msedge', 'disconnect']
