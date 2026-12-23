@@ -192,10 +192,7 @@ describe('installWindowShortcuts', () => {
 
     dispatch({ key: '=', code: 'Equal' })
     expect(webContents.setZoomFactor).toHaveBeenCalledWith(1.1)
-    expect(webContents.send).not.toHaveBeenCalledWith(
-      'shortcut:interface-scale-intent',
-      'increase'
-    )
+    expect(webContents.send).not.toHaveBeenCalledWith('shortcut:interface-scale-intent', 'increase')
   })
 
   it.each(['unresponsive', 'render-process-gone'] as const)(
