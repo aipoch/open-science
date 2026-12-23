@@ -1856,6 +1856,8 @@ export function PackageAttachmentSelection({
   }
   const attachmentsChanging = Boolean(intake || deletionPending || restoreId)
   const editingDisabled = selection.readOnly || attachmentsChanging || designing
+  const showTemplateMenu =
+    format === 'html' && !designer && !!templateCommand && !selection.readOnly
   const tabIntake = intake?.owner === tab ? intake : undefined
   const activeUploadNotice = uploadNotices[tab]
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
@@ -2411,6 +2413,40 @@ export function PackageAttachmentSelection({
     }
   }
 
+  const renderNotePreview = (html: string): React.JSX.Element => (
+    <div
+      ref={notePreviewRef}
+      className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
+      tabIndex={0}
+      aria-label={t('Preview')}
+      role="region"
+    >
+      {format === 'html' ? (
+        oversizedHtmlEdit || (readMissingSource && noteError?.retry) ? null : readMissingSource ? (
+          <PreviewLoadingContent />
+        ) : (
+          <PackageIntroductionFrame
+            attachmentsKey={draft.files}
+            content={html}
+            onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
+            resolveImage={resolveNoteImage}
+          />
+        )
+      ) : large ? (
+        // A byte page can begin inside a code fence or end inside a link.
+        <pre className="m-0 font-mono text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+          {noteContent}
+        </pre>
+      ) : (
+        <PackageNoteMarkdown
+          content={html}
+          onOpenLink={openNoteLink}
+          resolveImage={resolveNoteImage}
+        />
+      )}
+    </div>
+  )
+
   return (
     <section className={dialogSectionClassName}>
       <div className="relative flex min-h-10 items-center gap-1 ps-3 pe-10">
@@ -2559,48 +2595,52 @@ export function PackageAttachmentSelection({
                       </Tooltip>
                     ))}
                   </ToggleGroup.Root>
-                  {format === 'html' && !designer && templateCommand && !selection.readOnly && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={
-                            editingDisabled ||
-                            atNoteCapacity ||
-                            readMissingSource ||
-                            oversizedSavedHtml ||
-                            oversizedHtmlEdit ||
-                            conflictingPages ||
-                            noteContent.length > 131072
-                          }
-                          onClick={() => setDesigner('design')}
-                        >
-                          <Sparkles className="size-3.5" aria-hidden="true" />
-                          {t('Generate with AI')}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {t('Choose a template and refine the page with AI.')}
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
+                  <SplitButton disabled={editingDisabled} hideMenu={!showTemplateMenu}>
+                    <SplitButtonGroup>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <SplitButtonPrimary
+                            variant="ghost"
+                            size="icon"
+                            className="border-0 bg-muted/30 text-muted-foreground"
+                            aria-label={replaceNoteLabel}
+                            onClick={() => noteInput.current?.click()}
+                          >
+                            <Upload className="size-3.5" aria-hidden="true" />
+                          </SplitButtonPrimary>
+                        </TooltipTrigger>
+                        <TooltipContent>{replaceNoteLabel}</TooltipContent>
+                      </Tooltip>
+                      <SplitButtonTrigger
                         variant="ghost"
                         size="icon"
-                        className="border-0 bg-muted/30 text-muted-foreground"
-                        aria-label={replaceNoteLabel}
-                        disabled={editingDisabled}
-                        onClick={() => noteInput.current?.click()}
+                        className="w-6 border-0 bg-muted/30 text-muted-foreground"
+                        aria-label={t('Introduction options')}
                       >
-                        <Upload className="size-3.5" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{replaceNoteLabel}</TooltipContent>
-                  </Tooltip>
+                        <ChevronDown className="size-3.5" aria-hidden="true" />
+                      </SplitButtonTrigger>
+                    </SplitButtonGroup>
+                    <SplitButtonContent align="end">
+                      <DropdownMenuItem
+                        disabled={
+                          atNoteCapacity ||
+                          readMissingSource ||
+                          oversizedSavedHtml ||
+                          oversizedHtmlEdit ||
+                          conflictingPages ||
+                          noteContent.length > 131072
+                        }
+                        onSelect={() => {
+                          setPreview(false)
+                          setMissingHtmlLink(false)
+                          setDesigner('design')
+                        }}
+                      >
+                        <Sparkles className="me-2 size-4 text-primary" aria-hidden="true" />
+                        {t('Generate with AI')}
+                      </DropdownMenuItem>
+                    </SplitButtonContent>
+                  </SplitButton>
                   <input
                     ref={noteInput}
                     type="file"
@@ -2762,6 +2802,7 @@ export function PackageAttachmentSelection({
                   resolveImage: resolveNoteImage
                 }}
                 preview={preview}
+                renderPreview={renderNotePreview}
                 onPreview={setPreview}
                 editing={!designing}
                 disabled={attachmentsChanging || atNoteCapacity || noteContent.length > 131072}
@@ -2789,38 +2830,7 @@ export function PackageAttachmentSelection({
                 )}
               />
             ) : expanded && preview ? (
-              <div
-                ref={notePreviewRef}
-                className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
-                tabIndex={0}
-                aria-label={t('Preview')}
-                role="region"
-              >
-                {format === 'html' ? (
-                  oversizedHtmlEdit ||
-                  (readMissingSource && noteError?.retry) ? null : readMissingSource ? (
-                    <PreviewLoadingContent />
-                  ) : (
-                    <PackageIntroductionFrame
-                      attachmentsKey={draft.files}
-                      content={noteContent}
-                      onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
-                      resolveImage={resolveNoteImage}
-                    />
-                  )
-                ) : large ? (
-                  // A byte page can begin inside a code fence or end inside a link.
-                  <pre className="m-0 font-mono text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
-                    {noteContent}
-                  </pre>
-                ) : (
-                  <PackageNoteMarkdown
-                    content={noteContent}
-                    onOpenLink={openNoteLink}
-                    resolveImage={resolveNoteImage}
-                  />
-                )}
-              </div>
+              renderNotePreview(noteContent)
             ) : null}
             {expanded && !oversizedSavedHtml && (
               <div className={preview || designing ? 'hidden' : 'contents'}>

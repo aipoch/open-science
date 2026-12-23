@@ -7,7 +7,7 @@
 - 仅 HTML 模式提供生成入口。未配置市场时使用内置研究概览。设置 `OPEN_SCIENCE_TEMPLATE_ROOT` 为本地绝对目录或 HTTPS 静态资源根地址，可加载 `templates/catalog.json`。清单格式以当前实现为准，V1 每个 ID 仅列出一个版本。
 - 主进程按导出操作定位会话并解析当前模型，通过受限推理运行独立请求。模型接收会话标题、描述、已有 HTML、调整要求以及最多 200 个资源的名称和目标链接。第一版不发送会话全文和附件正文，不执行模板脚本。
 - 仅支持 `introduction-html`，以 ZIP 中的 `SKILL.md` 作为设计参考。采用完整 HTML 响应，分阶段显示进度，通过现有管理预览框架握手并准备资源后才加入候选列表。重试和追问使用独立推理调用。仅采用时替换现有单文件草稿，保留包内资源。
-- 模板缩略图、大图预览、增量输出、写入新资源目录及其原子替换留待后续。桌面端内部命令为 `packageAttachments.template`，使用 `list`、`generate` 和 `cancel`，生命周期绑定到当前编辑窗口和导出操作，不开放 CLI/MCP。
+- 大图预览、增量输出、写入新资源目录及其原子替换留待后续。桌面端内部命令为 `packageAttachments.template`，使用 `list`、`cover`、`generate` 和 `cancel`，生命周期绑定到当前编辑窗口和导出操作，不开放 CLI/MCP。
 
 ## 意图
 
@@ -42,7 +42,8 @@
 
 ```text
 s3://<bucket>/templates/catalog.json
-s3://<bucket>/templates/course-3d-lab/2.0.3/template.zip
+s3://<bucket>/templates/course-3d-lab/1.0.0/template.zip
+s3://<bucket>/templates/course-3d-lab/1.0.0/cover.png
 ```
 
 `catalog.json` 是唯一元数据入口，每一项至少包含以下字段。
@@ -51,11 +52,11 @@ s3://<bucket>/templates/course-3d-lab/2.0.3/template.zip
 {
   "type": "introduction-html",
   "id": "course-3d-lab",
-  "version": "2.0.3",
+  "version": "1.0.0",
   "title": "Course 3D Lab",
-  "description": "Build a walkable 3D course with an interactive study tablet.",
+  "description": "Introduce a course with a learning roadmap, practice stations and a resource library.",
   "archive": {
-    "key": "templates/course-3d-lab/2.0.3/template.zip",
+    "key": "templates/course-3d-lab/1.0.0/template.zip",
     "sha256": "4881cc43b332dbd1ad274ea52f6aee6e1ef9ba138a8a25e2ea767503e422bba3",
     "bytes": 3242274,
     "contentSha256": "54475dd29269645f8a5248fad23264c495fc547fd55d5f073302640b20589173",
@@ -70,7 +71,7 @@ s3://<bucket>/templates/course-3d-lab/2.0.3/template.zip
 }
 ```
 
-后续支持 `thumbnail` 时，`bytes` 和 checksum 必须使用真实值。若以后提供可交互的模板预览，可把 `preview.kind` 扩展为 `archive-entry` 并在 catalog 中声明安全的 HTML 入口。当前 ZIP 没有可直接展示的最终 HTML，第一版先展示模板说明。点击应用后才下载和解压完整 ZIP。
+后续支持 `thumbnail` 时，`bytes` 和 checksum 必须使用真实值。若以后提供可交互的模板预览，可把 `preview.kind` 扩展为 `archive-entry` 并在 catalog 中声明安全的 HTML 入口。第一版按需读取与 ZIP 同级的 `cover.png`。主进程根据已列出的模板 ID 和版本定位文件，限制为 16 MiB 和 1600 万像素，转为最大 640 × 360 的 WebP 缩略图。点击应用后才下载和解压完整 ZIP。
 
 Main 必须验证 catalog schema、对象 key 必须位于 `templates/` 前缀内、下载字节数和 SHA-256 必须匹配。ZIP 解压需要拒绝绝对路径、路径穿越、符号链接和超出压缩后大小上限的归档。
 
@@ -108,11 +109,11 @@ $tmp/open-science-template-generation/<generationId>/
 
 ### 模板入口
 
-HTML 模式的工具栏显示“AI 生成”按钮。Tooltip 说明选择模板后可以通过对话生成和调整页面。
+说明文件工具栏使用组合式上传按钮。主按钮直接选择本地文件，可编辑的 HTML 模式下通过右侧下拉菜单选择“AI 生成”。Markdown 模式只显示主按钮。
 
 ### 模板列表
 
-点击入口后，编辑区切换到模板列表。列表卡片显示 catalog 中的标题、描述、版本、大小和缩略图。预览使用大尺寸 `Dialog`。后续可预览缩略图，也允许 catalog 声明受控的 archive entry。
+选择“AI 生成”后切回源码视图，模板列表和生成对话仅替换源码组件。模板按两列排列，每张卡片展示封面、标题、版本和说明。鼠标悬浮或键盘聚焦时突出边框、放大封面，点击整张卡片即可使用。切到预览时显示已选的有效候选，尚无候选时显示原始 HTML。切回源码后保留列表、输入和生成状态。
 
 ### 生成页面
 
@@ -241,8 +242,8 @@ type GeneratedIntroductionDirectory = {
 ### Renderer
 
 - HTML 模式显示入口，Markdown 模式不显示
-- Tooltip、模板列表切换动画和 reduced-motion
-- 大尺寸预览弹窗
+- 主按钮直接上传，菜单进入模板选择，模板和生成阶段都能来回切换源码和预览
+- 双列封面卡片、缺图回退、悬浮与键盘焦点、reduced-motion
 - 生成时编辑器禁用但预览可切换
 - 错误候选不会替换成功预览
 - 成功候选实时更新

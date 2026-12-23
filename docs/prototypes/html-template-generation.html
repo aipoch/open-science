@@ -225,46 +225,43 @@
         background: var(--muted);
         color: var(--foreground);
       }
-      .ai-wrap {
+      [hidden] {
+        display: none !important;
+      }
+      .upload-group {
         position: relative;
-        display: inline-flex;
-        margin-left: 3px;
+        display: flex;
       }
-      .ai-button {
-        height: 32px;
-        border: 1px solid color-mix(in oklab, var(--primary) 30%, var(--border));
-        border-radius: 9px;
-        background: var(--primary);
-        color: var(--primary-foreground);
-        padding: 0 11px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        font-weight: 600;
-        transition:
-          background 0.15s,
-          transform 0.15s;
+      .upload-group:has(#introOptions:not([hidden])) #uploadIntro {
+        border-radius: 9px 0 0 9px;
       }
-      .ai-button:hover {
-        background: color-mix(in oklab, var(--primary) 90%, black);
-        transform: translateY(-1px);
+      #introOptions {
+        border-radius: 0 9px 9px 0;
+        width: 24px;
+        border-left: 1px solid var(--border);
       }
-      .ai-wrap:hover::after {
-        content: '对话式设计模式 · 选择模板后与 AI 一起生成和迭代';
+      #introMenu {
         position: absolute;
-        top: 39px;
+        top: 100%;
         right: 0;
-        width: 235px;
-        padding: 8px 10px;
-        border-radius: 8px;
-        background: #262b29;
-        color: #fff;
-        font-size: 11px;
-        line-height: 1.4;
-        z-index: 7;
+        z-index: 5;
+        background: var(--card);
+        border-radius: 12px 0 12px 12px;
+        padding: 5px;
+        border: 1px solid var(--border);
         box-shadow: var(--shadow-dialog);
-        pointer-events: none;
+      }
+      #aiEntry {
+        background: transparent;
+        border: 0;
+        padding: 8px 12px;
+        border-radius: 8px;
+        color: var(--foreground);
+        white-space: nowrap;
+      }
+      #aiEntry:hover,
+      #aiEntry:focus-visible {
+        background: var(--muted);
       }
       .editor-surface {
         min-height: 386px;
@@ -428,12 +425,16 @@
       }
       .template-list {
         display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 9px;
         max-width: 760px;
       }
       .template-item {
         display: grid;
-        grid-template-columns: 148px minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr);
+        transition:
+          border-color 0.18s,
+          box-shadow 0.18s;
         align-items: center;
         gap: 13px;
         border: 1px solid var(--border);
@@ -441,12 +442,21 @@
         padding: 10px;
         background: var(--card);
       }
-      .template-item:hover {
+      .template-item:hover,
+      .template-item:focus-within {
         border-color: color-mix(in oklab, var(--primary) 34%, var(--border));
         box-shadow: 0 4px 14px rgb(10 10 10 / 5%);
       }
+      @media (prefers-reduced-motion: no-preference) {
+        .template-thumb {
+          transition: transform 0.2s;
+        }
+        .template-item:is(:hover, :focus-within) .template-thumb {
+          transform: scale(1.03);
+        }
+      }
       .template-thumb {
-        height: 82px;
+        aspect-ratio: 16 / 9;
         border-radius: 8px;
         background: linear-gradient(135deg, #153e47, #2b9180 53%, #d9f1d9);
         position: relative;
@@ -563,28 +573,6 @@
         margin: 3px 0 0;
         color: var(--muted-foreground);
         font-size: 11px;
-      }
-      .conversation-mode {
-        display: flex;
-        gap: 2px;
-        padding: 2px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        background: var(--card);
-      }
-      .conversation-mode button {
-        height: 27px;
-        border: 0;
-        border-radius: 6px;
-        background: transparent;
-        color: var(--muted-foreground);
-        padding: 0 8px;
-        font-size: 11px;
-      }
-      .conversation-mode button.active {
-        background: var(--muted);
-        color: var(--foreground);
-        font-weight: 600;
       }
       .versions-toolbar {
         display: flex;
@@ -823,9 +811,6 @@
       .button:disabled {
         cursor: not-allowed;
         opacity: 0.5;
-      }
-      .conversation-mode button {
-        white-space: nowrap;
       }
       @media (max-width: 520px) {
         .conversation-head,
@@ -1210,13 +1195,6 @@
         .preview-surface {
           min-height: 300px;
         }
-        .template-item {
-          grid-template-columns: 100px minmax(0, 1fr);
-        }
-        .template-actions {
-          grid-column: 2;
-          flex-direction: row;
-        }
         .card-content {
           grid-template-columns: 1fr;
         }
@@ -1274,16 +1252,22 @@
                     <button class="active" data-editor-mode="source" title="Source">⌘</button
                     ><button data-editor-mode="preview" title="Preview">◉</button>
                   </div>
-                  <button class="toolbar-icon" title="Replace introduction.html">↥</button
-                  ><span class="ai-wrap"
-                    ><button
-                      class="ai-button"
-                      id="aiEntry"
-                      title="对话式设计模式：选择模板后与 AI 一起生成和迭代"
+                  <div class="upload-group">
+                    <button class="toolbar-icon" id="uploadIntro" title="Replace introduction.html">
+                      ↥
+                    </button>
+                    <input type="file" id="introFile" accept=".html" hidden />
+                    <button
+                      class="toolbar-icon"
+                      id="introOptions"
+                      aria-label="Introduction options"
+                      aria-controls="introMenu"
+                      aria-expanded="false"
                     >
-                      ✦ <span>AI 生成</span>
-                    </button></span
-                  >
+                      ⌄
+                    </button>
+                    <div id="introMenu" hidden><button id="aiEntry">✦ AI 生成</button></div>
+                  </div>
                 </div>
               </div>
               <div class="editor-surface">
@@ -1383,7 +1367,7 @@
                 <div class="template-thumb"></div>
                 <div>
                   <div class="template-title">Course 3D Lab</div>
-                  <div class="template-meta">实验课程展示页 · v2.0.3 · ZIP 4.6 MB</div>
+                  <div class="template-meta">实验课程展示页 · v1.0.0 · ZIP 3.1 MiB</div>
                   <div class="pills">
                     <span class="pill">HTML</span><span class="pill">3D 教学</span
                     ><span class="pill">catalog.json</span>
@@ -1404,10 +1388,6 @@
                   <h3 id="conversationTitle">正在生成 Introduction</h3>
                   <p id="conversationSubtitle">生成期间可以切换源码与预览，但消息暂不可发送。</p>
                 </div>
-              </div>
-              <div class="conversation-mode">
-                <button class="active" data-conversation-mode="source">源码</button
-                ><button data-conversation-mode="preview">预览</button>
               </div>
             </div>
             <div class="adopted-note" id="adoptedNote"></div>
@@ -1533,7 +1513,7 @@
         <div class="flow">
           <div
             class="flow-node active"
-            data-detail="单一主色 AI 生成按钮，悬浮提示说明会进入对话式设计模式。"
+            data-detail="主按钮上传说明文件，展开右侧菜单可选择 AI 生成。"
           >
             <span class="num">#1</span>
             <h4>AI 生成入口</h4>
@@ -1542,7 +1522,7 @@
           <span class="flow-arrow">›</span>
           <div
             class="flow-node"
-            data-detail="点击后直接替换 Introduction 编辑区，避免叠加独立产品壳层。"
+            data-detail="双列模板卡片仅占用源码区。切到预览时保留选择和生成进度。"
           >
             <span class="num">#2</span>
             <h4>模板列表</h4>
@@ -1587,7 +1567,7 @@
         </div>
         <div class="flow-detail" id="flowDetail">
           <strong>当前节点</strong>
-          <span id="flowDetailText">单一主色 AI 生成按钮，悬浮提示说明会进入对话式设计模式。</span>
+          <span id="flowDetailText">主按钮上传说明文件，展开右侧菜单可选择 AI 生成。</span>
         </div>
         <div class="change-list">
           <div class="change-item">
@@ -1615,13 +1595,13 @@
             <span class="change-id">#8</span><span>最终 HTML 与 assets 目录原子提交</span>
           </div>
           <div class="change-item">
-            <span class="change-id">#9</span><span>入口改为单一主色 AI 生成按钮</span>
+            <span class="change-id">#9</span><span>上传按钮右侧展开 AI 生成菜单</span>
           </div>
           <div class="change-item">
-            <span class="change-id">#10</span><span>悬浮提示采用对话式设计模式说明</span>
+            <span class="change-id">#10</span><span>悬浮或聚焦卡片突出封面</span>
           </div>
           <div class="change-item">
-            <span class="change-id">#11</span><span>点击后将编辑区切换为模板选择列表</span>
+            <span class="change-id">#11</span><span>模板列表仅替换源码组件</span>
           </div>
           <div class="change-item">
             <span class="change-id">#12</span><span>生成界面保留源码与预览切换按钮</span>
@@ -1645,7 +1625,7 @@
         <div class="dialog-header">
           <div>
             <h2>模板预览</h2>
-            <p>Course 3D Lab · v2.0.3 · 适配 Introduction HTML</p>
+            <p>Course 3D Lab · v1.0.0 · 适配 Introduction HTML</p>
           </div>
           <button class="dialog-close" id="closePreview" aria-label="关闭模板预览">×</button>
         </div>
@@ -1684,8 +1664,7 @@
     <div class="toast" id="toast">已完成</div>
     <script>
       const $ = (id) => document.getElementById(id)
-      const editorState = $('editorState'),
-        templateState = $('templateState'),
+      const templateState = $('templateState'),
         conversationState = $('conversationState'),
         dialog = $('previewDialog')
       const stages = [
@@ -1720,11 +1699,40 @@
         clearTimeout(window.toastTimer)
         window.toastTimer = setTimeout(() => node.classList.remove('show'), 2100)
       }
+      const options = $('introOptions')
+      const upload = $('uploadIntro')
+      const editor = $('sourceEditor').parentElement
+      editor.before(templateState, conversationState)
+      function menu(open) {
+        $('introMenu').hidden = !open
+        options.setAttribute('aria-expanded', String(open))
+        if (open) $('aiEntry').focus()
+      }
+      options.onclick = () => menu($('introMenu').hidden)
+      document.addEventListener('click', (event) => {
+        if (!options.contains(event.target)) menu(false)
+      })
+      upload.onclick = () => $('introFile').click()
+      $('introFile').onchange = () => {
+        const file = $('introFile').files[0]
+        if (file) toast(file.name)
+      }
+      $('formatSelect').onchange = () => {
+        const ext = $('formatSelect').value
+        options.hidden = ext !== 'html'
+        $('introFile').accept = '.' + ext
+        upload.title = 'Replace introduction.' + ext
+      }
       function setStage(name) {
         if (name !== 'conversation') demo.value = name
-        editorState.style.display = name === 'editor' ? 'grid' : 'none'
+        menu(false)
+        if (name !== 'editor') $('formatSelect').value = 'html'
+        $('formatSelect').disabled = upload.disabled = name !== 'editor'
+        $('formatSelect').onchange()
+        if (upload.disabled) options.hidden = true
         templateState.classList.toggle('active', name === 'template')
         conversationState.classList.toggle('active', name === 'conversation')
+        showMode('source')
         $('stateLabel').textContent =
           name === 'editor'
             ? 'HTML editor'
@@ -1921,7 +1929,7 @@
         setStage('editor')
       }
       $('previewVersion').onclick = () =>
-        document.querySelector('[data-conversation-mode="preview"]').click()
+        document.querySelector('[data-editor-mode="preview"]').click()
       $('adoptVersion').onclick = () => {
         if (running() || failure) {
           if (selectedVersion() === versions[0]) return
@@ -1933,7 +1941,7 @@
         renderOptions(adopted)
         $('adoptedNote').textContent =
           '已采用 ' + adopted.id + '。当前内容已回到源码编辑状态，对话框仍保留在底部。'
-        document.querySelector('[data-conversation-mode="source"]').click()
+        document.querySelector('[data-editor-mode="source"]').click()
         update()
       }
       $('sendFollowup').onclick = () => {
@@ -1946,29 +1954,24 @@
         input.value = ''
         startRound(1)
       }
-      document.querySelectorAll('[data-conversation-mode]').forEach(
-        (button) =>
-          (button.onclick = () => {
-            document
-              .querySelectorAll('[data-conversation-mode]')
-              .forEach((item) => item.classList.remove('active'))
-            button.classList.add('active')
-            toast(button.dataset.conversationMode === 'preview' ? '已切换到预览' : '已切换到源码')
-          })
-      )
-      document.querySelectorAll('[data-editor-mode]').forEach(
-        (button) =>
-          (button.onclick = () => {
-            document
-              .querySelectorAll('[data-editor-mode]')
-              .forEach((item) => item.classList.remove('active'))
-            button.classList.add('active')
-            const preview = button.dataset.editorMode === 'preview'
-            $('sourceEditor').hidden = preview
-            $('editorPreview').hidden = !preview
-            toast(preview ? '已切换到预览' : '已切换到源码')
-          })
-      )
+      function showMode(mode) {
+        const preview = mode === 'preview'
+        document
+          .querySelectorAll('[data-editor-mode]')
+          .forEach((button) =>
+            button.classList.toggle('active', button.dataset.editorMode === mode)
+          )
+        templateState.hidden = conversationState.hidden = preview
+        editor.hidden =
+          !preview &&
+          (templateState.classList.contains('active') ||
+            conversationState.classList.contains('active'))
+        $('sourceEditor').hidden = preview
+        $('editorPreview').hidden = !preview
+      }
+      document
+        .querySelectorAll('[data-editor-mode]')
+        .forEach((button) => (button.onclick = () => showMode(button.dataset.editorMode)))
       document.querySelectorAll('.flow-node').forEach(
         (node) =>
           (node.onclick = () => {
@@ -1981,6 +1984,10 @@
           })
       )
       window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !$('introMenu').hidden) {
+          menu(false)
+          options.focus()
+        }
         if (e.key === 'Escape' && dialog.classList.contains('open')) dialog.classList.remove('open')
       })
       const variant = new URLSearchParams(location.search).get('variant')

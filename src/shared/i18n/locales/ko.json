@@ -9814,7 +9814,7 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "이번 주 프로젝트 대화와 작업에서 반복적이고 안정적이며 효과적인 업무를 찾으세요. 가능하면 기존 기능을 재사용하고, 그렇지 않으면 새로운 개인 기능을 만들어 저장한 뒤 이름, 사용 사례와 재사용 가능한 명령을 보고하세요.",
     "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}",
     "Generate with AI": "AI로 생성",
-    "Choose a template and refine the page with AI.": "템플릿을 선택하고 AI로 페이지를 다듬으세요.",
+    "Introduction options": "소개 파일 옵션",
     "Choose a template": "템플릿 선택",
     "Research overview": "연구 개요",
     "Present the research question, key findings and supporting materials.": "연구 질문, 주요 결과 및 보충 자료를 소개합니다.",

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { zipSync } from 'fflate'
 import { expect, it, vi } from 'vitest'
 import { marketplaceContentDigest } from '../skill-marketplace/package'
@@ -36,7 +37,7 @@ const operation = {
   summary: { packageAttachments: { readOnly: false } }
 } as PackageOperationSnapshot
 const html = '<html><body>Done</body></html>'
-function setup(): {
+function setup(catalog = createTemplateCatalog('')): {
   command: ReturnType<typeof createTemplateGeneration>
   run: ReturnType<typeof vi.fn<RestrictedInferenceClient['run']>>
 } {
@@ -49,7 +50,7 @@ function setup(): {
   const snapshot = vi.fn(() => operation)
   const command = createTemplateGeneration({
     snapshot,
-    catalog: createTemplateCatalog(''),
+    catalog,
     loadSession: async () =>
       ({
         id: 's',
@@ -147,6 +148,25 @@ it('checks catalog paths, archive integrity and the skill document before using 
         JSON.stringify({ schemaVersion: 1, templates: [entry] })
       )
     await publish()
+    const { command } = setup(createTemplateCatalog(root))
+    const cover = { action: 'cover', template: 'lab', version: '1.0.0' } as const
+    const coverPath = join(root, 'templates/lab/1.0.0/cover.png')
+    await expect(command(lease, { action: 'list' })).resolves.toMatchObject({ kind: 'catalog' })
+    await expect(command(lease, cover)).resolves.toMatchObject({ kind: 'error' })
+    await writeFile(coverPath, 'not a png')
+    await expect(command(lease, cover)).resolves.toMatchObject({ kind: 'error' })
+    await sharp({ create: { width: 1200, height: 600, channels: 3, background: 'red' } })
+      .png()
+      .toFile(coverPath)
+    await expect(command(lease, { ...cover, template: '../lab' })).resolves.toMatchObject({
+      kind: 'error'
+    })
+    const result = await command(lease, cover)
+    if (result.kind !== 'cover') throw new Error('Missing thumbnail')
+    expect(result.dataUrl).toMatch(/^data:image\/webp;base64,/)
+    await expect(
+      sharp(Buffer.from(result.dataUrl.split(',')[1], 'base64')).metadata()
+    ).resolves.toMatchObject({ width: 640, height: 320 })
     await writeFile(join(root, key), bytes)
     const [loaded] = await createTemplateCatalog(root)(lease.signal)
     await expect(loaded.instructions(lease.signal)).resolves.toContain('Lab template')

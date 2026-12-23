@@ -69,6 +69,7 @@ export function createTemplateGeneration({
   runner,
   catalog = createTemplateCatalog()
 }: Dependencies) {
+  let listed: Awaited<ReturnType<typeof catalog>> = []
   const active = new Map<string, { id: string; controller: AbortController }>()
   return async (lease: ApplicationCallerLease, raw: TemplateRequest): Promise<TemplateResult> => {
     const request = templateRequest.parse(raw)
@@ -78,13 +79,22 @@ export function createTemplateGeneration({
       if (current?.id === request.id) current.controller.abort()
       return { kind: 'error', reason: 'cancelled' }
     }
-    const deadline = AbortSignal.timeout(request.action === 'list' ? 15000 : 120000)
+    const deadline = AbortSignal.timeout(request.action === 'generate' ? 120000 : 15000)
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, lease.signal, deadline])
     let reason: Extract<TemplateResult, { kind: 'error' }>['reason'] = 'catalog'
     try {
-      if (request.action === 'list')
-        return { kind: 'catalog', templates: (await catalog(signal)).map((item) => item.template) }
+      if (request.action === 'list') {
+        listed = await catalog(signal)
+        return { kind: 'catalog', templates: listed.map((item) => item.template) }
+      }
+      if (request.action === 'cover') {
+        const item = listed.find(
+          ({ template }) => template.id === request.template && template.version === request.version
+        )
+        if (!item?.cover) return { kind: 'error', reason: 'catalog' }
+        return { kind: 'cover', dataUrl: await item.cover(signal) }
+      }
       const operation = snapshot()
       if (
         !operation?.session ||

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LayoutTemplate, Sparkles, X } from 'lucide-react'
+import { ArrowRight, LayoutTemplate, Sparkles, X } from 'lucide-react'
 import type {
   IntroductionTemplate,
   TemplateCommand,
@@ -22,6 +22,7 @@ type Props = {
   resources: { name: string; destination: string; detail: string; image?: boolean }[]
   frame: Omit<React.ComponentProps<typeof PackageIntroductionFrame>, 'content'>
   preview: boolean
+  renderPreview: (content: string) => React.JSX.Element
   editing: boolean
   disabled: boolean
   onPreview: (value: boolean) => void
@@ -32,6 +33,86 @@ type Props = {
 type Failure = Extract<TemplateResult, { kind: 'error' }>['reason'] | 'links'
 type Round = { source: string; instruction: string }
 
+function TemplateCard({
+  item,
+  command,
+  disabled,
+  onUse
+}: {
+  item: IntroductionTemplate
+  command: TemplateCommand
+  disabled: boolean
+  onUse: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const ref = useRef<HTMLButtonElement>(null)
+  const [cover, setCover] = useState<string>()
+  const label = useId()
+  useEffect(() => {
+    if (!item.bytes || !ref.current) return
+    let disposed = false
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting || disposed) return
+      observer.disconnect()
+      void command({ action: 'cover', template: item.id, version: item.version })
+        .then((result) => {
+          if (!disposed && result.kind === 'cover') setCover(result.dataUrl)
+        })
+        .catch(() => undefined)
+    })
+    observer.observe(ref.current)
+    return () => {
+      disposed = true
+      observer.disconnect()
+    }
+  }, [command, item])
+
+  return (
+    <Button
+      ref={ref}
+      type="button"
+      variant="outline"
+      aria-describedby={label}
+      aria-label={t('Use template')}
+      className="group/template h-auto min-w-0 flex-col items-stretch justify-start gap-0 overflow-hidden rounded-xl border-border p-0 text-start whitespace-normal hover:border-primary/60 hover:bg-card hover:shadow-sm focus-visible:border-primary motion-safe:transition-[border-color,box-shadow]"
+      disabled={disabled}
+      onClick={onUse}
+    >
+      <span className="grid aspect-video w-full place-items-center overflow-hidden bg-primary/5 text-primary">
+        {cover ? (
+          <img
+            src={cover}
+            alt=""
+            className="size-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/template:scale-105 motion-safe:group-focus-visible/template:scale-105"
+          />
+        ) : (
+          <LayoutTemplate className="size-8" aria-hidden="true" />
+        )}
+      </span>
+      <span className="flex flex-1 flex-col gap-1.5 p-3">
+        <span id={label} className="flex flex-wrap items-baseline gap-x-2">
+          <strong className="min-w-0 break-words text-sm font-semibold">
+            {item.bytes ? item.title : t('Research overview')}
+          </strong>
+          <span className="text-xs font-normal text-muted-foreground">v{item.version}</span>
+        </span>
+        <span className="line-clamp-2 text-xs font-normal break-words text-muted-foreground">
+          {item.bytes
+            ? item.description
+            : t('Present the research question, key findings and supporting materials.')}
+        </span>
+        <span className="mt-auto flex items-center justify-between gap-1 pt-1 text-xs text-primary">
+          {t('Use template')}
+          <ArrowRight
+            aria-hidden="true"
+            className="size-3.5 motion-safe:transition-transform motion-safe:group-hover/template:translate-x-0.5"
+          />
+        </span>
+      </span>
+    </Button>
+  )
+}
+
 export function IntroductionDesigner({
   operationId,
   command,
@@ -39,6 +120,7 @@ export function IntroductionDesigner({
   resources,
   frame,
   preview,
+  renderPreview,
   editing,
   disabled,
   onPreview,
@@ -193,184 +275,174 @@ export function IntroductionDesigner({
   )
   if (!template)
     return (
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
-        <div className="flex items-center justify-between text-sm font-medium">
-          {t('Choose a template')}
-          {close}
-        </div>
-        {!catalog ? (
-          t('Loading…')
-        ) : !catalog.length ? (
-          <Alert
-            level="error"
-            role="alert"
-            description={messages.catalog}
-            actions={{
-              primary: {
-                label: t('Retry'),
-                onClick: () => {
-                  setCatalog(undefined)
-                  setReload(reload + 1)
-                }
-              }
-            }}
-          />
-        ) : (
-          catalog.map((item) => (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-xs"
-            >
-              <div className="grid size-14 place-items-center rounded-lg bg-primary/10 text-primary">
-                <LayoutTemplate className="size-6" />
-              </div>
-              <div className="min-w-32 flex-1 space-y-1 break-words">
-                <strong>{item.bytes ? item.title : t('Research overview')}</strong>{' '}
-                <span className="text-muted-foreground">v{item.version}</span>
-                <p className="text-muted-foreground">
-                  {item.bytes
-                    ? item.description
-                    : t('Present the research question, key findings and supporting materials.')}
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                disabled={disabled}
-                onClick={() => void generate(item, { source, instruction: '' })}
-              >
-                {t('Use template')}
-              </Button>
-            </div>
-          ))
-        )}
-        <p className="text-xs text-muted-foreground">
-          {t(
-            'The model receives the Session title and description, HTML, and resource names and links.'
-          )}
-        </p>
-      </div>
-    )
-  return (
-    <div
-      className={
-        editing ? 'order-last shrink-0' : 'flex min-h-0 flex-1 flex-col gap-2 overflow-auto'
-      }
-    >
-      {!editing && (
-        <>
-          <div className="flex items-center gap-2">
-            <Sparkles className="size-4 shrink-0 text-primary" />
-            <strong className="min-w-0 flex-1 truncate text-xs">
-              {template.bytes ? template.title : t('Research overview')}
-            </strong>
-            <Select value={String(index)} onValueChange={(value) => setIndex(Number(value))}>
-              <SelectTrigger aria-label={t('Version')} className="h-7 w-auto gap-2 text-xs">
-                v{index + 1}
-              </SelectTrigger>
-              <SelectContent>
-                {Array.from({ length: versions.length + Number(pending) }, (_, i) => i)
-                  .reverse()
-                  .map((i) => (
-                    <SelectItem key={i} value={String(i)}>
-                      v{i + 1}{' '}
-                      {i === versions.length
-                        ? busy
-                          ? t('Generating…')
-                          : t('Generation failed')
-                        : ''}
-                    </SelectItem>
-                  ))}
-              </SelectContent>
-            </Select>
+      <>
+        {preview && renderPreview(source)}
+        <div hidden={preview} className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+          <div className="flex items-center justify-between text-sm font-medium">
+            {t('Choose a template')}
             {close}
           </div>
-          <div className="flex min-h-36 flex-1 overflow-auto flex-col gap-2 rounded-xl border border-primary/25 bg-card p-2">
-            <div className="min-h-16 flex-1 overflow-auto rounded-lg bg-muted/30">
-              {preview && content ? (
-                <PackageIntroductionFrame {...frame} content={content} />
-              ) : (
+          {!catalog ? (
+            t('Loading…')
+          ) : !catalog.length ? (
+            <Alert
+              level="error"
+              role="alert"
+              description={messages.catalog}
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setCatalog(undefined)
+                    setReload(reload + 1)
+                  }
+                }
+              }}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-3 p-1">
+              {catalog.map((item) => (
+                <TemplateCard
+                  key={item.id}
+                  item={item}
+                  command={command}
+                  disabled={disabled}
+                  onUse={() => void generate(item, { source, instruction: '' })}
+                />
+              ))}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {t(
+              'The model receives the Session title and description, HTML, and resource names and links.'
+            )}
+          </p>
+        </div>
+      </>
+    )
+  return (
+    <>
+      {preview && !editing && renderPreview(content)}
+      <div
+        className={
+          preview
+            ? 'hidden'
+            : editing
+              ? 'order-last shrink-0'
+              : 'flex min-h-0 flex-1 flex-col gap-2 overflow-auto'
+        }
+      >
+        {!editing && (
+          <>
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 shrink-0 text-primary" />
+              <strong className="min-w-0 flex-1 truncate text-xs">
+                {template.bytes ? template.title : t('Research overview')}
+              </strong>
+              <Select value={String(index)} onValueChange={(value) => setIndex(Number(value))}>
+                <SelectTrigger aria-label={t('Version')} className="h-7 w-auto gap-2 text-xs">
+                  v{index + 1}
+                </SelectTrigger>
+                <SelectContent>
+                  {Array.from({ length: versions.length + Number(pending) }, (_, i) => i)
+                    .reverse()
+                    .map((i) => (
+                      <SelectItem key={i} value={String(i)}>
+                        v{i + 1}{' '}
+                        {i === versions.length
+                          ? busy
+                            ? t('Generating…')
+                            : t('Generation failed')
+                          : ''}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+              {close}
+            </div>
+            <div className="flex min-h-36 flex-1 overflow-auto flex-col gap-2 rounded-xl border border-primary/25 bg-card p-2">
+              <div className="min-h-16 flex-1 overflow-auto rounded-lg bg-muted/30">
                 <pre className="whitespace-pre-wrap break-all p-2 font-mono text-xs">
                   {content || 'introduction.html'}
                 </pre>
+              </div>
+              {latest && failure ? (
+                <Alert
+                  level="error"
+                  role="alert"
+                  title={t('Generation failed')}
+                  description={messages[failure.reason]}
+                  diagnostics={
+                    failure.details
+                      ? { mode: 'disclosure', label: t('Technical details'), text: failure.details }
+                      : undefined
+                  }
+                  actions={{
+                    primary: {
+                      label: t('Regenerate'),
+                      onClick: () => void generate(template, last.current)
+                    }
+                  }}
+                />
+              ) : latest && busy ? (
+                <div role="status" className="space-y-2 text-xs text-primary">
+                  {progress}
+                  <ProgressBar label={progress} />
+                </div>
+              ) : (
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => onPreview(true)}>
+                    {t('Preview')}
+                  </Button>
+                  <Button type="button" size="sm" disabled={disabled} onClick={adopt}>
+                    {t('Use this version')}
+                  </Button>
+                </div>
               )}
             </div>
-            {latest && failure ? (
-              <Alert
-                level="error"
-                role="alert"
-                title={t('Generation failed')}
-                description={messages[failure.reason]}
-                diagnostics={
-                  failure.details
-                    ? { mode: 'disclosure', label: t('Technical details'), text: failure.details }
-                    : undefined
-                }
-                actions={{
-                  primary: {
-                    label: t('Regenerate'),
-                    onClick: () => void generate(template, last.current)
-                  }
-                }}
-              />
-            ) : latest && busy ? (
-              <div role="status" className="space-y-2 text-xs text-primary">
-                {progress}
-                <ProgressBar label={progress} />
-              </div>
-            ) : (
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => onPreview(true)}>
-                  {t('Preview')}
-                </Button>
-                <Button type="button" size="sm" disabled={disabled} onClick={adopt}>
-                  {t('Use this version')}
-                </Button>
+            {candidate && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute size-px overflow-hidden opacity-0"
+              >
+                <PackageIntroductionFrame
+                  {...frame}
+                  content={candidate}
+                  onOpenLink={() => undefined}
+                  onPrepared={prepared}
+                />
               </div>
             )}
-          </div>
-          {candidate && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute size-px overflow-hidden opacity-0"
-            >
-              <PackageIntroductionFrame
-                {...frame}
-                content={candidate}
-                onOpenLink={() => undefined}
-                onPrepared={prepared}
-              />
-            </div>
-          )}
-        </>
-      )}
-      <div className="flex shrink-0 items-end gap-2 border-t border-border pt-2">
-        <Textarea
-          className="min-h-12 resize-none text-xs"
-          rows={2}
-          disabled={busy || disabled}
-          maxLength={4096}
-          aria-label={t('Describe changes')}
-          placeholder={t('Describe changes')}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-        />
-        <Button
-          type="button"
-          size="sm"
-          disabled={!input.trim() || busy || disabled}
-          onClick={() => {
-            void generate(template, {
-              source: editing ? source : content,
-              instruction: input.trim()
-            })
-            setInput('')
-          }}
-        >
-          {t('Send')}
-        </Button>
-        {editing && close}
+          </>
+        )}
+        <div className="flex shrink-0 items-end gap-2 border-t border-border pt-2">
+          <Textarea
+            className="min-h-12 resize-none text-xs"
+            rows={2}
+            disabled={busy || disabled}
+            maxLength={4096}
+            aria-label={t('Describe changes')}
+            placeholder={t('Describe changes')}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+          />
+          <Button
+            type="button"
+            size="sm"
+            disabled={!input.trim() || busy || disabled}
+            onClick={() => {
+              void generate(template, {
+                source: editing ? source : content,
+                instruction: input.trim()
+              })
+              setInput('')
+            }}
+          >
+            {t('Send')}
+          </Button>
+          {editing && close}
+        </div>
       </div>
-    </div>
+    </>
   )
 }
