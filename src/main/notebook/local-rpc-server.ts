@@ -1759,6 +1759,7 @@ class NotebookLocalRpcServer {
             close: () => {
               closed = true
               proofs.clear()
+              if (binding.managedProofs === proofs) delete binding.managedProofs
             }
           }
         },
@@ -2888,6 +2889,7 @@ class NotebookLocalRpcServer {
       // A session capability can outlive its turn. Snapshot before reading the body so a
       // slow request cannot acquire a later turn's authority after cleanup has returned.
       const initialSessionBinding = this.sessionRpcCapabilities.get(bearerToken)
+      const initialProofs = initialSessionBinding?.managedProofs
       const executionReady = initialSessionBinding?.executionReady !== false
       const controlNonce = request.headers['x-open-science-control-invocation']
       const controlAuthority =
@@ -3402,6 +3404,12 @@ class NotebookLocalRpcServer {
       ) {
         let executionInvocationId: string | undefined
         const proofs = authenticatedBinding.managedProofs
+        // A request already in flight cannot switch authorization modes while its body arrives.
+        if (proofs !== initialProofs)
+          throw new RpcHttpError(
+            409,
+            'Notebook execution authority changed before request admission.'
+          )
         if (proofs) {
           const proof = request.headers[notebookExecutionProofHeader]
           const grant = typeof proof === 'string' ? proofs.get(proof) : undefined

@@ -287,12 +287,13 @@ describe('notebook local RPC server', () => {
     }
   })
 
-  it.each(
-    (['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
+  it.each([
+    ...(['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
       (method) =>
         (['ended', 'replaced', 'activated', 'active'] as const).map((turn) => ({ method, turn }))
-    )
-  )('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
+    ),
+    { method: 'execute', turn: 'managed-close' } as const
+  ])('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
       memoryPolicy: healthyNotebookMemoryPolicy(),
@@ -324,6 +325,7 @@ describe('notebook local RPC server', () => {
       }
     }
     server.setArtifactTurnBinding('session-1', binding)
+    const managed = turn === 'managed-close' ? connection.bindManagedTurn!('prompt-1') : undefined
     // Observe Node's existing HTTP request event, as the partial-body shutdown tests do.
     const underlying = (server as unknown as { server?: Server }).server
     if (!underlying) throw new Error('Expected the local RPC server to be listening.')
@@ -364,6 +366,7 @@ describe('notebook local RPC server', () => {
     try {
       request.write(payload.slice(0, -1))
       await accepted
+      managed?.close()
       if (turn === 'activated') {
         const activation = connection.prepareInitialExecution?.(
           service.createExecutionIntent({
@@ -1902,8 +1905,27 @@ describe('notebook local RPC server', () => {
         expect.objectContaining({ executionInvocationId: 'submission' }),
         expect.any(AbortSignal)
       )
+      const successor = connection.bindManagedTurn!('prompt')
+      const pending = successor.grant(approved)!
       turn.close()
       expect(turn.grant(approved)).toBeUndefined()
+      expect((await post()).status).toBe(403)
+      successor.close()
+      const legacy = server.authorizeExecution({
+        sessionId: scope.sessionId,
+        promptMessageId: 'prompt',
+        method: 'execute',
+        toolCallId: 'ordinary-call',
+        rawInput: approved.executionInput
+      })
+      expect(legacy).toEqual(expect.any(String))
+      expect((await post(pending.proof)).status).toBe(403)
+      expect((await post()).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenLastCalledWith(
+        expect.objectContaining({ executionInvocationId: legacy }),
+        expect.any(AbortSignal)
+      )
     } finally {
       await server.close()
     }
