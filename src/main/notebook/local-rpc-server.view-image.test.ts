@@ -1,7 +1,7 @@
 import { PDFDocument, rgb } from 'pdf-lib'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -156,6 +156,23 @@ describe('host.viewImage caller and request ownership', () => {
           route === 'none' ? 'Visual inspection is unavailable for this page or model.' : 'attached'
       })
       expect(JSON.stringify(body)).not.toContain('FIRST')
+      const absolute = await call(control, invocation.nonce, 'readPdfPageCall', {
+        path: join(cwd, 'inputs', 'report.pdf'),
+        page: 2
+      })
+      expect(absolute.status).toBe(200)
+      expect((await absolute.json()).result.text).toBe('SECOND')
+      const other = join(cwd, '..', 'other-session')
+      for (const path of [
+        join(other, 'inputs', 'report.pdf'),
+        [cwd, 'other', '..', 'inputs', 'report.pdf'].join(sep)
+      ]) {
+        const invalid = await call(control, invocation.nonce, 'readPdfPageCall', {
+          path,
+          page: 2
+        })
+        expect(invalid.status).not.toBe(200)
+      }
       const scan = await call(control, invocation.nonce, 'readPdfPageCall', {
         path: 'inputs/report.pdf',
         page: 3,

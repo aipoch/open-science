@@ -7,7 +7,7 @@ import type { ArtifactProducerInputScope } from '../managed-file-versions/read-p
 import type { ImageModelBinding } from '../../shared/image-model-settings'
 import type { AuthorizedDirectoriesSnapshot } from '../local-fs/authorized-directories'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, relative } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import {
   NotebookExecutionStopError,
@@ -3622,10 +3622,18 @@ class NotebookLocalRpcServer {
     const request = schema.passthrough().parse(params)
     if (!this.inputRegistry?.openRetainedInput)
       throw new Error('Registered Notebook inputs are unavailable.')
+    // REPL path.resolve() expands an attachment alias against the bound execution directory.
+    // Keep traversal visible to the registry, which opens only registered immutable versions.
+    const notebookPath =
+      request.executionCwd &&
+      isAbsolute(request.path) &&
+      !request.path.replaceAll('\\', '/').split('/').includes('..')
+        ? relative(request.executionCwd, request.path).replaceAll('\\', '/')
+        : request.path
     const lease = await this.inputRegistry.openRetainedInput(
       request.projectId,
       request.sessionId,
-      request.path
+      notebookPath
     )
     try {
       let bytes: Promise<Uint8Array> | undefined
