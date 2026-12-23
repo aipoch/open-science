@@ -2,7 +2,7 @@ import { applicationData, parseDataRequest, siteBytes } from '../browser-data'
 import type { BrowserDataRequest, BrowserDataResult } from '../../shared/browser-data'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { BrowserContext, CDPSession, FileChooser, Page } from 'playwright-core'
+import type { BrowserContext, CDPSession, Cookie, FileChooser, Page } from 'playwright-core'
 import { WebSocket } from 'ws'
 import {
   browserCommand as command,
@@ -191,6 +191,9 @@ export class HostedBrowsers {
   private readonly profiles = new Map<string, Promise<BrowserContext>>()
   private readonly tabs = new Map<string, Tab>()
   private readonly leases = new Map<string, Map<string, DocumentLease>>()
+  // A paused site can outlive the idle Chromium process. Keep only session
+  // cookies in memory, per online principal. Chromium owns persistent cookies.
+  private readonly sessionCookies = new Map<string, Cookie[]>()
   private readonly idle = new Map<string, NodeJS.Timeout>()
   private readonly closing = new Map<string, Promise<void>>()
   private closed = false
@@ -213,6 +216,9 @@ export class HostedBrowsers {
       if (tab.client === client && (!id || tab.resource?.id === id)) this.dispose(tab)
   }
   revoke(principalId?: string): void {
+    for (const principal of this.sessionCookies.keys())
+      if (principal !== 'local' && (!principalId || principal === 'remote:' + principalId))
+        this.sessionCookies.delete(principal)
     for (const tab of this.tabs.values())
       if (tab.principal !== 'local' && (!principalId || tab.principal === 'remote:' + principalId))
         this.dispose(tab)
@@ -243,7 +249,14 @@ export class HostedBrowsers {
           if (!profile) return
           this.profiles.delete(principal)
           const closing = profile
-            .then((ctx) => ctx.close())
+            .then(async (ctx) => {
+              const session = this.sessionCookies.get(principal)
+              try {
+                if (session) session.push(...(await ctx.cookies()).filter((c) => c.expires === -1))
+              } finally {
+                await ctx.close()
+              }
+            })
             .catch(() => {})
             .finally(() => this.closing.delete(principal))
           this.closing.set(principal, closing)
@@ -253,6 +266,7 @@ export class HostedBrowsers {
   }
   async close(): Promise<void> {
     this.closed = true
+    this.sessionCookies.clear()
     for (const timer of this.idle.values()) clearTimeout(timer)
     await Promise.allSettled(this.closing.values())
     const profiles = [...this.profiles.values()]
@@ -585,9 +599,22 @@ export class HostedBrowsers {
     this.idle.delete(principal)
     let profile = this.profiles.get(principal)
     if (!profile) {
-      profile = Promise.resolve(this.closing.get(principal)).then(() =>
-        launch(this.root, principal)
-      )
+      profile = Promise.resolve(this.closing.get(principal)).then(async () => {
+        const ctx = await launch(this.root, principal)
+        if (!principal.startsWith('application:')) {
+          const session = this.sessionCookies.get(principal)
+          if (session?.length) {
+            try {
+              await ctx.addCookies(session)
+            } catch (error) {
+              await ctx.close()
+              throw error
+            }
+          }
+          this.sessionCookies.set(principal, [])
+        }
+        return ctx
+      })
       void profile.catch(() => {
         if (this.profiles.get(principal) === profile) this.profiles.delete(principal)
       })

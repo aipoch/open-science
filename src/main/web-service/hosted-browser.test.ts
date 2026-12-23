@@ -20,7 +20,19 @@ it.each(['close', 'disconnect'])(
       goto: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined)
     })
+    const session = {
+      name: 'reader',
+      value: 'active',
+      domain: 'paper.test',
+      path: '/',
+      expires: -1
+    }
     const profile = {
+      cookies: vi.fn(async () => [
+        session,
+        { ...session, name: 'persistent', expires: 2_000_000_000 }
+      ]),
+      addCookies: vi.fn(),
       pages: () => [],
       newPage: vi.fn(async () => page),
       newCDPSession: async () => cdp,
@@ -85,6 +97,9 @@ it.each(['close', 'disconnect'])(
       expect(profile.close).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1000)
       expect(profile.close).toHaveBeenCalledOnce()
+      connect()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(profile.addCookies).toHaveBeenCalledExactlyOnceWith([session])
     } finally {
       await service.close()
       vi.useRealTimers()
