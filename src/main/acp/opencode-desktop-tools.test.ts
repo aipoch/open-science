@@ -171,6 +171,17 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     const absoluteDenied = await prepare('A', join(cwd, pdf), 'absolute')
     expect(absoluteDenied.status).toBe(422)
     expect(await absoluteDenied.json()).toEqual({ error: 'notebook-pdf' })
+    const caseStatus = process.platform === 'win32' || process.platform === 'darwin' ? 422 : 204
+    for (const [id, path] of [
+      ['mixed-case', 'INPUTS/测试 Paper-123.PDF'],
+      ['absolute-case', join(cwd, pdf).toUpperCase()],
+      ['backslash-case', 'INPUTS\\测试 Paper-123.PDF']
+    ]) {
+      expect((await prepare('A', path, id)).status).toBe(caseStatus)
+      if (caseStatus === 422) expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
+    }
+    expect((await prepare('A', '../' + pdf, 'outside')).status).toBe(204)
+    expect((await prepare('A', 'other/' + pdf, 'different-directory')).status).toBe(204)
     expect(await gateway.takeRead('A', 'relative', cwd, [])).toBeUndefined()
     expect(await gateway.takeRead('A', 'absolute', cwd, [])).toBeUndefined()
     expect((await prepare('B', pdf, 'other-session')).status).toBe(204)

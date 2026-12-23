@@ -113,6 +113,15 @@ async function withClient<T>(
   }
 }
 
+// Registered aliases can be virtual, so realpath cannot identify them. Fold case only
+// for this redirect on Windows and macOS, never for granting access to a file.
+function pdfAliasKey(cwd: string, path: string): string {
+  const absolute = resolve(cwd, path.replaceAll('\\', '/'))
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? absolute.normalize('NFC').toLowerCase()
+    : absolute
+}
+
 // Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
 type Turn = {
   notebookPdfs?: { cwd: string; paths: readonly string[] }
@@ -385,17 +394,8 @@ export class OpenCodeDesktopTools {
         // A Notebook alias resolves against a different cwd in native read. Stop before
         // OpenCode asks for permission and misreports a cancelled lookup as a user denial.
         const pdfs = turn.notebookPdfs
-        const normalizePath = (value: string): string =>
-          value
-            .replaceAll('\\', '/')
-            .replace(/\/{2,}/gu, '/')
-            .replace(/\/$/u, '')
-        const notebookPdfPath = pdfs?.paths.some(
-          (alias) =>
-            normalizePath(alias) === normalizePath(path) ||
-            resolve(pdfs.cwd, alias) === resolve(pdfs.cwd, path)
-        )
-        if (notebookPdfPath) {
+        const requested = pdfs && pdfAliasKey(pdfs.cwd, path)
+        if (pdfs?.paths.some((alias) => pdfAliasKey(pdfs.cwd, alias) === requested)) {
           turn.calls.set(callID, undefined)
           response
             .writeHead(422, { 'content-type': 'application/json' })
