@@ -10,11 +10,15 @@ const markInterfaceScaleShortcutReady = (webContents: WebContents): void => {
 
 const clearInterfaceScaleShortcutReady = (webContents: WebContents): void => {
   readyRenderers.delete(webContents)
+  unavailableRenderers.delete(webContents)
 }
 
 const markInterfaceScaleShortcutUnavailable = (webContents: WebContents): void => {
   unavailableRenderers.add(webContents)
-  readyRenderers.delete(webContents)
+}
+
+const markInterfaceScaleShortcutResponsive = (webContents: WebContents): void => {
+  unavailableRenderers.delete(webContents)
 }
 
 const isInterfaceScaleShortcutReady = (webContents: WebContents): boolean =>
@@ -24,5 +28,6 @@ export {
   clearInterfaceScaleShortcutReady,
   isInterfaceScaleShortcutReady,
   markInterfaceScaleShortcutReady,
-  markInterfaceScaleShortcutUnavailable
+  markInterfaceScaleShortcutUnavailable,
+  markInterfaceScaleShortcutResponsive
 }

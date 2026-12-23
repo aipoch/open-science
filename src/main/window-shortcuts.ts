@@ -12,7 +12,8 @@ import { repositionFindOverlay } from './find-overlay-registry'
 import {
   clearInterfaceScaleShortcutReady,
   isInterfaceScaleShortcutReady,
-  markInterfaceScaleShortcutUnavailable
+  markInterfaceScaleShortcutUnavailable,
+  markInterfaceScaleShortcutResponsive
 } from './interface-scale-shortcut-readiness'
 
 const scaleShortcutForInput = (input: Input): InterfaceScaleShortcut | undefined => {
@@ -90,8 +91,11 @@ const installWindowShortcuts = (
     window.webContents.on('unresponsive', () => {
       markInterfaceScaleShortcutUnavailable(window.webContents)
     })
+    window.webContents.on('responsive', () => {
+      markInterfaceScaleShortcutResponsive(window.webContents)
+    })
     window.webContents.on('render-process-gone', () => {
-      markInterfaceScaleShortcutUnavailable(window.webContents)
+      clearInterfaceScaleShortcutReady(window.webContents)
     })
   })
 }

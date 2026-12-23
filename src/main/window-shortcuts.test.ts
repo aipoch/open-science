@@ -218,6 +218,24 @@ describe('installWindowShortcuts', () => {
     expect(webContents.send).toHaveBeenLastCalledWith('shortcut:interface-scale-intent', 'increase')
   })
 
+  it('restores intent dispatch after a ready renderer becomes responsive again', () => {
+    const { webContents, dispatch } = createShortcut('win32')
+    const unresponsive = webContents.on.mock.calls.find(
+      ([registeredEvent]) => registeredEvent === 'unresponsive'
+    )?.[1]
+    const responsive = webContents.on.mock.calls.find(
+      ([registeredEvent]) => registeredEvent === 'responsive'
+    )?.[1]
+
+    unresponsive?.()
+    dispatch({ key: '=', code: 'Equal' })
+    expect(webContents.setZoomFactor).toHaveBeenCalledWith(1.1)
+
+    responsive?.()
+    dispatch({ key: '=', code: 'Equal' })
+    expect(webContents.send).toHaveBeenLastCalledWith('shortcut:interface-scale-intent', 'increase')
+  })
+
   it.each([
     { type: 'keyUp' },
     { control: false },
