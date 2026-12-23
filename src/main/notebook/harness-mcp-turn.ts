@@ -13,7 +13,7 @@ import {
 import { loadMcpTools } from '@aipoch/agent-harness/mcp'
 import type { AcpPermissionBroker } from '../acp/permission-broker'
 import type { NotebookLocalRpcServer } from './local-rpc-server'
-import { createHarnessNotebookTools } from './harness-tools'
+import { createHarnessNotebookTools, snapshotHarnessEnvironment } from './harness-tools'
 import {
   createNotebookMcpServer,
   notebookRpcToolsForEnvironment,
@@ -64,12 +64,7 @@ export async function openNotebookHarnessTurn(input: {
 }): Promise<NotebookHarnessTurn> {
   const { authority, promptMessageId, ownerExecutionId } = input.execution
   if (!ownerExecutionId.trim()) throw new Error('Missing Notebook turn owner')
-  const bound = structuredClone({
-    ...input.environment,
-    release: undefined,
-    deferExecution: undefined,
-    prepareInitialExecution: undefined
-  })
+  const bound = snapshotHarnessEnvironment(input.environment)
   const scope = authority.getArtifactTurnScope(bound.sessionId)
   if (
     !scope ||
