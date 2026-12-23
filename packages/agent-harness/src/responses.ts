@@ -232,17 +232,138 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
         finishReason: 'complete' | 'tools' | 'length' = 'complete',
         usage: ModelUsage | undefined,
         responseId: string | undefined
-      const calls = new Map<string, { id: string; name: string; arguments: string }>()
+      type Pending = {
+        id: string
+        name: string
+        itemId: string
+        outputIndex?: number
+        namespace: unknown
+        arguments: string
+        confirmed?: string
+        finalized?: boolean
+        unfinished?: boolean
+        recovered?: boolean
+        index: number
+      }
+      const calls = new Map<string, Pending>()
       const reasoningItems: Json[] = []
       const callAliases = new Map<string, string>()
+      const callIndexes = new Map<number, string>()
+      const checkIndex = (call: Pending, index: unknown): void => {
+        if (index === undefined) return
+        const slot = count(index)
+        if (call.outputIndex !== undefined && slot !== call.outputIndex) return fail()
+        if (callIndexes.has(slot) && callIndexes.get(slot) !== call.id) return fail()
+        call.outputIndex = slot
+        callIndexes.set(slot, call.id)
+      }
+      const acceptArguments = (call: Pending, value: unknown): void => {
+        if (typeof value !== 'string' || !value.startsWith(call.arguments)) return fail()
+        if (call.confirmed !== undefined && value !== call.confirmed) return fail()
+        call.confirmed = value
+      }
+      const readCall = (
+        item: Record<string, unknown>,
+        index: unknown,
+        stage: 'added' | 'done' | 'terminal'
+      ): void => {
+        const callId = typeof item.call_id === 'string' ? item.call_id : ''
+        const itemId = typeof item.id === 'string' ? item.id : ''
+        const id = callId || itemId
+        const name = typeof item.name === 'string' ? item.name : ''
+        if (!id || !name) return fail()
+        const known = calls.get(id)
+        if (!known && stage === 'terminal') return fail()
+        if (known && (stage === 'added' || (stage === 'done' && known.finalized))) return fail()
+        const current: Pending = known ?? {
+          id,
+          itemId,
+          name,
+          namespace: item.namespace,
+          arguments: '',
+          index: calls.size
+        }
+        if (
+          current.name !== name ||
+          current.itemId !== itemId ||
+          current.namespace !== item.namespace
+        )
+          return fail()
+        for (const alias of [itemId, callId]) {
+          if (!alias) continue
+          if (callAliases.has(alias) && callAliases.get(alias) !== id) return fail()
+          callAliases.set(alias, id)
+        }
+        checkIndex(current, index)
+        if (item.arguments !== undefined && typeof item.arguments !== 'string') return fail()
+        if (stage === 'added') current.arguments = item.arguments ?? ''
+        else {
+          if (item.status !== undefined && item.status !== 'completed') current.unfinished = true
+          if (item.arguments) acceptArguments(current, item.arguments)
+          else if (!current.confirmed) current.recovered = true
+          current.finalized = true
+        }
+        calls.set(id, current)
+      }
+      const textParts = new Map<string, string>()
+      const partKey = (event: Record<string, unknown>): string =>
+        JSON.stringify([event.output_index ?? event.item_id ?? 0, event.content_index ?? 0])
+      const suffix = (prefix: string, value: unknown): string => {
+        if (typeof value !== 'string' || !value.startsWith(prefix)) return fail()
+        return value.slice(prefix.length)
+      }
+      const messageText = (item: Record<string, unknown>): string | undefined => {
+        if (item.type !== 'message' || (item.role !== undefined && item.role !== 'assistant'))
+          return undefined
+        if (item.content === undefined) return undefined
+        if (!Array.isArray(item.content)) return fail()
+        const parts: string[] = []
+        for (const rawPart of item.content) {
+          const part = object(rawPart)
+          if (part.type !== 'output_text') continue
+          if (typeof part.text !== 'string') return fail()
+          parts.push(part.text)
+        }
+        return parts.length ? parts.join('') : undefined
+      }
+      let messageStart = 0
+      // Drain buffered error events, but never wait indefinitely for TCP EOF after completion.
+      // Only transport teardown may be ignored. Caller cancellation and malformed frames win.
+      let completedStream = false
+      async function* events(): AsyncGenerator<string> {
+        const drain = new AbortController()
+        const readSignal = AbortSignal.any([signal, drain.signal])
+        let deadline: ReturnType<typeof setTimeout> | undefined
+        try {
+          for await (const raw of dataEvents(response, limit, readSignal)) {
+            yield raw
+            if (completedStream && !deadline) deadline = setTimeout(() => drain.abort(), 100)
+          }
+        } catch (error) {
+          signal.throwIfAborted()
+          if (
+            !completedStream ||
+            !(
+              (error === drain.signal.reason && drain.signal.aborted) ||
+              (error instanceof ChatCompletionsError &&
+                error.code === 'network' &&
+                error.diagnostics?.phase === 'stream')
+            )
+          )
+            throw error
+        } finally {
+          clearTimeout(deadline)
+        }
+      }
       let phase: NonNullable<UpstreamErrorDiagnostics['phase']> = 'stream'
       try {
-        for await (const raw of dataEvents(response, limit, signal)) {
+        for await (const raw of events()) {
           if (raw === '[DONE]') continue
           phase = 'event-json'
           const event = object(JSON.parse(raw)),
             type = event.type
           phase = type === 'error' || type === 'response.failed' ? 'provider' : 'choice'
+          if (finish && phase !== 'provider') return fail()
           if (type === 'response.created') {
             responseId =
               typeof object(event.response).id === 'string'
@@ -250,9 +371,14 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
                 : undefined
             continue
           }
-          if (type === 'response.output_text.delta') {
-            const delta = event.delta
+          if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
+            const key = partKey(event)
+            const prior = textParts.get(key) ?? ''
+            const delta =
+              type === 'response.output_text.delta' ? event.delta : suffix(prior, event.text)
             if (typeof delta !== 'string') return fail()
+            if (!delta) continue
+            textParts.set(key, prior + delta)
             text += delta
             yield { type: 'text-delta', text: delta }
             continue
@@ -266,28 +392,36 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
           }
           if (type === 'response.output_item.added' || type === 'response.output_item.done') {
             const item = object(event.item)
+            if (type === 'response.output_item.done' && item.type === 'message') {
+              const snapshot = messageText(item)
+              if (snapshot !== undefined) {
+                const delta = suffix(text.slice(messageStart), snapshot)
+                if (delta) {
+                  text += delta
+                  yield { type: 'text-delta', text: delta }
+                }
+              }
+              messageStart = text.length
+              textParts.clear()
+            }
             if (type === 'response.output_item.done' && item.type === 'reasoning') {
               json(item)
               reasoningItems.push(item as Json)
             }
             if (item.type === 'function_call') {
-              const callId = typeof item.call_id === 'string' ? item.call_id : ''
-              const itemId = typeof item.id === 'string' ? item.id : ''
-              const id = callId || itemId
-              const name = typeof item.name === 'string' ? item.name : ''
-              if (!id || !name) return fail()
-              if (itemId) callAliases.set(itemId, id)
-              if (callId) callAliases.set(callId, id)
-              const prior = calls.get(id) ?? { id, name, arguments: '' }
-              if (typeof item.arguments === 'string') prior.arguments = item.arguments
-              calls.set(id, prior)
+              readCall(
+                item,
+                event.output_index,
+                type === 'response.output_item.added' ? 'added' : 'done'
+              )
             }
             continue
           }
-          if (type === 'response.function_call_arguments.delta') {
+          if (
+            type === 'response.function_call_arguments.delta' ||
+            type === 'response.function_call_arguments.done'
+          ) {
             phase = 'tool-delta'
-            const delta = event.delta
-            if (typeof delta !== 'string') return fail()
             const rawId =
               typeof event.item_id === 'string'
                 ? event.item_id
@@ -295,12 +429,25 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
                   ? event.call_id
                   : ''
             const id = callAliases.get(rawId) ?? rawId
-            const prior = calls.get(id) ?? { id, name: '', arguments: '' }
+            const prior = calls.get(id)
+            if (!prior || prior.finalized || prior.confirmed !== undefined) return fail()
+            if (event.item_id !== undefined && prior.itemId && event.item_id !== prior.itemId)
+              return fail()
+            if (event.call_id !== undefined && event.call_id !== prior.id) return fail()
+            if (event.namespace !== undefined && event.namespace !== prior.namespace) return fail()
+            if (event.name !== undefined && event.name !== prior.name) return fail()
+            checkIndex(prior, event.output_index)
+            if (type === 'response.function_call_arguments.done') {
+              acceptArguments(prior, event.arguments)
+              prior.recovered = true
+              continue
+            }
+            const delta = event.delta
+            if (typeof delta !== 'string') return fail()
             prior.arguments += delta
-            calls.set(id, prior)
             yield {
               type: 'tool-delta',
-              index: calls.size - 1,
+              index: prior.index,
               arguments: delta,
               id: prior.id,
               ...(prior.name ? { name: prior.name } : {})
@@ -309,6 +456,39 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
           }
           if (type === 'response.completed' || type === 'response.incomplete') {
             const completed = object(event.response)
+            if (type === 'response.completed') {
+              if (
+                completed.error != null ||
+                (completed.status !== undefined && completed.status !== 'completed')
+              )
+                return fail()
+              if (responseId && completed.id !== undefined && completed.id !== responseId)
+                return fail()
+              if (completed.output !== undefined) {
+                if (!Array.isArray(completed.output)) return fail()
+                const finalText: string[] = []
+                let finalCallCount = 0
+                for (const [index, rawItem] of completed.output.entries()) {
+                  const item = object(rawItem)
+                  if (item.type === 'function_call') {
+                    readCall(item, index, 'terminal')
+                    finalCallCount++
+                  }
+                  const snapshot = messageText(item)
+                  if (snapshot !== undefined) finalText.push(snapshot)
+                }
+                // An explicit final snapshot must agree with every streamed call before dispatch.
+                if (finalCallCount !== calls.size) return fail()
+                if (finalText.length) {
+                  const delta = suffix(text, finalText.join(''))
+                  if (delta) {
+                    text += delta
+                    yield { type: 'text-delta', text: delta }
+                  }
+                }
+              }
+              completedStream = true
+            }
             const status =
               type === 'response.completed'
                 ? 'completed'
@@ -357,14 +537,16 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
             throw new ResponsesError(code, response.status, diagnostics)
           }
         }
+        signal.throwIfAborted()
         phase = 'missing-finish'
         if (!finish) return fail()
         phase = 'tool-arguments'
         const finalCalls: ToolCall[] = []
         if (finishReason === 'tools') {
           for (const call of calls.values()) {
-            if (!call.name) return fail()
-            const args = JSON.parse(call.arguments)
+            if (!call.name || call.unfinished) return fail()
+            const args = JSON.parse(call.confirmed ?? call.arguments)
+            if (call.recovered) object(args)
             json(args)
             finalCalls.push({ id: call.id, name: call.name, arguments: args })
           }
