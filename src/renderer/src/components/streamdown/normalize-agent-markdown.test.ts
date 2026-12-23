@@ -165,6 +165,10 @@ describe('createAgentMarkdownNormalizer', () => {
     ])
   })
 
+  it('matches full normalization when a display formula contains a blank line', () => {
+    expectAppendStreamMatchesFull(['Before\n\n\\[first line\n', '\nsecond line\n\\]\n\nAfter.'])
+  })
+
   it('matches full normalization when an append completes a GFM alert', () => {
     expectAppendStreamMatchesFull([
       'Intro text.\n\n> [!WARNING]\n> Back up the dat',

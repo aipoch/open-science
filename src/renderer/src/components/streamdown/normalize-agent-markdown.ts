@@ -202,6 +202,18 @@ const widenPastMermaidOpener = (markdown: string, boundary: number): number => {
   return markdown.lastIndexOf('\n', opener - 1) + 1
 }
 
+const widenPastLatexOpener = (markdown: string, boundary: number): number => {
+  const source = markdown.slice(0, boundary)
+  const openers = new Map<'[' | '(', number>()
+  for (const match of source.matchAll(/\\(\[|\]|\(|\))/g)) {
+    const delimiter = match[1]
+    if (delimiter === '[' || delimiter === '(') openers.set(delimiter, match.index)
+    else openers.delete(delimiter === ']' ? '[' : '(')
+  }
+  const lastOpener = [...openers.values()].sort((a, b) => b - a)[0]
+  return lastOpener === undefined ? boundary : markdown.lastIndexOf('\n', lastOpener - 1) + 1
+}
+
 // Incremental counterpart of the boundary scan for append-only streaming. The base split point
 // is the last blank-line block boundary (alert bodies are consecutive non-empty `>` lines, so
 // only a fence can span a blank line), widened to a fixpoint for the two constructs that reach
@@ -259,7 +271,10 @@ const createNormalizationBoundaryFinder = (): ((markdown: string) => number) => 
 
     let widened = baseBoundary
     while (widened > 0) {
-      const next = widenPastAlert(markdown, widenPastMermaidOpener(markdown, widened))
+      const next = widenPastAlert(
+        markdown,
+        widenPastLatexOpener(markdown, widenPastMermaidOpener(markdown, widened))
+      )
       if (next === widened) return widened
       widened = next
     }
