@@ -19,22 +19,13 @@ These promises apply on the documented supported platforms and with the required
 credentials available. They do not guarantee identical model responses, third-party service
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
-A `.science` package can include either `introduction.md` or `introduction.html`.
-The v1 attachment index lists the selected entry in its root files. Optional presentation
-files are read relative to the attachment/introduction/ directory. The package digest covers
-these files. Declare `attachment-introduction-directory-v1` in `manifest.json.requiredFeatures`
-whenever that directory is present, including an entry mirror without other assets. A flat
-introduction omits the directory feature. HTML also requires `attachment-introduction-html-v1`.
-Older clients that do not recognize a required feature prompt the user to update.
+In the v1 attachment index, `introductionFormat` defaults to `md` (`introduction.md`).
+A selected `introduction.html` requires `attachment-introduction-html-v1` and runs
+in a sandbox (8 MiB limit).
 
-Use `./assets/...` for presentation assets, `./...` for business attachments and
-`./.resources/...` for Skills. Markdown accepts presentation images. HTML uses the sandboxed
-offline runtime for local CSS, WOFF2 fonts, scripts, JSON and text, within the existing size and
-asset limits.
-
-Flat v1 indexes remain supported and default `introductionFormat` to `md`. Unchanged legacy
-entries stay v1 on export, unselected HTML remains inactive, and packages without an introduction
-keep v1 behavior.
+Declare `attachment-introduction-directory-v1` in `manifest.json.requiredFeatures` whenever
+`attachment/introduction/` exists, even if it contains only an entry copy. Flat packages
+omit this flag. Older clients prompt for an update on unknown required features.
 
 ## Version and deprecation rules
 
