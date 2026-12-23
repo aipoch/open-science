@@ -310,7 +310,6 @@
     "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "Выберите папку, в корне которой есть ровно один непустой файл введения — introduction.md или introduction.html.",
     "Introduction options": "Параметры введения",
     "Upload introduction folder": "Загрузить папку введения",
-    "Introduction assets": "Материалы введения",
     "Choose an HTML file encoded in UTF-8.": "Выберите файл HTML в кодировке UTF-8.",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "Размер введения в формате HTML превышает {{limit}} МиБ. Сократите его перед экспортом.",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "Размер сохранённого введения в формате HTML превышает лимит для редактирования в {{limit}} МиБ. Скачайте копию и откройте её в другом редакторе.",

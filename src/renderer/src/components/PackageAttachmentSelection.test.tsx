@@ -94,11 +94,13 @@ async function render(
   {
     reservedFileCount,
     legacyHtmlSource,
+    introductionPaths,
     expand = true,
     read = vi.fn()
   }: {
     reservedFileCount?: number
     legacyHtmlSource?: { id: string; sha256: string }
+    introductionPaths?: string[]
     expand?: boolean
     read?: Mock
   } = {}
@@ -144,7 +146,14 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
+        selection={{
+          index,
+          readOnly: false,
+          introduction,
+          reservedFileCount,
+          legacyHtmlSource,
+          introductionPaths
+        }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -885,6 +894,41 @@ it('uses English labels for non-ASCII file and resource names without changing l
   expect(updates).toEqual([])
 })
 
+it('separates introduction assets from business files across directory and format changes', async () => {
+  const write = mockPromptClipboard()
+  const index = introIndex('md', 1, 2)
+  index.files[1].name = index.files[1].originalName = 'logo.png'
+  const { ui } = await render(index, undefined, undefined, 'M', {
+    introductionPaths: ['assets/logo.png']
+  })
+  const copy = async (format: 'md' | 'html'): Promise<string> => {
+    const help = ui.getByRole('button', { name: 'Help for introduction.' + format })
+    const button = await openIntroductionHelp(help)
+    await act(async () => button.click())
+    await act(async () => help.click())
+    return write.mock.calls.at(-1)![0]
+  }
+  const md = await copy('md')
+  expect(md).toContain('Introduction assets\n{"path":"./assets/logo.png","type":"image/png"}')
+  expect(md).toContain('"destination":"./logo.png"')
+  expect(md).toContain('![Logo](./assets/logo.png)')
+  expect(md).not.toContain('getAssetText')
+
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('Private/introduction.html', '<p>Private draft</p>'),
+    folderFile('Private/data/图 #1.json', '{"secret":123}')
+  )
+  const html = await copy('html')
+  expect(html).toMatch(/^[\x20-\x7e\n]+$/)
+  expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
+  expect(html).toContain('introduction.getAssetText')
+  expect(html).toContain('introduction.getAssetUrl')
+  expect(html).not.toMatch(/"path":"\.\/assets\/logo.png"|Private|secret/)
+  await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'md')
+  expect(await copy('md')).toBe(md)
+})
+
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
   const index = savedIndex(2, 1)
   Object.assign(index.files[0], {
@@ -909,7 +953,7 @@ it('copies the introduction prompt with the same destinations as the attachment 
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
+  expect(clipboard).toContain('Business attachments and resources\n{"name":"results.csv"')
   expect(clipboard).toContain('./results%20%282%29.csv')
   expect(clipboard).not.toContain('Category 0/')
   expect(clipboard).not.toContain('original-1.txt')
@@ -937,7 +981,8 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.html')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).not.toContain('Actual attachments')
+  expect(clipboard).toContain('Introduction assets\nNone')
+  expect(clipboard).toContain('Business attachments and resources\nNone')
   expect(clipboard).toContain('<a href=')
   expect(clipboard).toContain('<img src=')
   expect(clipboard).not.toContain('Private draft')

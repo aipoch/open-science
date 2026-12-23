@@ -304,7 +304,6 @@
     "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "选择根目录中仅含一个非空说明文件（introduction.md 或 introduction.html）的文件夹。",
     "Introduction options": "说明文件选项",
     "Upload introduction folder": "上传说明文件夹",
-    "Introduction assets": "说明素材",
     "Choose an HTML file encoded in UTF-8.": "请选择采用 UTF-8 编码的 HTML 文件。",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "HTML 说明超过 {{limit}} MiB，请精简后再导出。",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "已保存的 HTML 说明超过 {{limit}} MiB 的编辑上限。请下载副本，使用其他编辑器修改。",

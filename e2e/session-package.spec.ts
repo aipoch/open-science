@@ -1729,10 +1729,13 @@ test('copies attachment links for an agent from the introduction help', async ({
   expect(prompt).toBe(batch)
   expect(prompt).toContain('Prepare introduction.md for readers')
   expect(prompt).toContain('group attachments by purpose')
-  expect(prompt.split('\n\n')[1]).toBe(
+  expect(prompt).toContain('![Logo](./assets/logo.png)')
+  expect(prompt).not.toContain('introduction.getAssetText')
+  expect(prompt).toContain(
     '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
   )
-  expect(prompt).toContain('Actual attachments\n{')
+  expect(prompt).toContain('Introduction assets\nNone')
+  expect(prompt).toContain('Business attachments and resources\n{')
   expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
   expect(prompt).toContain('"label":"File 1"')
   expect(prompt).toContain(destination)
@@ -1774,11 +1777,15 @@ test('copies attachment links for an agent from the introduction help', async ({
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(htmlPrompt).toContain('Prepare introduction.html for readers')
   expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
-  expect(htmlPrompt.split('\n\n')[1]).toBe(
+  expect(htmlPrompt).toContain('<link rel="stylesheet" href="./styles/main.css">')
+  expect(htmlPrompt).toContain('introduction.getAssetText')
+  expect(htmlPrompt).toContain(
     '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
   )
   expect(htmlPrompt).toContain(destination)
-  expect(htmlPrompt.split('\n\n').slice(2)).toEqual(batch.split('\n\n').slice(2))
+  expect(htmlPrompt.slice(htmlPrompt.indexOf('Introduction assets\n'))).toBe(
+    batch.slice(batch.indexOf('Introduction assets\n'))
+  )
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
   await capturePrompt('html', htmlPrompt)
@@ -5828,12 +5835,7 @@ test('round trips an introduction folder with isolated assets and same-name busi
     dialog.getByRole('textbox', { name: 'introduction.html' }),
     String(directory['introduction.html'])
   )
-  const summary = dialog.locator('details summary').filter({ hasText: 'Introduction assets' })
-  await expect(summary).toContainText('4')
-  await summary.click()
-  await expect(dialog.getByText('assets/logo.png', { exact: true })).toBeVisible()
   await capture('introduction-directory')
-  await summary.click()
   const frame = (host: Locator): ReturnType<Locator['frameLocator']> =>
     host.frameLocator('iframe[title="Preview of introduction.html"]').frameLocator('iframe[srcdoc]')
   const checkGuide = async (host: Locator): Promise<void> => {

@@ -306,7 +306,6 @@
     "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "Wählen Sie einen Ordner, der auf oberster Ebene genau eine nicht leere Datei namens introduction.md oder introduction.html enthält.",
     "Introduction options": "Optionen für die Einführung",
     "Upload introduction folder": "Ordner mit Einführung hochladen",
-    "Introduction assets": "Inhalte der Einführung",
     "Choose an HTML file encoded in UTF-8.": "Wählen Sie eine UTF-8-kodierte HTML-Datei aus.",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "Die HTML-Einführung überschreitet das Limit von {{limit}} MiB. Kürzen Sie sie vor dem Export.",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "Die gespeicherte HTML-Einführung ist größer als {{limit}} MiB. Laden Sie eine Kopie herunter, um sie extern zu bearbeiten.",

@@ -437,6 +437,9 @@ const encodePackageNoteSegment = (value: string): string =>
 export const packageNoteFileDestination = (name: string): string =>
   './' + encodePackageNoteSegment(name.normalize('NFC'))
 
+export const packageIntroductionAssetDestination = (path: string): string =>
+  './' + path.split('/').map(encodePackageNoteSegment).join('/')
+
 export const packageNoteResourceDestination = (
   resource: Pick<PackageResource, 'kind' | 'id'>
 ): string =>

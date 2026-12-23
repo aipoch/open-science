@@ -304,7 +304,6 @@
     "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "최상위에 비어 있지 않은 introduction.md 또는 introduction.html 중 하나만 있는 폴더를 선택하세요.",
     "Introduction options": "소개 파일 옵션",
     "Upload introduction folder": "소개 폴더 업로드",
-    "Introduction assets": "소개 자료",
     "Choose an HTML file encoded in UTF-8.": "UTF-8로 인코딩된 HTML 파일을 선택하세요.",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "HTML 소개가 {{limit}} MiB 한도를 초과했습니다. 내보내기 전에 내용을 줄이세요.",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "저장된 HTML 소개가 편집 한도인 {{limit}} MiB를 초과했습니다. 사본을 다운로드하여 외부 편집기에서 편집하세요.",

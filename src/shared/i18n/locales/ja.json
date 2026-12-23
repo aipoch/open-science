@@ -304,7 +304,6 @@
     "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "直下に空でない introduction.md または introduction.html のいずれか一方だけがあるフォルダーを選択してください。",
     "Introduction options": "説明ファイルのオプション",
     "Upload introduction folder": "説明用フォルダーをアップロード",
-    "Introduction assets": "説明用の素材",
     "Choose an HTML file encoded in UTF-8.": "UTF-8 でエンコードされた HTML ファイルを選択してください。",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "HTML の説明が上限の {{limit}} MiB を超えています。内容を短くしてからエクスポートしてください。",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "保存済みの HTML の説明は編集上限の {{limit}} MiB を超えています。コピーをダウンロードし、外部エディターで編集してください。",
