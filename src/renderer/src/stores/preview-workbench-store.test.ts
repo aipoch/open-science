@@ -1453,6 +1453,26 @@ describe('browser tab ownership', () => {
     store.openNewBrowserTab(source)
     expect(usePreviewWorkbenchStore.getState().items).toHaveLength(3)
   })
+  it('reuses HTML attachments only within their owning imported session', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const file = {
+      type: 'file',
+      format: 'html',
+      source: 'packageAttachment',
+      id: 'one',
+      sessionId: 'a',
+      path: 'att_intro:' + 'b'.repeat(64),
+      name: 'intro.html',
+      title: 'Study'
+    } as const
+    store.upsertAndActivateItem(file)
+    store.upsertAndActivateItem({ ...file, id: 'two', sessionId: 'b' })
+    store.upsertAndActivateItem({ ...file, id: 'three' })
+    expect(usePreviewWorkbenchStore.getState().items.map((i) => i.id)).toEqual(['one', 'two'])
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('one')
+  })
+
   it('reactivates the logical head while its guest reads a resolved immutable version', () => {
     const store = usePreviewWorkbenchStore.getState()
     store.activateProject('research')

@@ -17,6 +17,25 @@ import {
   serveBrowserApplication
 } from '../managed-preview-policy'
 
+async function clearSiteStorage(
+  cdp: CDPSession,
+  origin: string,
+  scope: 'page' | 'settings'
+): Promise<void> {
+  const storageTypes =
+    scope === 'page'
+      ? 'local_storage,indexeddb'
+      : 'local_storage,indexeddb,file_systems,service_workers,cache_storage'
+  await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes })
+  const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', {
+    storageId: { securityOrigin: origin, isLocalStorage: true }
+  })
+  const { databaseNames } = await cdp.send('IndexedDB.requestDatabaseNames', {
+    securityOrigin: origin
+  })
+  if (entries.length || databaseNames.length) throw Error('Site storage remains')
+}
+
 type FetchPreview = (request: Request, remote?: boolean) => Promise<Response>
 type DocumentLease = ManagedPreviewResource & { application: { id: string; path: string } }
 type Attach = Extract<Command, { type: 'attach' }>
@@ -307,7 +326,7 @@ export class HostedBrowsers {
               await existing.page?.setViewportSize({ width: input.width, height: input.height })
               await this.history(existing)
               if (existing.visible) await this.cast(existing, false)
-              await this.cast(existing, true)
+              if (input.visible ?? true) await this.cast(existing, true)
             })
             .catch(() => fail(existing))
           return
@@ -325,7 +344,7 @@ export class HostedBrowsers {
           profile: resource ? 'application:' + principal : principal,
           resource,
           link,
-          visible: true,
+          visible: input.visible ?? true,
           revision: 0,
           stopped: false,
           ready: Promise.resolve()
@@ -513,19 +532,15 @@ export class HostedBrowsers {
                 path: cookie.path
               })
           }
-          if (input.action === 'clear')
-            await cdp.send('Storage.clearDataForOrigin', {
-              origin,
-              storageTypes: 'local_storage,indexeddb,file_systems,service_workers,cache_storage'
-            })
+          if (input.action === 'clear') {
+            await openProbe()
+            await clearSiteStorage(cdp, origin, 'settings')
+          }
           const count = (await cookies()).length
           const { usage } = await cdp.send('Storage.getUsageAndQuota', { origin })
           if ((input.action === 'clear' && usage) || (input.action === 'cookies' && count))
             throw Error()
           if (input.action === 'clear') {
-            await openProbe()
-            if ((await page.evaluate(() => localStorage.length)) !== 0)
-              throw Error('Local storage could not be verified')
             return { tabs, cookies: count, bytes: 0 }
           }
           const bytes = await siteBytes(usage, async () => {
@@ -802,6 +817,18 @@ export class HostedBrowsers {
       if (!/ERR_ABORTED|Download is starting/.test(String(error))) fail(tab)
     }
     switch (input.type) {
+      case 'image-chunk': {
+        if (
+          tab.resource?.application.introduction &&
+          tab.origin &&
+          page.url().startsWith(tab.origin + '/')
+        )
+          await page.evaluate(({ origin, chunk }) => window.postMessage(chunk, origin), {
+            origin: tab.origin,
+            chunk: input
+          })
+        break
+      }
       case 'pointer': {
         const { event, x, y, button, buttons, modifiers, deltaX, deltaY, clickCount } = input
         if (event === 'mousePressed')
@@ -919,14 +946,7 @@ export class HostedBrowsers {
           await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
           try {
             if (browserAddress(page.url())?.origin !== origin) throw Error()
-            await cdp.send('Storage.clearDataForOrigin', {
-              origin,
-              storageTypes: 'local_storage,indexeddb'
-            })
-            const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', {
-              storageId: { securityOrigin: origin, isLocalStorage: true }
-            })
-            if (entries.length) throw Error('Local storage remains')
+            await clearSiteStorage(cdp, origin, 'page')
           } finally {
             await cdp.send('Page.setWebLifecycleState', { state: 'active' })
           }

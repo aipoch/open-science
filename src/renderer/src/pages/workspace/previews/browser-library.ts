@@ -1,3 +1,5 @@
+import { create } from 'zustand'
+import { createStore } from 'zustand/vanilla'
 import type {
   PreviewFileItem,
   PreviewItem,
@@ -29,7 +31,7 @@ export type BrowserLibrary = {
   download: 'ask' | 'save'
 }
 const key = 'open-science-browser-library-v1'
-export function readBrowserLibrary(): BrowserLibrary {
+function decodeLibrary(raw: string | null): BrowserLibrary {
   const initial: BrowserLibrary = {
     history: [],
     bookmarks: [],
@@ -45,7 +47,7 @@ export function readBrowserLibrary(): BrowserLibrary {
         : 'ask'
   }
   try {
-    const data = JSON.parse(localStorage.getItem(key) ?? 'null')
+    const data = JSON.parse(raw ?? 'null')
     if (data) {
       for (const group of ['history', 'bookmarks', 'closed', 'applications', 'sites'] as const)
         if (Array.isArray(data[group]))
@@ -67,7 +69,26 @@ export function readBrowserLibrary(): BrowserLibrary {
   }
   return initial
 }
-const subscribers = new Set<(state: BrowserLibrary) => void>()
+const library = createStore<BrowserLibrary>(() => decodeLibrary(null))
+let snapshot: string | null | undefined
+let listening = 0
+function refreshLibrary(): BrowserLibrary {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(key)
+  } catch {
+    /* Private storage. */
+  }
+  if (snapshot !== raw) {
+    snapshot = raw
+    library.setState(decodeLibrary(raw), true)
+  }
+  return library.getState()
+}
+export function readBrowserLibrary(): BrowserLibrary {
+  return listening ? library.getState() : refreshLibrary()
+}
+export const useDownloadSyncFailed = create<boolean>(() => false)
 let downloadMode: BrowserLibrary['download'] | undefined
 function syncDownloads(mode: BrowserLibrary['download']): void {
   if (
@@ -77,27 +98,31 @@ function syncDownloads(mode: BrowserLibrary['download']): void {
   )
     return
   downloadMode = mode
-  void window.api.sourcePreview.data({ type: 'data', action: 'downloads', mode }).catch(() => {
-    if (downloadMode === mode) downloadMode = undefined
-  })
-}
-function publish(state: BrowserLibrary): void {
-  if (!subscribers.size) return
-  syncDownloads(state.download)
-  for (const listener of subscribers) listener(state)
+  void window.api.sourcePreview
+    .data({ type: 'data', action: 'downloads', mode })
+    .then((result) => {
+      if (result.error) throw Error()
+      if (downloadMode === mode) useDownloadSyncFailed.setState(false)
+    })
+    .catch(() => {
+      if (downloadMode === mode) {
+        downloadMode = undefined
+        useDownloadSyncFailed.setState(true)
+      }
+    })
 }
 function onStorage(event: StorageEvent): void {
-  if (event.key === key || event.key === null) publish(readBrowserLibrary())
+  if (event.key === key || event.key === null) syncDownloads(refreshLibrary().download)
 }
 export function subscribeBrowserLibrary(listener: (state: BrowserLibrary) => void): () => void {
-  if (!subscribers.size) {
+  if (listening++ === 0) {
     window.addEventListener('storage', onStorage)
-    syncDownloads(readBrowserLibrary().download)
+    syncDownloads(refreshLibrary().download)
   }
-  subscribers.add(listener)
+  const stop = library.subscribe(listener)
   return () => {
-    subscribers.delete(listener)
-    if (!subscribers.size) {
+    stop()
+    if (--listening === 0) {
       window.removeEventListener('storage', onStorage)
       downloadMode = undefined
     }
@@ -105,14 +130,17 @@ export function subscribeBrowserLibrary(listener: (state: BrowserLibrary) => voi
 }
 export function updateBrowserLibrary(update: (state: BrowserLibrary) => BrowserLibrary): boolean {
   try {
-    const updated = update(readBrowserLibrary())
-    localStorage.setItem(key, JSON.stringify(updated))
+    const updated = update(refreshLibrary())
+    const raw = JSON.stringify(updated)
+    localStorage.setItem(key, raw)
     if (!updated.restore)
       for (let n = localStorage.length - 1; n >= 0; n--) {
         const name = localStorage.key(n)
         if (name?.startsWith(key + ':tabs:')) localStorage.removeItem(name)
       }
-    publish(updated)
+    snapshot = raw
+    library.setState(updated, true)
+    if (listening) syncDownloads(updated.download)
     return true
   } catch {
     return false
@@ -148,6 +176,12 @@ export function onlinePlace(
 }
 
 type Item = PreviewItem & { browser?: BrowserTab }
+export function browserFileIdentity(item: PreviewFileItem): (string | undefined)[] {
+  const { projectId, source = 'artifact', managedFileId, artifactId, path, sessionId } = item
+  return source === 'packageAttachment'
+    ? [projectId, source, sessionId, path]
+    : [projectId, source, managedFileId ?? artifactId ?? path]
+}
 export function filePlace(item: PreviewFileItem, applicationId?: string): BrowserPlace | undefined {
   if (item.format !== 'html' || !item.path || !item.projectId || item.source === 'caseAttachment')
     return
@@ -190,12 +224,7 @@ export function filePlace(item: PreviewFileItem, applicationId?: string): Browse
     researchFilmDuration
   }
   return {
-    key: JSON.stringify([
-      projectId,
-      source,
-      managedFileId ?? artifactId ?? path,
-      selectedVersionId
-    ]),
+    key: JSON.stringify([...browserFileIdentity(item), selectedVersionId]),
     file,
     applicationId,
     title,

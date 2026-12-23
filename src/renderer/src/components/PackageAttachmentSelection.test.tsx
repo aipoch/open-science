@@ -742,18 +742,21 @@ it.each([true, false])(
   }
 )
 
-it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+it('marks supported nonempty images for on-demand preview and includes selected resources', async () => {
   const write = mockPromptClipboard()
-  const index = savedIndex(6)
-  const max = 8 * 1024 * 1024
+  const max = 64 * 1024 * 1024
+  const avifMax = 8 * 1024 * 1024
   const rows = [
     ['plot #1.png', 'image/png', max],
     ['plot #1 (2).png', 'image/png', max + 1],
     ['empty.jpg', 'image/jpeg', 0],
     ['vector.svg', 'image/svg+xml', 1],
     ['icon.bmp', 'image/bmp', 10],
-    ['photo.webp', 'image/webp', 1]
+    ['photo.webp', 'image/webp', 1],
+    ['small.avif', 'image/avif', avifMax],
+    ['large.avif', 'image/avif', avifMax + 1]
   ] as const
+  const index = savedIndex(rows.length)
   rows.forEach(([name, mimeType, size], i) =>
     Object.assign(index.files[i], {
       name,
@@ -785,6 +788,8 @@ it('marks only supported nonempty images within the preview limit and includes s
     false,
     false,
     true,
+    true,
+    false,
     false
   ])
   expect(items[0]).toMatchObject({
@@ -798,10 +803,8 @@ it('marks only supported nonempty images within the preview limit and includes s
   })
   expect(items.at(-1).name).toBe('Analysis')
   expect(prompt).not.toContain('Excluded')
-  expect(prompt).toContain('32 distinct images')
-  expect(prompt).toContain('64 MiB')
-  expect(prompt).toContain('8 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('image limits')
+  expect(prompt).toContain('Images are loaded on demand.')
+  expect(prompt).toContain('preview behavior')
 })
 
 it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {
@@ -1765,7 +1768,7 @@ function stubParsingWorker(): Mock<typeof parseReferences> {
   return parsed
 }
 
-it('keeps a warning for attached files that cannot render as images and reuses the parse on upload', async () => {
+it('keeps warnings for unsupported image references and reuses the parse on upload', async () => {
   const parsed = stubParsingWorker()
   const index = introIndex('md', 1, 3)
   Object.assign(index.files[1], {
@@ -1790,9 +1793,9 @@ it('keeps a warning for attached files that cannot render as images and reuses t
   })
   const warnings = (): string[] =>
     Array.from(container.querySelectorAll('.cm-source-warning'), (el) => el.textContent!)
-  expect(warnings()).toEqual(['data.csv', 'huge.png', 'new.txt'])
+  expect(warnings()).toEqual(['data.csv', 'new.txt'])
   await pickFile()
-  expect(warnings()).toEqual(['data.csv', 'huge.png'])
+  expect(warnings()).toEqual(['data.csv'])
   expect(parsed).toHaveBeenCalledOnce()
 })
 

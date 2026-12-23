@@ -15,6 +15,7 @@ import {
   type RefObject,
   createRef,
   useMemo,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -72,6 +73,136 @@ type WebContext = Context & {
   host: RefObject<HostedControls | null>
 }
 
+function useBrowserBranches(
+  applicationId: string | undefined,
+  initial: string,
+  startFile: string,
+  direct: string
+): {
+  active: Engine
+  contexts: { file: Context; web?: WebContext }
+  parked?: { web: WebContext; boundary?: number }
+  pending: boolean
+  boundary?: number
+  fileRef: RefObject<WebviewTag | null>
+  update: (engine: Engine, patch: Partial<Context>) => void
+  setActive: (engine: Engine) => void
+  startWeb: (url: string) => void
+  discardForward: () => void
+  restoreBranch: () => void
+  resume: () => void
+  handleLoad: (engine: Engine, load: SourcePreviewLoadState) => void
+} {
+  const fileRef = useRef<WebviewTag | null>(null)
+  const [pending, setPending] = useState(false)
+  const [boundary, setBoundary] = useState<number>()
+
+  const [active, setActive] = useState<Engine>(applicationId ? 'file' : 'web')
+  const [contexts, setContexts] = useState<{ file: Context; web?: WebContext }>(() => ({
+    file: { url: startFile, attempt: 0 },
+    web: applicationId ? undefined : webContext(direct, 0)
+  }))
+  // Preserve the live forward branch until the provisional document commits.
+  const [parked, setParked] = useState<{ web: WebContext; boundary?: number }>()
+
+  const current = contexts[active]!
+  const entry = current.history?.entries[current.history.index]
+  const update = (engine: Engine, patch: Partial<Context>): void => {
+    setContexts((old) => (old[engine] ? { ...old, [engine]: { ...old[engine], ...patch } } : old))
+  }
+  const restoreBranch = (): void => {
+    setPending(false)
+    setBoundary(parked?.boundary)
+    setContexts((old) => ({ ...old, web: parked?.web }))
+    setParked(undefined)
+  }
+  const stopForMaintenance = useEffectEvent((target: string): void => {
+    const matches = (context?: WebContext): boolean => {
+      if (!context) return false
+      const h = context.history
+      return browserAddress(h?.entries[h.index]?.url ?? context.url)?.origin === target
+    }
+    if (target === applicationId) {
+      update('file', { paused: true })
+      return
+    }
+    if (pending && matches(contexts.web)) {
+      restoreBranch()
+      if (matches(parked?.web)) update('web', { paused: true })
+      return
+    }
+    if (matches(contexts.web)) update('web', { paused: true })
+    if (parked && matches(parked.web))
+      setParked({ ...parked, web: { ...parked.web, paused: true } })
+  })
+  useEffect(() => subscribeMaintenance((target) => stopForMaintenance(target)), [])
+  const resume = (): void => {
+    // Recreate only the stopped guest. Never replay a POST, popup or download.
+    const url = entry?.method === 'GET' && browserAddress(entry.url)?.href
+    if (active === 'file') {
+      fileRef.current = null
+      update('file', {
+        paused: false,
+        url: initial,
+        attempt: current.attempt + 1,
+        history: undefined,
+        load: undefined
+      })
+      if (contexts.web) setBoundary(0)
+    } else {
+      setContexts((old) => ({
+        ...old,
+        web: url || !applicationId ? webContext(url || '', current.attempt + 1) : undefined
+      }))
+      if (!url && applicationId) {
+        setBoundary(undefined)
+        setActive('file')
+      }
+    }
+  }
+  const handleLoad = (engine: Engine, load: SourcePreviewLoadState): void => {
+    update(engine, { load })
+    // A title or history snapshot can also describe Chromium's error document.
+    // Only a successful top-level load may discard the live forward branch.
+    if (engine === 'web' && (pending || parked) && load.phase !== 'loading') {
+      setPending(false)
+      setActive('web')
+      if (load.phase === 'loaded') setParked(undefined)
+    }
+  }
+  const discardForward = (): void => {
+    setBoundary(undefined)
+    setContexts((old) => ({ ...old, web: undefined }))
+  }
+  const startWeb = (url: string): void => {
+    if (active === 'web' && current.paused) {
+      setContexts((old) => ({ ...old, web: webContext(url, current.attempt + 1) }))
+      return
+    }
+    if (applicationId && contexts.web && !pending) setParked({ web: contexts.web, boundary })
+    setContexts((old) => ({ ...old, web: webContext(url, (old.web?.attempt ?? 0) + 1) }))
+    if (applicationId) {
+      setBoundary(contexts.file.history?.index)
+      setPending(true)
+    } else setActive('web')
+  }
+  return {
+    active,
+    contexts,
+    parked,
+    pending,
+    boundary,
+    fileRef,
+    update,
+    setActive,
+    startWeb,
+    discardForward,
+    restoreBranch,
+    resume,
+    handleLoad
+  }
+}
+
 export function BrowserSurface(props: Parameters<typeof BrowserContent>[0]): React.JSX.Element {
   const provider = useContext(ActionMenuProviderContext)
   return provider ? (
@@ -102,7 +233,13 @@ function BrowserContent({
   onClose?: () => void
   addResources?: (folder: boolean) => void
   onFilmReady?: (duration?: number) => void
-  introduction?: { open: (destination: string) => void }
+  introduction?: {
+    image?: (
+      message: import('../../../../../shared/source-preview').FrameImageMessage,
+      reply: (chunk: import('../../../../../shared/browser-command').ImageChunk) => Promise<void>
+    ) => void
+    open: (destination: string) => void
+  }
   activeTab?: boolean
   sourceVisible?: boolean
   toolbar?: ReactNode
@@ -114,7 +251,6 @@ function BrowserContent({
   const container = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(() => readBrowserLibrary().zoom)
   const [find, setFind] = useState(false)
-  const [pending, setPending] = useState(false)
   const application = resource?.application
   const origin = application ? applicationOrigin(application.id) : ''
   const initial = application
@@ -126,28 +262,37 @@ function BrowserContent({
   const [popup, setPopup] = useState<PreviewSourceItem>()
   const { openMenu } = useActionMenu()
   const linkTarget = 'browser-link:' + item.id
+  const [operationError, setOperationError] = useState<string>()
+  const reportFailure = useCallback(
+    (): void => setOperationError(t('Something went wrong. Try again.')),
+    [t]
+  )
   const [copyError, setCopyError] = useState<string>()
   const copyLink = (url: string): Promise<void> => copyText(url).catch(() => setCopyError(url))
   const [missing, setMissing] = useState<string>()
   const [transferError, setTransferError] = useState(false)
-  const [boundary, setBoundary] = useState<number>()
-
   const original = item.type === 'file' ? item.name : undefined
   const hosted = Boolean(document.documentElement.dataset.browserClient)
   const hostedFile = useRef<HostedControls | null>(null)
   const fallbackHost = useRef<HostedControls | null>(null)
-  const fileRef = useRef<WebviewTag | null>(null)
   const fallbackGuest = useRef<WebviewTag | null>(null)
-  const [active, setActive] = useState<Engine>(application ? 'file' : 'web')
-  const [contexts, setContexts] = useState<{ file: Context; web?: WebContext }>(() => ({
-    file: { url: chapter ? origin + chapter : initial, attempt: 0 },
-    web: application ? undefined : webContext(direct, 0)
-  }))
+  const {
+    active,
+    contexts,
+    parked,
+    pending,
+    boundary,
+    fileRef,
+    update,
+    setActive,
+    startWeb,
+    discardForward,
+    restoreBranch,
+    resume,
+    handleLoad
+  } = useBrowserBranches(application?.id, initial, chapter ? origin + chapter : initial, direct)
   const hostedWeb = contexts.web?.host ?? fallbackHost
   const webRef = contexts.web?.native ?? fallbackGuest
-  // Preserve the live forward branch until the provisional document commits.
-  const [parked, setParked] = useState<{ web: WebContext; boundary?: number }>()
-
   const [clearSite, setClearSite] = useState<string>()
   const current = contexts[active]!
   const history = current.history
@@ -172,11 +317,11 @@ function BrowserContent({
         return
       event.preventDefault()
       event.stopImmediatePropagation()
-      void document.exitFullscreen().catch(() => {})
+      void document.exitFullscreen().catch(reportFailure)
     }
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
-  }, [webRef])
+  }, [webRef, fileRef, reportFailure])
   const online = browserAddress(location)?.href
   const place = useMemo(() => {
     if (online) {
@@ -230,9 +375,6 @@ function BrowserContent({
     }
   }
   const address = displayAddress()
-  const update = (engine: Engine, patch: Partial<Context>): void => {
-    setContexts((old) => (old[engine] ? { ...old, [engine]: { ...old[engine], ...patch } } : old))
-  }
   const [generation] = useState(
     () =>
       usePreviewWorkbenchStore.getState().items.find((i) => i.id === item.id)?.browser?.generation
@@ -251,32 +393,6 @@ function BrowserContent({
       .getState()
       .commitBrowserDocument(item.id, generation, { document, title })
   })
-  const restoreBranch = (): void => {
-    setPending(false)
-    setBoundary(parked?.boundary)
-    setContexts((old) => ({ ...old, web: parked?.web }))
-    setParked(undefined)
-  }
-  const stopForMaintenance = useEffectEvent((target: string): void => {
-    const matches = (context?: WebContext): boolean => {
-      if (!context) return false
-      const h = context.history
-      return browserAddress(h?.entries[h.index]?.url ?? context.url)?.origin === target
-    }
-    if (target === application?.id) {
-      update('file', { paused: true })
-      return
-    }
-    if (pending && matches(contexts.web)) {
-      restoreBranch()
-      if (matches(parked?.web)) update('web', { paused: true })
-      return
-    }
-    if (matches(contexts.web)) update('web', { paused: true })
-    if (parked && matches(parked.web))
-      setParked({ ...parked, web: { ...parked.web, paused: true } })
-  })
-  useEffect(() => subscribeMaintenance((target) => stopForMaintenance(target)), [])
   const switchTo = (engine: Engine): void => {
     setFind(false)
     setActive(engine)
@@ -291,27 +407,32 @@ function BrowserContent({
         background
       )
   }
+  const loadURL = (url: string): void => {
+    const guest = ref.current
+    setOperationError(undefined)
+    void guest?.loadURL(url).catch((error) => {
+      if (
+        guest !== ref.current ||
+        error?.code === 'ERR_ABORTED' ||
+        error?.errno === -3 ||
+        /ERR_ABORTED/.test(error?.message)
+      )
+        return
+      setOperationError(t('Could not load this source'))
+    })
+  }
   const openWeb = (url: string): void => {
     if (active === 'file' && url.startsWith('/')) {
-      void ref.current?.loadURL(hosted ? url : origin + url).catch(() => {})
+      loadURL(hosted ? url : origin + url)
       return
     }
     if (!browserAddress(url)) return
     setFind(false)
-    if (active === 'web' && current.paused) {
-      setContexts((old) => ({ ...old, web: webContext(url, current.attempt + 1) }))
+    if (active === 'web' && !current.paused && ref.current) {
+      loadURL(url)
       return
     }
-    if (active === 'web' && ref.current) {
-      void ref.current?.loadURL(url).catch(() => {})
-      return
-    }
-    if (application && contexts.web && !pending) setParked({ web: contexts.web, boundary })
-    setContexts((old) => ({ ...old, web: webContext(url, (old.web?.attempt ?? 0) + 1) }))
-    if (application) {
-      setBoundary(contexts.file.history?.index)
-      setPending(true)
-    } else setActive('web')
+    startWeb(url)
   }
   const onEvent = (engine: Engine, event: BrowserGuestEvent): void => {
     if (event.type === 'exit-fullscreen') {
@@ -323,7 +444,7 @@ function BrowserContent({
           document.fullscreenElement &&
           document.fullscreenElement === webRef.current)
       )
-        void document.exitFullscreen().catch(() => {})
+        void document.exitFullscreen().catch(reportFailure)
       return
     }
     if (event.type === 'missing-resource') {
@@ -346,10 +467,31 @@ function BrowserContent({
       if (active === 'file' && engine === 'file') openChapter(event.path, event.background)
       return
     }
+    if (event.type === 'file-drag') {
+      if (engine === 'file' && file && activeTab && !showSource && introduction)
+        container.current?.dispatchEvent(new Event('package-guest-drag', { bubbles: true }))
+      return
+    }
     if (event.type === 'branch') {
       if (engine === 'file' && active === 'file' && !pending && contexts.web) {
-        setBoundary(undefined)
-        setContexts((old) => ({ ...old, web: undefined }))
+        discardForward()
+      }
+      return
+    }
+    if (event.type === 'package-image-request' || event.type === 'package-image-release') {
+      if (engine === 'file' && application?.introduction) {
+        const guest = fileRef.current
+        introduction?.image?.(event, async (chunk) => {
+          if (hosted) hostedFile.current?.image(chunk)
+          else if (guest?.isConnected && guest === fileRef.current)
+            await guest.executeJavaScript(
+              'if(location.href.startsWith(' +
+                JSON.stringify(origin + '/') +
+                ')) window.postMessage(' +
+                JSON.stringify(chunk) +
+                ', "*")'
+            )
+        })
       }
       return
     }
@@ -421,7 +563,7 @@ function BrowserContent({
       if (engine === active) openWeb(event.url)
       return
     }
-    if (event.index < 0) return
+    if (event.type !== 'history' || event.index < 0) return
     if (
       engine === 'file' &&
       active === 'file' &&
@@ -436,8 +578,7 @@ function BrowserContent({
           (event.index > before.index &&
             event.entries[event.index]?.url !== before.entries[event.index]?.url))
       ) {
-        setBoundary(undefined)
-        setContexts((old) => ({ ...old, web: undefined }))
+        discardForward()
       }
     }
     update(engine, { history: event })
@@ -493,30 +634,6 @@ function BrowserContent({
       setActive('file')
     } else travel('file', 0)
   }
-  const resume = (): void => {
-    // Recreate only the stopped guest. Never replay a POST, popup or download.
-    const url = entry?.method === 'GET' && browserAddress(entry.url)?.href
-    if (active === 'file') {
-      fileRef.current = null
-      update('file', {
-        paused: false,
-        url: initial,
-        attempt: current.attempt + 1,
-        history: undefined,
-        load: undefined
-      })
-      if (contexts.web) setBoundary(0)
-    } else {
-      setContexts((old) => ({
-        ...old,
-        web: url || !application ? webContext(url || '', current.attempt + 1) : undefined
-      }))
-      if (!url && application) {
-        setBoundary(undefined)
-        setActive('file')
-      }
-    }
-  }
   const refresh = (): void => {
     if (current.paused) resume()
     else if (pending) {
@@ -552,7 +669,7 @@ function BrowserContent({
         /* Attaching */
       }
     }
-  }, [zoom, active, current.load, hosted, webRef])
+  }, [zoom, active, current.load, hosted, webRef, fileRef])
   useLayoutEffect(() => {
     if (hosted || !container.current) return
     const parent = container.current
@@ -563,14 +680,18 @@ function BrowserContent({
           guest !== ref.current || showSource || !activeTab || !parent.clientWidth || !!popup
         if (hidden) guest.blur()
         try {
-          if (hidden && !guest.isAudioMuted()) {
+          if (hidden === guest.isAudioMuted()) continue
+          guest.setAudioMuted(hidden)
+          if (hidden) {
             void guest
               .executeJavaScript(
                 "document.querySelectorAll('audio,video').forEach(media => media.pause())"
               )
-              .catch(() => undefined)
+              .catch(() => {
+                if (guest.isConnected && guest === ref.current && !guest.isLoading())
+                  reportFailure()
+              })
           }
-          guest.setAudioMuted(hidden)
         } catch {
           /* The guest is attaching. */
         }
@@ -581,17 +702,7 @@ function BrowserContent({
     const observer = new ResizeObserver(sync)
     observer.observe(parent)
     return () => observer.disconnect()
-  }, [ref, showSource, activeTab, hosted, popup, current.load, webRef])
-  const handleLoad = (engine: Engine, load: SourcePreviewLoadState): void => {
-    update(engine, { load })
-    // A title or history snapshot can also describe Chromium's error document.
-    // Only a successful top-level load may discard the live forward branch.
-    if (engine === 'web' && (pending || parked) && load.phase !== 'loading') {
-      setPending(false)
-      setActive('web')
-      if (load.phase === 'loaded') setParked(undefined)
-    }
-  }
+  }, [ref, showSource, activeTab, hosted, popup, current.load, webRef, fileRef, reportFailure])
   const onFileEvent = (event: BrowserGuestEvent): void => onEvent('file', event)
   const onWebEvent = (event: BrowserGuestEvent): void => onEvent('web', event)
   const view = (engine: Engine, context: Context, inactive = false): React.JSX.Element => (
@@ -625,6 +736,7 @@ function BrowserContent({
           )}
           {hosted ? (
             <HostedBrowser
+              concealed={inactive || engine !== active || !activeTab || showSource || !!popup}
               child={engine === 'web' && context.attempt === 0 ? child : undefined}
               key={context.attempt}
               zoom={zoom}
@@ -705,6 +817,15 @@ function BrowserContent({
         }
       }}
     >
+      {operationError && (
+        <Alert
+          role="alert"
+          level="warning"
+          variant="inline"
+          title={operationError}
+          onDismiss={() => setOperationError(undefined)}
+        />
+      )}
       {copyError && (
         <Alert
           role="alert"
@@ -764,7 +885,7 @@ function BrowserContent({
                   ? ref.current
                   : container.current
                 )?.requestFullscreen()
-          )?.catch(() => {})
+          )?.catch(reportFailure)
         }
       >
         {file && toolbar}

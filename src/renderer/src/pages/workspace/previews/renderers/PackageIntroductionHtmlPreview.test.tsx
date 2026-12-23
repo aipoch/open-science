@@ -12,6 +12,7 @@ import {
 } from '../../../../../../shared/package-attachment'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import type { FrameImageMessage } from '../../../../../../shared/source-preview'
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
 const html = '\ufeff<!doctype html><h1>实验</h1><script>document.title = "Loaded"</script>'
@@ -25,7 +26,7 @@ const draftFrame = { source: 'html-draft-frame', path: 'draft.html' }
 const frameResource = {
   id: 'frame',
   url: 'about:blank',
-  application: { id: 'a'.repeat(64), path: 'introduction.html' }
+  application: { id: 'a'.repeat(64), path: 'introduction.html', introduction: true }
 }
 const file = {
   id: 'att_intro',
@@ -118,7 +119,7 @@ describe('HTML package introduction preview', () => {
   it('uses the same interactive browser and source switch for introductions', async () => {
     acquire.mockResolvedValue({
       ...frameResource,
-      application: { id: 'a'.repeat(64), path: 'introduction.html' }
+      application: { id: 'a'.repeat(64), path: 'introduction.html', introduction: true }
     })
     renderIntroduction()
     expect(await screen.findByRole('button', { name: 'Show HTML source' })).toBeTruthy()
@@ -195,44 +196,104 @@ describe('HTML package introduction preview', () => {
     }
   )
 
-  it('sends one verified image Blob for 33 package path aliases', async () => {
-    const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
-    const path = packageAttachmentPreviewPath(image.id, image.sha256)
-    const aliases = ['plot.png', './plot.png', 'attachment/plot.png', './attachment/plot.png']
-    read.mockResolvedValue(
-      encoded(
-        Array.from(
-          { length: 33 },
-          (_, i) => '<img src="' + aliases[i % aliases.length] + '">'
-        ).join('')
-      )
-    )
-    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
-    acquire.mockResolvedValueOnce({
-      id: 'image',
-      size: image.size,
-      mimeType: image.mimeType
-    })
-    readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
+  const image = { ...file, id: 'att_plot', name: 'plot.png', mimeType: 'image/png', size: 4 }
+  const request: FrameImageMessage = { type: 'package-image-request', id: 'image-0', requestId: 1 }
 
-    renderIntroduction()
+  async function connectFrame(): Promise<{
+    send: (data: FrameImageMessage) => void
+    executeJavaScript: ReturnType<typeof vi.fn>
+  }> {
     await screen.findByRole('button', { name: 'Show HTML source' })
-    expect(acquire.mock.calls[0][0]).toEqual({
-      ...workspaceAttachment,
-      path,
-      maxBytes: image.size,
+    const guest = document.querySelector('webview')!
+    const executeJavaScript = vi
+      .fn<(script: string) => Promise<void>>()
+      .mockResolvedValue(undefined)
+    Object.assign(guest, { getWebContentsId: () => 7, executeJavaScript })
+    const send = (data: FrameImageMessage): void =>
+      listen.mock.calls.at(-1)![0]({ ...data, guestId: 7 })
+    return { send, executeJavaScript }
+  }
+
+  it('shares a transformed preview across requested aliases and uses its actual size', async () => {
+    read.mockResolvedValue(encoded('<img src="plot.png"><img src="./plot.png">'))
+    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
+    acquire.mockResolvedValueOnce(frameResource).mockResolvedValueOnce({
+      id: 'image',
+      size: 6,
       mimeType: image.mimeType
     })
-    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 4 })
-    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image' })
-    expect(acquire).toHaveBeenCalledTimes(3)
-    expect(acquire.mock.calls[1][0].browserAsset).toEqual({
-      mime: image.mimeType,
-      data: 'AAAAAA=='
+    readRange.mockResolvedValue({ begin: 0, end: 6, total: 6, data: new Uint8Array(6) })
+
+    const rendered = renderIntroduction()
+    const { send, executeJavaScript } = await connectFrame()
+    expect(acquire).toHaveBeenCalledOnce()
+    expect(acquire.mock.calls[0][0].browserDocument.html).toContain(
+      'data-open-science-image-id="image-1"'
+    )
+    const alias = { ...request, id: 'image-1', requestId: 2 }
+    await act(async () => {
+      send(request)
+      send(alias)
     })
-    const doc = acquire.mock.calls[2][0].browserDocument
-    expect(doc.assets).toEqual([{ id: 'frame', path: 'figure-0.png' }])
-    expect(doc.html.match(/src="figure-0.png"/g)).toHaveLength(33)
+    expect(acquire.mock.calls).toEqual([
+      [expect.objectContaining(workspaceAttachment)],
+      [
+        {
+          ...workspaceAttachment,
+          path: packageAttachmentPreviewPath(image.id, image.sha256),
+          mimeType: image.mimeType,
+          imagePreview: true
+        }
+      ]
+    ])
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'image', begin: 0, end: 6 })
+    for (const message of [request, alias]) {
+      await vi.waitFor(() =>
+        expect(executeJavaScript).toHaveBeenCalledWith(
+          expect.stringContaining('"id":"' + message.id + '"')
+        )
+      )
+      send({ ...message, type: 'package-image-release' })
+    }
+    expect(release).toHaveBeenCalledWith({ resourceId: 'image' })
+    rendered.unmount()
+    await act(async () => send({ ...request, requestId: 3 }))
+    expect(acquire).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases a late acquisition without replacing a newer lease for the same image', async () => {
+    read.mockResolvedValue(encoded('<img src="plot.png">'))
+    list.mockResolvedValue([{ ...group, index: { ...group.index, files: [file, image] } }])
+    const pending = Promise.withResolvers<{ id: string }>()
+    acquire
+      .mockResolvedValueOnce(frameResource)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ id: 'current', size: 4, mimeType: image.mimeType })
+    readRange.mockResolvedValue({ begin: 0, end: 4, total: 4, data: new Uint8Array(4) })
+    const rendered = renderIntroduction()
+    const { send, executeJavaScript } = await connectFrame()
+    // A message without a generation cannot own a lease.
+    await act(async () => {
+      // @ts-expect-error Exercise an invalid wire message.
+      send({ type: 'package-image-request', id: 'image-0' })
+    })
+    expect(acquire).toHaveBeenCalledOnce()
+    await act(async () => send(request))
+    await act(async () => {
+      send({ ...request, type: 'package-image-release' })
+      send({ ...request, requestId: 2 })
+      send({ ...request, requestId: 2 })
+      send({ ...request, type: 'package-image-release' })
+    })
+    await act(async () => pending.resolve({ id: 'stale' }))
+    expect(acquire).toHaveBeenCalledTimes(3)
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({ resourceId: 'current', begin: 0, end: 4 })
+    expect(release.mock.calls).toEqual([[{ resourceId: 'current' }], [{ resourceId: 'stale' }]])
+    await vi.waitFor(() =>
+      expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('"requestId":2'))
+    )
+    expect(executeJavaScript).not.toHaveBeenCalledWith(expect.stringContaining('"requestId":1'))
+    rendered.unmount()
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

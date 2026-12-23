@@ -35,6 +35,7 @@ import {
   type BrowserDataRequest
 } from '../../../../shared/browser-data'
 import {
+  useDownloadSyncFailed,
   subscribeBrowserLibrary,
   readBrowserLibrary,
   updateBrowserLibrary,
@@ -116,6 +117,7 @@ export default function BrowserPanel(): React.JSX.Element {
   const [tab, setTab] = useState<Tab>(() =>
     !target ? 'preferences' : target.startsWith('http') ? 'sites' : 'applications'
   )
+  const downloadFailed = useDownloadSyncFailed()
   const [lib, setLib] = useState(readBrowserLibrary)
   const [query, search] = useState('')
   const [selected, select] = useState<string[]>([])
@@ -134,8 +136,13 @@ export default function BrowserPanel(): React.JSX.Element {
   const sites = useMemo(() => groups(lib.sites), [lib.sites])
   const targets = tab === 'applications' ? apps : tab === 'sites' ? sites : undefined
   const failed = t('Could not update browser data. Try again.')
-  const change = (patch: Partial<BrowserLibrary>): void => {
-    if (!updateBrowserLibrary((l) => ({ ...l, ...patch }))) setError(failed)
+  const change = (patch: Partial<BrowserLibrary>): boolean => {
+    const saved = updateBrowserLibrary((l) => ({ ...l, ...patch }))
+    if (!saved) {
+      setNotice('')
+      setError(failed)
+    }
+    return saved
   }
   const project = (p: BrowserPlace): string =>
     projects.find((item) => item.id === p.projectId)?.name ?? p.projectId ?? ''
@@ -236,7 +243,7 @@ export default function BrowserPanel(): React.JSX.Element {
   }
   const confirm = async (a: Action): Promise<void> => {
     if (a.kind === 'history') {
-      change({ history: [], closed: [] })
+      if (!change({ history: [], closed: [] })) return
     } else if (a.kind === 'cache') {
       const result = await browserData({
         type: 'data',
@@ -261,10 +268,13 @@ export default function BrowserPanel(): React.JSX.Element {
           setStatus((old) => ({ ...old, [item.id]: result }))
           select((old) => old.filter((id) => id !== item.id))
           if (a.kind === 'clear' && unlinked.includes(item.id))
-            updateBrowserLibrary((l) => ({
-              ...l,
-              applications: l.applications.filter((p) => p.applicationId !== item.id)
-            }))
+            if (
+              !updateBrowserLibrary((l) => ({
+                ...l,
+                applications: l.applications.filter((p) => p.applicationId !== item.id)
+              }))
+            )
+              throw Error()
         } catch {
           failures.push(item.pages[0].title)
         }
@@ -297,8 +307,9 @@ export default function BrowserPanel(): React.JSX.Element {
     ['sites', t('Website data'), Globe2],
     ['applications', t('HTML app data'), HardDrive]
   ] as const
-  const remove = (group: 'history' | 'closed' | 'bookmarks', place: BrowserPlace): void =>
+  const remove = (group: 'history' | 'closed' | 'bookmarks', place: BrowserPlace): void => {
     change({ [group]: lib[group].filter((p) => p !== place) })
+  }
   const clear = t('Clear')
   const title =
     action?.kind === 'restore'
@@ -360,13 +371,16 @@ export default function BrowserPanel(): React.JSX.Element {
           </Button>
         ))}
       </div>
-      {error && (
+      {(error || downloadFailed) && (
         <Alert
           level="warning"
           role="alert"
           variant="inline"
-          description={error}
-          onDismiss={() => setError('')}
+          description={error || failed}
+          onDismiss={() => {
+            setError('')
+            useDownloadSyncFailed.setState(false)
+          }}
         />
       )}
       {notice && (

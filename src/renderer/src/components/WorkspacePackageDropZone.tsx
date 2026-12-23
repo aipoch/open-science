@@ -240,6 +240,13 @@ export function WorkspacePackageDropZone({
     document.addEventListener('keydown', escape, options)
     document.addEventListener('visibilitychange', clear, options)
     window.addEventListener('blur', clear, options)
+    host.addEventListener(
+      'package-guest-drag',
+      (event) => {
+        if (accepts(host, event.target) && track()) over(event.target)
+      },
+      options
+    )
     host.addEventListener('package-frame-drag', frameDrag, options)
     return () => {
       controller.abort()
@@ -251,6 +258,7 @@ export function WorkspacePackageDropZone({
     <div
       ref={root}
       data-workspace-drop={projectId}
+      data-file-drag={hovering || undefined}
       className={
         hover
           ? 'relative flex h-full min-w-0 [&_iframe:not([data-package-introduction])]:pointer-events-none [&_webview]:pointer-events-none'

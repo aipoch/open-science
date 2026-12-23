@@ -1,4 +1,4 @@
-import { rememberClosed } from '../pages/workspace/previews/browser-library'
+import { browserFileIdentity, rememberClosed } from '../pages/workspace/previews/browser-library'
 import {
   createBrowserTab,
   type BrowserDocument,
@@ -234,11 +234,7 @@ export const browserDocumentForItem = (item: PreviewItem): BrowserDocument | und
   if (item.type !== 'file' || item.format !== 'html') return
   return {
     kind: 'file',
-    key: JSON.stringify([
-      item.projectId,
-      item.source ?? 'artifact',
-      item.managedFileId ?? item.artifactId ?? item.path
-    ]),
+    key: JSON.stringify(browserFileIdentity(item)),
     version: item.selectedVersionId,
     label: item.name
   }

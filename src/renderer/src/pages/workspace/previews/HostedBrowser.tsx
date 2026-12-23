@@ -21,6 +21,7 @@ import type {
 } from '../../../../../shared/source-preview'
 
 export type HostedControls = {
+  image: (chunk: import('../../../../../shared/browser-command').ImageChunk) => void
   goToOffset: (offset: number) => void
   stop: () => void
   reload: () => void
@@ -45,6 +46,7 @@ const readUpload = (file: File): Promise<string> =>
 
 export function HostedBrowser({
   controls,
+  concealed = false,
   child,
   zoom = 100,
   sourceUrl,
@@ -53,6 +55,7 @@ export function HostedBrowser({
   onState,
   onBrowserEvent
 }: {
+  concealed?: boolean
   child?: string
   zoom?: number
   controls?: RefObject<HostedControls | null>
@@ -98,6 +101,12 @@ export function HostedBrowser({
     if (transport.current?.readyState === WebSocket.OPEN)
       transport.current.send(JSON.stringify(message))
   }
+  const hidden = useRef(concealed)
+  useLayoutEffect(() => {
+    hidden.current = concealed
+    const target = canvas.current
+    send({ type: 'visible', value: !concealed && !!target?.clientWidth && !!target.clientHeight })
+  }, [concealed])
   const pressed = useRef(new Set<string>())
   const insertText = (text: string): void => {
     if (text.length > textLimit) setTransferError('paste')
@@ -106,6 +115,7 @@ export function HostedBrowser({
   useImperativeHandle(
     controls,
     () => ({
+      image: send,
       goToOffset: (offset: number) => send({ type: 'traverse', offset }),
       reload: () => send({ type: 'reload' }),
       stop: () => send({ type: 'stop' }),
@@ -121,6 +131,8 @@ export function HostedBrowser({
   )
   useLayoutEffect(() => {
     const target = canvas.current!
+    const isVisible = (): boolean =>
+      !hidden.current && target.clientWidth > 0 && target.clientHeight > 0
     let stopped = false
     let failed = false
     let retry = 0
@@ -157,6 +169,7 @@ export function HostedBrowser({
         const file = resourceId ? new URL(sourceUrl) : undefined
         send({
           type: 'attach',
+          visible: isVisible(),
           id,
           ...dimensions(target, scale.current),
           ...(child
@@ -219,6 +232,8 @@ export function HostedBrowser({
           case 'child-closed':
           case 'missing-resource':
           case 'film-ready':
+          case 'package-image-request':
+          case 'package-image-release':
           case 'attachment':
           case 'open-web':
             handlers.current.onBrowserEvent?.({ ...event, guestId: 0 })
@@ -310,7 +325,7 @@ export function HostedBrowser({
       }
     }
     const resize = new ResizeObserver(() => {
-      const visible = target.clientWidth > 0 && target.clientHeight > 0
+      const visible = isVisible()
       if (visible) send({ type: 'resize', ...dimensions(target, scale.current) })
       send({ type: 'visible', value: visible })
     })
@@ -517,7 +532,7 @@ export function HostedBrowser({
               if (event.key === 'Escape') {
                 event.stopPropagation()
                 setFind(false)
-                keyboard.current?.focus()
+                if (!concealed) keyboard.current?.focus()
               }
               if (event.key === 'Enter' && !event.nativeEvent.isComposing)
                 send({

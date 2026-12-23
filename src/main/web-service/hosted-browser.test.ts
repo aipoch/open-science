@@ -29,7 +29,7 @@ it.each(['close', 'disconnect'])(
     launch.mockResolvedValue(profile)
     const service = new HostedBrowsers('test')
     const id = randomUUID()
-    const connect = (): EventEmitter => {
+    const connect = (visible = true): EventEmitter => {
       const socket = Object.assign(new EventEmitter(), {
         readyState: WebSocket.OPEN,
         send: vi.fn(),
@@ -48,7 +48,14 @@ it.each(['close', 'disconnect'])(
       )
       socket.emit(
         'message',
-        JSON.stringify({ type: 'attach', id, width: 640, height: 480, url: 'https://paper.test/' }),
+        JSON.stringify({
+          type: 'attach',
+          id,
+          visible,
+          width: 640,
+          height: 480,
+          url: 'https://paper.test/'
+        }),
         false
       )
       return socket
@@ -63,10 +70,15 @@ it.each(['close', 'disconnect'])(
       expect(page.keyboard.insertText).toHaveBeenCalledExactlyOnceWith('统计笔记')
       expect(page.close).not.toHaveBeenCalled()
       if (reason === 'close') {
-        const next = connect()
+        page.bringToFront.mockClear()
+        const next = connect(false)
         await vi.advanceTimersByTimeAsync(1)
         expect(page.close).not.toHaveBeenCalled()
         expect(profile.newPage).toHaveBeenCalledOnce()
+        expect(page.bringToFront).not.toHaveBeenCalled()
+        next.emit('message', JSON.stringify({ type: 'visible', value: true }), false)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(page.bringToFront).toHaveBeenCalledOnce()
         next.emit('message', JSON.stringify({ type: 'close' }), false)
       } else await vi.advanceTimersByTimeAsync(1)
       expect(page.close).toHaveBeenCalledOnce()

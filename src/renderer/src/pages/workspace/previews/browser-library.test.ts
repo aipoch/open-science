@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { notifyMaintenance, subscribeMaintenance } from './browser-maintenance'
 import { beforeEach, expect, it } from 'vitest'
 import { createBrowserTab } from '../../../../../shared/browser-navigation'
 import {
@@ -139,4 +140,39 @@ it('keeps a login-only site manageable without persisting the callback or title'
   expect(library.sites.map((s) => s.url)).toEqual(['https://paper.test/'])
   expect(library.history).toEqual([])
   expect(JSON.stringify(library)).not.toContain('secret')
+})
+
+it('keeps matching attachment paths in separate imported sessions across visits and reopen', () => {
+  const attachment = (sessionId: string) =>
+    ({
+      type: 'file',
+      format: 'html',
+      source: 'packageAttachment',
+      id: 'p:' + sessionId,
+      projectId: 'p',
+      sessionId,
+      path: 'att_intro:' + 'b'.repeat(64),
+      name: 'intro.html',
+      title: 'Study'
+    }) as const
+  const first = filePlace(attachment('a'), 'a'.repeat(64))!
+  recordVisit(first)
+  updateBrowserLibrary((s) => ({ ...s, bookmarks: [first] }))
+  rememberClosed(attachment('a'))
+  recordVisit(filePlace(attachment('b'), 'b'.repeat(64)))
+  rememberClosed(attachment('b'))
+  const { applications, bookmarks, closed, history } = readBrowserLibrary()
+  expect(bookmarks[0].file?.sessionId).toBe('a')
+  for (const rows of [applications, closed, history])
+    expect(rows.map((p) => openPlace(p, 'p')?.sessionId)).toEqual(['b', 'a'])
+})
+
+it('delivers one maintenance update per window and detaches subscribers', async () => {
+  const events: string[] = []
+  const stop = subscribeMaintenance((id) => events.push(id))
+  notifyMaintenance('app')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  stop()
+  notifyMaintenance('other')
+  expect(events).toEqual(['app'])
 })

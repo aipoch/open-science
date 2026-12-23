@@ -163,12 +163,15 @@ export const SourceWebview = ({
   }, [sourceUrl, webviewRef, partition])
   useEffect(() => {
     if (concealed) return
+    const previousFocus = document.activeElement
     let secondFrame: number | undefined
     const firstFrame = requestAnimationFrame(() => {
       secondFrame = requestAnimationFrame(() => {
         const guest = webviewRef.current
         if (
           !guest?.isConnected ||
+          (document.activeElement !== previousFocus && document.activeElement !== document.body) ||
+          document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
           guest.closest('[hidden], [inert]') ||
           guest.getClientRects().length === 0
         )
@@ -216,7 +219,7 @@ export const SourceWebview = ({
           id={anchor}
           ref={hostRef}
           hidden={concealed}
-          className="fixed z-[1] overflow-hidden"
+          className="fixed z-[1] overflow-hidden [body:has([data-file-drag=true])_&]:pointer-events-none"
           style={{
             positionAnchor: anchor,
             top: 'anchor(top)',

@@ -32,22 +32,29 @@ export async function browserData(input: BrowserDataRequest): Promise<BrowserDat
   })
 }
 export const maintenanceEvent = 'open-science-browser-maintenance'
+let channel: BroadcastChannel | undefined
+const listeners = new Set<(target: string) => void>()
+function deliver(target: string): void {
+  for (const listener of listeners) listener(target)
+}
 export function notifyMaintenance(target: string): void {
-  window.dispatchEvent(new CustomEvent(maintenanceEvent, { detail: target }))
-  if (typeof BroadcastChannel !== 'undefined') {
-    const channel = new BroadcastChannel(maintenanceEvent)
-    channel.postMessage(target)
-    channel.close()
-  }
+  deliver(target)
+  if (typeof BroadcastChannel === 'undefined') return
+  const sender = channel ?? new BroadcastChannel(maintenanceEvent)
+  sender.postMessage(target)
+  if (sender !== channel) sender.close()
 }
 export function subscribeMaintenance(handler: (target: string) => void): () => void {
-  const local = (event: Event): void => handler((event as CustomEvent<string>).detail)
-  window.addEventListener(maintenanceEvent, local)
-  const channel =
-    typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(maintenanceEvent) : undefined
-  if (channel) channel.onmessage = (e) => handler(e.data)
+  if (!channel && typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(maintenanceEvent)
+    channel.onmessage = (e) => deliver(e.data)
+  }
+  listeners.add(handler)
   return () => {
-    channel?.close()
-    window.removeEventListener(maintenanceEvent, local)
+    listeners.delete(handler)
+    if (!listeners.size) {
+      channel?.close()
+      channel = undefined
+    }
   }
 }

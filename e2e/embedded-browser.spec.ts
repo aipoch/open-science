@@ -1,4 +1,4 @@
-import { sourceScroll } from './fixtures/preview-source'
+import { sourceScroll, browserSurface, guestPage, clickBrowserRow } from './fixtures/preview-source'
 import 'reflect-metadata'
 import { webcrypto } from 'node:crypto'
 import { createServer as createTlsServer } from 'node:tls'
@@ -17,6 +17,29 @@ import { test, launchEnvironment } from './fixtures/electron-app'
 import { createProject, sendPrompt, openProjectSession } from './certification/helpers'
 
 test.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
+
+async function listenLocal(server: import('node:http').Server): Promise<string> {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') throw Error('Fixture listener unavailable')
+  return 'http://127.0.0.1:' + addr.port
+}
+
+async function pairedSession(
+  app: import('./fixtures/electron-app').ElectronApp,
+  desktop: Page,
+  web: Page,
+  project: string,
+  prompt: string
+): Promise<['Desktop' | 'Web', Page][]> {
+  await web.goto(await app.authenticatedWebUrl())
+  await openProjectSession(web, project, prompt)
+  return [
+    ['Desktop', desktop],
+    ['Web', web]
+  ]
+}
 
 async function readyAgent(app: import('./fixtures/electron-app').ElectronApp): Promise<Page> {
   const page = await app.configureFakeAgent()
@@ -77,11 +100,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
         .writeHead(200, { 'Content-Type': 'text/html', 'X-Frame-Options': 'DENY' })
         .end('<h1>Article</h1>')
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const addr = server.address()
-  if (!addr || typeof addr === 'string') throw Error('Fixture listener unavailable')
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(server)
   const name = 'course.html'
   const prompt = 'Study confidence intervals'
   const project = 'Statistics'
@@ -123,19 +142,15 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       const start = Date.now()
       await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
-      const surface = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const surface = browserSurface(page)
       await expect(surface).toBeVisible({ timeout: 15000 })
-      const guest = (): Page | undefined =>
-        page
-          .context()
-          .pages()
-          .find((candidate) => candidate.url().startsWith('open-science-preview://app-'))
+      const guest = (): Page | undefined => guestPage(page)
       if (platform === 'Desktop') {
         await expect.poll(() => !!guest()).toBe(true)
         await expect(guest()!.locator('#nested')).toHaveText('Blob OK')
       }
       const elapsed = Date.now() - start
-      const click = async (y: number): Promise<void> => surface.click({ position: { x: 65, y } })
+      const click = clickBrowserRow(surface, 65)
       await click(32)
       if (platform === 'Desktop') await guest()!.keyboard.insertText('未保存的中文笔记')
       else await page.keyboard.insertText('未保存的中文笔记')
@@ -216,11 +231,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
         .writeHead(200, { 'Content-Type': 'text/html', 'X-Frame-Options': 'DENY' })
         .end('<title>Article</title><h1>Article</h1><a href="/next">Next</a>')
   })
-  site.listen(0, '127.0.0.1')
-  await once(site, 'listening')
-  const addr = site.address()
-  if (!addr || typeof addr === 'string') throw Error('site failed')
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(site)
   const name = 'course.html'
   try {
     await app.completeOnboarding()
@@ -453,11 +464,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           </script>`
         )
       })
-      site.listen(0, '127.0.0.1')
-      await once(site, 'listening')
-      const addr = site.address()
-      if (!addr || typeof addr === 'string') throw Error('site failed')
-      const origin = 'http://127.0.0.1:' + addr.port
+      const origin = await listenLocal(site)
       const name = 'statistics.html'
       const html = `<!doctype html><meta charset=utf-8><title>Confidence</title>
  <style>body{font:18px system-ui;color:#1b3546;margin:20px}button,a,textarea{display:block;box-sizing:border-box;height:56px;width:300px;line-height:50px;font:inherit;margin:0}a{line-height:56px}</style>
@@ -847,11 +854,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
     )
   })
   let retry = false
-  site.listen(0, '127.0.0.1')
-  await once(site, 'listening')
-  const addr = site.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(site)
   const name = 'study.html'
   const web = await browser.newPage({ viewport: { width: 1240, height: 840 } })
   try {
@@ -868,12 +871,13 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
     })
     await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
     await sendPrompt(desktop, 'Study the sample', 'Deterministic reply:')
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Browser tools', 'Study the sample')
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(
+      app,
+      desktop,
+      web,
+      'Browser tools',
+      'Study the sample'
+    )) {
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
       const bar = page.locator('[data-browser-navigation]:visible')
@@ -905,9 +909,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
         page.getByRole('button', { name: /Download .*study|Mention .*study|Copy source/ })
       ).toHaveCount(0)
       await expect(bar.getByRole('button', { name: 'Back to study.html' })).toBeVisible()
-      await expect(
-        page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-      ).toBeVisible()
+      await expect(browserSurface(page)).toBeVisible()
       await page.screenshot({ path: join(root, label + '-journal.png') })
       await bar.getByRole('button', { name: 'Back', exact: true }).click()
       await expect(source).toHaveAttribute('aria-pressed', 'true')
@@ -918,9 +920,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await expect(url).toBeFocused()
       await url.fill(origin + '/journal.html')
       await url.press('Enter')
-      await expect(
-        page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-      ).toBeVisible()
+      await expect(browserSurface(page)).toBeVisible()
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
       await expect(bar.getByRole('button', { name: /Back to / })).toHaveCount(0)
       await expect(page.locator('[data-browser-file-tools]')).toHaveCount(0)
@@ -939,7 +939,14 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await expect(again).toBeHidden()
       await expect(url).toHaveValue(origin + '/offline')
       const back = bar.getByRole('button', { name: 'Back', exact: true })
-      await back.focus()
+      await back.press('ArrowDown')
+      await expect(page.getByRole('menuitem').first()).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(back).toBeFocused()
+      await back.click({ button: 'right' })
+      await expect(page.getByRole('menuitem').first()).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(back).toBeFocused()
       await page.keyboard.press('Alt+ArrowLeft')
       await expect(url).toHaveValue(origin + '/journal.html')
       await bar.getByRole('button', { name: 'Forward', exact: true }).click()
@@ -968,12 +975,13 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       await expect(desktop.getByText(/^Artifact provenance verified for session /)).toHaveCount(i)
     }
     await app.setMainWindowSize(920, 740)
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Browser editions', 'Create a provenance artifact.')
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(
+      app,
+      desktop,
+      web,
+      'Browser editions',
+      'Create a provenance artifact.'
+    )) {
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       await page
         .getByRole('tabpanel', { name: 'Files' })
@@ -1098,22 +1106,19 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       )
     else res.end('OK')
   })
-  site.listen(0, '127.0.0.1')
-  await once(site, 'listening')
-  const addr = site.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(site)
   try {
     await app.completeOnboarding()
     const desktop = await readyAgent(app)
     await createProject(desktop, 'Windows')
     await sendPrompt(desktop, 'Read the study', 'Deterministic reply:')
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Windows', 'Read the study')
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(
+      app,
+      desktop,
+      web,
+      'Windows',
+      'Read the study'
+    )) {
       log.length = 0
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
@@ -1121,10 +1126,8 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       const address = bar.getByRole('textbox')
       await address.fill(origin + '/start')
       await address.press('Enter')
-      const surface = page
-        .locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-        .last()
-      const click = async (y: number): Promise<void> => surface.click({ position: { x: 62, y } })
+      const surface = browserSurface(page).last()
+      const click = clickBrowserRow(surface, 62)
       const ready = async (): Promise<void> => {
         await expect(address).toHaveValue(origin + '/start', { timeout: 9000 })
         await expect(surface).toBeVisible()
@@ -1255,11 +1258,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
           '</title><a href="/publisher" style="display:block;width:200px;height:80px">Publisher</a>'
       )
   })
-  site.listen(0, '127.0.0.1')
-  await once(site, 'listening')
-  const addr = site.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(site)
   const name = 'practice.html'
   const html = `<!doctype html><meta charset=utf-8><style>body{font:16px system-ui;margin:10px}input,button,a{display:block;box-sizing:border-box;width:200px;height:50px;margin:0;font:inherit;line-height:45px}</style><input id=note><button onclick="history.pushState({},'','#unit2')">Chapter 2</button><a href="${origin}/article">Read the article</a><a href="${origin}/other">Another article</a><button id=save>Download</button><p id=marker></p><script>marker.textContent=crypto.randomUUID();save.onclick=()=>{const a=document.createElement('a');a.download='practice.txt';a.href=URL.createObjectURL(new Blob([note.value+' '+marker.textContent]));a.click()}</script>`
   try {
@@ -1271,27 +1270,25 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
       .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
     await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
     await sendPrompt(desktop, 'Course notes', 'Deterministic reply:')
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Browser continuity', 'Course notes')
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(
+      app,
+      desktop,
+      web,
+      'Browser continuity',
+      'Course notes'
+    )) {
       paperRequests.length = 0
       await page.getByRole('button', { name: 'Preview uploaded attachment ' + name }).click()
-      const area = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const area = browserSurface(page)
       const bar = page.locator('[data-browser-navigation]:visible')
       const url = bar.getByRole('textbox')
       const fileTab = page.getByRole('tab', { name, exact: true })
-      const click = async (y: number): Promise<void> => area.click({ position: { x: 64, y } })
+      const click = clickBrowserRow(area, 64)
       const record = async (seq: number): Promise<string> => {
         const dir = await app.createTestDirectory('reading-' + label.toLowerCase() + seq)
         const path = join(dir, 'practice.txt')
         if (label === 'Desktop') {
-          const guest = page
-            .context()
-            .pages()
-            .find((p) => p.url().startsWith('open-science-preview://app-'))!
+          const guest = guestPage(page)!
           await app.captureGuestDownload(guest.url(), dir)
           await click(235)
         } else {
@@ -1315,10 +1312,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
               .some((p) => p.url().startsWith('open-science-preview://app-'))
           )
           .toBe(true)
-        const guest = page
-          .context()
-          .pages()
-          .find((p) => p.url().startsWith('open-science-preview://app-'))!
+        const guest = guestPage(page)!
         await guest.locator('#note').click()
         await guest.keyboard.insertText('retained')
         await expect(guest.locator('#note')).toHaveValue('retained')
@@ -1480,8 +1474,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await page.getByRole('button', { name: 'Preview uploaded attachment ' + name }).click()
         await expect(page.locator('[data-browser-file-tools]:visible')).toBeVisible()
       }
-      const frame = (): Locator =>
-        page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const frame = (): Locator => browserSurface(page)
       const bar = (): Locator => page.locator('[data-browser-navigation]:visible')
       const read = async (
         stage: string
@@ -1758,11 +1751,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
             '<title>Review study</title><a href="/export-data" style="display:block;width:160px;height:58px">Save study</a><h1>Study results</h1>'
           )
       })
-      site.listen(0, '127.0.0.1')
-      await once(site, 'listening')
-      const address = site.address()
-      if (!address || typeof address === 'string') throw Error()
-      const base = 'http://127.0.0.1:' + address.port
+      const base = await listenLocal(site)
       const project = 'No replays'
       const prompt = 'Review study results'
       const web =
@@ -1789,23 +1778,17 @@ for (const platform of ['Desktop', 'Web'] as const) {
           await expect(bar().getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled({
             timeout: 11000
           })
-          await expect(
-            page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-          ).toBeVisible()
+          await expect(browserSurface(page)).toBeVisible()
         }
         await open('/exercise')
-        await page
-          .locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-          .click({ position: { x: 65, y: 32 } })
+        await browserSurface(page).click({ position: { x: 65, y: 32 } })
         await expect(bar().getByRole('textbox')).toHaveValue(base + '/result')
         await expect(bar().getByRole('button', { name: 'Bookmark', exact: true })).toBeDisabled()
         await open('/review')
         const dir = await app.createTestDirectory('replay-download')
         const download = web?.waitForEvent('download', { timeout: 12000 })
         if (!web) await app.captureGuestDownload(base + '/review', dir)
-        await page
-          .locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
-          .click({ position: { x: 55, y: 20 } })
+        await browserSurface(page).click({ position: { x: 55, y: 20 } })
         if (download) await (await download).saveAs(join(dir, 'study.csv'))
         await expect
           .poll(() => readFile(join(dir, 'study.csv'), 'utf8').catch(() => ''))
@@ -1966,15 +1949,10 @@ test.describe('Film', () => {
             const open = page.getByRole('button', { name: 'Preview uploaded file ' + name })
             await open.click()
             const share = page.getByRole('button', { name: 'Save shareable HTML' })
-            const surface = page.locator(
-              'webview:visible,[data-hosted-browser][data-ready=true]:visible'
-            )
+            const surface = browserSurface(page)
             await expect(surface).toBeVisible({ timeout: 20000 })
             await expect(share).toBeVisible({ timeout: 15000 })
-            const guest = page
-              .context()
-              .pages()
-              .find((p) => p.url().startsWith('open-science-preview://app-'))
+            const guest = guestPage(page)
             if (!render) {
               if (web) {
                 await surface.click({ position: { x: 25, y: 25 } })
@@ -2169,12 +2147,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
   await sendPrompt(desktop, prompt, 'Deterministic reply:')
   const web = await browser.newPage({ viewport: { width: 1380, height: 900 } })
   try {
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, project, prompt)
-    for (const [platform, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [platform, page] of await pairedSession(app, desktop, web, project, prompt)) {
       await page.getByRole('button', { name: 'Files', exact: true }).click()
       await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
       const bar = page.locator('[data-browser-navigation]:visible')
@@ -2266,7 +2239,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
       await expect.poll(color).toBe(2)
       await bar.getByRole('button', { name: 'Back to ' + name }).click()
       await expect(address).toHaveValue('pages/optics.html')
-      const frame = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const frame = browserSurface(page)
       await expect.poll(color).toBe(1)
       await frame.click({ position: { x: 60, y: 90 } })
       await expect(address).toHaveValue('pages/next.html?copy=1#note')
@@ -2327,11 +2300,7 @@ for (const platform of ['Desktop', 'Web'] as const)
        check()
      </script>`)
       })
-      site.listen(0, '127.0.0.1')
-      await once(site, 'listening')
-      const addr = site.address()
-      if (!addr || typeof addr === 'string') throw Error()
-      const origin = 'http://127.0.0.1:' + addr.port
+      const origin = await listenLocal(site)
       const project = 'Optical measurements',
         prompt = 'Find readings'
       const web =
@@ -2352,7 +2321,7 @@ for (const platform of ['Desktop', 'Web'] as const)
         await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
         const bar = page.locator('[data-browser-navigation]:visible')
         const field = bar.getByRole('textbox')
-        const view = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+        const view = browserSurface(page)
         const visit = async (path: string): Promise<void> => {
           await field.fill(origin + path)
           await field.press('Enter')
@@ -2533,11 +2502,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
         window.addEventListener('load',()=>fetch('/ready'))
       </script>`)
   })
-  site.listen(0, '127.0.0.1')
-  await once(site, 'listening')
-  const addr = site.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(site)
   const article = origin + '/journal.html'
   const prompt = 'Cite the journal at ' + article
   try {
@@ -2545,17 +2510,12 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
     const desktop = await readyAgent(app)
     await createProject(desktop, 'Peer review')
     await sendPrompt(desktop, prompt, 'Review the evidence')
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Peer review', prompt)
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(app, desktop, web, 'Peer review', prompt)) {
       log.length = 0
       const shell = page.url()
       const bar = page.locator('[data-browser-navigation]:visible')
       const field = bar.getByRole('textbox', { name: 'URL' })
-      const surface = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const surface = browserSurface(page)
       const tabs = page.locator('[data-browser-surface]')
       const link = page.getByRole('link', { name: 'Journal article', exact: true })
       const visit = async (expected: string): Promise<void> => {
@@ -2565,7 +2525,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
         await expect(bar.getByRole('button', { name: /Back to / })).toHaveCount(0)
         expect(page.url()).toBe(shell)
       }
-      const click = async (y: number): Promise<void> => surface.click({ position: { x: 60, y } })
+      const click = clickBrowserRow(surface, 60)
       const back = bar.getByRole('button', { name: 'Back', exact: true })
       const forward = bar.getByRole('button', { name: 'Forward', exact: true })
       await link.click()
@@ -2695,11 +2655,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
           '">Read next</a>'
       )
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const addr = server.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  const origin = 'http://127.0.0.1:' + addr.port
+  const origin = await listenLocal(server)
   const name = 'course.html'
   const content = Buffer.from(lesson(origin) + '<!--' + 'x'.repeat(18 * 1024 * 1024) + '-->')
   let sockets = 0
@@ -2718,15 +2674,16 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
       .setInputFiles({ name, mimeType: 'text/html', buffer: content })
     await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
     await sendPrompt(desktop, 'Confidence intervals', 'Deterministic reply:')
-    await web.goto(await app.authenticatedWebUrl())
-    await openProjectSession(web, 'Statistics', 'Confidence intervals')
-    for (const [label, page] of [
-      ['Desktop', desktop],
-      ['Web', web]
-    ] as const) {
+    for (const [label, page] of await pairedSession(
+      app,
+      desktop,
+      web,
+      'Statistics',
+      'Confidence intervals'
+    )) {
       const bar = page.locator('[data-browser-navigation]:visible')
       const field = bar.getByRole('textbox')
-      const surface = page.locator('webview:visible,[data-hosted-browser][data-ready=true]:visible')
+      const surface = browserSurface(page)
       const all = page.locator('webview,[data-hosted-browser]')
       const connections = (): number =>
         page === web
@@ -2751,13 +2708,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
         await expect(surface).toBeVisible({ timeout: 20000 })
         await expect.poll(connections).toBe(1)
         if (page === desktop)
-          await expect(
-            page
-              .context()
-              .pages()
-              .find((p) => p.url().startsWith('open-science-preview://app-'))!
-              .locator('h1')
-          ).toHaveText('统计学 · 置信区间')
+          await expect(guestPage(page)!.locator('h1')).toHaveText('统计学 · 置信区间')
         const startupMs = Date.now() - started
         const loaded = sample()
         const file = page.getByRole('tab', { name, exact: true })

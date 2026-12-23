@@ -7,6 +7,7 @@ import { SourcePreviewContent } from './renderers/SourcePreview'
 import { PreviewLoadingContent } from './PreviewFallback'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type {
+  IntroductionImage,
   PackageIntroductionAttachment,
   ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
@@ -20,7 +21,11 @@ import type {
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
+import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
+
+import type { FrameImageMessage } from '../../../../../shared/source-preview'
+import type { ImageChunk } from '../../../../../shared/browser-command'
 
 function base64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -29,6 +34,71 @@ function base64(blob: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error)
     reader.readAsDataURL(blob)
   })
+}
+
+type HandleImage = (message: FrameImageMessage, reply: (chunk: ImageChunk) => Promise<void>) => void
+
+// Only identifiers parsed from this document can retain images. A stale release
+// or a late read cannot interfere with the next request for the same image.
+function imageHandler(
+  imagesById: Map<string, IntroductionImage>,
+  signal: AbortSignal
+): HandleImage {
+  const images = new PackageIntroductionImages()
+  const leases = new Map<string, { requestId: number; release: () => void }>()
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const lease of leases.values()) lease.release()
+      leases.clear()
+    },
+    { once: true }
+  )
+  return ({ id, requestId, type }, reply) => {
+    if (signal.aborted || !Number.isSafeInteger(requestId) || requestId <= 0) return
+    const previous = leases.get(id)
+    if (type === 'package-image-release') {
+      if (previous?.requestId === requestId) {
+        previous.release()
+        leases.delete(id)
+      }
+      return
+    }
+    const image = imagesById.get(id)
+    if (!image || previous?.requestId === requestId) return
+    previous?.release()
+    const lease = images.retain(image)
+    if (!lease) return
+    const active = { requestId, release: lease.release }
+    leases.set(id, active)
+    const deliver = async (): Promise<void> => {
+      const blob = await lease.blob
+      if (!blob) throw Error()
+      // Bound both IPC and WebSocket frames, including previews larger than 8 MiB.
+      const size = 768 * 1024
+      for (let i = 0; i < blob.size; i += size) {
+        if (leases.get(id) !== active) return
+        const data = await base64(blob.slice(i, i + size))
+        if (leases.get(id) !== active) return
+        await reply({
+          type: 'image-chunk',
+          id,
+          requestId,
+          data,
+          mime: blob.type,
+          last: i + size >= blob.size
+        })
+      }
+    }
+    void deliver().catch(() => {
+      if (leases.get(id) !== active) return
+      lease.release()
+      leases.delete(id)
+      void reply({ type: 'image-chunk', id, requestId, data: '', mime: '', last: true }).catch(
+        () => {}
+      )
+    })
+  }
 }
 
 export function PackageIntroductionFrame({
@@ -65,6 +135,7 @@ export function PackageIntroductionFrame({
   const [result, setResult] = useState<{
     frameInput: typeof frameInput
     resource?: ManagedPreviewResource
+    image?: HandleImage
   }>()
   const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
   useEffect(() => {
@@ -83,44 +154,23 @@ export function PackageIntroductionFrame({
             sessionId: path ? 'case:' + path.slice(path.indexOf('/') + 1) : 'draft:' + draftId
           }
     async function prepare(): Promise<void> {
-      const parts = await introductionDocumentParts(content, resolve, signal)
-      const assets = new Map<Blob, { id: string; path: string }>()
-      const chunks: string[] = []
-      for (const part of parts) {
-        if (typeof part === 'string') {
-          chunks.push(part)
-          continue
-        }
-        const { blob, destination } = part
-        let asset = assets.get(blob)
-        if (!asset) {
-          const data = await base64(blob)
-          signal.throwIfAborted()
-          const image = await acquireIntroductionResource(
-            { ...request, browserAsset: { mime: blob.type, data } },
-            signal
-          )
-          asset = { id: image.id, path: 'figure-' + assets.size + '.' + blob.type.slice(6) }
-          assets.set(blob, asset)
-        }
-        const escaped = destination
-          .replaceAll('&', '&amp;')
-          .replaceAll('"', '&quot;')
-          .replaceAll('<', '&lt;')
-        chunks.push('src="' + asset.path + '" data-package-link="' + escaped + '"')
-      }
-      signal.throwIfAborted()
+      const images = new Map<string, IntroductionImage>()
+      const html = introductionDocumentParts(content, resolve)
+        .map((part) => {
+          if (typeof part === 'string') return part
+          images.set(part.id, part.image)
+          const escaped = part.destination
+            .replaceAll('&', '&amp;')
+            .replaceAll('"', '&quot;')
+            .replaceAll('<', '&lt;')
+          return 'data-open-science-image-id="' + part.id + '" data-package-link="' + escaped + '"'
+        })
+        .join('')
       const resource = await acquireIntroductionResource(
-        {
-          ...request,
-          browserDocument: {
-            html: chunks.join(''),
-            assets: [...assets.values()]
-          }
-        },
+        { ...request, browserDocument: { html, assets: [] } },
         signal
       )
-      if (!signal.aborted) setResult({ frameInput, resource })
+      if (!signal.aborted) setResult({ frameInput, resource, image: imageHandler(images, signal) })
     }
     void prepare().catch(() => {
       if (!signal.aborted) {
@@ -155,8 +205,9 @@ export function PackageIntroductionFrame({
         }
       }
       introduction={{
+        image: result.image,
         open: (destination) => {
-          if (parsePackageNoteDestination(destination)) onOpenLink(destination)
+          if (parsePackageNoteDestination(destination.trim())) onOpenLink(destination.trim())
         }
       }}
       toolbar={

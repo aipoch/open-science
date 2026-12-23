@@ -78,6 +78,16 @@ describe('source webview lifetime', () => {
     expect(frames).toHaveLength(1)
     await act(async () => frames.shift()!(0))
     expect(focus).toHaveBeenCalledOnce()
+    await renderSource(true)
+    await renderSource(false)
+    const input = document.createElement('input')
+    container.append(input)
+    input.focus()
+    await act(async () => frames.shift()!(0))
+    await act(async () => frames.shift()!(0))
+    expect(focus).toHaveBeenCalledOnce()
+    input.remove()
+    vi.unstubAllGlobals()
   })
 
   it('ignores guest broadcasts while a connected tag is still attaching', async () => {

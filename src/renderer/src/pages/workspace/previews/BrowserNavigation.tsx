@@ -1,5 +1,5 @@
 import { copyText } from '@/lib/clipboard'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -24,12 +24,16 @@ import {
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Input } from '@/components/ui/input'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
 import { Alert } from '@/components/ui/alert'
@@ -78,7 +82,9 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
   const [invalid, setInvalid] = useState(false)
   const [message, setMessage] = useState<string>()
   const [library, setLibrary] = useState(readBrowserLibrary)
-  const [list, setList] = useState<Step[]>()
+  const [list, setList] = useState<string>()
+  const [selected, select] = useState(-1)
+  const optionsId = useId()
   const hold = useRef<number | undefined>(undefined)
   const held = useRef(false)
   const addressRef = useRef<HTMLInputElement>(null)
@@ -97,6 +103,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
   }, [props.blank])
   const reset = (): void => {
     setList(undefined)
+    select(-1)
     setDraft(undefined)
     setInvalid(false)
   }
@@ -105,52 +112,77 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
     addressRef.current?.blur()
     props.navigate(url)
   }
-  const matches =
-    draft === undefined
-      ? []
-      : [...library.bookmarks, ...library.history]
-          .filter(
-            (p, i, all) =>
-              (!p.projectId || p.projectId === props.projectId) &&
-              p.url &&
-              all.findIndex((q) => q.key === p.key) === i &&
-              (p.title + ' ' + p.url)
-                .toLowerCase()
-                .includes((draft === props.address ? '' : draft).toLowerCase())
-          )
-          .slice(0, 6)
+  const matches: BrowserPlace[] = []
+  if (draft !== undefined) {
+    const seen = new Set<string>()
+    const query = (draft === props.address ? '' : draft).toLowerCase()
+    for (const group of [library.bookmarks, library.history]) {
+      for (const place of group) {
+        if (
+          !place.url ||
+          (place.projectId && place.projectId !== props.projectId) ||
+          seen.has(place.key)
+        )
+          continue
+        seen.add(place.key)
+        if ((place.title + ' ' + place.url).toLowerCase().includes(query)) matches.push(place)
+        if (matches.length === 6) break
+      }
+      if (matches.length === 6) break
+    }
+  }
   const icon = 'size-7 shrink-0 text-text-100'
+  const historyItems = (steps: Step[]): ReactNode =>
+    steps.map((step) => (
+      <DropdownMenuItem key={step.engine + step.index} onSelect={() => props.travel(step)}>
+        <span className="truncate">{step.label}</span>
+      </DropdownMenuItem>
+    ))
   const direction = (steps: Step[], label: string, arrow: ReactNode): React.JSX.Element => (
-    <Button
-      size="icon"
-      variant="ghost"
-      className={icon}
-      disabled={!steps.length}
-      aria-label={label}
-      title={label}
-      onPointerDown={(e) => {
-        held.current = false
-        if (!e.button)
-          hold.current = window.setTimeout(() => {
-            held.current = true
-            setList(steps)
-          }, 500)
-      }}
-      onPointerUp={() => window.clearTimeout(hold.current)}
-      onPointerLeave={() => window.clearTimeout(hold.current)}
-      onPointerCancel={() => window.clearTimeout(hold.current)}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        setList(steps)
-      }}
-      onClick={() => {
-        if (!held.current && steps[0]) props.travel(steps[0])
-        held.current = false
-      }}
-    >
-      {arrow}
-    </Button>
+    <DropdownMenu open={list === label} onOpenChange={(open) => setList(open ? label : undefined)}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="icon"
+          variant="ghost"
+          className={icon}
+          disabled={!steps.length}
+          aria-label={label}
+          title={label}
+          onPointerDown={(e) => {
+            e.preventDefault()
+            held.current = false
+            if (!e.button)
+              hold.current = window.setTimeout(() => {
+                held.current = true
+                setList(label)
+              }, 500)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              if (steps[0]) props.travel(steps[0])
+            }
+          }}
+          onPointerUp={() => window.clearTimeout(hold.current)}
+          onPointerLeave={() => window.clearTimeout(hold.current)}
+          onPointerCancel={() => window.clearTimeout(hold.current)}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setList(label)
+          }}
+          onClick={() => {
+            if (!held.current && steps[0]) props.travel(steps[0])
+            held.current = false
+          }}
+        >
+          {arrow}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" data-preview-escape-boundary className="max-h-64 max-w-sm">
+        {historyItems(steps)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
   return (
     <>
@@ -159,15 +191,6 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
         aria-label={t('Navigation')}
         data-browser-navigation=""
         className="relative flex h-10 min-w-0 shrink-0 items-center gap-0.5 border-b border-border-300 bg-bg-000 px-1.5 @container"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && list) {
-            e.stopPropagation()
-            setList(undefined)
-          }
-        }}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) setList(undefined)
-        }}
       >
         {direction(props.back, t('Back'), <ArrowLeft />)}
         {direction(props.forward, t('Forward'), <ArrowRight />)}
@@ -181,69 +204,122 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
         >
           {props.loading ? <X /> : <RotateCw />}
         </Button>
-        <div className="mx-1 flex h-7 min-w-0 flex-1 items-center gap-1 rounded-lg bg-bg-100 px-1 focus-within:ring-1 focus-within:ring-primary">
-          {props.url || props.blank ? (
-            <Globe2 className="ml-1 hidden size-3.5 shrink-0 text-text-300 @[370px]:block" />
-          ) : (
-            <FileCode2 className="ml-1 hidden size-3.5 shrink-0 text-text-300 @[370px]:block" />
-          )}
-          <Input
-            ref={addressRef}
-            className="h-6 min-w-0 flex-1 truncate border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+        <Popover
+          open={!!matches.length}
+          onOpenChange={(open) => {
+            if (!open) reset()
+          }}
+        >
+          <PopoverAnchor asChild>
+            <div className="mx-1 flex h-7 min-w-0 flex-1 items-center gap-1 rounded-lg bg-bg-100 px-1 focus-within:ring-1 focus-within:ring-primary">
+              {props.url || props.blank ? (
+                <Globe2 className="ml-1 hidden size-3.5 shrink-0 text-text-300 @[370px]:block" />
+              ) : (
+                <FileCode2 className="ml-1 hidden size-3.5 shrink-0 text-text-300 @[370px]:block" />
+              )}
+              <Input
+                ref={addressRef}
+                className="h-6 min-w-0 flex-1 truncate border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                aria-label={t('URL')}
+                autoComplete="off"
+                aria-autocomplete="list"
+                aria-controls={matches.length ? optionsId : undefined}
+                aria-activedescendant={matches[selected] ? optionsId + '-' + selected : undefined}
+                placeholder={t('Enter a web address')}
+                value={draft ?? props.address}
+                aria-invalid={invalid}
+                data-preview-escape-boundary
+                onFocus={(e) => {
+                  setDraft(props.address)
+                  e.currentTarget.select()
+                }}
+                onBlur={reset}
+                onChange={(e) => {
+                  select(-1)
+                  setDraft(e.target.value)
+                  setInvalid(false)
+                }}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (matches.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    select(
+                      e.key === 'ArrowDown'
+                        ? (selected + 1) % matches.length
+                        : (selected <= 0 ? matches.length : selected) - 1
+                    )
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    reset()
+                    e.currentTarget.blur()
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    const next = matches[selected]?.url ?? browserLocation(e.currentTarget.value)
+                    if (next) navigate(next)
+                    else setInvalid(true)
+                  }
+                }}
+              />
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-pressed={Boolean(bookmarked)}
+                disabled={!place}
+                aria-label={t('Bookmark')}
+                title={t('Bookmark')}
+                onClick={() => {
+                  if (
+                    place &&
+                    !updateBrowserLibrary((s) => ({
+                      ...s,
+                      bookmarks: bookmarked
+                        ? s.bookmarks.filter((p) => p.key !== place.key)
+                        : [{ ...place, time: Date.now() }, ...s.bookmarks]
+                    }))
+                  )
+                    setMessage(t('Bookmark could not be saved. Try again.'))
+                }}
+              >
+                <Star className={bookmarked ? 'fill-primary text-primary' : ''} />
+              </Button>
+            </div>
+          </PopoverAnchor>
+          <PopoverPanel
             aria-label={t('URL')}
-            autoComplete="off"
-            placeholder={t('Enter a web address')}
-            value={draft ?? props.address}
-            aria-invalid={invalid}
-            data-preview-escape-boundary
-            onFocus={(e) => {
-              setDraft(props.address)
-              e.currentTarget.select()
-            }}
-            onBlur={reset}
-            onChange={(e) => {
-              setDraft(e.target.value)
-              setInvalid(false)
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
-              if (e.key === 'Escape') {
-                e.preventDefault()
-                e.stopPropagation()
-                reset()
-                e.currentTarget.blur()
-              }
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                const next = browserLocation(e.currentTarget.value)
-                if (next) navigate(next)
-                else setInvalid(true)
-              }
-            }}
-          />
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-pressed={Boolean(bookmarked)}
-            disabled={!place}
-            aria-label={t('Bookmark')}
-            title={t('Bookmark')}
-            onClick={() => {
-              if (
-                place &&
-                !updateBrowserLibrary((s) => ({
-                  ...s,
-                  bookmarks: bookmarked
-                    ? s.bookmarks.filter((p) => p.key !== place.key)
-                    : [{ ...place, time: Date.now() }, ...s.bookmarks]
-                }))
-              )
-                setMessage(t('Bookmark could not be saved. Try again.'))
+            layout="custom"
+            className="flex w-[var(--radix-popover-trigger-width)] flex-col p-1"
+            onOpenAutoFocus={(e) => e.preventDefault()}
+            onCloseAutoFocus={(e) => e.preventDefault()}
+            onInteractOutside={(e) => {
+              if (e.target === addressRef.current) e.preventDefault()
             }}
           >
-            <Star className={bookmarked ? 'fill-primary text-primary' : ''} />
-          </Button>
-        </div>
+            <div role="listbox" id={optionsId} aria-label={t('URL')}>
+              {matches.map((match, i) => (
+                <Button
+                  key={match.key}
+                  id={optionsId + '-' + i}
+                  role="option"
+                  aria-selected={selected === i}
+                  tabIndex={-1}
+                  variant="ghost"
+                  size="sm"
+                  className="flex w-full justify-start aria-selected:bg-bg-100"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => navigate(match.url!)}
+                >
+                  <span className="truncate">
+                    {match.title} · {match.url}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </PopoverPanel>
+        </Popover>
         {props.original && (
           <Button
             size="sm"
@@ -361,13 +437,15 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
               <Maximize />
               {document.fullscreenElement ? t('Exit full screen') : t('Full screen')}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => setList([...props.back, ...props.forward])}
-              disabled={!props.back.length && !props.forward.length}
-            >
-              <History />
-              {t('History')}
-            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger disabled={!props.back.length && !props.forward.length}>
+                <History />
+                {t('History')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="max-h-64 max-w-sm overflow-auto">
+                {historyItems([...props.back, ...props.forward])}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
             {props.clear && (
               <DropdownMenuItem onSelect={props.clear}>
                 <Database />
@@ -386,45 +464,6 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           >
             <X />
           </Button>
-        )}
-        {list && (
-          <div
-            className="absolute left-2 top-full z-20 flex max-h-64 max-w-[90%] flex-col overflow-auto rounded-lg border bg-popover p-1 shadow-menu"
-            data-preview-escape-boundary
-          >
-            {list.map((step, i) => (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="shrink-0 justify-start"
-                key={i}
-                onClick={() => {
-                  props.travel(step)
-                  reset()
-                }}
-              >
-                <span className="truncate">{step.label}</span>
-              </Button>
-            ))}
-          </div>
-        )}
-        {matches.length > 0 && (
-          <div className="absolute inset-x-3 top-full z-20 flex flex-col rounded-lg border bg-popover p-1 shadow-menu">
-            {matches.map((match) => (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="justify-start"
-                onMouseDown={(e) => e.preventDefault()}
-                key={match.key}
-                onClick={() => navigate(match.url!)}
-              >
-                <span className="truncate">
-                  {match.title} · {match.url}
-                </span>
-              </Button>
-            ))}
-          </div>
         )}
       </div>
       {props.children}

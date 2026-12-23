@@ -16,10 +16,19 @@ export const browserCommand = z.discriminatedUnion('type', [
     type: z.literal('attach'),
     id: z.uuid(),
     ...viewport,
+    visible: z.boolean().optional(),
     child: z.literal(true).optional(),
     url: address.optional(),
     resourceId: z.uuid().optional(),
     chapter: chapter.optional()
+  }),
+  z.strictObject({
+    type: z.literal('image-chunk'),
+    id: z.string().regex(/^image-[0-9]{1,6}$/),
+    requestId: z.number().int().positive(),
+    data: z.string().max(textLimit),
+    mime: z.string().max(64),
+    last: z.boolean()
   }),
   z.strictObject({ type: z.literal('resize'), ...viewport }),
   z.strictObject({ type: z.literal('visible'), value: z.boolean() }),
@@ -67,3 +76,4 @@ export const browserCommand = z.discriminatedUnion('type', [
   })
 ])
 export type BrowserCommand = z.infer<typeof browserCommand>
+export type ImageChunk = Extract<BrowserCommand, { type: 'image-chunk' }>

@@ -130,6 +130,61 @@ describe('independent protocol adapter subpaths', () => {
     ).rejects.toThrow('Conflicting Messages cache controls')
   })
 
+  it('replays Responses assistant text as output alongside reasoning and tool calls', async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(response(sse([{ type: 'response.completed', response: {} }])))
+    const model = createResponsesModel({
+      id: 'fixture',
+      endpoint: 'https://fixture.example/responses',
+      model: 'fixture',
+      apiKey: () => 'key',
+      fetch
+    })
+    const reasoning = { type: 'reasoning', id: 'rs_1' }
+    const messages: ModelRequest['messages'] = [
+      { id: 's', role: 'summary', content: [{ type: 'text', text: 'summary' }] },
+      {
+        id: 'a',
+        role: 'assistant',
+        providerState: { adapterId: model.id, value: { reasoning_items: [reasoning] } },
+        content: [{ type: 'text', text: 'Checking.' }],
+        calls: [{ id: 'c', name: 'sum', arguments: {} }]
+      },
+      { id: 't', role: 'tool', invocationId: 'a/c', content: [{ type: 'text', text: '3' }] },
+      {
+        id: 'answer',
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Total: ' },
+          { type: 'text', text: '3' }
+        ]
+      },
+      ...request.messages
+    ]
+    await finish(model, frozen({ ...request, messages }))
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).input).toEqual([
+      { role: 'user', content: [{ type: 'input_text', text: 'summary' }] },
+      reasoning,
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Checking.', annotations: [] }]
+      },
+      { type: 'function_call', name: 'sum', call_id: 'c', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'c', output: '3' },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'output_text', text: 'Total: ', annotations: [] },
+          { type: 'output_text', text: '3', annotations: [] }
+        ]
+      },
+      { role: 'user', content: [{ type: 'input_text', text: 'hello' }] }
+    ])
+  })
+
   it('maps Responses SSE text and function output items', async () => {
     const fetch = vi.fn(async () =>
       response(
