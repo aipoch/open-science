@@ -1241,7 +1241,8 @@ export class AcpSessionCapabilityOwner {
                 formatReferences: Boolean(libraryHandler?.formatReferences),
                 formatCitationDocument: Boolean(libraryHandler?.formatCitationDocument),
                 prepareLatexBundle: Boolean(libraryHandler?.prepareLatexBundle),
-                acquirePdf: Boolean(libraryHandler?.acquirePdf)
+                acquirePdf: Boolean(libraryHandler?.acquirePdf),
+                attachPdf: Boolean(libraryHandler?.attachPdf)
               }
             : false,
           skillImport: capabilities.includes('skill-import'),

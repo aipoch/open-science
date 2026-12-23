@@ -148,6 +148,7 @@ describe('Codex bridge MCP catalogs', () => {
         'mcp__open_science_library/prepare_latex_bundle',
         'mcp__open_science_library/save_to_inbox',
         'mcp__open_science_library/acquire_pdf',
+        'mcp__open_science_library/attach_library_pdf',
         'mcp__open_science_literature/read_document',
         'mcp__open_science_literature/list_pdf_elements',
         'mcp__open_science_literature/read_pdf_element',
@@ -189,7 +190,8 @@ describe('Codex bridge MCP catalogs', () => {
           formatReferences: false,
           formatCitationDocument: false,
           prepareLatexBundle: false,
-          acquirePdf: false
+          acquirePdf: false,
+          attachPdf: false
         },
         literature: { elements: false }
       }).map(identity)
@@ -200,6 +202,7 @@ describe('Codex bridge MCP catalogs', () => {
     expect(names).not.toContain('mcp__open_science_library/format_citation_document')
     expect(names).not.toContain('mcp__open_science_library/prepare_latex_bundle')
     expect(names).not.toContain('mcp__open_science_library/acquire_pdf')
+    expect(names).not.toContain('mcp__open_science_library/attach_library_pdf')
     expect(names).toContain('mcp__open_science_literature/read_document')
     expect(names).not.toContain('mcp__open_science_literature/list_pdf_elements')
     expect(names).not.toContain('mcp__open_science_literature/read_pdf_element')

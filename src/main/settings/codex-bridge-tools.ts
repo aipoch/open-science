@@ -192,11 +192,13 @@ const LIBRARY_OPTIONAL_TOOLS: Readonly<{
   formatCitationDocument: ResponsesNamespacedTool
   prepareLatexBundle: ResponsesNamespacedTool
   acquirePdf: ResponsesNamespacedTool
+  attachPdf: ResponsesNamespacedTool
 }> = {
   formatReferences: LIBRARY_CORE_TOOLS[3]!,
   formatCitationDocument: LIBRARY_CORE_TOOLS[4]!,
   prepareLatexBundle: LIBRARY_CORE_TOOLS[5]!,
-  acquirePdf: LIBRARY_CORE_TOOLS[7]!
+  acquirePdf: LIBRARY_CORE_TOOLS[7]!,
+  attachPdf: LIBRARY_CORE_TOOLS[8]!
 }
 
 const libraryTools = (
@@ -205,6 +207,7 @@ const libraryTools = (
     formatCitationDocument?: boolean
     prepareLatexBundle?: boolean
     acquirePdf?: boolean
+    attachPdf?: boolean
   } = {}
 ): ResponsesNamespacedTool[] => [
   ...LIBRARY_CORE_TOOLS.slice(0, 3),
@@ -215,7 +218,7 @@ const libraryTools = (
   ...(options.prepareLatexBundle === false ? [] : [LIBRARY_OPTIONAL_TOOLS.prepareLatexBundle]),
   LIBRARY_CORE_TOOLS[6]!,
   ...(options.acquirePdf === false ? [] : [LIBRARY_OPTIONAL_TOOLS.acquirePdf]),
-  LIBRARY_CORE_TOOLS[8]!
+  ...(options.attachPdf === false ? [] : [LIBRARY_OPTIONAL_TOOLS.attachPdf])
 ]
 
 const LITERATURE_CORE_TOOLS: ResponsesNamespacedTool[] = [
@@ -319,6 +322,7 @@ export const createCodexBridgeMcpTools = (options: {
         formatCitationDocument?: boolean
         prepareLatexBundle?: boolean
         acquirePdf?: boolean
+        attachPdf?: boolean
       }
   literature?: boolean | { elements?: boolean; annotations?: boolean }
   artifacts?: boolean
