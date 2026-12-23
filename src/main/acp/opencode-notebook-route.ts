@@ -38,7 +38,8 @@ const invocation = z
     callID: z.string().min(1),
     tool: z.string().min(1).optional(),
     arguments: z.record(z.string(), z.unknown()).optional(),
-    turn: z.string().optional()
+    turn: z.string().optional(),
+    abandon: z.literal(true).optional()
   })
   .strict()
 
@@ -50,7 +51,12 @@ type Turn = {
   catalog?: Promise<Set<string>>
   pending: Map<
     string,
-    | { tool: string; arguments: Record<string, unknown>; executionInvocationId?: string }
+    | {
+        tool: string
+        arguments: Record<string, unknown>
+        executionInvocationId?: string
+        release?: () => void
+      }
     | 'waiting'
     | 'spent'
   >
@@ -180,7 +186,7 @@ export class OpenCodeNotebookRoute {
       (candidate) => candidate.sessionId === approval.sessionId
     )
     const pending = turn?.pending.get(approval.toolCallId)
-    if (!turn || turn.promptMessageId !== approval.promptMessageId || !pending) return
+    if (!turn || turn.promptMessageId !== approval.promptMessageId || pending !== 'waiting') return
     const tool =
       approval.method === 'executeControl'
         ? 'repl_execute'
@@ -226,6 +232,16 @@ export class OpenCodeNotebookRoute {
     } = parsed.data
     const turn = this.turns.get(sessionID)
     if (!turn) return reply(response, 404, { error: 'Notebook turn unavailable.' })
+    if (parsed.data.abandon) {
+      if (turn.id !== expectedTurn)
+        return reply(response, 403, { error: 'No current approval for this call.' })
+      const pending = turn.pending.get(callID)
+      if (pending && pending !== 'spent') {
+        turn.pending.set(callID, 'spent')
+        if (typeof pending === 'object') pending.release?.()
+      }
+      return reply(response, 200, {})
+    }
     if (expectedTurn === undefined) {
       // Only a tool actually mounted for this Session can enter desktop approval.
       turn.catalog ??= notebookToolCatalog(turn).catch(() => {
@@ -262,7 +278,7 @@ export class OpenCodeNotebookRoute {
     response.once('close', onClose)
     try {
       if (response.destroyed) return
-      return this.callTool(
+      return await this.callTool(
         turn,
         response,
         callID,
@@ -273,6 +289,7 @@ export class OpenCodeNotebookRoute {
       )
     } finally {
       response.off('close', onClose)
+      approved.release?.()
     }
   }
 

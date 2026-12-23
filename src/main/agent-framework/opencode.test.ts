@@ -238,14 +238,28 @@ it('keeps trusted route errors and status without disclosing arbitrary responses
 })
 
 it('respects cancellation before correction and during approval', async () => {
-  const invoke = vi.fn().mockResolvedValueOnce(Response.json({ turn: 't' }))
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({}))
   const catalog = await notebookCatalog(invoke)
   const entry = catalog['open_science_notebook_bash_execute']
   const controller = new AbortController()
-  const ctx = { abort: controller.signal, ask: vi.fn(() => controller.abort()) }
+  const ctx = {
+    sessionID: 's',
+    callID: 'c',
+    abort: controller.signal,
+    ask: vi.fn(() => controller.abort())
+  }
   await expect(entry.execute({ command: 'pwd' }, ctx)).rejects.toMatchObject({ name: 'AbortError' })
   await expect(entry.execute({}, ctx)).rejects.toMatchObject({ name: 'AbortError' })
-  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(invoke.mock.calls[1][1].body)).toEqual({
+    sessionID: 's',
+    callID: 'c',
+    turn: 't',
+    abandon: true
+  })
   expect(ctx.ask).toHaveBeenCalledTimes(1)
 })
 

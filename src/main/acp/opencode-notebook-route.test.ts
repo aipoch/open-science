@@ -119,6 +119,35 @@ it('aborts only the released Session during an in-flight Notebook call', async (
   expect(await (await post('B', b.turn)).json()).toMatchObject({ content: [{ text: 'survived' }] })
 })
 
+it('cancels the pending approval for one page and keeps its siblings available', async () => {
+  const route = await host.createOpenCodeNotebookRoute()
+  const callTool = vi.fn(async () => ({ content: [] }))
+  route.bindTurn('provider', 'session', 'prompt', { listTools, callTool })
+  const post = (callID: string, body: Record<string, unknown> = {}) =>
+    fetch(route.connection.endpoint, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + route.connection.token },
+      body: JSON.stringify({ sessionID: 'provider', callID, ...body })
+    })
+  for (const page of [4, 5, 6]) {
+    const call = 'page-' + page
+    const { turn } = await (await post(call)).json()
+    if (page === 5) expect((await post(call, { turn, abandon: true })).status).toBe(200)
+    route.authorize(
+      {
+        sessionId: 'session',
+        promptMessageId: 'prompt',
+        toolCallId: call,
+        method: 'executeControl',
+        executionInput: { code: 'return ' + page }
+      },
+      call
+    )
+    expect((await post(call, { turn })).status).toBe(page === 5 ? 403 : 200)
+  }
+  expect(callTool).toHaveBeenCalledTimes(2)
+})
+
 it('proxies non-REPL Notebook tools through the same Session route', async () => {
   const route = await host.createOpenCodeNotebookRoute()
   const client = {

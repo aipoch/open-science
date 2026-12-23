@@ -121,11 +121,20 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
         ...(managedNotebookApprovalTools.has(tool.notebookName)
           ? [
               '        if (first.turn) {',
-              '          await ctx.ask({permission:' +
+              '          try {',
+              '            await ctx.ask({permission:' +
                 JSON.stringify(tool.name) +
                 ',patterns:[' +
                 JSON.stringify(tool.notebookName) +
                 '],always:[],metadata:{}})',
+              '            ctx.abort?.throwIfAborted()',
+              '          } catch (error) {',
+              '            await fetch(endpoint, {method: "POST", redirect: "error", signal: AbortSignal.timeout(2000),',
+              '              headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
+              '              body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,turn:first.turn,abandon:true})}).catch(() => {})',
+              '            ctx.abort?.throwIfAborted()',
+              '            throw error',
+              '          }',
               '          return render(' +
                 JSON.stringify(tool.notebookName) +
                 ', await invoke(ctx,' +
