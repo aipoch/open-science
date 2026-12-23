@@ -502,6 +502,7 @@ type NotebookExecutionAuthorization = Readonly<{
   executionInvocationId: string
   toolCallId: string
   promptMessageId: string
+  method: NotebookExecutionRpcMethod
   inputFingerprint: string
 }>
 
@@ -863,7 +864,7 @@ class NotebookLocalRpcServer {
   >()
   private readonly executionAuthorizations = new Map<
     string,
-    Map<NotebookExecutionRpcMethod, NotebookExecutionAuthorization | 'ambiguous'>
+    Map<string, NotebookExecutionAuthorization>
   >()
   // Retains claimed durable execution authorizations for the active prompt so a lost HTTP response
   // can retry the exact request with the same submission identity. Each execution lifecycle remains
@@ -1505,61 +1506,83 @@ class NotebookLocalRpcServer {
       return undefined
     }
 
-    const byMethod = this.executionAuthorizations.get(sessionId) ?? new Map()
-    const existing = byMethod.get(authorization.method)
-    if (existing === 'ambiguous') return undefined
-    if (
-      existing?.toolCallId === authorization.toolCallId &&
-      existing.inputFingerprint === inputFingerprint
-    ) {
-      return existing.executionInvocationId
-    }
+    const byCall = this.executionAuthorizations.get(sessionId) ?? new Map()
+    const existing = byCall.get(authorization.toolCallId)
     if (existing) {
-      byMethod.set(authorization.method, 'ambiguous')
-      this.executionAuthorizations.set(sessionId, byMethod)
+      if (
+        existing.promptMessageId === authorization.promptMessageId &&
+        existing.inputFingerprint === inputFingerprint &&
+        existing.method === authorization.method
+      )
+        return existing.executionInvocationId
       return undefined
     }
 
     const executionInvocationId = randomUUID()
-    byMethod.set(authorization.method, {
+    byCall.set(authorization.toolCallId, {
       executionInvocationId,
       toolCallId: authorization.toolCallId,
       promptMessageId: authorization.promptMessageId,
+      method: authorization.method,
       inputFingerprint
     })
-    this.executionAuthorizations.set(sessionId, byMethod)
+    this.executionAuthorizations.set(sessionId, byCall)
     return executionInvocationId
   }
 
   private claimExecutionAuthorization(
     sessionId: string,
     method: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    requireInvocation = false
   ): string | undefined {
     if (method !== 'execute' && method !== 'executeControl' && method !== 'executeShell') {
       return undefined
     }
-    const byMethod = this.executionAuthorizations.get(sessionId)
-    const authorization = byMethod?.get(method)
-    byMethod?.delete(method)
-    if (byMethod?.size === 0) this.executionAuthorizations.delete(sessionId)
-    if (!authorization) {
+    let invocation: string | undefined =
+      typeof params.executionInvocationId === 'string' ? params.executionInvocationId : undefined
+    if (typeof invocation !== 'string') {
+      if (requireInvocation) return undefined
+      const legacy = this.executionAuthorizations.get(sessionId)
+      if (legacy?.size === 1) {
+        const only = legacy.values().next().value as NotebookExecutionAuthorization | undefined
+        if (
+          only &&
+          only.method === method &&
+          this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId ===
+            only.promptMessageId &&
+          notebookExecutionInputFingerprint(method, params) === only.inputFingerprint
+        ) {
+          invocation = only.executionInvocationId
+          return invocation
+        }
+      }
       const claimed = this.claimedDurableExecutionAuthorizations.get(sessionId)?.get(method)
       const activePrompt =
         this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId
-      return claimed &&
-        claimed.promptMessageId === activePrompt &&
-        notebookExecutionInputFingerprint(method, params) === claimed.inputFingerprint
-        ? claimed.executionInvocationId
-        : undefined
+      if (
+        !claimed ||
+        claimed.promptMessageId !== activePrompt ||
+        notebookExecutionInputFingerprint(method, params) !== claimed.inputFingerprint
+      )
+        return undefined
+      invocation = claimed.executionInvocationId
+      return invocation
     }
-    if (authorization === 'ambiguous') return undefined
+    const byCall = this.executionAuthorizations.get(sessionId)
+    const authorization = byCall
+      ? [...byCall.values()].find((candidate) => candidate.executionInvocationId === invocation)
+      : undefined
+    if (!authorization) return undefined
+    byCall!.delete(authorization.toolCallId)
+    if (byCall!.size === 0) this.executionAuthorizations.delete(sessionId)
     const consumed = this.consumedExecutionToolCalls.get(sessionId) ?? new Set<string>()
     consumed.add(authorization.toolCallId)
     this.consumedExecutionToolCalls.set(sessionId, consumed)
     if (
       this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId !==
         authorization.promptMessageId ||
+      authorization.method !== method ||
       notebookExecutionInputFingerprint(method, params) !== authorization.inputFingerprint
     ) {
       return undefined
@@ -2837,6 +2860,7 @@ class NotebookLocalRpcServer {
       // A session capability can outlive its turn. Snapshot before reading the body so a
       // slow request cannot acquire a later turn's authority after cleanup has returned.
       const initialSessionBinding = this.sessionRpcCapabilities.get(bearerToken)
+      const executionInvocationIdHeader = request.headers['x-open-science-execution-invocation']
       const executionReady = initialSessionBinding?.executionReady !== false
       const controlNonce = request.headers['x-open-science-control-invocation']
       const controlAuthority =
@@ -3349,11 +3373,18 @@ class NotebookLocalRpcServer {
         typeof resolvedParams.sessionId === 'string' &&
         (method === 'execute' || method === 'executeControl' || method === 'executeShell')
       ) {
+        if (authenticatedBinding.dispatchScoped && typeof executionInvocationIdHeader !== 'string')
+          throw new RpcHttpError(403, 'A trusted execution invocation is required.')
+        if (typeof executionInvocationIdHeader === 'string')
+          resolvedParams = { ...resolvedParams, executionInvocationId: executionInvocationIdHeader }
         const executionInvocationId = this.claimExecutionAuthorization(
-          resolvedParams.sessionId,
+          resolvedParams.sessionId as string,
           method,
-          resolvedParams
+          resolvedParams,
+          typeof executionInvocationIdHeader === 'string'
         )
+        if (typeof executionInvocationIdHeader === 'string' && !executionInvocationId)
+          throw new RpcHttpError(403, 'The trusted execution invocation is invalid or expired.')
         if (executionInvocationId) {
           resolvedParams = { ...resolvedParams, executionInvocationId }
         }

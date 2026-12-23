@@ -329,7 +329,8 @@ const callNotebookRpc = async (
   method: string,
   params: unknown = {},
   fetchRpc: typeof fetchLocalRpc = resolveNotebookRpcFetch(method),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  executionInvocationId?: string
 ): Promise<unknown> => {
   const projectId = resolveProjectId(environment)
   const response = await fetchRpc(
@@ -338,7 +339,10 @@ const callNotebookRpc = async (
       method: 'POST',
       headers: {
         authorization: `Bearer ${environment.token}`,
-        'content-type': 'application/json'
+        'content-type': 'application/json',
+        ...(executionInvocationId
+          ? { 'x-open-science-execution-invocation': executionInvocationId }
+          : {})
       },
       body: JSON.stringify({
         method,
@@ -1272,6 +1276,10 @@ const registerNotebookRpcTool = (
       ...(definition.outputSchema ? { outputSchema: definition.outputSchema } : {})
     },
     async (input, extra) => {
+      const executionInvocationId =
+        typeof extra._meta?.['open-science-execution-invocation'] === 'string'
+          ? extra._meta['open-science-execution-invocation']
+          : undefined
       const rpcInput =
         definition.method === 'requestUserInput'
           ? { ...input, _appToolRequestId: String(extra.requestId) }
@@ -1303,7 +1311,8 @@ const registerNotebookRpcTool = (
           rpcMethod,
           rpcInput,
           resolveNotebookRpcFetch(rpcMethod),
-          extra.signal
+          extra.signal,
+          executionInvocationId
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'

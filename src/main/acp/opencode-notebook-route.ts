@@ -30,6 +30,7 @@ const notebookProviderAuthorizationTools = new Set([
   'repl_execute',
   'bash_execute'
 ])
+export const notebookExecutionInvocationMetaKey = 'open-science-execution-invocation'
 
 const invocation = z
   .object({
@@ -47,7 +48,12 @@ type Turn = {
   promptMessageId: string
   client: Pick<Client, 'callTool' | 'listTools'>
   catalog?: Promise<Set<string>>
-  pending: Map<string, { tool: string; arguments: Record<string, unknown> } | 'waiting' | 'spent'>
+  pending: Map<
+    string,
+    | { tool: string; arguments: Record<string, unknown>; executionInvocationId?: string }
+    | 'waiting'
+    | 'spent'
+  >
   lifetime: AbortController
 }
 
@@ -185,7 +191,12 @@ export class OpenCodeNotebookRoute {
             : undefined
     if (!tool) return
     const input = notebookArguments.safeParse(approval.executionInput)
-    if (input.success) turn.pending.set(approval.toolCallId, { tool, arguments: input.data })
+    if (input.success)
+      turn.pending.set(approval.toolCallId, {
+        tool,
+        arguments: input.data,
+        executionInvocationId: invocationId
+      })
   }
 
   close(): void {
@@ -257,7 +268,8 @@ export class OpenCodeNotebookRoute {
         callID,
         approved.tool,
         approved.arguments,
-        disconnected.signal
+        disconnected.signal,
+        approved.executionInvocationId
       )
     } finally {
       response.off('close', onClose)
@@ -270,15 +282,19 @@ export class OpenCodeNotebookRoute {
     callId: string,
     name: string,
     arguments_: Record<string, unknown>,
-    disconnectedSignal?: AbortSignal
+    disconnectedSignal?: AbortSignal,
+    executionInvocationId?: string
   ): Promise<void> {
     if (response.destroyed) return
     const result = await turn.client.callTool(
       {
         name,
         arguments:
-          name === 'ask_user_question' ? { ...arguments_, _appToolRequestId: callId } : arguments_
-      },
+          name === 'ask_user_question' ? { ...arguments_, _appToolRequestId: callId } : arguments_,
+        ...(executionInvocationId
+          ? { _meta: { [notebookExecutionInvocationMetaKey]: executionInvocationId } }
+          : {})
+      } as Parameters<Client['callTool']>[0],
       undefined,
       {
         signal: AbortSignal.any(

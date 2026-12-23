@@ -1973,15 +1973,15 @@ describe('notebook local RPC server', () => {
           rawInput: { code: 'print(1)' }
         })
       ).toBe(firstId)
-      expect(
-        server.authorizeExecution({
-          sessionId: 'duplicate',
-          toolCallId: 'tool-2',
-          promptMessageId: 'prompt-1',
-          method: 'execute',
-          rawInput: { code: 'print(2)' }
-        })
-      ).toBeUndefined()
+      const secondId = server.authorizeExecution({
+        sessionId: 'duplicate',
+        toolCallId: 'tool-2',
+        promptMessageId: 'prompt-1',
+        method: 'execute',
+        rawInput: { code: 'print(2)' }
+      })
+      expect(secondId).toEqual(expect.any(String))
+      expect(secondId).not.toBe(firstId)
       expect(await dispatch('duplicate')).not.toHaveProperty('executionInvocationId')
 
       setTurn('mismatch')
@@ -1993,7 +1993,7 @@ describe('notebook local RPC server', () => {
         rawInput: { code: 'print(1)' }
       })
       expect(await dispatch('mismatch', 'print(2)')).not.toHaveProperty('executionInvocationId')
-      expect(await dispatch('mismatch')).not.toHaveProperty('executionInvocationId')
+      expect(await dispatch('mismatch')).toHaveProperty('executionInvocationId')
 
       setTurn('helper-mismatch')
       server.authorizeExecution({

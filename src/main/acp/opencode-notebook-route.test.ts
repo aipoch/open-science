@@ -45,7 +45,11 @@ it('dispatches the approved Notebook arguments once in the registered Session an
   expect((await post('provider-B', 'call', b.turn)).status).toBe(403)
   expect((await post('provider-A', 'call', a.turn)).status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
-    { name: 'repl_execute', arguments: { code: '1+1' } },
+    {
+      name: 'repl_execute',
+      arguments: { code: '1+1' },
+      _meta: { 'open-science-execution-invocation': 'invocation' }
+    },
     undefined,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
@@ -188,7 +192,11 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
   })
   expect(result.status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
-    { name: 'notebook_execute', arguments: { code: '1+1' } },
+    {
+      name: 'notebook_execute',
+      arguments: { code: '1+1' },
+      _meta: { 'open-science-execution-invocation': 'invocation' }
+    },
     undefined,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
@@ -291,14 +299,6 @@ it.each([
     const [resultA, resultB] = reverse ? [second, first] : [first, second]
     expect(resultA.status).toBe(200)
     // Baseline for #205. Remove this branch once #206 preserves both approvals.
-    if (scenario === 'A first' || reverse || scenario === 'identical input') {
-      expect(resultB.status).toBe(403)
-      expect(await resultB.json()).toEqual({ error: 'No current approval for this call.' })
-      expect(a.invocation).toBeTypeOf('string')
-      expect(b.invocation).toBeUndefined()
-      expect(runs).toEqual([{ sessionId: 'main', input: 'return 1', invocation: undefined }])
-      return
-    }
     expect(resultB.status).toBe(200)
     expect(a.invocation).toBeTypeOf('string')
     expect(b.invocation).toBeTypeOf('string')
