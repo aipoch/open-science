@@ -98,9 +98,39 @@ const normalizeGfmAlerts = (markdown: string): string => {
   return output + replaceGfmAlerts(markdown.slice(proseStart))
 }
 
+const replaceLatexDelimitersInProse = (markdown: string): string =>
+  markdown
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, formula: string) => `$$${formula}$$`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, formula: string) => `$${formula}$`)
+
+const replaceLatexDelimiters = (markdown: string): string => {
+  let output = ''
+  let proseStart = 0
+  for (const match of markdown.matchAll(/`+[^`]*`+/g)) {
+    output += replaceLatexDelimitersInProse(markdown.slice(proseStart, match.index)) + match[0]
+    proseStart = match.index + match[0].length
+  }
+  return output + replaceLatexDelimitersInProse(markdown.slice(proseStart))
+}
+
+const normalizeLatexDelimiters = (markdown: string): string => {
+  const tracker = createMarkdownFenceScanner()
+  let proseStart = 0
+  let output = ''
+  for (const match of markdown.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const line = match[0]
+    if (!line) continue
+    if (tracker.feed(line.replace(/\r?\n$/, ''))) {
+      output += replaceLatexDelimiters(markdown.slice(proseStart, match.index)) + line
+      proseStart = match.index + line.length
+    }
+  }
+  return output + replaceLatexDelimiters(markdown.slice(proseStart))
+}
+
 /** Normalize agent markdown before Streamdown parses it. */
 const normalizeAgentMarkdown = (markdown: string): string =>
-  normalizeMermaidBlocks(normalizeGfmAlerts(markdown))
+  normalizeLatexDelimiters(normalizeMermaidBlocks(normalizeGfmAlerts(markdown)))
 
 const ALERT_HEADER_LINE = /^>\s*\[![A-Z]+\]\s*\r?$/i
 const BARE_QUOTE_LINE = /^>\r?$/
@@ -283,5 +313,6 @@ export {
   createAgentMarkdownNormalizer,
   normalizeAgentMarkdown,
   normalizeGfmAlerts,
+  normalizeLatexDelimiters,
   normalizeMermaidChart
 }
