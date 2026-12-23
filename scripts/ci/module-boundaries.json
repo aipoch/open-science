@@ -5129,7 +5129,10 @@
         "src/renderer/src/components/streamdown/use-code-highlighter.ts",
         "src/renderer/src/components/streamdown/use-smooth-streaming-content.ts",
         "src/renderer/src/components/streamdown/table-data-runtime.ts",
-        "src/renderer/src/components/diff-viewer.tsx"
+        "src/renderer/src/components/diff-viewer.tsx",
+        "src/renderer/src/components/streamdown/AnimatedPresentationContainer.tsx",
+        "src/renderer/src/components/streamdown/message-presentation-blocks.ts",
+        "src/renderer/src/components/streamdown/use-animated-presentation-height.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -5159,7 +5162,10 @@
         "src/renderer/src/components/streamdown/use-code-highlighter.ts": "presentation-adapter",
         "src/renderer/src/components/streamdown/use-smooth-streaming-content.ts": "presentation-adapter",
         "src/renderer/src/components/streamdown/table-data-runtime.ts": "presentation-adapter",
-        "src/renderer/src/components/diff-viewer.tsx": "presentation-adapter"
+        "src/renderer/src/components/diff-viewer.tsx": "presentation-adapter",
+        "src/renderer/src/components/streamdown/AnimatedPresentationContainer.tsx": "presentation-adapter",
+        "src/renderer/src/components/streamdown/message-presentation-blocks.ts": "presentation-adapter",
+        "src/renderer/src/components/streamdown/use-animated-presentation-height.ts": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -5187,7 +5193,9 @@
         "src/renderer/src/components/streamdown/normalize-mermaid.parse.test.ts",
         "src/renderer/src/components/streamdown/use-smooth-streaming-content.test.tsx",
         "src/renderer/src/components/streamdown/install-streamdown.lazy-table.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/renderer/src/components/streamdown/message-presentation-blocks.test.ts",
+        "src/renderer/src/components/streamdown/use-animated-presentation-height.test.tsx"
       ],
       "externalImports": [
         "@radix-ui/react-focus-scope",
@@ -7062,7 +7070,8 @@
         "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx",
         "src/renderer/src/pages/workspace/agent-authentication-error.ts",
         "src/renderer/src/pages/workspace/use-agent-authentication-recovery.ts",
-        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx"
+        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx",
+        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -7107,7 +7116,8 @@
         "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/agent-authentication-error.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/use-agent-authentication-recovery.ts": "presentation-adapter",
-        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx": "presentation-adapter"
+        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.ts": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -7148,7 +7158,8 @@
         "src/renderer/src/pages/workspace/handoff-lifecycle-projection.test.ts",
         "src/renderer/src/pages/workspace/handoff-lifecycle-source.test.ts",
         "src/renderer/src/stores/session-store.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.test.ts"
       ],
       "externalImports": [
         "@aipoch/specialists",

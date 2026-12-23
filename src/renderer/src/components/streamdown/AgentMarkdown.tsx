@@ -50,6 +50,7 @@ import {
 import { LinkSafetyModal } from './LinkSafetyModal'
 import { SessionMessageLink } from './SessionMessageLink'
 import { createStreamingBlockquote } from './streaming-blockquote'
+import { AnimatedPresentationContainer } from './AnimatedPresentationContainer'
 import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
 import { useCodeHighlighter } from './use-code-highlighter'
@@ -410,39 +411,41 @@ const RichAgentMarkdown = memo(
     }, [components, extension, sessionLinks, isAnimating])
 
     return (
-      <div
-        ref={rootRef}
-        className={cn(
-          'agent-markdown-root max-w-full min-w-0',
-          isAnimating && 'agent-markdown-streaming'
-        )}
-      >
-        <Streamdown
-          className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
-          plugins={plugins}
-          controls={AGENT_CONTROLS}
-          linkSafety={agentLinkSafety}
-          components={renderedComponents}
-          rehypePlugins={rehypePlugins}
-          dir="auto"
-          mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
-          isAnimating={isAnimating}
-          animated={false}
-          BlockComponent={AsyncStreamingBlock}
-          parseMarkdownIntoBlocksFn={segmentBlocks}
-          parseIncompleteMarkdown={isAnimating}
-          normalizeHtmlIndentation={!isAnimating}
-          allowedTags={allowedTags}
-          literalTagContent={extension?.literalTagContent}
-          disallowedElements={
-            allowMedia ? EMBEDDED_DOCUMENT_ELEMENTS : NETWORK_FETCHING_MEDIA_ELEMENTS
-          }
-          shikiTheme={plugins.code ? shikiThemes : undefined}
-          mermaid={plugins.mermaid ? mermaidOptions : undefined}
+      <AnimatedPresentationContainer active={isAnimating} contentLength={renderedContent.length}>
+        <div
+          ref={rootRef}
+          className={cn(
+            'agent-markdown-root max-w-full min-w-0',
+            isAnimating && 'agent-markdown-streaming'
+          )}
         >
-          {renderedContent}
-        </Streamdown>
-      </div>
+          <Streamdown
+            className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
+            plugins={plugins}
+            controls={AGENT_CONTROLS}
+            linkSafety={agentLinkSafety}
+            components={renderedComponents}
+            rehypePlugins={rehypePlugins}
+            dir="auto"
+            mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
+            isAnimating={isAnimating}
+            animated={false}
+            BlockComponent={AsyncStreamingBlock}
+            parseMarkdownIntoBlocksFn={segmentBlocks}
+            parseIncompleteMarkdown={isAnimating}
+            normalizeHtmlIndentation={!isAnimating}
+            allowedTags={allowedTags}
+            literalTagContent={extension?.literalTagContent}
+            disallowedElements={
+              allowMedia ? EMBEDDED_DOCUMENT_ELEMENTS : NETWORK_FETCHING_MEDIA_ELEMENTS
+            }
+            shikiTheme={plugins.code ? shikiThemes : undefined}
+            mermaid={plugins.mermaid ? mermaidOptions : undefined}
+          >
+            {renderedContent}
+          </Streamdown>
+        </div>
+      </AnimatedPresentationContainer>
     )
   }
 )

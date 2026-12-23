@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
 
+// Exercise real follow animation and native wheel cancellation.
+test.use({ windowMode: 'normal' })
+
 const PROJECT_NAME = 'Scroll release project'
 const USER_MESSAGE = 'Summarize the deterministic fixture.'
 const LONG_STREAM_PROMPT = 'Stream the long scroll journey.'

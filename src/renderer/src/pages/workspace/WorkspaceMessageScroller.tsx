@@ -122,6 +122,7 @@ import { ensureSessionContentLoaded } from '@/lib/session-persistence/session-hi
 import { useHandoffLifecycleEvents } from './useHandoffLifecycleEvents'
 import { speechAnswerAvailable } from '@/lib/session-package-capabilities'
 import { useAnswerSpeech } from './use-answer-speech'
+import { useLinearMessageScrollerFollow } from './use-linear-message-scroller-follow'
 import {
   createConversationItems,
   hidesBehindPresentationBarrier
@@ -1437,6 +1438,12 @@ const WorkspaceMessageScrollerImpl = ({
     // Imported rows can each mount Markdown, review controls and multiple artifact previews.
     activeSession?.packageOrigin ? 8 : undefined
   )
+  const linearFollow = useLinearMessageScrollerFollow(
+    messageScrollerViewport,
+    messageScrollerContentRef,
+    autoScroll && transcriptWindow.isFollowingEnd,
+    presentationRevealing
+  )
   // A newly mounted prompt anchor would pull a reader out of history on send.
   const skipScrollAnchorOnMount =
     !transcriptWindow.isFollowingEnd ||
@@ -2485,7 +2492,7 @@ const WorkspaceMessageScrollerImpl = ({
       >
         <MessageScrollerProvider
           key={activeSession?.id ?? 'empty-conversation'}
-          autoScroll={autoScroll}
+          autoScroll={autoScroll && !linearFollow}
           defaultScrollPosition="last-anchor"
           scrollPreviousItemPeek={64}
         >

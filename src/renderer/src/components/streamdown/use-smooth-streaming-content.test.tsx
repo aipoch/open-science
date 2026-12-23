@@ -37,12 +37,6 @@ describe('useSmoothStreamingContent', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -66,13 +60,6 @@ describe('useSmoothStreamingContent', () => {
     await act(async () => vi.advanceTimersByTimeAsync(ms))
   }
 
-  // One act per 16ms frame so each frame's commit flushes to a paint instead of batching.
-  const advanceFrames = async (frames: number): Promise<void> => {
-    for (let frame = 0; frame < frames; frame += 1) {
-      await advance(16)
-    }
-  }
-
   it('accepts a provider burst beyond the engine argument limit and preserves exact Unicode through stop', async () => {
     const target = 'a'.repeat(220_000) + '👩‍🔬e\u0301'.repeat(32)
     await renderProbe('prefix')
@@ -88,19 +75,11 @@ describe('useSmoothStreamingContent', () => {
     expect(snapshots.at(-1)).toEqual({ content: 'prefix' + target, presenting: false })
   })
 
-  it.each([600, 601])(
-    'preserves ordinary close pacing through the %i-grapheme catch-up boundary',
-    async (size) => {
-      const target = '👩‍🔬'.repeat(size)
-      await renderProbe(target)
-      await renderProbe(target, false)
-      expect(snapshots.at(-1)).toEqual(
-        size === 600 ? { content: '', presenting: true } : { content: target, presenting: false }
-      )
-      await advance(10_000)
-      expect(snapshots.at(-1)).toEqual({ content: target, presenting: false })
-    }
-  )
+  it('applies persisted updates to a closed row without starting presentation', async () => {
+    await renderProbe('Saved', false)
+    await renderProbe('Saved response', false)
+    expect(snapshots.at(-1)).toEqual({ content: 'Saved response', presenting: false })
+  })
 
   it('preserves intentional animation of a source mounted already closed', async () => {
     await act(async () =>
@@ -109,7 +88,8 @@ describe('useSmoothStreamingContent', () => {
       )
     )
     expect(snapshots.at(-1)).toEqual({ content: '', presenting: true })
-    await advance(1_000)
+    await advance(200)
+    await advance(300)
     expect(snapshots.at(-1)).toEqual({ content: 'queued reply', presenting: false })
   })
 
@@ -127,78 +107,86 @@ describe('useSmoothStreamingContent', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('segments initial content once rather than on every presentation render', async () => {
-    const target = '研究👩‍🔬'.repeat(1_000)
-    const segment = vi.spyOn(Intl.Segmenter.prototype, 'segment')
+  it('keeps releasing whole blocks under uninterrupted provider updates', async () => {
+    let text = ''
+    for (let index = 0; index < 40; index++) {
+      text += '第' + index + '段。\n\n'
+      await renderProbe(text)
+      await advance(50)
+    }
+    const commits = snapshots.filter(({ content }) => content.length > 0)
+    expect(commits.length).toBeGreaterThan(3)
+    expect(commits.length).toBeLessThan(20)
+    for (const { content } of commits) {
+      expect(text.startsWith(content)).toBe(true)
+      expect(content.endsWith('\n\n')).toBe(true)
+    }
+    await renderProbe(text, false)
+    expect(snapshots.at(-1)).toEqual({ content: text, presenting: false })
+  })
+
+  it('holds a short tail, then lets it expand before releasing the next row', async () => {
+    const text = '完整回答。'
+    await renderProbe(text)
+    await advance(600)
+    expect(snapshots.at(-1)?.content).toBe('')
+    await renderProbe(text, false)
+    await advance(200)
+    expect(snapshots.at(-1)).toEqual({ content: text, presenting: true })
+    await advance(300)
+    expect(snapshots.at(-1)?.presenting).toBe(false)
+  })
+
+  it('counts only unseen blocks when deciding whether to flush on close', async () => {
+    const prefix = '已展示。\n\n'.repeat(5)
+    await renderProbe(prefix + '末段')
+    for (let i = 0; i < 5; i++) await advance(200)
+    expect(snapshots.at(-1)?.content).toBe(prefix)
+    await renderProbe(prefix + '末段', false)
+    expect(snapshots.at(-1)?.presenting).toBe(true)
+    await advance(200)
+    expect(snapshots.at(-1)).toEqual({ content: prefix + '末段', presenting: true })
+  })
+
+  it('resumes from the exact partial text committed when hidden', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
     try {
-      await renderProbe(target)
-      await advance(600)
-      await advanceFrames(8)
-      await renderProbe(target)
-      expect(segment.mock.calls.filter(([value]) => value === target)).toHaveLength(1)
+      await renderProbe('未完')
+      visibility.mockReturnValue('hidden')
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(snapshots.at(-1)).toEqual({ content: '未完', presenting: false })
+      visibility.mockReturnValue('visible')
+      await renderProbe('未完待续。\n\n')
+      await advance(200)
+      expect(snapshots.at(-1)?.content).toBe('未完待续。\n\n')
     } finally {
-      segment.mockRestore()
+      visibility.mockRestore()
     }
   })
 
-  it('prebuffers before revealing while the source is open', async () => {
-    await renderProbe('a'.repeat(100))
-
-    await advance(400)
-    expect(snapshots[snapshots.length - 1]?.content ?? '').toBe('')
-
+  it('paces new text after mounting a restored streaming row without replaying history', async () => {
+    const show = async (text: string): Promise<void> =>
+      act(async () =>
+        root.render(
+          <Probe content={text} sourceOpen animateOnMount={false} snapshots={snapshots} />
+        )
+      )
+    await show('已有内容')
+    await show('已有内容新增')
+    expect(snapshots.at(-1)?.content).toBe('已有内容')
+    await show('已有内容新增。\n\n')
     await advance(200)
-    const visible = snapshots[snapshots.length - 1]?.content ?? ''
-    expect(visible.length).toBeGreaterThan(0)
-    expect(visible.length).toBeLessThan(100)
+    expect(snapshots.at(-1)?.content).toBe('已有内容新增。\n\n')
   })
 
-  it('commits every frame while content stays below the adaptive threshold', async () => {
-    await renderProbe('a'.repeat(1500))
-    await advance(500)
-
-    snapshots.length = 0
-    await advanceFrames(20)
-
-    // 20 frames at 16ms: per-frame pacing means nearly every frame paints new graphemes.
-    expect(snapshots.length).toBeGreaterThanOrEqual(15)
-  })
-
-  it('lowers the commit rate for long content while keeping the reveal rate', async () => {
-    await renderProbe('a'.repeat(8000))
-    await advance(500)
-
-    snapshots.length = 0
-    await advanceFrames(20)
-
-    // 8000 graphemes commits at a 64ms interval: ~5 paints over 20 frames, each ~4x larger.
-    expect(snapshots.length).toBeGreaterThan(0)
-    expect(snapshots.length).toBeLessThanOrEqual(8)
-    const revealed = snapshots[snapshots.length - 1]?.content.length ?? 0
-    expect(revealed).toBeGreaterThan(500)
-  })
-
-  it('drains a long backlog in bounded time and lands on the exact final content', async () => {
-    const target = 'b'.repeat(8000)
-    await renderProbe(target)
-    await advance(500)
-
-    await advance(8000)
-    const last = snapshots[snapshots.length - 1]
-    expect(last?.content).toBe(target)
-  })
-
-  it('flushes the remaining backlog without reserve once the source closes', async () => {
-    const target = 'c'.repeat(4000)
-    await renderProbe(target)
-    await advance(1000)
-
-    await renderProbe(target, false)
-    await advance(8000)
-
-    const last = snapshots[snapshots.length - 1]
-    expect(last?.content).toBe(target)
-    expect(last?.presenting).toBe(false)
+  it('replaces a rewritten source without clearing the row or replaying stale work', async () => {
+    await renderProbe('旧段。\n\n排队。\n\n')
+    await advance(200)
+    await renderProbe('已修订')
+    await advance(600)
+    expect(snapshots.at(-1)?.content).toBe('已修订')
   })
 
   it('reveals immediately when reduced motion is requested', async () => {

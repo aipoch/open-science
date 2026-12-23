@@ -42,6 +42,26 @@ test('flushes a large completed reply before releasing the queued message', asyn
   await expect(sendButton).toBeEnabled()
   const idleSendBounds = await sendButton.boundingBox()
   const idleMenuBounds = await page.getByTestId('branch-send-menu-trigger').boundingBox()
+  // Subscribe before sending to catch even a short expansion.
+  const sawMask = conversation.evaluate(
+    (region) =>
+      new Promise<boolean>((resolve) => {
+        const observe = (event: Event): void => {
+          if (
+            !(event instanceof TransitionEvent) ||
+            event.propertyName !== 'height' ||
+            !(event.target instanceof HTMLElement) ||
+            !event.target.matches('[data-agent-markdown-presentation]')
+          )
+            return
+          const mask = event.target.querySelector('[data-agent-markdown-presentation-mask]')
+          region.removeEventListener('transitionstart', observe)
+          resolve(!!mask && mask.getBoundingClientRect().height > 0)
+        }
+        region.addEventListener('transitionstart', observe)
+        setTimeout(() => resolve(false), 10000)
+      })
+  )
   await sendButton.click()
 
   // Queue a follow-up while the gated turn is still streaming.
@@ -79,9 +99,19 @@ test('flushes a large completed reply before releasing the queued message', asyn
   const queueTrigger = page.getByTestId('composer-queue-trigger')
   await expect(queueTrigger).toBeVisible()
   await expect(conversation.getByText(FOLLOW_UP)).toHaveCount(0)
+  const presentationShell = conversation.locator(
+    '[data-agent-markdown-presentation=""][data-active="true"]'
+  )
+  await expect(presentationShell).toHaveCount(1)
+  await expect(presentationShell).toContainText('Queue gate lead-in chunk 3.')
+  expect(await sawMask).toBe(true)
+  // The source remains open until we write the release file.
+  await expect(presentationShell.locator('[data-agent-markdown-presentation-mask]')).toBeHidden()
+  await expect(presentationShell).toBeVisible()
+  await expect(stop).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('queued-during-reveal.png') })
 
-  // A completed source now flushes a backlog over 600 graphemes. Observe the actual DOM at
+  // Closing the source flushes an oversized backlog. Observe the actual DOM at
   // queue release: even without a long catch-up animation, the previous reply must be complete
   // before the follow-up appears. Polling only the eventual text could miss a premature release.
   await conversation.evaluate((element, followUp) => {
