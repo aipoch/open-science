@@ -36,9 +36,11 @@ describe('normalizeGfmAlerts', () => {
 
 describe('normalizeLatexDelimiters', () => {
   it('converts LaTeX inline and display delimiters', () => {
-    expect(normalizeLatexDelimiters(`Inline \\(x^2\\)
+    expect(
+      normalizeLatexDelimiters(`Inline \\(x^2\\)
 
-\\[y = mx + b\\]`)).toBe(`Inline $x^2$
+\\[y = mx + b\\]`)
+    ).toBe(`Inline $x^2$
 
 $$y = mx + b$$`)
   })
