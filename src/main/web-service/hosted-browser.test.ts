@@ -7,9 +7,12 @@ import { HostedBrowsers } from './hosted-browser'
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
 
-it.each(['close', 'disconnect'])(
-  'releases the host page and idle profile after %s',
-  async (reason) => {
+it.each([
+  ['chrome', 'close'],
+  ['msedge', 'disconnect']
+])(
+  '%s releases the host page after %s and preserves session cookies across idle shutdown',
+  async (channel, reason) => {
     vi.useFakeTimers()
     const cdp = Object.assign(new EventEmitter(), { send: async () => undefined })
     const page = Object.assign(new EventEmitter(), {
@@ -27,18 +30,23 @@ it.each(['close', 'disconnect'])(
       path: '/',
       expires: -1
     }
+    const blank = { url: () => 'about:blank', close: vi.fn() }
+    const restored = { url: () => 'https://paper.test/', close: vi.fn() }
     const profile = {
       cookies: vi.fn(async () => [
         session,
         { ...session, name: 'persistent', expires: 2_000_000_000 }
       ]),
       addCookies: vi.fn(),
-      pages: () => [],
+      pages: () => [restored, blank],
       newPage: vi.fn(async () => page),
       newCDPSession: async () => cdp,
       close: vi.fn(async () => undefined)
     }
-    launch.mockResolvedValue(profile)
+    launch.mockImplementation(async (_, options) => {
+      if (options.channel !== channel) throw Error('Browser unavailable')
+      return profile
+    })
     const service = new HostedBrowsers('test')
     const id = randomUUID()
     const connect = (visible = true): EventEmitter => {
@@ -94,6 +102,9 @@ it.each(['close', 'disconnect'])(
         next.emit('message', JSON.stringify({ type: 'close' }), false)
       } else await vi.advanceTimersByTimeAsync(1)
       expect(page.close).toHaveBeenCalledOnce()
+      expect(restored.close).toHaveBeenCalledOnce()
+      // Edge drops session cookies when the last page closes, before idle cleanup.
+      expect(blank.close).toHaveBeenCalledTimes(channel === 'msedge' ? 0 : 1)
       expect(profile.close).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1000)
       expect(profile.close).toHaveBeenCalledOnce()

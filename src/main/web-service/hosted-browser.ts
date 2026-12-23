@@ -86,8 +86,15 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
         ignoreHTTPSErrors: false,
         args: ['--disable-extensions', '--disable-background-networking', '--no-first-run']
       })
+      // Edge clears session cookies when its last page closes. Keep one blank
+      // page until idle shutdown captures the cookies and closes the profile.
+      const startup = profile.pages()
+      const keepAlive =
+        channel === 'msedge' && !principal.startsWith('application:')
+          ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
+          : undefined
       // Do not restore pages left behind by an unclean process exit.
-      for (const page of profile.pages()) await page.close()
+      for (const page of startup) if (page !== keepAlive) await page.close()
       return profile
     } catch {
       /* Try the next already installed engine. Never install a browser on demand. */
