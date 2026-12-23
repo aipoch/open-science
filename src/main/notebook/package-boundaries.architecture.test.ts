@@ -28,7 +28,16 @@ it('reads helper evidence identity through the lightweight package entry', () =>
   expect(imports).not.toContain('@aipoch/reproducibility')
 })
 
-it('consumes Notebook packages only through exports and keeps packages independent of host source', () => {
+// Bound each scan independently as the repository grows. The remainder includes
+// new source roots, so every tracked and non-ignored source file is still checked.
+const sourceRoots = ['src/main/', 'src/renderer/', 'packages/']
+it.each([...sourceRoots, 'other'])(
+  'consumes Notebook packages only through exports and keeps packages independent of host source (%s)',
+  checkPackageBoundaries,
+  60_000
+)
+
+function checkPackageBoundaries(scope: string): void {
   const root = resolve(__dirname, '../../..')
   const resolutionOptions = ['tsconfig.node.json', 'tsconfig.web.json'].map((name) => ({
     ...parseJsonConfigFileContent(
@@ -74,6 +83,7 @@ it('consumes Notebook packages only through exports and keeps packages independe
     { cwd: root, encoding: 'utf8' }
   )
     .split('\0')
+    .filter((file) => (sourceRoots.find((prefix) => file.startsWith(prefix)) ?? 'other') === scope)
     .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && existsSync(resolve(root, file)))
   const violations: string[] = []
   for (const path of files) {
@@ -83,21 +93,18 @@ it('consumes Notebook packages only through exports and keeps packages independe
     const imports = preProcessFile(source, true, true).importedFiles
     // Import resolution below still checks every file. Only package sources and host
     // files naming a public package can contain the forwarding/export cases needing an AST.
-    const syntax = createSourceFile(
-      path,
+    const needsSyntax =
       owner ||
-        imports.some(({ fileName }) =>
-          packages.some(
-            (pkg) => fileName === pkg.manifest.name || fileName.startsWith(pkg.manifest.name + '/')
-          )
+      imports.some(({ fileName }) =>
+        packages.some(
+          (pkg) => fileName === pkg.manifest.name || fileName.startsWith(pkg.manifest.name + '/')
         )
-        ? source
-        : '',
-      ScriptTarget.Latest,
-      false
-    )
+      )
+    const syntax = needsSyntax
+      ? createSourceFile(path, source, ScriptTarget.Latest, false)
+      : undefined
     const packageBindings = new Set<string>()
-    for (const statement of syntax.statements) {
+    for (const statement of syntax?.statements ?? []) {
       if (!isImportDeclaration(statement) || !statement.importClause) continue
       const specifier = statement.moduleSpecifier.getText(syntax).slice(1, -1)
       if (
@@ -112,7 +119,7 @@ it('consumes Notebook packages only through exports and keeps packages independe
         for (const binding of bindings.elements) packageBindings.add(binding.name.text)
       else if (bindings) packageBindings.add(bindings.name.text)
     }
-    for (const statement of syntax.statements) {
+    for (const statement of syntax?.statements ?? []) {
       if (!isExportDeclaration(statement)) continue
       if (
         !owner &&
@@ -175,7 +182,7 @@ it('consumes Notebook packages only through exports and keeps packages independe
     }
   }
   expect(violations).toEqual([])
-}, 60_000)
+}
 
 it('keeps every host analysis and admission case connected to host behavior', () => {
   // A file-level import check misses pure package cases mixed into an integration suite.
