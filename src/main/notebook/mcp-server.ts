@@ -68,8 +68,20 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '</open_science_notebook_instructions>'
 ].join('\n')
 
+export type ManagedNotebookApproval = {
+  method: import('../../shared/notebook').NotebookExecutionRpcMethod
+  toolCallId: string
+  executionInvocationId: string
+  executionInput?: unknown
+}
+export type ManagedNotebookTurn = {
+  grant(input: ManagedNotebookApproval): { proof: string; release(): void } | undefined
+  close(): void
+}
+
 type NotebookRpcConnection = LocalRpcTransport & {
   token: string
+  bindManagedTurn?: (promptMessageId: string) => ManagedNotebookTurn
   // Optional owner-scoped cleanup for provisional startup connections. Releasing an older connection
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
@@ -330,7 +342,7 @@ const callNotebookRpc = async (
   params: unknown = {},
   fetchRpc: typeof fetchLocalRpc = resolveNotebookRpcFetch(method),
   signal?: AbortSignal,
-  executionInvocationId?: string
+  executionProof?: string
 ): Promise<unknown> => {
   const projectId = resolveProjectId(environment)
   const response = await fetchRpc(
@@ -340,8 +352,8 @@ const callNotebookRpc = async (
       headers: {
         authorization: `Bearer ${environment.token}`,
         'content-type': 'application/json',
-        ...(executionInvocationId
-          ? { 'x-open-science-execution-invocation': executionInvocationId }
+        ...(executionProof
+          ? { 'x-open-science-execution-proof': executionProof }
           : {})
       },
       body: JSON.stringify({
@@ -1276,9 +1288,9 @@ const registerNotebookRpcTool = (
       ...(definition.outputSchema ? { outputSchema: definition.outputSchema } : {})
     },
     async (input, extra) => {
-      const executionInvocationId =
-        typeof extra._meta?.['open-science-execution-invocation'] === 'string'
-          ? extra._meta['open-science-execution-invocation']
+      const executionProof =
+        typeof extra._meta?.['open-science-execution-proof'] === 'string'
+          ? extra._meta['open-science-execution-proof']
           : undefined
       const rpcInput =
         definition.method === 'requestUserInput'
@@ -1312,7 +1324,7 @@ const registerNotebookRpcTool = (
           rpcInput,
           resolveNotebookRpcFetch(rpcMethod),
           extra.signal,
-          executionInvocationId
+          executionProof
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'

@@ -482,6 +482,10 @@ type NotebookRpcSessionBinding = {
   executionCwd?: string
   isControl?: true
   executionReady?: boolean
+  managedProofs?: Map<
+    string,
+    NotebookExecutionAuthorization & { method: NotebookExecutionRpcMethod; turn: BoundArtifactTurn }
+  >
   dispatchScoped?: boolean
   dispatchArtifactTurn?: BoundArtifactTurn
   executionIntent?: NotebookExecutionIntent
@@ -502,7 +506,6 @@ type NotebookExecutionAuthorization = Readonly<{
   executionInvocationId: string
   toolCallId: string
   promptMessageId: string
-  method: NotebookExecutionRpcMethod
   inputFingerprint: string
 }>
 
@@ -864,7 +867,7 @@ class NotebookLocalRpcServer {
   >()
   private readonly executionAuthorizations = new Map<
     string,
-    Map<string, NotebookExecutionAuthorization>
+    Map<NotebookExecutionRpcMethod, NotebookExecutionAuthorization | 'ambiguous'>
   >()
   // Retains claimed durable execution authorizations for the active prompt so a lost HTTP response
   // can retry the exact request with the same submission identity. Each execution lifecycle remains
@@ -1506,83 +1509,61 @@ class NotebookLocalRpcServer {
       return undefined
     }
 
-    const byCall = this.executionAuthorizations.get(sessionId) ?? new Map()
-    const existing = byCall.get(authorization.toolCallId)
+    const byMethod = this.executionAuthorizations.get(sessionId) ?? new Map()
+    const existing = byMethod.get(authorization.method)
+    if (existing === 'ambiguous') return undefined
+    if (
+      existing?.toolCallId === authorization.toolCallId &&
+      existing.inputFingerprint === inputFingerprint
+    ) {
+      return existing.executionInvocationId
+    }
     if (existing) {
-      if (
-        existing.promptMessageId === authorization.promptMessageId &&
-        existing.inputFingerprint === inputFingerprint &&
-        existing.method === authorization.method
-      )
-        return existing.executionInvocationId
+      byMethod.set(authorization.method, 'ambiguous')
+      this.executionAuthorizations.set(sessionId, byMethod)
       return undefined
     }
 
     const executionInvocationId = randomUUID()
-    byCall.set(authorization.toolCallId, {
+    byMethod.set(authorization.method, {
       executionInvocationId,
       toolCallId: authorization.toolCallId,
       promptMessageId: authorization.promptMessageId,
-      method: authorization.method,
       inputFingerprint
     })
-    this.executionAuthorizations.set(sessionId, byCall)
+    this.executionAuthorizations.set(sessionId, byMethod)
     return executionInvocationId
   }
 
   private claimExecutionAuthorization(
     sessionId: string,
     method: string,
-    params: Record<string, unknown>,
-    requireInvocation = false
+    params: Record<string, unknown>
   ): string | undefined {
     if (method !== 'execute' && method !== 'executeControl' && method !== 'executeShell') {
       return undefined
     }
-    let invocation: string | undefined =
-      typeof params.executionInvocationId === 'string' ? params.executionInvocationId : undefined
-    if (typeof invocation !== 'string') {
-      if (requireInvocation) return undefined
-      const legacy = this.executionAuthorizations.get(sessionId)
-      if (legacy?.size === 1) {
-        const only = legacy.values().next().value as NotebookExecutionAuthorization | undefined
-        if (
-          only &&
-          only.method === method &&
-          this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId ===
-            only.promptMessageId &&
-          notebookExecutionInputFingerprint(method, params) === only.inputFingerprint
-        ) {
-          invocation = only.executionInvocationId
-          return invocation
-        }
-      }
+    const byMethod = this.executionAuthorizations.get(sessionId)
+    const authorization = byMethod?.get(method)
+    byMethod?.delete(method)
+    if (byMethod?.size === 0) this.executionAuthorizations.delete(sessionId)
+    if (!authorization) {
       const claimed = this.claimedDurableExecutionAuthorizations.get(sessionId)?.get(method)
       const activePrompt =
         this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId
-      if (
-        !claimed ||
-        claimed.promptMessageId !== activePrompt ||
-        notebookExecutionInputFingerprint(method, params) !== claimed.inputFingerprint
-      )
-        return undefined
-      invocation = claimed.executionInvocationId
-      return invocation
+      return claimed &&
+        claimed.promptMessageId === activePrompt &&
+        notebookExecutionInputFingerprint(method, params) === claimed.inputFingerprint
+        ? claimed.executionInvocationId
+        : undefined
     }
-    const byCall = this.executionAuthorizations.get(sessionId)
-    const authorization = byCall
-      ? [...byCall.values()].find((candidate) => candidate.executionInvocationId === invocation)
-      : undefined
-    if (!authorization) return undefined
-    byCall!.delete(authorization.toolCallId)
-    if (byCall!.size === 0) this.executionAuthorizations.delete(sessionId)
+    if (authorization === 'ambiguous') return undefined
     const consumed = this.consumedExecutionToolCalls.get(sessionId) ?? new Set<string>()
     consumed.add(authorization.toolCallId)
     this.consumedExecutionToolCalls.set(sessionId, consumed)
     if (
       this.activeArtifactTurnBindings.get(sessionId)?.provenanceContext.promptMessageId !==
         authorization.promptMessageId ||
-      authorization.method !== method ||
       notebookExecutionInputFingerprint(method, params) !== authorization.inputFingerprint
     ) {
       return undefined
@@ -1734,6 +1715,51 @@ class NotebookLocalRpcServer {
         endpoint: connection.endpoint,
         socketPath: connection.socketPath,
         token,
+        bindManagedTurn: (promptMessageId) => {
+          const owner = binding
+          const turn = this.activeArtifactTurnBindings.get(resolvedSessionId)
+          const proofs: NonNullable<NotebookRpcSessionBinding['managedProofs']> = new Map()
+          let closed = false
+          owner.managedProofs?.clear()
+          owner.managedProofs = proofs
+          return {
+            grant: (approval) => {
+              if (
+                closed ||
+                !turn ||
+                turn.provenanceContext.promptMessageId !== promptMessageId ||
+                owner.managedProofs !== proofs ||
+                owner !== this.sessionRpcCapabilities.get(token) ||
+                turn !== this.activeArtifactTurnBindings.get(resolvedSessionId)
+              )
+                return undefined
+              const inputFingerprint = notebookExecutionInputFingerprint(
+                approval.method,
+                approval.executionInput
+              )
+              if (!inputFingerprint) return undefined
+              const proof = randomUUID()
+              proofs.set(proof, {
+                turn,
+                method: approval.method,
+                toolCallId: approval.toolCallId,
+                executionInvocationId: approval.executionInvocationId,
+                inputFingerprint,
+                promptMessageId
+              })
+              return {
+                proof,
+                release: () => {
+                  proofs.delete(proof)
+                }
+              }
+            },
+            close: () => {
+              closed = true
+              proofs.clear()
+            }
+          }
+        },
         prepareInitialExecution: (executionIntent, preserveSessionIntent) => {
           if (this.sessionRpcCapabilities.get(token) !== binding)
             throw new Error('Notebook execution capability was superseded.')
@@ -2860,7 +2886,6 @@ class NotebookLocalRpcServer {
       // A session capability can outlive its turn. Snapshot before reading the body so a
       // slow request cannot acquire a later turn's authority after cleanup has returned.
       const initialSessionBinding = this.sessionRpcCapabilities.get(bearerToken)
-      const executionInvocationIdHeader = request.headers['x-open-science-execution-invocation']
       const executionReady = initialSessionBinding?.executionReady !== false
       const controlNonce = request.headers['x-open-science-control-invocation']
       const controlAuthority =
@@ -3373,18 +3398,31 @@ class NotebookLocalRpcServer {
         typeof resolvedParams.sessionId === 'string' &&
         (method === 'execute' || method === 'executeControl' || method === 'executeShell')
       ) {
-        if (authenticatedBinding.dispatchScoped && typeof executionInvocationIdHeader !== 'string')
-          throw new RpcHttpError(403, 'A trusted execution invocation is required.')
-        if (typeof executionInvocationIdHeader === 'string')
-          resolvedParams = { ...resolvedParams, executionInvocationId: executionInvocationIdHeader }
-        const executionInvocationId = this.claimExecutionAuthorization(
-          resolvedParams.sessionId as string,
-          method,
-          resolvedParams,
-          typeof executionInvocationIdHeader === 'string'
-        )
-        if (typeof executionInvocationIdHeader === 'string' && !executionInvocationId)
-          throw new RpcHttpError(403, 'The trusted execution invocation is invalid or expired.')
+        let executionInvocationId: string | undefined
+        const proofs = authenticatedBinding.managedProofs
+        if (proofs) {
+          const proof = request.headers['x-open-science-execution-proof']
+          const grant = typeof proof === 'string' ? proofs.get(proof) : undefined
+          if (
+            !grant ||
+            typeof proof !== 'string' ||
+            this.sessionRpcCapabilities.get(bearerToken) !== authenticatedBinding ||
+            grant.method !== method ||
+            this.activeArtifactTurnBindings.get(resolvedParams.sessionId) !== grant.turn ||
+            notebookExecutionInputFingerprint(method, resolvedParams) !== grant.inputFingerprint
+          )
+            throw new RpcHttpError(403, 'No current approval for this call.')
+          proofs.delete(proof)
+          executionInvocationId = grant.executionInvocationId
+        } else {
+          if (request.headers['x-open-science-execution-proof'] !== undefined)
+            throw new RpcHttpError(403, 'No current approval for this call.')
+          executionInvocationId = this.claimExecutionAuthorization(
+            resolvedParams.sessionId,
+            method,
+            resolvedParams
+          )
+        }
         if (executionInvocationId) {
           resolvedParams = { ...resolvedParams, executionInvocationId }
         }
