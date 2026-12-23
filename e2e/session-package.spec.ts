@@ -4209,6 +4209,41 @@ async function openResourceExport(app: ElectronApp): Promise<{
   return { page, dialog, archive, projectId, sessionId }
 }
 
+test('keeps the attachment warning icon and dismiss button at the top while files scroll', async ({
+  app
+}, testInfo) => {
+  const { page, dialog } = await openResourceExport(app)
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  const panel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const files = Array.from({ length: 20 }, (_, i) => ({
+    name: `measurement-sample-${i}.csv`,
+    mimeType: 'text/csv',
+    buffer: Buffer.from(`sample,${i}`)
+  }))
+  await panel.locator('input[type=file][multiple]').setInputFiles([...files, ...files])
+  const card = panel.locator('[data-alert-level="warning"]')
+  const message = card.getByRole('alert')
+  await expect(message).toContainText(files.at(-1)!.name)
+  const close = card.getByRole('button', { name: 'Dismiss error' })
+  const icon = card.locator('svg').first()
+  await expect(card).toHaveCSS('height', '112px')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files.png') })
+  const firstLine = (await message.boundingBox())!.y + 12
+  await card.hover()
+  await page.mouse.wheel(0, 600)
+  await expect.poll(async () => (await message.boundingBox())!.y).toBeLessThan(firstLine - 24)
+  for (const control of [icon, close]) {
+    const box = (await control.boundingBox())!
+    expect(box.y + box.height / 2).toBeCloseTo(firstLine, 0)
+  }
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files-scrolled.png') })
+  await close.click()
+  await expect(message).toBeHidden()
+  await expect(dialog.getByRole('tab', { name: 'Files', exact: true })).toBeFocused()
+})
+
 test('scrolls long attachment lists in both directions during a category drag', async ({
   app
 }, testInfo) => {

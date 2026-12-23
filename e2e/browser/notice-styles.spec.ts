@@ -482,6 +482,14 @@ for (const width of [320, 768]) {
       ).toBe(true)
       expect(await surface.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     }
+    const retry = page.getByTestId('compact-retry')
+    const text = (await retry.locator('p').boundingBox())!
+    expect(text.height).toBeGreaterThan(24)
+    for (const control of [retry.locator('svg'), retry.getByRole('button')]) {
+      const box = (await control.boundingBox())!
+      expect(box.y + box.height / 2).toBeCloseTo(text.y + 12, 0)
+    }
+    expect(await retry.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     await page.getByTestId('inline-dismiss').getByRole('button').click()
     await page.getByTestId('inline-retry').getByRole('button').click()
     await expect(page.getByTestId('actions')).toHaveText('2')

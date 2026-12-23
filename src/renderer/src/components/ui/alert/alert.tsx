@@ -45,6 +45,7 @@ type StandardAlertProps = Omit<
 > & {
   className?: string
   variant?: 'inline' | 'card' | 'page'
+  density?: 'default' | 'compact'
   shadow?: boolean
   // Announce the summary without reading technical diagnostics or recovery controls.
   role?: 'alert' | 'status' | 'note'
@@ -198,6 +199,7 @@ function Alert(props: AlertProps): React.JSX.Element {
 const StandardAlert = ({
   className,
   variant = 'card',
+  density,
   shadow = true,
   role,
   children,
@@ -219,6 +221,7 @@ const StandardAlert = ({
   const { t } = useTranslation()
   const compact = variant !== 'page'
   const unboxed = variant === 'inline'
+  const compactCard = variant === 'card' && density === 'compact'
   const { primary, secondary, extra } = actions ?? {}
   const hasDiagnostics = diagnostics?.text !== undefined
   const closeLabel = dismissLabel ?? t('Close')
@@ -238,8 +241,8 @@ const StandardAlert = ({
   )
   const trailingActions =
     compact &&
-    title !== undefined &&
-    description === undefined &&
+    ((title !== undefined && description === undefined) ||
+      (compactCard && description !== undefined && primary && !secondary && !extra)) &&
     !children &&
     !onDismiss &&
     !hasDiagnostics &&
@@ -260,6 +263,7 @@ const StandardAlert = ({
           : compact
             ? 'alert-card w-full gap-3 rounded-2xl p-4 text-sm text-foreground'
             : 'w-full max-w-md gap-4',
+        compactCard && 'rounded-md px-3 py-1',
         variant === 'card' && shadow && 'shadow-xs',
         className
       )}
@@ -273,7 +277,11 @@ const StandardAlert = ({
               className={cn(
                 'flex shrink-0 items-center justify-center',
                 compact
-                  ? ['h-5 w-4', !unboxed && 'mt-0.5', noticeIconClassNames[level]]
+                  ? [
+                      'w-4',
+                      compactCard ? 'h-8' : ['h-5', !unboxed && 'mt-0.5'],
+                      noticeIconClassNames[level]
+                    ]
                   : ['size-9 rounded-full alert-level-tile', noticeIconClassNames[level]]
               )}
             >
@@ -285,7 +293,7 @@ const StandardAlert = ({
             aria-label={role ? ariaLabel : undefined}
             aria-labelledby={role ? ariaLabelledBy : undefined}
             aria-atomic={role ? true : undefined}
-            className="flex min-w-0 flex-1 flex-col gap-1"
+            className={cn('flex min-w-0 flex-1 flex-col gap-1', compactCard && 'my-1')}
           >
             {title !== undefined ? (
               <Heading
@@ -308,7 +316,14 @@ const StandardAlert = ({
             )}
           </div>
           {trailingActions && (
-            <div className="ml-auto flex w-full max-w-full flex-wrap items-center justify-end gap-2 sm:@min-[24rem]/notice:w-auto">
+            <div
+              className={cn(
+                'ml-auto flex flex-wrap justify-end gap-2',
+                compactCard
+                  ? 'max-w-[40%] items-start'
+                  : 'w-full max-w-full items-center sm:@min-[24rem]/notice:w-auto'
+              )}
+            >
               {controls}
             </div>
           )}

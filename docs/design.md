@@ -1329,6 +1329,10 @@ warning, and rose for error. The shared Alert tokens in `main.css` keep OKLCH li
 at 94.5% in light mode and 30% in dark mode for all four cards. Info has zero chroma.
 The other three levels use 0.023 in light mode and 0.036 in dark mode.
 
+For compact cards in attachment and library panels, use `density="compact"`. Align the icon
+and the dismiss button or single primary action with the first description line. When height
+is limited, scroll the message and its details together so the controls stay visible.
+
 For standard messages, supply translated `title` and/or `description`. Set `role` on the summary when an
 announcement is needed. Put custom content outside the summary in `children`.
 Pass `actions.primary` and `actions.secondary` with a label, callback, and optional

@@ -128,6 +128,14 @@ export function Fixture(): React.JSX.Element | null {
           }}
         />
         <Alert
+          density="compact"
+          level="warning"
+          data-testid="compact-retry"
+          className="max-w-xs"
+          description="The update could not be confirmed. Check the Inbox before trying again."
+          actions={{ primary: { label: 'Retry', onClick: () => setActions(actions + 1) } }}
+        />
+        <Alert
           title="Saved"
           data-testid="title-only"
           actions={{ primary: { label: 'Undo', onClick: () => setActions(actions + 1) } }}

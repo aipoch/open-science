@@ -56,7 +56,7 @@ import {
 } from './ui/split-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
-import { Alert } from '@/components/ui/alert'
+import { Alert, AlertDiagnostics } from '@/components/ui/alert'
 import { AttachmentCategoryList } from './AttachmentCategoryList'
 import { PackageAttachmentResizeHandle } from './PackageAttachmentResizeHandle'
 import { PackageAttachmentResourceTab } from './PackageAttachmentResourceTab'
@@ -1888,15 +1888,28 @@ export function PackageAttachmentSelection({
           <Alert
             level={activeUploadNotice.level ?? 'error'}
             variant="card"
-            key={activeUploadNotice.details}
-            role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
-            className="mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs [&>div]:items-center"
-            description={activeUploadNotice.message}
-            diagnostics={{
-              mode: 'disclosure',
-              label: t('Technical details'),
-              text: activeUploadNotice.details
-            }}
+            density="compact"
+            key={activeUploadNotice.details ?? activeUploadNotice.message}
+            className="mb-1"
+            description={
+              <div className="max-h-24 overflow-y-auto overscroll-contain">
+                <p
+                  role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
+                  aria-atomic="true"
+                >
+                  {activeUploadNotice.message}
+                </p>
+                {activeUploadNotice.details !== undefined && (
+                  <div className="flex flex-wrap gap-2">
+                    <AlertDiagnostics
+                      mode="disclosure"
+                      label={t('Technical details')}
+                      text={activeUploadNotice.details}
+                    />
+                  </div>
+                )}
+              </div>
+            }
             dismissLabel={
               activeUploadNotice.level === 'success' ? t('Dismiss') : t('Dismiss error')
             }
