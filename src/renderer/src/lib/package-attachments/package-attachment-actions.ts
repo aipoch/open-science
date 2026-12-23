@@ -80,7 +80,7 @@ export const packagePreviewId = (
 ): string => `packageAttachment:${projectId}:${sessionId}:${file.id}:${file.sha256}`
 
 export function packageAttachmentPreviewItem(
-  group: PackageAttachmentGroup,
+  group: Pick<PackageAttachmentGroup, 'index' | 'readOnly'>,
   file: AttachmentFile
 ): ReturnType<typeof createPreviewFileItem> | undefined {
   const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
@@ -102,14 +102,6 @@ export function packageAttachmentPreviewItem(
       : null,
     isPackageNote
   }
-}
-
-export function openPackageAttachmentDialog(
-  group: PackageAttachmentGroup,
-  file: AttachmentFile
-): void {
-  const item = packageAttachmentPreviewItem(group, file)
-  if (item) usePreviewWorkbenchStore.getState().openFileDialog(item)
 }
 
 // A default only applies to new tabs. Passing a target for an existing tab would move it.

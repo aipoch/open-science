@@ -20,8 +20,16 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { usePackageOperationStore } from '../stores/package-operation-store'
-import { usePreviewWorkbenchStore } from '../stores/preview-workbench-store'
+import type { PreviewFileItem } from '../stores/preview-workbench-contract'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+
+const previewSurface = vi.fn()
+vi.mock('@/pages/workspace/PreviewFileSurface', () => ({
+  PreviewFileSurface: ({ item, onClose }: { item: PreviewFileItem; onClose: () => void }) => {
+    previewSurface(item)
+    return <button onClick={onClose}>Close preview</button>
+  }
+}))
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
 vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
@@ -219,24 +227,26 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
 it('opens a stored attachment in the large preview dialog', async () => {
   const { ui } = await render(savedIndex(1))
 
-  expect(ui.queryByRole('button', { name: 'Move to category' })).toBeNull()
-
-  const actions = ui
-    .getByRole('button', { name: 'Preview' })
-    .closest('[data-slot="attachment-row-actions"]')!
-  expect(actions.className).toContain('gap-0')
-
+  expect(ui.queryByLabelText('Move to category')).toBeNull()
   const preview = ui.getByRole('button', { name: 'Preview' })
+  const actions = preview.closest('[data-slot="attachment-row-actions"]')!
+  expect(actions.classList.contains('gap-0')).toBe(true)
   expect(preview.getAttribute('data-size')).toBe('icon-xs')
-  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  await act(async () => preview.click())
 
-  expect(usePreviewWorkbenchStore.getState().fileDialogItem).toMatchObject({
-    source: 'packageAttachment',
-    name: 'original-0.txt',
-    mimeType: 'text/plain',
-    size: 1
-  })
-  usePreviewWorkbenchStore.getState().closeFileDialog(true)
+  const body = within(document.body)
+  const dialog = body.getByRole('dialog', { name: 'Preview original-0.txt' })
+  expect(previewSurface).toHaveBeenCalledWith(
+    expect.objectContaining({
+      source: 'packageAttachment',
+      name: 'original-0.txt',
+      mimeType: 'text/plain',
+      size: 1
+    })
+  )
+  await act(async () => within(dialog).getByRole('button', { name: 'Close preview' }).click())
+  expect(body.queryByRole('dialog')).toBeNull()
+  expect(ui.getByTitle('original-0.txt')).toBeDefined()
 })
 
 it('keeps the move-to-category control compact when categories exist', async () => {

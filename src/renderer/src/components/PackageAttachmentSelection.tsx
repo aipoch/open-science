@@ -84,7 +84,8 @@ import {
   introductionAttachment,
   type ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
-import { openPackageAttachmentDialog } from '@/lib/package-attachments/package-attachment-actions'
+import { packageAttachmentPreviewItem } from '@/lib/package-attachments/package-attachment-actions'
+import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import {
   PackageIntroductionEditor,
   usePackageOperationStore,
@@ -131,8 +132,7 @@ import {
   type PackageResourceKind,
   safePackageAttachmentName,
   type PackageAttachmentCategory,
-  type PackageAttachmentDraft,
-  type PackageAttachmentGroup
+  type PackageAttachmentDraft
 } from '../../../shared/package-attachment'
 import {
   packageResourceAccept,
@@ -152,6 +152,9 @@ import { MAX_UPLOAD_FILE_BYTES, type UploadedAttachment } from '../../../shared/
 
 const PackageNoteEditor = lazy(async () => ({
   default: (await import('./PackageNoteEditor')).PackageNoteEditor
+}))
+const FilePreviewDialog = lazy(async () => ({
+  default: (await import('@/pages/workspace/FilePreviewDialog')).FilePreviewDialog
 }))
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
@@ -777,6 +780,7 @@ export function PackageAttachmentSelection({
   const noteErrorId = useId()
   const categoryEditorId = useId()
   const [expanded, setExpanded] = useState(false)
+  const [previewItem, setPreviewItem] = useState<PreviewFileItem>()
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -2015,14 +2019,11 @@ export function PackageAttachmentSelection({
   const fileDestinations = new Map(fileCandidates.map(({ row, destination }) => [row, destination]))
   const previewPackageAttachment = (row: Row): void => {
     if (!row.id || !selection.index) return
-    const file = selection.index.files.find((candidate) => candidate.id === row.id)
+    const file = storedFiles.get(row.id)
     if (!file) return
-    const group: PackageAttachmentGroup = {
-      index: selection.index,
-      title: '',
-      readOnly: selection.readOnly
-    }
-    openPackageAttachmentDialog(group, file)
+    setPreviewItem(
+      packageAttachmentPreviewItem({ index: selection.index, readOnly: selection.readOnly }, file)
+    )
   }
   const editorText = noteContent.includes('\r') ? noteContent.replace(/\r\n?/g, '\n') : noteContent
   const documentId = JSON.stringify([operationId, format, sourceKey, replacement])
@@ -2445,6 +2446,16 @@ export function PackageAttachmentSelection({
 
   return (
     <section className={dialogSectionClassName}>
+      {/* Keep the preview portal in the export dialog's React tree so its clicks stay inside. */}
+      {expanded && selection.index && (
+        <Suspense fallback={null}>
+          <FilePreviewDialog
+            item={previewItem}
+            allowReadingContext={false}
+            onClose={() => setPreviewItem(undefined)}
+          />
+        </Suspense>
+      )}
       <div className="relative flex min-h-10 items-center gap-1 ps-3 pe-10">
         <h3 className="pointer-events-none min-w-0">
           <Button

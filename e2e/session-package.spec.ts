@@ -3310,6 +3310,59 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(guide).toBeVisible()
 })
 
+test('closing an attachment preview preserves the export selection and draft', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(240_000)
+  const title = 'Attachment preview'
+  const { page, dialog, open, archive } = await openIntroductionExport(app, title)
+  const save = dialog.getByRole('button', { name: 'Choose save location…' })
+  const exported = dialog.getByText('Session package exported', { exact: true })
+  await dialog.locator('input[type=file][multiple]').setInputFiles({
+    name: 'figure.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><circle cx="50" cy="30" r="24" fill="teal"/></svg>'
+    )
+  })
+  await expect(dialog.getByTitle('figure.svg')).toBeVisible()
+  await save.click()
+  await expect(exported).toBeVisible({ timeout: 60_000 })
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page
+    .getByRole('region', { name: 'Projects', exact: true })
+    .getByRole('button', { name: title, exact: true })
+    .click()
+  await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+  await open()
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
+  const note = 'Keep this draft after preview'
+  const preview = page.getByRole('dialog', { name: 'Preview figure.svg' })
+  const closePreview = async (method: 'button' | 'Escape'): Promise<void> => {
+    await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+    await expect(preview.locator('img')).toBeVisible()
+    if (method === 'button') {
+      await preview.getByRole('button', { name: 'Close preview of figure.svg' }).click()
+    } else {
+      await page.keyboard.press('Escape')
+    }
+    await expect(preview).toBeHidden()
+    await expect(save).toBeEnabled()
+  }
+  // Outside dismissal cancels a clean export and prompts to discard a dirty one.
+  await closePreview('button')
+  await fillSource(editor, note)
+  await closePreview('button')
+  await expect.poll(() => visibleSource(editor)).toBe(note)
+  await dialog.screenshot({ path: testInfo.outputPath('export-after-preview.png') })
+  await closePreview('Escape')
+  await save.click()
+  await expect(exported).toBeVisible({ timeout: 60_000 })
+  const unpacked = testInfo.outputPath('after-preview')
+  await readPackageArchive(archive, unpacked)
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(note)
+})
+
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({
   app
 }, testInfo) => {
