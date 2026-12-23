@@ -244,7 +244,7 @@ const buildZoomSafeApplicationMenu = (
   MenuConstructor: typeof import('electron').Menu,
   isMainWindow: (window: BrowserWindow) => boolean,
   applyInterfaceScaleShortcut: (
-    webContents: BrowserWindow['webContents'],
+    webContents: Pick<BrowserWindow['webContents'], 'getZoomFactor' | 'setZoomFactor' | 'send'>,
     shortcut: InterfaceScaleShortcut
   ) => void
 ): Menu | undefined => {
