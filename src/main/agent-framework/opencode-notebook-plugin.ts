@@ -73,14 +73,16 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '        throw new Error("Invalid input before approval. Nothing dispatched. Provide one unambiguous top-level " + field + " string without an arguments wrapper. Correct only the format once per goal with a new call. Ask the user for missing task details. If still blocked, report progress and stop. Never retry after cancellation or denial.")',
     '    }',
     '  }',
-    '  const invoke = async (ctx, notebookTool, input, turn) => {',
+    '  const invoke = async (ctx, notebookTool, input, turn, submissionId) => {',
     '    ctx.abort?.throwIfAborted()',
     '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
     // ACP logs failed tool text. Only emit the registered tool name and a fixed
     // stage, never the underlying exception, request or response body.
     '    const unknown = (stage) => {',
     '      ctx.abort?.throwIfAborted()',
-    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance)',
+    '      const backgroundReceipt = input?.background === true && typeof submissionId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(submissionId)',
+    '        ? " Query background_run with submissionIdentity " + submissionId + "." : ""',
+    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance + backgroundReceipt)',
     '    }',
     '    const response = await fetch(endpoint, {method: "POST", redirect: "error", signal: ctx.abort,',
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
@@ -140,7 +142,7 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
                 JSON.stringify(tool.notebookName) +
                 ', await invoke(ctx,' +
                 JSON.stringify(tool.notebookName) +
-                ',input,first.turn))',
+                ',input,first.turn,first.executionInvocationId))',
               '        }'
             ]
           : []),

@@ -6038,6 +6038,53 @@ describe('notebook runtime service', () => {
       expect(execute).toHaveBeenCalledOnce()
     })
 
+    it.each([false, true])(
+      'recovers the original submission after an identical Shell call completes (background: %s)',
+      async (background) => {
+        const root = await createStorageRoot()
+        let effects = 0
+        const execute = vi.fn<NotebookShellProcess['execute']>(async () => ({
+          stdout: String(++effects),
+          stderr: '',
+          exitCode: 0
+        }))
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          shellProcess: { execute },
+          backgroundExecutionEnabled: true
+        })
+        const scope = { sessionId: 'lost-receipt', workspaceCwd: root }
+        const original = { ...scope, command: 'count', executionInvocationId: 'submission-a' }
+        const second = { ...original, executionInvocationId: 'submission-b' }
+        try {
+          if (background) {
+            const a = await service.executeShellBackground(original)
+            await service.waitForBackgroundRun(a.runId)
+            const b = await service.executeShellBackground(second)
+            await service.waitForBackgroundRun(b.runId)
+            expect(b.runId).not.toBe(a.runId)
+            const recovered = await service.getBackgroundRun({
+              ...scope,
+              submissionIdentity: original.executionInvocationId
+            })
+            expect(recovered.run).toMatchObject({ runId: a.runId, text: { stdout: '1' } })
+          } else {
+            const a = await service.executeShell(original)
+            const b = await service.executeShell(second)
+            expect(b.runId).not.toBe(a.runId)
+            expect(b.stdout).toBe('2')
+            await expect(service.executeShell(original)).resolves.toEqual(a)
+          }
+          expect(effects).toBe(2)
+        } finally {
+          await service.dispose()
+        }
+      }
+    )
+
     it('does not spawn a Shell process when durable admission fails', async () => {
       const root = await createStorageRoot()
       const repository = new NotebookRunRepository(root)
