@@ -76,13 +76,16 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '  const invoke = async (ctx, notebookTool, input, turn, submissionId) => {',
     '    ctx.abort?.throwIfAborted()',
     '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
-    // ACP logs failed tool text. Only emit the registered tool name and a fixed
-    // stage, never the underlying exception, request or response body.
+    // ACP logs failed tool text. Only include the public correlation ID from prepare.
     '    const unknown = (stage) => {',
     '      ctx.abort?.throwIfAborted()',
-    '      const backgroundReceipt = input?.background === true && typeof submissionId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(submissionId)',
-    '        ? " Query background_run with submissionIdentity " + submissionId + "." : ""',
-    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance + backgroundReceipt)',
+    '      let lookup = ""',
+    '      if (typeof submissionId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(submissionId)) {',
+    '        lookup = input?.background === true',
+    '          ? " Query background_run with submissionIdentity " + submissionId + "."',
+    '          : " Check notebook_state for executionInvocationId " + submissionId + ". If absent, report the outcome as unknown."',
+    '      }',
+    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance + lookup)',
     '    }',
     '    const response = await fetch(endpoint, {method: "POST", redirect: "error", signal: ctx.abort,',
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',

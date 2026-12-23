@@ -232,8 +232,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
         // and environment listing retain their existing RPC methods and Auto classifications.
+        // Reviewed: the managed route forwards a per-call proof through internal metadata.
+        // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
         'notebook/mcp-server.ts':
-          'e6980b51a833b2306494ebf4fc8a85f4b955aee8f0f5d969a53a6389d1152c36',
+          '27ace6ede5c3fc02cc541f11554af74a3a3f90194b846d5427816df8afa01c5d',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

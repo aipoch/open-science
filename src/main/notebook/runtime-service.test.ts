@@ -6060,23 +6060,27 @@ describe('notebook runtime service', () => {
         const original = { ...scope, command: 'count', executionInvocationId: 'submission-a' }
         const second = { ...original, executionInvocationId: 'submission-b' }
         try {
+          // The caller loses A's receipt and observes B first. Recover by identity, never by order.
           if (background) {
-            const a = await service.executeShellBackground(original)
-            await service.waitForBackgroundRun(a.runId)
+            await service.executeShellBackground(original)
             const b = await service.executeShellBackground(second)
             await service.waitForBackgroundRun(b.runId)
-            expect(b.runId).not.toBe(a.runId)
             const recovered = await service.getBackgroundRun({
               ...scope,
               submissionIdentity: original.executionInvocationId
             })
-            expect(recovered.run).toMatchObject({ runId: a.runId, text: { stdout: '1' } })
+            expect(recovered.run.runId).not.toBe(b.runId)
+            expect(recovered.run.text.stdout).toBe('1')
           } else {
-            const a = await service.executeShell(original)
+            await service.executeShell(original)
             const b = await service.executeShell(second)
-            expect(b.runId).not.toBe(a.runId)
             expect(b.stdout).toBe('2')
-            await expect(service.executeShell(original)).resolves.toEqual(a)
+            const state = await service.state(scope)
+            const recovered = state.runs.find(
+              (run) => run.executionInvocationId === original.executionInvocationId
+            )
+            expect(recovered?.runId).not.toBe(b.runId)
+            expect(recovered?.text.stdout).toBe('1')
           }
           expect(effects).toBe(2)
         } finally {

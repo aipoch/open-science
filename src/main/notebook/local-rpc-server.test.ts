@@ -1843,6 +1843,72 @@ describe('notebook local RPC server', () => {
     }
   })
 
+  it('joins a managed execution once using the proof from its active connection', async () => {
+    const execute = vi.fn(async () => ({ status: 'completed' }))
+    const server = new NotebookLocalRpcServer({ execute } as never)
+    const scope = { projectId: 'project', sessionId: 'session' }
+    server.setArtifactTurnBinding(scope.sessionId, {
+      ownerExecutionId: 'owner',
+      projectId: scope.projectId,
+      provenanceContext: {
+        rootFrameId: 'root',
+        agentFrameId: 'root',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment',
+        promptMessageId: 'prompt'
+      }
+    })
+    try {
+      const connection = await server.issueSessionConnection(
+        scope.sessionId,
+        scope.projectId,
+        'root',
+        true,
+        new NotebookExecutionIntent(scope)
+      )
+      const turn = connection.bindManagedTurn!('prompt')
+      const approved = {
+        method: 'execute' as const,
+        toolCallId: 'call',
+        executionInvocationId: 'submission',
+        executionInput: { code: 'print(1)' }
+      }
+      const grant = turn.grant(approved)!
+      expect(grant.proof).not.toEqual(approved.executionInvocationId)
+      const post = (proof?: string, code = 'print(1)'): Promise<Response> =>
+        fetchLocalRpc(
+          connection,
+          {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + connection.token,
+              'content-type': 'application/json',
+              ...(proof ? { 'x-open-science-execution-proof': proof } : {})
+            },
+            body: JSON.stringify({
+              method: 'execute',
+              params: { code, workspaceCwd: '/workspace' }
+            })
+          },
+          'Managed execution contract'
+        )
+      expect((await post()).status).toBe(403)
+      expect((await post(approved.executionInvocationId)).status).toBe(403)
+      expect((await post(grant.proof, 'print(2)')).status).toBe(403)
+      expect(execute).not.toHaveBeenCalled()
+      expect((await post(grant.proof)).status).toBe(200)
+      expect((await post(grant.proof)).status).toBe(403)
+      expect(execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ executionInvocationId: 'submission' }),
+        expect.any(AbortSignal)
+      )
+      turn.close()
+      expect(turn.grant(approved)).toBeUndefined()
+    } finally {
+      await server.close()
+    }
+  })
+
   it('injects only a fresh unambiguous app-owned execution authorization', async () => {
     // Each trusted user turn owns one intent; repeated RPC dispatches keep that reference.
     const executionIntents = new Map<string, NotebookExecutionIntent>(
