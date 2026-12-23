@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs/promises'
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -26,6 +27,10 @@ import { AcpOpenCodeNotebook, type OpenCodeNotebookScope } from './opencode-sess
 import { OpenCodeDesktopTools } from './opencode-desktop-tools'
 import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 import { notebookRpcToolsForEnvironment } from '../notebook/mcp-server'
+
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>())
+}))
 
 it('checks each shared Session mount against the plugin catalog without native MCP registration', async () => {
   const host = new AgentMcpHttpHost()
@@ -179,6 +184,23 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     ]) {
       expect((await prepare('A', path, id)).status).toBe(caseStatus)
       if (caseStatus === 422) expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
+    }
+    const variant = 'inputs/测试 PAPER-123.PDF'
+    await mkdir(join(cwd, 'inputs'))
+    await writeFile(join(cwd, variant), 'separate native file')
+    const sameFile = await fs.stat(join(cwd, pdf)).catch(() => undefined)
+    expect((await prepare('A', variant, 'real-volume')).status).toBe(sameFile ? caseStatus : 204)
+    // Model a case-sensitive directory even on a default macOS or Windows volume.
+    const nativeStat = fs.stat
+    const lookup = vi.spyOn(fs, 'stat').mockImplementation(async (path, options) => {
+      if (path === join(cwd, pdf)) throw Object.assign(new Error('Missing'), { code: 'ENOENT' })
+      return nativeStat(path, options)
+    })
+    try {
+      expect((await prepare('A', variant, 'distinct')).status).toBe(204)
+      expect(await gateway.takeRead('A', 'distinct', cwd, [])).toMatchObject({ local: true })
+    } finally {
+      lookup.mockRestore()
     }
     expect((await prepare('A', '../' + pdf, 'outside')).status).toBe(204)
     expect((await prepare('A', 'other/' + pdf, 'different-directory')).status).toBe(204)
