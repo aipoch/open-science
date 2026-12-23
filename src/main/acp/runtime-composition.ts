@@ -61,6 +61,7 @@ import type { LiteratureAttachmentAuthority } from '../literature/attachment-aut
 import type { LiteratureCatalog } from '../literature/catalog'
 import { LiteratureCitationDocument } from '../literature/citation-document'
 import type { LiteratureDocumentReader } from '../literature/document-reader'
+import type { LiteraturePdfImporter } from '../literature/pdf-importer'
 import { LITERATURE_LIBRARY_SEARCH_DEFAULT_LIMIT } from '../literature/library-mcp-contract'
 import type { LiteratureLibraryScope } from '../literature/library-mcp-contract'
 import type { PdfElementTools } from '../literature/pdf-structure/agent-reader'
@@ -233,6 +234,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   pdfElementReader?: PdfElementTools
   literatureAttachments?: Pick<LiteratureAttachmentAuthority, 'resolveVersion'>
   literatureCatalog?: Pick<LiteratureCatalog, 'getMany' | 'searchForAgent' | 'transact'>
+  literaturePdfImporter?: Pick<LiteraturePdfImporter, 'attachWorkspacePdf'>
   literaturePdfAcquisition?: Pick<
     import('../literature/agent-pdf-acquisition').AgentPdfAcquisition,
     'acquire'
@@ -339,6 +341,7 @@ const createAcpRuntime = ({
   pdfAnnotationAgent,
   literatureAttachments,
   literatureCatalog,
+  literaturePdfImporter,
   literaturePdfAcquisition,
   delegatedWork,
   fixedBackend,
@@ -798,6 +801,49 @@ const createAcpRuntime = ({
         ...(literatureCatalog
           ? {
               literatureLibrary: {
+                ...(literaturePdfImporter
+                  ? {
+                      attachPdf: async ({
+                        projectId,
+                        sessionId,
+                        workspaceCwd,
+                        itemId,
+                        path,
+                        signal
+                      }) => {
+                        signal?.throwIfAborted()
+                        const notebookRoot = getNotebookSessionRoot(dataRoot, projectId, sessionId)
+                        const notebookDataDir = join(notebookRoot, 'data')
+                        const sourcePath = await resolveAllowedImportFilePath(
+                          path,
+                          [notebookRoot, workspaceCwd],
+                          [notebookDataDir, workspaceCwd, notebookRoot],
+                          'literature'
+                        )
+                        if (extname(sourcePath).toLowerCase() !== '.pdf') {
+                          throw new Error(
+                            'Only PDF files can be attached to a Literature Library item.'
+                          )
+                        }
+                        const attached = await literaturePdfImporter.attachWorkspacePdf(
+                          { itemId, sourcePath },
+                          signal
+                        )
+                        return {
+                          itemId: attached.item.id,
+                          title: attached.item.item.title,
+                          attachmentId: attached.attachmentId,
+                          versionId: attached.versionId,
+                          filename: attached.filename,
+                          checksum: attached.checksum,
+                          sizeBytes: attached.sizeBytes,
+                          ...(attached.pageCount === undefined
+                            ? {}
+                            : { pageCount: attached.pageCount })
+                        }
+                      }
+                    }
+                  : {}),
                 ...(literaturePdfAcquisition
                   ? {
                       acquirePdf: async (request) =>

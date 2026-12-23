@@ -135,6 +135,30 @@ describe('LiteraturePdfImporter', () => {
     expect(options.uploads.deleteUpload).toHaveBeenCalledWith({ path })
   })
 
+  it('attaches a workspace PDF to an existing item without creating another item', async () => {
+    const { importer, options, path } = await setup()
+
+    await expect(
+      importer.attachWorkspacePdf({ itemId: item.id, sourcePath: path })
+    ).resolves.toMatchObject({
+      item,
+      attachmentId: 'attachment-1',
+      versionId: 'version-1',
+      filename: 'staged.pdf',
+      checksum: 'a'.repeat(64)
+    })
+
+    expect(options.catalog.attachContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: item.id,
+        filename: 'staged.pdf',
+        contentType: 'application/pdf'
+      })
+    )
+    expect(options.catalog.findItemByPdf).not.toHaveBeenCalled()
+    expect(options.uploads.resolveManagedUploadPath).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['PasswordException', '[pdf-password]'],
     ['InvalidPDFException', '[pdf-invalid]'],

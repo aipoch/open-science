@@ -18,6 +18,7 @@ import { AgentPdfAcquisition } from '../literature/agent-pdf-acquisition'
 import { LiteratureAttachmentAuthority } from '../literature/attachment-authority'
 import { LiteratureCatalog } from '../literature/catalog'
 import { LiteratureDocumentReader } from '../literature/document-reader'
+import type { LiteraturePdfImporter } from '../literature/pdf-importer'
 import { PdfElementAgentReader } from '../literature/pdf-structure/agent-reader'
 import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
@@ -75,6 +76,7 @@ export async function composeAgentRuntime({
   specialistService,
   memoryService,
   literatureCatalog,
+  literaturePdfImporter,
   literaturePdfAcquisition,
   taskNotifications,
   conversationSkillImporter,
@@ -127,6 +129,7 @@ export async function composeAgentRuntime({
   specialistService: SpecialistService
   memoryService: MemoryService
   literatureCatalog: LiteratureCatalog
+  literaturePdfImporter: LiteraturePdfImporter
   literaturePdfAcquisition: AgentPdfAcquisition
   taskNotifications: TaskNotificationService
   conversationSkillImporter: import('../skills/conversation-import').ConversationSkillImporter
@@ -231,6 +234,7 @@ export async function composeAgentRuntime({
       pdfAnnotationAgent,
       literatureAttachments: literatureAttachmentAuthority,
       literatureCatalog,
+      literaturePdfImporter,
       literaturePdfAcquisition,
       delegatedWork: delegatedWork.root,
       sideChatRelays: mainPromptSideChatRelay,

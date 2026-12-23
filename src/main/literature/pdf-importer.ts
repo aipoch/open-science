@@ -2,7 +2,12 @@ import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { assertPdfHeader, pdfImportParseError } from './pdf-attachment'
+import {
+  assertPdfHeader,
+  attachLiteraturePdf,
+  pdfImportParseError,
+  type AttachedLiteraturePdf
+} from './pdf-attachment'
 import { basename, extname } from 'node:path'
 import type { PdfAddToLiteratureRequest, PdfAnnotationSource } from '../../shared/pdf-annotations'
 import {
@@ -138,6 +143,30 @@ class LiteraturePdfImporter {
         }
       )
     })
+  }
+
+  // Callers must establish that sourcePath is an authorized file in the current session before
+  // calling. Unlike import(), this path never creates a new Library record.
+  async attachWorkspacePdf(
+    request: Readonly<{ itemId: string; sourcePath: string; filename?: string }>,
+    signal?: AbortSignal
+  ): Promise<AttachedLiteraturePdf & { item: LiteratureItemView }> {
+    const existing = await this.options.catalog.get(request.itemId)
+    if (!existing || existing.deletedAt || existing.mergedIntoItemId)
+      throw new Error('Literature Item is unavailable.')
+    const filename =
+      basename(request.filename ?? request.sourcePath)
+        .replace(/[<>:"/\\|?*\p{Cc}]/gu, ' ')
+        .trim()
+        .slice(0, 120) || 'paper.pdf'
+    const attached = await attachLiteraturePdf(
+      { content: this.options.content, catalog: this.options.catalog },
+      { sourcePath: request.sourcePath, itemId: request.itemId, filename },
+      signal
+    )
+    const item = await this.options.catalog.get(request.itemId)
+    if (!item) throw new Error('Literature Item is unavailable after importing its attachment.')
+    return { ...attached, item }
   }
 
   async import(

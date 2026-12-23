@@ -201,6 +201,49 @@ describe('Literature Library MCP server', () => {
     await server.close()
   })
 
+  it('attaches a workspace PDF to an existing Library record', async () => {
+    const attachPdf = vi.fn(async () => ({
+      itemId: 'item-1',
+      title: 'Research paper',
+      attachmentId: 'attachment-1',
+      versionId: 'version-1',
+      filename: 'paper.pdf',
+      checksum: 'a'.repeat(64),
+      sizeBytes: 12,
+      pageCount: 3
+    }))
+    const server = createLiteratureLibraryMcpServer({
+      searchLibrary: vi.fn(),
+      readAbstract: vi.fn(),
+      readPdf: vi.fn(),
+      saveToInbox: vi.fn(),
+      attachPdf
+    })
+    const client = await connect(server)
+    expect((await client.listTools()).tools.map(({ name }) => name)).toContain('attach_library_pdf')
+    const result = await client.callTool({
+      name: 'attach_library_pdf',
+      arguments: { itemId: 'item-1', path: 'inputs/paper.pdf' }
+    })
+    expect(result.structuredContent).toMatchObject({
+      itemId: 'item-1',
+      attachmentId: 'attachment-1',
+      filename: 'paper.pdf'
+    })
+    expect(attachPdf).toHaveBeenCalledWith({
+      itemId: 'item-1',
+      path: 'inputs/paper.pdf',
+      signal: expect.any(AbortSignal)
+    })
+    const missingPath = await client.callTool({
+      name: 'attach_library_pdf',
+      arguments: { itemId: 'item-1' }
+    })
+    expect(missingPath.isError).toBe(true)
+    await client.close()
+    await server.close()
+  })
+
   it('defaults browse requests to the current Project without a text query', async () => {
     const searchLibrary = vi.fn(async () => ({ items: [], totalCount: 0, hasMore: false }))
     const server = createLiteratureLibraryMcpServer({
