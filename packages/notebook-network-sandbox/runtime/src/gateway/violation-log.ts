@@ -26,8 +26,15 @@ const structuredPath = (text: string, failure: RegExp): string | undefined => {
       [record.error, record.message].some(
         (value) => typeof value === 'string' && failure.test(value)
       )
-    )
+    ) {
+      const diagnosticText = [record.error, record.message]
+        .filter((value): value is string => typeof value === 'string')
+        .join('\n')
+      // A structured envelope may contain a stale or unrelated record.path.
+      // Only trust it when every absolute path in the matching diagnostic agrees.
+      if (diagnosticPaths(diagnosticText).some((path) => path !== record.path)) return undefined
       return record.path
+    }
   } catch {
     // Fall through to line-based diagnostics for incomplete or mixed output.
   }

@@ -13,6 +13,20 @@ import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAccessDialog'
 import { notebookFolderAccessDirectoryPath } from './notebook-folder-access'
 
+const folderAccessMarkers = (run: NotebookRunRecord): string =>
+  [
+    run.text.stderr,
+    run.text.stdout,
+    run.text.traceback,
+    ...run.outputs.flatMap((output) =>
+      output.type === 'stream'
+        ? [output.text]
+        : output.type === 'error'
+          ? [output.message ?? '', output.traceback ?? '']
+          : []
+    )
+  ].join('\n')
+
 const FolderAccessAction = ({
   path,
   shell
@@ -99,6 +113,9 @@ export const NotebookFolderAccessNotice = ({
   run: NotebookRunRecord
 }): React.JSX.Element | null => {
   if (typeof window === 'undefined' || isRemoteWebSurface() || !window.api?.localFs) return null
+  if (/FOLDER_ACCESS_(?:APPROVED|DENIED|REVIEW_REQUIRED):/.test(folderAccessMarkers(run))) {
+    return null
+  }
   const path = notebookFolderAccessDirectoryPath(run, window.api.platform ?? '')
   if (!path) return null
   return (
@@ -119,7 +136,7 @@ const isEligibleLiveRun = (
     run.source !== 'agent' ||
     (run.endedAt ?? run.startedAt) < mountedAt ||
     dismissed.has(run.runId) ||
-    /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(run.text.stderr)
+    /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(folderAccessMarkers(run))
   ) {
     return false
   }
