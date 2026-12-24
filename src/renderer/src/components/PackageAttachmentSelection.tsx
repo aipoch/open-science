@@ -571,12 +571,12 @@ function formatIntroductionPrompt({
     'Required layout inside the delivery folder:',
     '- Business files and their folders at the top level',
     `- introduction/${filename} (the only file allowed directly in introduction/)`,
-    '- introduction/assets/ for presentation images, if needed',
     ...(format === 'html'
       ? [
-          '- introduction/styles/ for CSS, introduction/scripts/ for JS, and other subfolders for fonts and data, as needed'
+          '- For rich or interactive pages, keep introduction.html lightweight. Put styles, scripts, images, fonts and data in separate local files. A simple text introduction can use just the entry file.',
+          '- Use introduction/styles/ for CSS, introduction/scripts/ for classic JavaScript, introduction/assets/ for images, introduction/fonts/ for WOFF2 and introduction/data/ for JSON or TXT. Create only the folders you use.'
         ]
-      : []),
+      : ['- introduction/assets/ for presentation images, if needed']),
     'Link assets relative to the introduction file. Preserve case and URL-encode each path segment once. Do not use local disk paths, attachment/ or .resources/ for assets.'
   ].join('\n')
   const assetExample = formatAttachmentInsertion(format, {
@@ -588,11 +588,12 @@ function formatIntroductionPrompt({
     format === 'md'
       ? `Use only images as Markdown assets, e.g. ${assetExample}.`
       : [
-          'Keep HTML within 8 MiB. Use local images, CSS, WOFF2 fonts and classic JavaScript. The offline viewer supplies the runtime. Do not use remote dependencies, module imports or fetch.',
+          'Avoid Base64 embeds and large inline styles, scripts or datasets. For large tables and galleries, paginate or render only visible items. Keep the original dataset as a business attachment. Preserve source values, units and field meanings in display data. Label summaries separately and verify rows against the original.',
+          'Before delivery, check that introduction.html is under 8 MiB in UTF-8 and well below 10,000 parsed nodes, including text nodes. The offline viewer supplies the runtime. Do not use remote dependencies, module imports or fetch.',
           assetExample,
           '<link rel="stylesheet" href="./styles/main.css">',
           '<script defer src="./scripts/main.js"></script>',
-          'Resolve CSS URLs relative to the stylesheet. In scripts, use introduction.getAssetUrl("./assets/logo.png") for images and introduction.getAssetText("./data/chart.json") for JSON or text. Both return promises.'
+          'Use img src instead of srcset. Link CSS directly from HTML. Avoid @import, image-set() and escaped CSS identifiers. Resolve CSS URLs relative to the stylesheet. In scripts, use introduction.getAssetUrl("./assets/logo.png") for images and introduction.getAssetText("./data/chart.json") for JSON or text. Both return promises.'
         ].join('\n')
   const assets = assetPaths.map((path) =>
     JSON.stringify({
@@ -611,12 +612,12 @@ function formatIntroductionPrompt({
     })
   )
   return [
-    `Prepare ${filename} for readers of an Open-Science Session package. If the request and uploads leave the source unclear, ask the user which files or folder to process and wait for their answer. If a specified source is inaccessible, ask for access or an upload. In either case, stop before searching for alternatives or creating files.`,
+    `Prepare ${filename} for readers of an Open-Science Session package. When the user names a folder or supplies files, use that selection without asking for confirmation, even for a single file. If you cannot identify the source, ask the user which files or folder to process and wait for their answer. If you cannot access it, ask for access or an upload and wait. Never search for substitutes.`,
     "All snippets and both lists below are examples only. Use the user's actual selection without asking which list to use. Never search for, add, rename or omit files to match the examples.",
     'Start with a brief overview, then group attachments by purpose. Explain how to use them, link them in context and add descriptive alt text to images. Use only English filenames in examples. Preserve actual filenames in any language.',
     layout + '\n' + assetGuide,
     [
-      'Keep business files, Skills, Connectors and Specialists outside the introduction folder. Use confirmed destinations from the target package verbatim, including ./.resources/ links. Open-Science resolves ordinary file links as ./ followed by the URL-encoded package filename, even from introduction/. Do not use ../ or display labels for business links.',
+      'Keep business files, Skills, Connectors and Specialists outside the introduction folder. Use confirmed destinations from the target package verbatim, including ./.resources/ links. For ordinary attachments, use ./ followed by the URL-encoded package filename, even from introduction/. Open-Science looks these links up in the package attachment index. Verify them against the business file list. Opening the HTML directly from disk cannot test them. Never use ../ or display labels.',
       'Embed business images only when the target package marks them inlineImage=true. Images are loaded on demand. Link other attachments normally.',
       ...examples
     ].join('\n'),

@@ -989,7 +989,7 @@ it('separates introduction assets from business files across directory and forma
     'Business attachments and resources (examples only)\n{"name":"logo.png","destination":"./logo.png"'
   )
   expect(md).toContain('![Logo](./assets/logo.png)')
-  expect(md).not.toContain('getAssetText')
+  expect(md).not.toMatch(/getAssetText|Base64|10,000/)
 
   await pick(
     '[data-introduction-directory]',
@@ -999,14 +999,24 @@ it('separates introduction assets from business files across directory and forma
   const html = await copy('html')
   for (const [format, prompt] of Object.entries({ md, html })) {
     expect(prompt.split('\n\n')[0]).toContain('ask the user which files or folder to process')
+    expect(prompt).toContain('without asking for confirmation, even for a single file')
     expect(prompt).toContain('wait for their answer')
     expect(prompt).toContain('one resource folder')
     expect(prompt).toContain(`introduction/introduction.${format}`)
     expect(prompt).toContain('without asking which list to use')
+    expect(prompt).toContain('package attachment index')
   }
   expect(html).toMatch(/^[\x20-\x7e\n]+$/)
   expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
   expect(html).toContain('introduction/styles/ for CSS')
+  expect(html).toContain('A simple text introduction can use just the entry file.')
+  expect(html).toContain('For rich or interactive pages')
+  expect(html).toContain('Avoid @import, image-set()')
+  expect(html).toContain('Base64')
+  expect(html).toContain('10,000')
+  expect(html).toContain('8 MiB')
+  expect(html).toContain('paginate')
+  expect(html).toContain('Preserve source values, units and field meanings')
   expect(html).toContain('introduction.getAssetText')
   expect(html).toContain('introduction.getAssetUrl')
   expect(html).not.toMatch(/"path":"\.\/assets\/logo.png"|Private|secret/)
