@@ -123,7 +123,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
     expect(await overlay.boundingBox()).toEqual(homeBox)
     const frame = overlay.getByRole('status')
     await expect(frame).toHaveCSS('border-style', 'dashed')
-    await expect(frame.locator('svg')).toHaveAttribute('viewBox', '0 0 116 96')
+    await expect(frame.locator('svg')).toHaveAttribute('viewBox', '0 0 24 24')
     await expect(frame).not.toContainText('Destination project')
     expect(await frame.boundingBox()).toEqual({
       x: homeBox.x + 10,
