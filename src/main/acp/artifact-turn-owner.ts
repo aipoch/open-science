@@ -1,8 +1,8 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
-import type { PackageRetryTarget } from '../../shared/acp'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import type { ArtifactFile, ArtifactWriteEncoding } from '../../shared/artifacts'
 import type { ArtifactLiteratureRequest } from '../../shared/artifact-literature'
@@ -33,7 +33,7 @@ type ArtifactTurnProvenanceContext = {
 }
 
 type OpenExecutionArtifactTurnRequest = {
-  packageRetryTarget?: PackageRetryTarget
+  packageState?: PackageTurnState
   executionId: string
   workspaceCwd?: string
   appSessionId: string
@@ -142,7 +142,7 @@ type ArtifactTurnOwnerOptions = {
     setArtifactTurnBinding?: (
       sessionId: string,
       binding: {
-        packageRetryTarget?: PackageRetryTarget
+        packageState?: PackageTurnState
         ownerExecutionId: string
         artifactRunId?: string
         projectId: string
@@ -223,12 +223,12 @@ class ArtifactTurnOwner {
     if (this.activeTurnsByExecution.has(request.executionId)) {
       throw new Error(`Artifact execution is already active: ${request.executionId}`)
     }
-    return this.activate(this.createTurn(request, rootTransport), request.packageRetryTarget)
+    return this.activate(this.createTurn(request, rootTransport), request.packageState)
   }
 
   private async activate(
     turn: ArtifactTurn,
-    packageRetryTarget?: PackageRetryTarget
+    packageState?: PackageTurnState
   ): Promise<ArtifactTurnHandle> {
     const runContext = this.createRunContext(turn)
     return this.withHandoffLock(turn.currentRunFile, async () => {
@@ -282,7 +282,7 @@ class ArtifactTurnOwner {
         handoffWritten = true
         if (turn.updatesSessionNotebookContext) {
           this.options.notebook?.setArtifactTurnBinding?.(turn.appSessionId, {
-            ...(packageRetryTarget ? { packageRetryTarget } : {}),
+            ...(packageState ? { packageState } : {}),
             ownerExecutionId: turn.executionId,
             artifactRunId: turn.runId,
             projectId: turn.projectId,

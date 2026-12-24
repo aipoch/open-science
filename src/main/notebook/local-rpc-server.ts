@@ -1,3 +1,4 @@
+import type { PackageTurnState } from './package-turn-state'
 import { resolveEnvName } from '@aipoch/environment'
 import { normalizeKernelEnvironment } from './kernel-process-lifecycle.windows-posix'
 import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
@@ -508,7 +509,7 @@ type NotebookExecutionAuthorization = Readonly<{
 }>
 
 type ActiveArtifactTurnBinding = Readonly<{
-  packageRetryTarget?: import('../../shared/acp').PackageRetryTarget
+  packageState?: PackageTurnState
   artifactRunId?: string
   ownerExecutionId: string
   projectId: string
@@ -550,7 +551,7 @@ const installRequestKey = (params: Record<string, unknown>): string =>
 
 // A kernel refusal ends automatic recovery for this language until the next user turn.
 const blockedByPackageRefusal = (
-  turn: BoundArtifactTurn | undefined,
+  turn: PackageTurnState | undefined,
   method: string,
   params: Record<string, unknown>
 ): boolean => {
@@ -577,9 +578,7 @@ const blockedByPackageRefusal = (
 }
 
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
-  lastSuccessfulInstall?: string
-  refusedPackageLanguages?: Map<string, string | undefined>
-  pendingPackageLanguages?: Set<string>
+  packageState: PackageTurnState
   pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
@@ -2264,7 +2263,11 @@ class NotebookLocalRpcServer {
       this.claimedDurableExecutionAuthorizations.delete(sessionId)
       this.consumedExecutionToolCalls.delete(sessionId)
     }
-    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Map() }
+    const boundTurn: BoundArtifactTurn = {
+      ...binding,
+      packageState: binding.packageState ?? {},
+      pendingRequests: new Map()
+    }
     let ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     if (!ownedTurns) {
       ownedTurns = new Map()
@@ -2301,8 +2304,9 @@ class NotebookLocalRpcServer {
       notebook_bind_runtime: 'bindRuntime'
     }
     return (
-      blockedByPackageRefusal(turn, methods[tool], args) ||
-      (tool === 'manage_packages' && turn?.lastSuccessfulInstall === installRequestKey(args))
+      blockedByPackageRefusal(turn?.packageState, methods[tool], args) ||
+      (tool === 'manage_packages' &&
+        turn?.packageState.lastSuccessfulInstall === installRequestKey(args))
     )
   }
 
@@ -3518,7 +3522,7 @@ class NotebookLocalRpcServer {
         authenticatedBinding &&
         !authenticatedBinding.delegatedNotebook &&
         authenticatedBinding.delegatedWorkRole !== 'delegate'
-          ? initialTurn
+          ? initialTurn?.packageState
           : undefined
       if (blockedByPackageRefusal(packageTurn, method, resolvedParams)) {
         throw new RpcHttpError(

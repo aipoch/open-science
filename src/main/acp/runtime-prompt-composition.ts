@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import * as acp from '@agentclientprotocol/sdk'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { randomUUID } from 'node:crypto'
@@ -160,7 +161,7 @@ const composeAcpRuntimePromptOwners = (
     sessionId: string,
     executionId: string,
     provenanceContext: AcpPromptRequest['provenanceContext'],
-    packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
+    packageState?: PackageTurnState
   ): Promise<ArtifactTurnHandle | undefined> => {
     if (!base.artifactTurns) return undefined
     return base.artifactTurns.openRootExecution({
@@ -171,7 +172,7 @@ const composeAcpRuntimePromptOwners = (
         base.sessionCapabilities.artifactRoutingIdFor(sessionId) ?? sessionId,
       projectId: projectId(sessionId),
       agentName: currentFramework().displayName,
-      ...(packageRetryTarget ? { packageRetryTarget } : {}),
+      ...(packageState ? { packageState } : {}),
       provenanceContext
     })
   }

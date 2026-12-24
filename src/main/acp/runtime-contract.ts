@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -427,7 +428,7 @@ export type AcpRuntimeNotebookOptions = {
   setArtifactTurnBinding?: (
     sessionId: string,
     binding: {
-      packageRetryTarget?: import('../../shared/acp').PackageRetryTarget
+      packageState?: PackageTurnState
       ownerExecutionId: string
       projectId: string
       provenanceContext: import('../../shared/notebook').NotebookRunProvenanceContext

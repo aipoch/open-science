@@ -1,3 +1,4 @@
+import type { PackageTurnState } from './package-turn-state'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import type { AcpPermissionRequest } from '../../shared/acp'
@@ -5202,9 +5203,9 @@ describe('notebook local RPC server', () => {
       true,
       service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
-    const bind = (ownerExecutionId: string, runtimeId?: string): void =>
+    const bind = (ownerExecutionId: string, packageState: PackageTurnState = {}): void =>
       server.setArtifactTurnBinding('session-1', {
-        ...(runtimeId ? { packageRetryTarget: { language: 'python' as const, runtimeId } } : {}),
+        packageState,
         ownerExecutionId,
         projectId: 'default-project',
         provenanceContext: {
@@ -5229,7 +5230,8 @@ describe('notebook local RPC server', () => {
       })
     const request = { language: 'python', packages: ['boltons'] }
     try {
-      bind('first')
+      const firstState = {}
+      bind('first', firstState)
       let finish!: () => void
       const pending = new Promise<void>((resolve) => {
         finish = resolve
@@ -5291,6 +5293,11 @@ describe('notebook local RPC server', () => {
       expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
       expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
       await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('first', firstState)
+      install.mockClear()
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(install).not.toHaveBeenCalled()
+      await server.clearArtifactTurnBinding('session-1', 'first')
       bind('second')
       install.mockResolvedValue({ ok: true, log: '', needsRestart: false, method: 'pip' })
       const retry = { ...request, usePip: true }
@@ -5302,7 +5309,7 @@ describe('notebook local RPC server', () => {
       ).toBe(200)
       expect((await call('managePackages', retry)).status).toBe(200)
       await server.clearArtifactTurnBinding('session-1', 'second')
-      bind('third', 'confirmed')
+      bind('third', { packageRetryTarget: { language: 'python', runtimeId: 'confirmed' } })
       expect((await call('managePackages', { ...retry, language: 'r' })).status).toBe(409)
       expect((await call('managePackages', { ...retry, expectedRuntimeId: 'other' })).status).toBe(
         200
