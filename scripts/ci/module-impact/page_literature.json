@@ -150,6 +150,7 @@
     "src/renderer/src/pages/literature/list/LiteratureSelectionToolbar.tsx",
     "src/renderer/src/pages/literature/list/LiteratureInboxList.tsx",
     "src/renderer/src/pages/literature/list/LiteratureResultsTable.tsx",
+    "src/renderer/src/pages/literature/list/LiteratureSearchHighlight.tsx",
     "src/renderer/src/pages/literature/list/LiteratureRowMenu.tsx",
     "src/renderer/src/pages/literature/duplicates/LiteratureMergeDialog.tsx",
     "src/renderer/src/pages/literature/imports/LiteratureCreateItemDialog.tsx",
