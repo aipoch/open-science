@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, rm, rmdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
+import type { PackageRetryTarget } from '../../shared/acp'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import type { ArtifactFile, ArtifactWriteEncoding } from '../../shared/artifacts'
 import type { ArtifactLiteratureRequest } from '../../shared/artifact-literature'
@@ -32,6 +33,7 @@ type ArtifactTurnProvenanceContext = {
 }
 
 type OpenExecutionArtifactTurnRequest = {
+  packageRetryTarget?: PackageRetryTarget
   executionId: string
   workspaceCwd?: string
   appSessionId: string
@@ -140,6 +142,7 @@ type ArtifactTurnOwnerOptions = {
     setArtifactTurnBinding?: (
       sessionId: string,
       binding: {
+        packageRetryTarget?: PackageRetryTarget
         ownerExecutionId: string
         artifactRunId?: string
         projectId: string
@@ -220,10 +223,13 @@ class ArtifactTurnOwner {
     if (this.activeTurnsByExecution.has(request.executionId)) {
       throw new Error(`Artifact execution is already active: ${request.executionId}`)
     }
-    return this.activate(this.createTurn(request, rootTransport))
+    return this.activate(this.createTurn(request, rootTransport), request.packageRetryTarget)
   }
 
-  private async activate(turn: ArtifactTurn): Promise<ArtifactTurnHandle> {
+  private async activate(
+    turn: ArtifactTurn,
+    packageRetryTarget?: PackageRetryTarget
+  ): Promise<ArtifactTurnHandle> {
     const runContext = this.createRunContext(turn)
     return this.withHandoffLock(turn.currentRunFile, async () => {
       let handoffWritten = false
@@ -276,6 +282,7 @@ class ArtifactTurnOwner {
         handoffWritten = true
         if (turn.updatesSessionNotebookContext) {
           this.options.notebook?.setArtifactTurnBinding?.(turn.appSessionId, {
+            ...(packageRetryTarget ? { packageRetryTarget } : {}),
             ownerExecutionId: turn.executionId,
             artifactRunId: turn.runId,
             projectId: turn.projectId,

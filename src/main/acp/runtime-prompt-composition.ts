@@ -159,7 +159,8 @@ const composeAcpRuntimePromptOwners = (
   const openArtifact = async (
     sessionId: string,
     executionId: string,
-    provenanceContext: AcpPromptRequest['provenanceContext']
+    provenanceContext: AcpPromptRequest['provenanceContext'],
+    packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
   ): Promise<ArtifactTurnHandle | undefined> => {
     if (!base.artifactTurns) return undefined
     return base.artifactTurns.openRootExecution({
@@ -170,6 +171,7 @@ const composeAcpRuntimePromptOwners = (
         base.sessionCapabilities.artifactRoutingIdFor(sessionId) ?? sessionId,
       projectId: projectId(sessionId),
       agentName: currentFramework().displayName,
+      ...(packageRetryTarget ? { packageRetryTarget } : {}),
       provenanceContext
     })
   }

@@ -6,12 +6,13 @@ import { useSettingsStore } from '@/stores/settings-store'
 import { Button } from '@/components/ui/button'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useNotebookMemoryNoticeStore } from '@/stores/notebook-memory-notice-store'
+import type { PackageRetryTarget } from '../../../../shared/acp'
 import type { NotebookSessionRequest } from '../../../../shared/notebook'
 
 const PackageRecoveryContext = createContext<
   | {
       session: NotebookSessionRequest
-      prepare?: (prompt: string, instructions: string) => void
+      prepare?: (prompt: string, instructions: string, target: PackageRetryTarget) => void
       exportDiagnostics?: () => void
     }
   | undefined
@@ -141,6 +142,7 @@ function RecoveryActions({
           installer,
           channels
         })
+        const retryTarget = { language: choice.language, runtimeId: choice.envId }
         const details = { runtime: choice.label, specs: (packages as string[]).join(', ') }
         const prompt =
           operation === 'uninstall'
@@ -169,7 +171,8 @@ function RecoveryActions({
                 runtime: selected,
                 request
               }
-            )
+            ),
+            retryTarget
           )
           return
         }
@@ -178,7 +181,8 @@ function RecoveryActions({
           t(
             'Only if this session still uses {{runtime}}, recheck with {{manager}} once and verify the result. Request: {{request}}',
             { runtime: selected, manager: 'manage_packages', request }
-          )
+          ),
+          retryTarget
         )
       }
     } catch {

@@ -200,6 +200,36 @@ describe('NotebookPackageOperations', () => {
     }
   )
 
+  it.each(['before admission', 'inside the write lock'])(
+    'refuses a confirmed retry if the binding changes %s',
+    async (when) => {
+      const active = session('retry', binding('python', '/managed/python', 'managed', 'analysis'))
+      const { owner, options } = harness(active)
+      const request = {
+        sessionId: 'retry',
+        language: 'python' as const,
+        packages: ['boltons'],
+        expectedRuntimeId: '/managed/python'
+      }
+      const changeTarget = (): void =>
+        active.setRuntimeBinding('python', binding('python', '/other/python', 'managed', 'other'))
+      if (when === 'before admission') changeTarget()
+      else {
+        const runMutation = options.environmentOperations.runMutation
+        options.environmentOperations.runMutation = (...args) => {
+          changeTarget()
+          return runMutation(...args)
+        }
+      }
+      await expect(owner.manage(request)).resolves.toMatchObject({
+        ok: false,
+        installerStarted: false,
+        error: expect.stringContaining('target changed')
+      })
+      expect(options.installPackages).not.toHaveBeenCalled()
+    }
+  )
+
   it('checks the new binding and its install permission after a kernel refusal', async () => {
     const active = session('retry', binding('python', '/managed/python', 'managed', 'analysis'))
     const { owner, options } = harness(active, {

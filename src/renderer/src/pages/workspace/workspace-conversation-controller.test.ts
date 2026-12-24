@@ -693,12 +693,24 @@ describe('workspace conversation controller', () => {
       await act(async () =>
         hook.result.current.actions.submit.draft({
           forcedSkillIds: [],
-          packageDraft: { sessionId, text, instructions: 'exact request' }
+          packageDraft: {
+            sessionId,
+            text,
+            instructions: 'exact request',
+            target: { language: 'python', runtimeId: 'chosen' }
+          }
         })
       )
       const sent = vi.mocked(input.runtime.sendMessage).mock.calls[0][0]
       expect(sent.text).toBe('hello')
-      expect(sent.packageInstructions).toBe(expected)
+      expect(sent.packageInstructions).toEqual(
+        expected
+          ? {
+              text: expected,
+              target: { language: 'python', runtimeId: 'chosen' }
+            }
+          : undefined
+      )
     }
   )
 

@@ -5202,8 +5202,9 @@ describe('notebook local RPC server', () => {
       true,
       service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
     )
-    const bind = (ownerExecutionId: string): void =>
+    const bind = (ownerExecutionId: string, runtimeId?: string): void =>
       server.setArtifactTurnBinding('session-1', {
+        ...(runtimeId ? { packageRetryTarget: { language: 'python' as const, runtimeId } } : {}),
         ownerExecutionId,
         projectId: 'default-project',
         provenanceContext: {
@@ -5229,7 +5230,48 @@ describe('notebook local RPC server', () => {
     const request = { language: 'python', packages: ['boltons'] }
     try {
       bind('first')
-      expect((await call('managePackages', request)).status).toBe(200)
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      install.mockImplementationOnce(async () => {
+        await pending
+        return {
+          ok: false,
+          log: '',
+          needsRestart: false,
+          installerStarted: false,
+          reason: 'kernel_cleanup_unverified',
+          target: {
+            language: 'python',
+            selection: 'implicit-default',
+            runtimeSource: 'managed',
+            runtimeId: 'python',
+            label: 'Python',
+            environmentName: 'default-python'
+          }
+        }
+      })
+      const first = call('managePackages', request)
+      await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
+      try {
+        expect((await call('managePackages', request)).status).toBe(409)
+      } finally {
+        finish()
+      }
+      expect((await first).status).toBe(200)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'analysis'
+        })
+      ).toBe(false)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'python'
+        })
+      ).toBe(true)
       expect((await call('managePackages', request)).status).toBe(409)
       expect(server.blocksPackageRecovery('session-1', 'notebook_restart', {})).toBe(true)
       expect(
@@ -5260,8 +5302,12 @@ describe('notebook local RPC server', () => {
       ).toBe(200)
       expect((await call('managePackages', retry)).status).toBe(200)
       await server.clearArtifactTurnBinding('session-1', 'second')
-      bind('third')
-      expect((await call('managePackages', retry)).status).toBe(200)
+      bind('third', 'confirmed')
+      expect((await call('managePackages', { ...retry, language: 'r' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, expectedRuntimeId: 'other' })).status).toBe(
+        200
+      )
+      expect(install.mock.calls.at(-1)?.[0].expectedRuntimeId).toBe('confirmed')
     } finally {
       await server.close()
     }

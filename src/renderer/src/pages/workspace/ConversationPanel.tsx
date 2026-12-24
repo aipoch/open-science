@@ -13,6 +13,7 @@ import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
 
+import type { PackageRetryTarget } from '../../../../shared/acp'
 import { PackageRecoveryProvider } from './PackageRecovery'
 import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
@@ -2188,8 +2189,8 @@ const ConversationPanel = ({
               workspaceCwd: notebookReference?.workspaceCwd ?? activeSession.cwd ?? ''
             },
             prepare: canPrepare
-              ? (text: string, instructions: string) => {
-                  setPackageDraft({ sessionId: activeSession.id, text, instructions })
+              ? (text: string, instructions: string, target: PackageRetryTarget) => {
+                  setPackageDraft({ sessionId: activeSession.id, text, instructions, target })
                   startResearchFromTranscript(text)
                 }
               : undefined,

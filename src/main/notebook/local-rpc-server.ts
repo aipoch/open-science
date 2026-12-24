@@ -1,3 +1,5 @@
+import { resolveEnvName } from '@aipoch/environment'
+import { normalizeKernelEnvironment } from './kernel-process-lifecycle.windows-posix'
 import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
 import { extractPdfTextPages } from '../uploads/pdf-text-extraction'
 import { renderPdfPagePreviews } from '../uploads/attachment-media'
@@ -506,6 +508,7 @@ type NotebookExecutionAuthorization = Readonly<{
 }>
 
 type ActiveArtifactTurnBinding = Readonly<{
+  packageRetryTarget?: import('../../shared/acp').PackageRetryTarget
   artifactRunId?: string
   ownerExecutionId: string
   projectId: string
@@ -553,6 +556,17 @@ const blockedByPackageRefusal = (
 ): boolean => {
   const refused = turn?.refusedPackageLanguages
   if (!refused) return false
+  if (
+    method === 'restart' &&
+    (params.language === 'python' || params.language === 'r') &&
+    typeof params.environment === 'string'
+  ) {
+    const blocked = refused.get(params.language)
+    if (blocked) {
+      const requested = resolveEnvName(params.language, params.environment)
+      return normalizeKernelEnvironment(requested) === normalizeKernelEnvironment(blocked)
+    }
+  }
   if (method === 'shutdown') return true
   if (method === 'restart' && params.kernel !== 'repl' && !params.language) return true
   return (
@@ -564,7 +578,8 @@ const blockedByPackageRefusal = (
 
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
   lastSuccessfulInstall?: string
-  refusedPackageLanguages?: Set<string>
+  refusedPackageLanguages?: Map<string, string | undefined>
+  pendingPackageLanguages?: Set<string>
   pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
@@ -2814,6 +2829,7 @@ class NotebookLocalRpcServer {
       return events?.length ? { manualKernelTerminations: events } : {}
     }
     let writeProducerSignal: AbortSignal | undefined
+    let releasePackageRequest: (() => void) | undefined
     let removeProducerCancellation: (() => void) | undefined
     let artifactAdmission: ReturnType<PendingRequestBudget['acquire']> | undefined
     let settle!: () => void
@@ -3520,6 +3536,28 @@ class NotebookLocalRpcServer {
           'This install already succeeded in this turn. Verify with inspect_packages or notebook_execute.'
         )
       }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        typeof resolvedParams.language === 'string'
+      ) {
+        const language = resolvedParams.language
+        const target = packageTurn.packageRetryTarget
+        if (target) {
+          if (language !== target.language)
+            throw new RpcHttpError(409, 'Package retry language changed.')
+          resolvedParams.expectedRuntimeId = target.runtimeId
+        }
+        const pending = (packageTurn.pendingPackageLanguages ??= new Set())
+        if (pending.has(language)) {
+          throw new RpcHttpError(
+            409,
+            'A package operation is already in progress. Wait for its result.'
+          )
+        }
+        pending.add(language)
+        releasePackageRequest = () => pending.delete(language)
+      }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
@@ -3583,8 +3621,14 @@ class NotebookLocalRpcServer {
           result.reason === 'kernel_in_use') &&
         typeof resolvedParams.language === 'string'
       ) {
-        packageTurn.refusedPackageLanguages ??= new Set()
-        packageTurn.refusedPackageLanguages.add(resolvedParams.language)
+        packageTurn.refusedPackageLanguages ??= new Map()
+        const environment =
+          isRecord(result.target) &&
+          result.target.runtimeSource === 'managed' &&
+          typeof result.target.environmentName === 'string'
+            ? result.target.environmentName
+            : undefined
+        packageTurn.refusedPackageLanguages.set(resolvedParams.language, environment)
       }
       writeJson(response, 200, { result, ...terminationMetadata() })
     } catch (error) {
@@ -3676,6 +3720,7 @@ class NotebookLocalRpcServer {
         }
       )
     } finally {
+      releasePackageRequest?.()
       removeProducerCancellation?.()
       request.off('aborted', abortDisconnectedRequest)
       response.off('close', abortDisconnectedResponse)

@@ -161,7 +161,8 @@ const useAcpRuntime = (): {
     notebookSubmission?: AcpPromptRequest['notebookSubmission'],
     sendAttempt?: AcpPromptRequest['sendAttempt'],
     historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings'],
-    recoverPreparation?: true
+    recoverPreparation?: true,
+    packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
   ) => Promise<AcpRuntimeState>
   respondToPermission: (
     requestId: string,
@@ -609,7 +610,8 @@ const useAcpRuntime = (): {
       notebookSubmission?: AcpPromptRequest['notebookSubmission'],
       sendAttempt?: AcpPromptRequest['sendAttempt'],
       historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings'],
-      recoverPreparation?: true
+      recoverPreparation?: true,
+      packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
     ) =>
       runPromptAction(() =>
         window.api.acp.sendPrompt({
@@ -618,6 +620,7 @@ const useAcpRuntime = (): {
           memoryEnabled,
           ...(sendAttempt ? { sendAttempt } : {}),
           ...(recoverPreparation ? { recoverPreparation } : {}),
+          ...(packageRetryTarget ? { packageRetryTarget } : {}),
           ...(historyAttachmentBindings?.length ? { historyAttachmentBindings } : {}),
           attachments,
           // Omit the field entirely when no skills were picked so the request stays minimal.

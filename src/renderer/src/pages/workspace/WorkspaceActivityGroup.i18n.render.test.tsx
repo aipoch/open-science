@@ -761,6 +761,7 @@ describe('WorkspaceActivityGroup i18n', () => {
       expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
       expect(prepare.mock.calls[0][0]).not.toMatch(/python.exe|manage_packages|[{}]/)
       expect(prepare.mock.calls[0][1]).toContain('C:/python.exe')
+      expect(prepare.mock.calls[0][2]).toEqual({ language: 'python', runtimeId: 'C:/python.exe' })
       expect(prepare.mock.calls[0][0]).not.toMatch(/secret|private|64d14ddb/)
       state.mockResolvedValue({
         sessionId: '405',
@@ -803,6 +804,10 @@ describe('WorkspaceActivityGroup i18n', () => {
       expect(prepare).not.toHaveBeenCalled()
       await act(async () => button('analysis')?.click())
       expect(prepare.mock.calls[0][1]).toContain('D:/analysis/python.exe')
+      expect(prepare.mock.calls[0][2]).toEqual({
+        language: 'python',
+        runtimeId: 'D:/analysis/python.exe'
+      })
       expect(prepare.mock.calls[0][1]).toContain('notebook_bind_runtime')
       expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
       let finish!: () => void

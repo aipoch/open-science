@@ -1,3 +1,4 @@
+import type { PackageRetryTarget } from '../../../../shared/acp'
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
 import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
 import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
@@ -68,7 +69,12 @@ type WorkspaceConversationRuntime = Pick<
 >
 
 type DraftSubmitIntent = {
-  packageDraft?: { sessionId: string; text: string; instructions: string }
+  packageDraft?: {
+    sessionId: string
+    text: string
+    instructions: string
+    target: PackageRetryTarget
+  }
   forcedSkillIds: string[]
   onAccepted?: () => void
   mode?: 'continue' | 'branch' | 'plan-first' | 'retry-reconfigure'
@@ -852,7 +858,12 @@ const useWorkspaceConversationController = (
             packageDraft &&
             packageDraft.sessionId === activeSession?.id &&
             packageDraft.text === docToText(submitted.doc)
-              ? { packageInstructions: packageDraft.instructions }
+              ? {
+                  packageInstructions: {
+                    text: packageDraft.instructions,
+                    target: packageDraft.target
+                  }
+                }
               : {}),
             attachments: submitted.attachments,
             annotations: submitted.annotations,

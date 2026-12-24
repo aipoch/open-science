@@ -210,7 +210,8 @@ type AcpPromptTurnArtifacts = Readonly<{
   open: (
     sessionId: string,
     executionId: string,
-    provenance: AcpPromptRequest['provenanceContext']
+    provenance: AcpPromptRequest['provenanceContext'],
+    packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
   ) => Promise<ArtifactTurnHandle | undefined>
   promptMessageIdFor: (artifact: ArtifactTurnHandle | undefined) => string | undefined
   publish: (
@@ -839,7 +840,12 @@ class AcpPromptTurnWorkflow {
       teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
     }
     const execute = async (): Promise<ProviderPromptOutcome> => {
-      artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
+      artifact = await artifacts.open(
+        sessionId,
+        turnToken,
+        request.provenanceContext,
+        ...(request.packageRetryTarget ? ([request.packageRetryTarget] as const) : [])
+      )
       if ((await this.checkpoint(interaction)) === 'cancelled') {
         return Object.freeze({ kind: 'not-dispatched' })
       }

@@ -171,6 +171,7 @@ const notebookLocalRpcRequestSchemas = {
     packages: z.array(z.string().min(1)).min(1)
   }),
   managePackages: notebookSessionRequestSchema.extend({
+    expectedRuntimeId: z.string().min(1).optional(),
     language: notebookLanguageSchema,
     packages: z.array(z.string().min(1)).min(1),
     usePip: z.boolean().optional(),

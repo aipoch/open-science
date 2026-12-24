@@ -172,6 +172,15 @@ const isWindowsBootObservation = (value: unknown): value is WindowsBootObservati
   )
 }
 
+export const normalizeKernelEnvironment = (
+  name: string,
+  platform: NodeJS.Platform = process.platform
+): string => {
+  if (platform === 'win32') return name.toLowerCase().replace(/\.+$/u, '')
+  if (platform === 'darwin') return name.toLowerCase()
+  return name
+}
+
 const checkpointBinding = (record: Partial<KernelProcessRecord>): string => {
   const identity = { ...record }
   delete identity.windowsBootCheckpointBinding
@@ -183,7 +192,7 @@ const hasValidCheckpoint = (record: Partial<KernelProcessRecord>): boolean => {
   if (checkpoint === undefined) return record.windowsBootCheckpointBinding === undefined
   return (
     record.platform === 'win32' &&
-    !record.windowsJobName &&
+    !record.windowsJobScope &&
     !!record.windowsBootObservation &&
     !!checkpoint &&
     hasValidWindowsBootIds(checkpoint.bootId, checkpoint.recordId) &&
@@ -577,21 +586,17 @@ class KernelProcessLifecycleOwner {
     return writers
   }
 
-  private normalizeEnvironment(name: string): string {
-    if (this.platform === 'win32') return name.toLowerCase().replace(/\.+$/u, '')
-    if (this.platform === 'darwin') return name.toLowerCase()
-    return name
-  }
-
   private recordMatchesEnvironment(
     record: KernelProcessRecord,
-    environment: string,
-    { includeUnknown = false }: { includeUnknown?: boolean } = {}
-  ): boolean {
+    environment: string
+  ): boolean | undefined {
     if (record.processKey === 'repl') return false
     const [kind, nameInReceipt] = record.processKey.split(':', 2)
-    if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return includeUnknown
-    return this.normalizeEnvironment(nameInReceipt) === this.normalizeEnvironment(environment)
+    if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return undefined
+    return (
+      normalizeKernelEnvironment(nameInReceipt, this.platform) ===
+      normalizeKernelEnvironment(environment, this.platform)
+    )
   }
 
   hasReceiptsForEnvironment(
@@ -627,7 +632,10 @@ class KernelProcessLifecycleOwner {
         ) {
           continue
         }
-        if (!this.recordMatchesEnvironment(record, environment, { includeUnknown: true })) continue
+        const matches = this.recordMatchesEnvironment(record, environment)
+        // An unknown process key can block every environment, so switching is unsafe to suggest.
+        if (matches === undefined) return 'kernel_record_unreadable'
+        if (!matches) continue
         unresolved = true
         if (activeReceiptIds?.has(record.receiptId)) active = true
       }
@@ -1157,8 +1165,9 @@ class KernelProcessLifecycleOwner {
     if (
       legacy &&
       (legacy.boot === 'same' || firstBoot) &&
-      !record.windowsJobName &&
-      probe === 'unknown' &&
+      (!record.windowsJobName
+        ? probe === 'unknown'
+        : probe === 'windows-job-unscoped' && !record.windowsJobScope) &&
       record.pid &&
       this.readCheckpoint &&
       this.controller.windowsHostExited?.(record.pid) &&

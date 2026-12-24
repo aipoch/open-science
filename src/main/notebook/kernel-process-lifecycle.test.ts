@@ -27,7 +27,8 @@ vi.mock('../process-tree-windows', () => ({ reapWindowsOwnedJob }))
 const inspectWindowsJob = vi.hoisted(() =>
   vi.fn<typeof import('./kernel-process-recovery.windows').inspectWindowsJob>()
 )
-vi.mock('./kernel-process-recovery.windows', () => ({
+vi.mock(import('./kernel-process-recovery.windows'), async (importOriginal) => ({
+  ...(await importOriginal()),
   inspectWindowsJob,
   readWindowsBootCheckpoint: async () => undefined
 }))
@@ -917,6 +918,39 @@ describe('KernelProcessLifecycleOwner', () => {
     }
   )
 
+  it('requires continuous boot evidence for a missing unscoped Job with a repeated GUID', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-job-checkpoint-'))
+    const checkpoint = { bootId: 20, recordId: 100, digest: 'a'.repeat(64) }
+    const options = {
+      storageRoot: root,
+      platform: 'win32' as const,
+      readWindowsBootObservation: async () => ({
+        hostHash: 'a'.repeat(64),
+        bootIdentity: `windows-boot:${bootA}`
+      }),
+      readWindowsBootCheckpoint: vi.fn(async (previous?: typeof checkpoint) =>
+        previous ? ('restarted' as const) : checkpoint
+      )
+    }
+    const owner = new KernelProcessLifecycleOwner(options)
+    const scope = { laneKey: 'lane', processKey: 'python:default-python', kernelEpochId: 'epoch' }
+    owner.recordSpawned(owner.beginSpawn(scope, undefined, undefined, true), { pid: 4242 })
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
+    const scan = (): Promise<void> =>
+      new KernelProcessLifecycleOwner(options).recover({ allowUnverifiedReceipts: true })
+    inspectWindowsJob.mockResolvedValue('windows-job-unscoped')
+    await scan()
+    expect(owner.hasReceipts()).toBe(true)
+    inspectWindowsJob.mockResolvedValue('active')
+    await scan()
+    expect(owner.hasReceipts()).toBe(true)
+    inspectWindowsJob.mockResolvedValue('windows-job-unscoped')
+    await scan()
+    expect(options.readWindowsBootCheckpoint).toHaveBeenLastCalledWith(checkpoint)
+    expect(owner.hasReceipts()).toBe(false)
+    expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
+  })
+
   it('retains a missing unscoped Job until a verified restart on the original machine', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-job-boot-'))
     const options = { storageRoot: root, platform: 'win32' as const }
@@ -1282,6 +1316,7 @@ describe('KernelProcessLifecycleOwner', () => {
     expect(probe).not.toHaveBeenCalled()
     expect(terminate).not.toHaveBeenCalled()
     expect(restarted.hasReceiptsForEnvironment('default-python')).toBe(true)
+    expect(restarted.environmentBlocker('default-python')).toBe('kernel_record_unreadable')
     await expect(readFile(unknownActiveReceipt.path, 'utf8')).resolves.toContain(
       unknownActiveReceipt.receiptId
     )

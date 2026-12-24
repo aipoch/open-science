@@ -121,7 +121,10 @@ import {
 } from './workspace-runtime-session-branch-owner'
 import { cleanupUnsentWorkspaceSession } from './workspace-runtime-session-cleanup-owner'
 type SendWorkspaceMessageIntent = {
-  packageInstructions?: string
+  packageInstructions?: {
+    text: string
+    target: NonNullable<AcpPromptRequest['packageRetryTarget']>
+  }
   expectedFrameworkId?: AgentFrameworkId
   sessionId?: string
   // Optional durable caller identity for restart-safe application-owned prompts.
@@ -354,6 +357,7 @@ const ownsPrompt = (sessionId: string, messageId: string): boolean => {
 }
 
 type PromptDispatch = {
+  packageRetryTarget?: AcpPromptRequest['packageRetryTarget']
   trace?: WorkspaceSendAttemptTrace
   providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined
   sessionId: string
@@ -463,16 +467,17 @@ const dispatchPrompt = (
   let result: ReturnType<WorkspaceCommandRuntime['sendPrompt']>
   try {
     request.beforeDispatch?.()
-    if (request.waitForDispatch && trace?.identity) {
+    if ((request.waitForDispatch && trace?.identity) || request.packageRetryTarget) {
       result = runtime.sendPrompt(
         ...args,
         referencedSessions,
         currentImages,
         request.parts,
         request.notebookSubmission,
-        trace.identity,
+        trace?.identity,
         request.replay?.historyAttachmentBindings,
-        true
+        request.waitForDispatch && trace?.identity ? true : undefined,
+        ...(request.packageRetryTarget ? ([request.packageRetryTarget] as const) : [])
       )
     } else
       result = request.replay?.historyAttachmentBindings?.length
@@ -2151,7 +2156,10 @@ const performSendWorkspaceMessage = async (
         sessionId,
         messageId: appended.messageId,
         // Exact runtime identifiers belong to this dispatch only, not the visible conversation.
-        content: input.packageInstructions ? `${content}\n${input.packageInstructions}` : content,
+        content: input.packageInstructions
+          ? `${content}\n${input.packageInstructions.text}`
+          : content,
+        packageRetryTarget: input.packageInstructions?.target,
         annotations,
         attachments: promptMedia?.currentAttachments ?? promptAttachments,
         forcedSkillIds: input.forcedSkillIds,

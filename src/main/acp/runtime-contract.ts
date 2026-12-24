@@ -427,6 +427,7 @@ export type AcpRuntimeNotebookOptions = {
   setArtifactTurnBinding?: (
     sessionId: string,
     binding: {
+      packageRetryTarget?: import('../../shared/acp').PackageRetryTarget
       ownerExecutionId: string
       projectId: string
       provenanceContext: import('../../shared/notebook').NotebookRunProvenanceContext
