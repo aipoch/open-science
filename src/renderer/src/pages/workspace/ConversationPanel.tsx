@@ -3928,7 +3928,6 @@ const ConversationPanel = ({
                                         >
                                           <span className="inline-flex">
                                             <SplitButtonTrigger
-                                              data-split-filled={canQueueMessage}
                                               variant="ghost"
                                               size="icon"
                                               type="button"
@@ -4037,7 +4036,6 @@ const ConversationPanel = ({
                                           }}
                                         >
                                           <SplitButtonTrigger
-                                            data-split-filled="true"
                                             type="button"
                                             variant="ghost"
                                             size="icon"

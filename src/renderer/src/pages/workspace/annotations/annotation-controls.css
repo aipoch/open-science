@@ -48,8 +48,19 @@
 .annotation-style-split [data-split-trigger]::after {
   content: none;
 }
-.annotation-style-split:is(:hover, [data-open='true']) {
-  background: color-mix(in srgb, var(--muted) 30%, transparent);
+.annotation-style-split[data-open='true'] {
+  background: var(--muted);
+}
+.annotation-style-split[data-open='true'] button {
+  background: transparent;
+}
+@media (hover: hover) {
+  .annotation-style-split:hover {
+    background: var(--muted);
+  }
+  .annotation-style-split:hover button {
+    background: transparent;
+  }
 }
 
 .annotation-style-trigger:not([data-split-trigger]) > svg {
@@ -178,4 +189,8 @@
     transition: none;
     transform: none;
   }
+}
+
+.pdf-tool-options[data-split-panel]:not([data-popover-panel]) {
+  box-shadow: var(--shadow-menu);
 }

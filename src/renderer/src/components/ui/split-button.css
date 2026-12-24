@@ -1,21 +1,10 @@
-/* Geometry belongs to the group; each segment retains its business tone and size. */
-.split-button-group,
-[data-radix-popper-content-wrapper]:has(> [data-split-panel]) {
-  --split-contact: rgb(24 36 32 / 9%);
-  --split-ambient: rgb(24 36 32 / 8.5%);
-}
-.dark .split-button-group,
-.dark [data-radix-popper-content-wrapper]:has(> [data-split-panel]) {
-  --split-contact: rgb(0 0 0 / 27%);
-  --split-ambient: rgb(0 0 0 / 25%);
-}
-.split-button-group[data-open='true'] {
-  box-shadow:
-    0 1px 4px var(--split-contact),
-    0 5px 16px var(--split-ambient);
-}
+/* Radix owns this wrapper. The panel's animated clip would cut off its own shadow. */
 [data-radix-popper-content-wrapper]:has(> [data-split-panel][data-state='open']) {
-  filter: drop-shadow(0 1px 2px var(--split-contact)) drop-shadow(0 5px 8px var(--split-ambient));
+  filter: drop-shadow(0 1px 2px rgb(24 36 32 / 9%)) drop-shadow(0 5px 8px rgb(24 36 32 / 8.5%));
+
+  .dark & {
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 27%)) drop-shadow(0 5px 8px rgb(0 0 0 / 25%));
+  }
 }
 /* Cut a notch out of the shadow where the two surfaces touch. The 24px
    allowance keeps three blur radii clear on every exposed edge. */
@@ -39,170 +28,17 @@
     -24px var(--split-far)
   );
 }
-.split-button-group [data-split-primary],
-.split-button-group [data-split-trigger] {
-  border-width: 0;
-  transition-property: transform;
-}
-.split-button-group {
-  display: inline-flex;
-  position: relative;
-  flex-shrink: 0;
-  align-items: stretch;
-  max-width: 100%;
-  border-radius: var(--radius-lg);
-  --split-top-left: var(--radius-lg);
-  --split-top-right: var(--radius-lg);
-  --split-bottom-left: var(--radius-lg);
-  --split-bottom-right: var(--radius-lg);
-}
-.split-button-group[data-connected='true'] {
-  border-radius: var(--split-top-left) var(--split-top-right) var(--split-bottom-right)
-    var(--split-bottom-left);
-}
-.split-button-group [data-split-primary] {
-  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
-  min-width: 0;
-}
-.split-button-group [data-split-trigger] {
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  position: relative;
-}
-.split-button-group[data-connected='true'] [data-split-primary] {
-  border-radius: var(--split-top-left) 0 0 var(--split-bottom-left);
-}
-.split-button-group[data-connected='true'] [data-split-trigger] {
-  border-radius: 0 var(--split-top-right) var(--split-bottom-right) 0;
-}
-.split-button-group[data-single='true'] [data-split-primary] {
-  border-radius: inherit;
-}
-.split-button-group [data-split-trigger]::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 28%;
-  bottom: 28%;
-  width: 1px;
-  background: currentColor;
-  opacity: 0.16;
-  pointer-events: none;
-}
 
-.split-button-group [data-split-trigger][aria-expanded='true']::after,
-.split-button-group:has(:is([data-split-primary], [data-split-trigger]):hover:not(:disabled))
-  [data-split-trigger]::after {
-  opacity: 0;
-}
-
-/* Neutral segments use the same selected fill as adjacent toolbar toggles. */
-.split-button-group
-  [data-split-trigger]:is([data-variant='ghost'], [data-variant='secondary']):not(
-    [data-split-filled='true']
-  ) {
-  --split-active: var(--bg-400);
-  --split-hover: color-mix(in srgb, var(--split-active), var(--foreground) 6%);
-  --split-press: color-mix(in srgb, var(--split-active), var(--foreground) 12%);
-  &[aria-expanded='true'] {
-    background-color: var(--split-active);
-    color: var(--foreground);
-  }
-  &[aria-expanded='true']:hover:not(:active) {
-    background-color: var(--split-hover);
-  }
-  &:active {
-    background-color: var(--split-press);
-  }
-}
-
-/* Preserve primary and destructive colors, including filled composer groups. */
-.split-button-group
-  [data-split-trigger]:is(
-    [data-variant='default'],
-    [data-split-filled='true']
-  )[aria-expanded='true'] {
-  --split-tint: rgb(0 0 0 / 14%);
-  background-image: linear-gradient(var(--split-tint), var(--split-tint));
-  &:hover {
-    --split-tint: rgb(0 0 0 / 22%);
-  }
-  &:active {
-    --split-tint: rgb(0 0 0 / 30%);
-  }
-}
-.split-button-group [data-split-trigger][data-split-filled='true'][aria-expanded='true'] {
-  background-color: transparent;
-  color: var(--primary-foreground);
-}
-.split-button-group [data-split-trigger] > svg {
-  transition: transform 160ms cubic-bezier(0.4, 0, 1, 1);
-}
-.split-button-group [data-split-trigger][aria-expanded='true'] > svg {
-  transform: rotate(180deg);
-  transition-duration: 240ms;
-  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-}
-.split-button-panel[data-split-panel] {
-  --split-panel-radius: calc(var(--radius-lg) + 2px);
-  --split-top-left: var(--split-panel-radius);
-  --split-top-right: var(--split-panel-radius);
-  --split-bottom-left: var(--split-panel-radius);
-  --split-bottom-right: var(--split-panel-radius);
-  border-radius: var(--split-top-left) var(--split-top-right) var(--split-bottom-right)
-    var(--split-bottom-left);
-  border-width: 0;
-  box-shadow: none;
-  background: var(--popover-panel-surface, var(--popover));
-  color: var(--popover-foreground);
-  max-width: calc(100vw - 16px);
-  max-height: var(--radix-popper-available-height);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  transform: none;
-  animation: split-button-present 240ms;
-}
-.dark .split-button-panel[data-slot='dropdown-menu-content'] {
-  background: color-mix(in srgb, var(--popover) 92%, var(--popover-foreground));
-  & > [data-slot='dropdown-menu-item'][data-highlighted] {
-    background: var(--bg-400);
-  }
-}
-.split-button-panel[data-state='closed'] {
-  pointer-events: none;
-  animation: split-button-dismiss 160ms;
-}
-/* Presence watches these names; the reveal itself is interruptible and never scales text. */
+/* Radix Presence tracks these names. The reveal runs via the Web Animations API. */
 @keyframes split-button-present {
-  from {
-    outline-offset: 0;
-  }
+  from,
   to {
     outline-offset: 0;
   }
 }
 @keyframes split-button-dismiss {
-  from {
-    outline-offset: 0;
-  }
+  from,
   to {
     outline-offset: 0;
-  }
-}
-@media (pointer: coarse) {
-  .split-button-group {
-    min-width: fit-content;
-  }
-  .split-button-group [data-split-primary],
-  .split-button-group [data-split-trigger] {
-    min-height: 44px;
-    min-width: 44px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .split-button-panel[data-split-panel] {
-    animation-duration: 0ms;
-  }
-  .split-button-group [data-split-trigger] > svg {
-    transition: none;
   }
 }
