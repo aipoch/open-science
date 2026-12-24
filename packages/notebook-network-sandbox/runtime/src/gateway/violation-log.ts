@@ -118,6 +118,13 @@ const hasStructuredPathConflict = (text: string): boolean => {
     return (
       typeof record.path === 'string' &&
       validDiagnosticPath(record.path) &&
+      [record.error, record.message].some(
+        (value) =>
+          typeof value === 'string' &&
+          /permission denied|operation not permitted|access is denied|read-only file system/i.test(
+            value
+          )
+      ) &&
       diagnosticPaths(diagnosticText).some((path) => path !== record.path)
     )
   } catch {
