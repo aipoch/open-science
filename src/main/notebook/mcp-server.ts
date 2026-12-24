@@ -108,18 +108,18 @@ type NotebookMcpServerConfigRequest = Omit<NotebookMcpEnvironment, 'memoryTools'
 // Install contract embedded as the manage_packages description so the agent always sees it (spec §8.2).
 // The process boundary enforces the same approved-domain policy for every installer worker.
 const INSPECT_PACKAGES_DOC = [
-  'Read bound managed Python/R installed/missing/version metadata without imports or changes. Optional after clear missing-package errors.',
-  'No per-call environment. Bind first if multiple enabled. For external runtime code review, imports or preparing defaults use notebook_execute.'
+  'List versions and missing packages in managed Python/R without imports. Optional after missing-package errors.',
+  'Bind first if multiple enabled. For external runtime review, imports or default setup use notebook_execute.'
 ].join('\n')
 
 const MANAGE_PACKAGES_DOC = [
-  'Only installer for session-bound language="python" or language="r"; usePip=true only for PyPI-only packages; channels only when needed.',
-  'Managed R: installer="biocmanager" takes Bioconductor names; installer="github" takes owner/repository[@ref]. Both verify target R library inventory after installation.',
+  'Session-bound language="python" or language="r". usePip=true only for PyPI-only packages. Specify channels only as needed.',
+  'Managed R: installer="biocmanager" accepts Bioconductor names; installer="github" accepts owner/repository[@ref]. Both verify library inventory.',
   'conda: conda-forge + bioconda; CRAN names → r-*. Bioconda does not support Windows. On Windows, use installer="biocmanager" separately with case-sensitive R package names. Linux/macOS: lowercase bioconductor-* without r-.',
-  'No per-call environment: bind/switch first. Defaults additive-only (name or name==version). Named only: operation:"uninstall", ranges, URLs, extras, downgrades. Report external runtime write refusals.',
-  'Check target receipt. After success do not repeat the install. unchanged covers only distribution metadata; verify imports with notebook_execute. Use notebook_restart when needsRestart.',
+  'Bind/switch first. Defaults only add name or name==version. Named only: operation:"uninstall", ranges, URLs, extras, downgrades. Report external write refusals.',
+  'Check target receipt. Never repeat successful installs. unchanged refers to distribution metadata only. Verify imports with notebook_execute; notebook_restart when needsRestart.',
   'installerStarted:false + kernel_cleanup_unverified/kernel_record_unreadable/kernel_in_use or legacy "Notebook processes using this environment could not be stopped.": report installation not started. Only kernel_in_use confirms conflict; require permission for task details.',
-  'Never substitute libraries or install via apt, brew, sudo, curl | bash, subprocess, %pip, !pip or install.packages(). Report required OS dependencies to user.'
+  'Never substitute libraries or use apt, brew, sudo, curl | bash, subprocess, %pip, !pip or install.packages(). Report OS dependencies to user.'
 ].join('\n')
 
 const MANAGE_ENVIRONMENTS_DOC = [
