@@ -1888,9 +1888,10 @@ export function PackageAttachmentSelection({
           <Alert
             level={activeUploadNotice.level ?? 'error'}
             variant="card"
-            key={activeUploadNotice.details}
+            density="compact"
+            key={activeUploadNotice.details ?? activeUploadNotice.message}
+            className="mb-1"
             role={activeUploadNotice.level === 'success' ? 'status' : 'alert'}
-            className="mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs [&>div]:items-center"
             description={activeUploadNotice.message}
             diagnostics={{
               mode: 'disclosure',

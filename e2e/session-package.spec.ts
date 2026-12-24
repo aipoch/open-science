@@ -3375,7 +3375,17 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(moveCategory).toHaveCount(0)
   await dialog.locator('input[type=file][multiple]').setInputFiles([
     { name: 'measurements.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n43') },
-    { name: 'renamed.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42') },
+    ...[
+      'renamed.csv',
+      'station-measurements-morning.csv',
+      'station-measurements-afternoon.csv',
+      'station-measurements-evening.csv',
+      'station-measurements-overnight.csv'
+    ].map((name) => ({
+      name,
+      mimeType: 'text/csv',
+      buffer: Buffer.from('value\n42')
+    })),
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('first copy') },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('second copy') }
   ])
@@ -3390,8 +3400,25 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(fileName).toHaveCount(1)
   await expect(dialog.getByTitle('notes.txt', { exact: true })).toHaveCount(1)
   await expect(dialog.getByTitle('renamed.csv', { exact: true })).toHaveCount(0)
-  await fileWarning.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+  const dismissWarning = fileWarning.getByRole('button', { name: 'Dismiss error', exact: true })
+  await expect(fileWarning).toHaveCSS('height', '112px')
+  const firstLine = (await duplicateAlert.boundingBox())!.y + 12
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files.png') })
+  await fileWarning.hover()
+  await page.mouse.wheel(0, 600)
+  await expect
+    .poll(async () => (await duplicateAlert.boundingBox())!.y)
+    .toBeLessThan(firstLine - 24)
+  for (const control of [fileWarning.locator('svg').first(), dismissWarning]) {
+    const box = (await control.boundingBox())!
+    expect(box.y + box.height / 2).toBeCloseTo(firstLine, 0)
+  }
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files-scrolled.png') })
+  await dismissWarning.click()
   await expect(fileNotice).toHaveCSS('height', '0px')
+  await expect(dialog.getByRole('tab', { name: 'Files', exact: true })).toBeFocused()
   await expect(
     page.evaluate((projectId) => window.api.packageAttachments.list({ projectId }), projectId)
   ).resolves.toEqual([])
@@ -4733,9 +4760,13 @@ test('validates local resources and exports selected session resources flat', as
   }
   const details = connectorStatus.locator('details')
   await expect(details.locator('pre')).toBeHidden()
-  await details.locator('summary').click()
-  await expect(details.locator('pre')).toContainText('CONNECTOR_JSON_INVALID')
-  await expect(details.locator('pre')).toContainText('The selected file is not valid JSON.')
+  await details.locator('summary').press('Enter')
+  await page.keyboard.press('Tab')
+  const diagnostic = details.locator('pre')
+  await expect(diagnostic).toBeFocused()
+  await expect(diagnostic).toBeInViewport({ ratio: 0.9 })
+  await expect(diagnostic).toContainText('CONNECTOR_JSON_INVALID')
+  await expect(diagnostic).toContainText('The selected file is not valid JSON.')
   await skillsTab.click()
   await expect(uploadAlert).toBeHidden()
   await connectorsTab.click()

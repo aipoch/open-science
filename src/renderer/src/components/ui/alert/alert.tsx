@@ -45,6 +45,7 @@ type StandardAlertProps = Omit<
 > & {
   className?: string
   variant?: 'inline' | 'card' | 'page'
+  density?: 'default' | 'compact'
   shadow?: boolean
   // Announce the summary without reading technical diagnostics or recovery controls.
   role?: 'alert' | 'status' | 'note'
@@ -198,6 +199,7 @@ function Alert(props: AlertProps): React.JSX.Element {
 const StandardAlert = ({
   className,
   variant = 'card',
+  density,
   shadow = true,
   role,
   children,
@@ -217,35 +219,76 @@ const StandardAlert = ({
   ...props
 }: StandardAlertProps): React.JSX.Element => {
   const { t } = useTranslation()
-  const compact = variant !== 'page'
+  const page = variant === 'page'
   const unboxed = variant === 'inline'
+  const compact = variant === 'card' && density === 'compact'
   const { primary, secondary, extra } = actions ?? {}
   const hasDiagnostics = diagnostics?.text !== undefined
   const closeLabel = dismissLabel ?? t('Close')
   const descriptionClassName = unboxed
     ? 'font-normal text-muted-foreground [overflow-wrap:anywhere]'
     : noticeDescriptionClassName
-  const Icon = icon ?? (compact ? alertIcons[level] : undefined)
-  const Heading = compact ? 'h2' : 'h1'
+  const Icon = icon ?? (page ? undefined : alertIcons[level])
+  const Heading = page ? 'h1' : 'h2'
   const describedActions = primary?.description || secondary?.description
-  const controls = (
-    <>
-      {primary && <AlertActionButton button={primary} compact={compact} />}
-      {secondary && <AlertActionButton button={secondary} secondary compact={compact} />}
-      {extra}
-      {hasDiagnostics && diagnostics.mode === 'disclosure' && <AlertDiagnostics {...diagnostics} />}
-    </>
-  )
+  const hasSummary = title !== undefined || description !== undefined || !!onDismiss
+  const hasActions = primary || secondary || extra
   const trailingActions =
-    compact &&
-    title !== undefined &&
-    description === undefined &&
+    !page &&
+    hasSummary &&
     !children &&
     !onDismiss &&
     !hasDiagnostics &&
     !footer &&
     !describedActions &&
-    (primary || secondary || extra)
+    (compact ? primary && !secondary && !extra : description === undefined && hasActions)
+  const details =
+    hasDiagnostics &&
+    (diagnostics.mode === 'disclosure' ? (
+      <AlertDiagnostics {...diagnostics} />
+    ) : (
+      <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-alert-diagnostic p-3 font-mono text-xs leading-5 text-foreground [overflow-wrap:anywhere]">
+        {diagnostics.text}
+      </pre>
+    ))
+  const detailsBelow = compact && hasSummary ? null : details
+  const controls = (
+    <>
+      {primary && <AlertActionButton button={primary} compact={!page} />}
+      {secondary && <AlertActionButton button={secondary} secondary compact={!page} />}
+      {extra}
+      {diagnostics?.mode === 'disclosure' && detailsBelow}
+    </>
+  )
+  const summary = (
+    <div
+      role={role}
+      aria-label={role ? ariaLabel : undefined}
+      aria-labelledby={role ? ariaLabelledBy : undefined}
+      aria-atomic={role ? true : undefined}
+      className="flex min-w-0 flex-1 flex-col gap-1"
+    >
+      {title !== undefined ? (
+        <Heading
+          className={cn(
+            'font-semibold text-foreground [overflow-wrap:anywhere]',
+            page ? 'text-base leading-6' : noticeTitleClassName
+          )}
+        >
+          {title}
+        </Heading>
+      ) : null}
+      {typeof description === 'string' ? (
+        <p className={cn('whitespace-pre-wrap', descriptionClassName)}>{description}</p>
+      ) : (
+        description !== undefined && (
+          <div className={cn('space-y-1 whitespace-pre-wrap', descriptionClassName)}>
+            {description}
+          </div>
+        )
+      )}
+    </div>
+  )
   return (
     <section
       {...props}
@@ -254,61 +297,55 @@ const StandardAlert = ({
       data-alert-level={level}
       data-alert-variant={variant}
       className={cn(
-        '@container/notice flex min-w-0 flex-col text-left',
+        'flex min-w-0 flex-col text-left',
+        // Inline-size containment would collapse fit-content cards to their padding.
+        !compact && '@container/notice',
         unboxed
           ? 'self-stretch gap-2 text-sm leading-5'
-          : compact
-            ? 'alert-card w-full gap-3 rounded-2xl p-4 text-sm text-foreground'
-            : 'w-full max-w-md gap-4',
+          : page
+            ? 'w-full max-w-md gap-4'
+            : 'alert-card w-full gap-3 rounded-2xl p-4 text-sm text-foreground',
+        compact && 'rounded-md px-3 py-1',
         variant === 'card' && shadow && 'shadow-xs',
         className
       )}
     >
-      {!compact ? <FlaskLogo className="mb-4 size-18 self-center text-text-300" /> : null}
+      {page ? <FlaskLogo className="mb-4 size-18 self-center text-text-300" /> : null}
 
-      {title !== undefined || description !== undefined || onDismiss ? (
+      {hasSummary ? (
         <div className={cn('flex min-w-0 flex-wrap items-start', unboxed ? 'gap-2' : 'gap-3')}>
           {Icon ? (
             <div
               className={cn(
                 'flex shrink-0 items-center justify-center',
-                compact
-                  ? ['h-5 w-4', !unboxed && 'mt-0.5', noticeIconClassNames[level]]
-                  : ['size-9 rounded-full alert-level-tile', noticeIconClassNames[level]]
+                noticeIconClassNames[level],
+                page
+                  ? 'size-9 rounded-full alert-level-tile'
+                  : compact
+                    ? 'h-8 w-4'
+                    : ['h-5 w-4', !unboxed && 'mt-0.5']
               )}
             >
               <Icon className={cn('size-4', iconClassName)} strokeWidth={1.8} aria-hidden="true" />
             </div>
           ) : null}
-          <div
-            role={role}
-            aria-label={role ? ariaLabel : undefined}
-            aria-labelledby={role ? ariaLabelledBy : undefined}
-            aria-atomic={role ? true : undefined}
-            className="flex min-w-0 flex-1 flex-col gap-1"
-          >
-            {title !== undefined ? (
-              <Heading
-                className={cn(
-                  'font-semibold text-foreground [overflow-wrap:anywhere]',
-                  compact ? noticeTitleClassName : 'text-base leading-6'
-                )}
-              >
-                {title}
-              </Heading>
-            ) : null}
-            {typeof description === 'string' ? (
-              <p className={cn('whitespace-pre-wrap', descriptionClassName)}>{description}</p>
-            ) : (
-              description !== undefined && (
-                <div className={cn('space-y-1 whitespace-pre-wrap', descriptionClassName)}>
-                  {description}
-                </div>
-              )
-            )}
-          </div>
+          {compact ? (
+            <div className="my-1 max-h-24 min-w-0 flex-1 overflow-y-auto">
+              {summary}
+              {details}
+            </div>
+          ) : (
+            summary
+          )}
           {trailingActions && (
-            <div className="ml-auto flex w-full max-w-full flex-wrap items-center justify-end gap-2 sm:@min-[24rem]/notice:w-auto">
+            <div
+              className={cn(
+                'ml-auto flex flex-wrap justify-end gap-2',
+                compact
+                  ? 'max-w-[40%] items-start'
+                  : 'w-full max-w-full items-center sm:@min-[24rem]/notice:w-auto'
+              )}
+            >
               {controls}
             </div>
           )}
@@ -336,13 +373,13 @@ const StandardAlert = ({
       ) : null}
 
       {children ? (
-        <div className={cn('min-w-0', compact && Icon && (unboxed ? 'pl-6' : 'pl-7'))}>
+        <div className={cn('min-w-0', !page && Icon && (unboxed ? 'pl-6' : 'pl-7'))}>
           {children}
         </div>
       ) : null}
 
-      {!trailingActions && (primary || secondary || extra || hasDiagnostics) && (
-        <div className={cn('min-w-0', compact && Icon && (unboxed ? 'sm:ml-6' : 'sm:ml-7'))}>
+      {!trailingActions && (hasActions || detailsBelow) && (
+        <div className={cn('min-w-0', !page && Icon && (unboxed ? 'sm:ml-6' : 'sm:ml-7'))}>
           <div
             className={
               describedActions
@@ -352,11 +389,7 @@ const StandardAlert = ({
           >
             {controls}
           </div>
-          {hasDiagnostics && diagnostics.mode === 'visible' && (
-            <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-alert-diagnostic p-3 font-mono text-xs leading-5 text-foreground [overflow-wrap:anywhere]">
-              {diagnostics.text}
-            </pre>
-          )}
+          {diagnostics?.mode === 'visible' && detailsBelow}
         </div>
       )}
 
