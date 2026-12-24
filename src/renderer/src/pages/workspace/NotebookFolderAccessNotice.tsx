@@ -16,6 +16,11 @@ import { notebookFolderAccessDirectoryPath } from './notebook-folder-access'
 const folderAccessMarkers = (run: NotebookRunRecord): string =>
   run.folderAccessResolution ?? (!run.executionInvocationId ? run.text.stderr : '')
 
+const hasFinalFolderAccessResolution = (run: NotebookRunRecord): boolean =>
+  run.folderAccessResolution === 'approved' ||
+  run.folderAccessResolution === 'denied' ||
+  /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(folderAccessMarkers(run))
+
 const FolderAccessAction = ({
   path,
   shell
@@ -102,7 +107,7 @@ export const NotebookFolderAccessNotice = ({
   run: NotebookRunRecord
 }): React.JSX.Element | null => {
   if (typeof window === 'undefined' || isRemoteWebSurface() || !window.api?.localFs) return null
-  if (/FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(folderAccessMarkers(run))) {
+  if (hasFinalFolderAccessResolution(run)) {
     return null
   }
   const path = notebookFolderAccessDirectoryPath(run, window.api.platform ?? '')
@@ -125,7 +130,7 @@ const isEligibleLiveRun = (
     run.source !== 'agent' ||
     (run.endedAt ?? run.startedAt) < mountedAt ||
     dismissed.has(run.runId) ||
-    /FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(folderAccessMarkers(run))
+    hasFinalFolderAccessResolution(run)
   ) {
     return false
   }
