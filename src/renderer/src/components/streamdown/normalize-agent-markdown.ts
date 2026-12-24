@@ -106,7 +106,7 @@ const replaceLatexDelimitersInProse = (markdown: string): string =>
 const replaceLatexDelimiters = (markdown: string): string => {
   let output = ''
   let proseStart = 0
-  for (const match of markdown.matchAll(/`+[^`]*`+/g)) {
+  for (const match of markdown.matchAll(/`+[^`]*`+|\[((?:\\.|[^\]])*)\]\([^)]*\)/g)) {
     output += replaceLatexDelimitersInProse(markdown.slice(proseStart, match.index)) + match[0]
     proseStart = match.index + match[0].length
   }

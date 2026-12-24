@@ -58,6 +58,11 @@ $$y = mx + b$$`)
     const input = 'Use `\\(x\\)` and `\\[y\\]` as examples.'
     expect(normalizeLatexDelimiters(input)).toBe(input)
   })
+
+  it('preserves escaped brackets inside Markdown links', () => {
+    const input = String.raw`[Data \[A\] (1)](./data.csv)`
+    expect(normalizeLatexDelimiters(input)).toBe(input)
+  })
 })
 
 describe('normalizeAgentMarkdown', () => {
