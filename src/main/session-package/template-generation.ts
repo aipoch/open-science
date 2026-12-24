@@ -88,11 +88,17 @@ export function createTemplateGeneration({
         listed = await catalog(signal)
         return { kind: 'catalog', templates: listed.map((item) => item.template) }
       }
-      if (request.action === 'cover') {
+      if (request.action !== 'generate') {
         const item = listed.find(
           ({ template }) => template.id === request.template && template.version === request.version
         )
-        if (!item?.cover) return { kind: 'error', reason: 'catalog' }
+        if (!item) return { kind: 'error', reason: 'catalog' }
+        if (request.action === 'preview') {
+          const html = await item.preview(signal)
+          signal.throwIfAborted()
+          return { kind: 'preview', html }
+        }
+        if (!item.cover) return { kind: 'error', reason: 'catalog' }
         return { kind: 'cover', dataUrl: await item.cover(signal) }
       }
       const operation = snapshot()

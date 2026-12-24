@@ -11,6 +11,7 @@ import type { PackageOperationSnapshot } from '../../shared/session-package'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { RestrictedInferenceClient } from '../acp/restricted-inference-contract'
 import { createTemplateCatalog } from './template-catalog'
+import { templatePreview } from './template-preview'
 import { createTemplateGeneration } from './template-generation'
 
 const lease = {
@@ -121,15 +122,19 @@ it('checks catalog paths, archive integrity and the skill document before using 
   const root = await mkdtemp(join(tmpdir(), 'introduction-catalog-'))
   try {
     const content = Buffer.from('---\nname: lab\ndescription: Teach a lab.\n---\nLab template')
-    const bytes = Buffer.from(zipSync({ 'lab/SKILL.md': content }))
+    const preview = Buffer.from('<!doctype html><html><body><h1>Sample lab</h1></body></html>')
+    const bytes = Buffer.from(zipSync({ 'lab/SKILL.md': content, 'lab/preview.html': preview }))
     const key = 'templates/lab/1.0.0/template.zip'
     const archive = {
       key,
       sha256: sha256(bytes),
       bytes: bytes.length,
-      fileCount: 1,
-      uncompressedBytes: content.length,
-      contentSha256: marketplaceContentDigest([{ relativePath: 'SKILL.md', content }])
+      fileCount: 2,
+      uncompressedBytes: content.length + preview.length,
+      contentSha256: marketplaceContentDigest([
+        { relativePath: 'SKILL.md', content },
+        { relativePath: 'preview.html', content: preview }
+      ])
     }
     const entry = {
       id: 'lab',
@@ -148,8 +153,10 @@ it('checks catalog paths, archive integrity and the skill document before using 
         JSON.stringify({ schemaVersion: 1, templates: [entry] })
       )
     await publish()
-    const { command } = setup(createTemplateCatalog(root))
+    const { command, run } = setup(createTemplateCatalog(root))
     const cover = { action: 'cover', template: 'lab', version: '1.0.0' } as const
+    const view = { ...cover, action: 'preview' } as const
+    await expect(command(lease, view)).resolves.toMatchObject({ kind: 'error' })
     const coverPath = join(root, 'templates/lab/1.0.0/cover.png')
     await expect(command(lease, { action: 'list' })).resolves.toMatchObject({ kind: 'catalog' })
     await expect(command(lease, cover)).resolves.toMatchObject({ kind: 'error' })
@@ -168,9 +175,18 @@ it('checks catalog paths, archive integrity and the skill document before using 
       sharp(Buffer.from(result.dataUrl.split(',')[1], 'base64')).metadata()
     ).resolves.toMatchObject({ width: 640, height: 320 })
     await writeFile(join(root, key), bytes)
+    await expect(command(lease, { ...view, version: '2.0.0' })).resolves.toMatchObject({
+      kind: 'error'
+    })
+    await expect(command(lease, view)).resolves.toEqual({
+      kind: 'preview',
+      html: preview.toString()
+    })
+    expect(run).not.toHaveBeenCalled()
     const [loaded] = await createTemplateCatalog(root)(lease.signal)
     await expect(loaded.instructions(lease.signal)).resolves.toContain('Lab template')
     await writeFile(join(root, key), 'bad')
+    await expect(command(lease, view)).resolves.toMatchObject({ kind: 'error' })
     const [corrupt] = await createTemplateCatalog(root)(lease.signal)
     await expect(corrupt.instructions(lease.signal)).rejects.toThrow()
     archive.key = '../template.zip'
@@ -179,4 +195,26 @@ it('checks catalog paths, archive integrity and the skill document before using 
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+it('assembles the offline course player without running build scripts or interpreting nested slots', () => {
+  const page =
+    '<title>%%TITLE%%</title><style>%%STYLE%%</style><img src="%%FRAME%%"><script>%%COURSES%%</script><script>%%NOTICES%%</script><script>%%PLAYER%%</script>'
+  const files = Object.entries({
+    'assets/course/page.in': page,
+    'assets/course/style.css': 'canvas{display:block}',
+    'assets/course/frame.png': 'frame',
+    'assets/vendor/LICENSE.txt': 'Example credit',
+    'assets/player.js': 'const tag = "</script>"'
+  }).map(([relativePath, value]) => ({ relativePath, content: Buffer.from(value) }))
+  const result = templatePreview(files, 'A & B', '</script>%%TITLE%%')
+  expect(result).toContain('<title>A &amp; B</title>')
+  expect(result).toContain('canvas{display:block}')
+  expect(result).toContain('data:image/png;base64,ZnJhbWU=')
+  expect(result).toContain('Example credit')
+  expect(result).toContain('\\u003c/script>%%TITLE%%')
+  expect(result).toContain('const tag = "<\\/script>"')
+  expect(() => templatePreview(files.slice(0, -1), 'A', 'B')).toThrow()
+  files[0].content = Buffer.from(page + '%%PLAYER%%')
+  expect(() => templatePreview(files, 'A', 'B')).toThrow()
 })

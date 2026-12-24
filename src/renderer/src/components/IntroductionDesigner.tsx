@@ -7,14 +7,13 @@ import type {
   TemplateResult
 } from '../../../shared/introduction-template'
 import { PackageIntroductionFrame } from '@/pages/workspace/previews/PackageIntroductionFrame'
+import { PreviewLoadingContent } from '@/pages/workspace/previews/PreviewFallback'
 import { Alert } from './ui/alert'
 import { Button } from './ui/button'
 import { Card, CardContent } from './ui/card'
 import * as Dialog from './ui/dialog'
 import {
-  dialogBodyClassName,
   dialogCloseButtonClassName,
-  dialogDescriptionClassName,
   dialogFooterClassName,
   dialogHeaderClassName,
   dialogOverlayClassName,
@@ -44,14 +43,60 @@ type Props = {
 type Failure = Extract<TemplateResult, { kind: 'error' }>['reason'] | 'links'
 type Round = { source: string; instruction: string }
 
+function TemplatePreview({
+  item,
+  command
+}: {
+  item: IntroductionTemplate
+  command: TemplateCommand
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const [html, setHtml] = useState<string | null>()
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let closed = false
+    void command({ action: 'preview', template: item.id, version: item.version })
+      .then((result) => {
+        if (!closed) setHtml(result.kind === 'preview' ? result.html : null)
+      })
+      .catch(() => {
+        if (!closed) setHtml(null)
+      })
+    return () => {
+      closed = true
+    }
+  }, [command, item, attempt])
+  if (html === undefined) return <PreviewLoadingContent />
+  if (!html)
+    return (
+      <Alert
+        level="warning"
+        variant="inline"
+        description={t("HTML couldn't be read for preview")}
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              setHtml(undefined)
+              setAttempt(attempt + 1)
+            }
+          }
+        }}
+      />
+    )
+  return <PackageIntroductionFrame content={html} attachmentsKey={0} onOpenLink={() => undefined} />
+}
+
 function TemplateCard({
   item,
+  command,
   cover,
   loadCover,
   disabled,
   onUse
 }: {
   item: IntroductionTemplate
+  command: TemplateCommand
   cover?: string
   loadCover: (item: IntroductionTemplate) => void
   disabled: boolean
@@ -109,7 +154,7 @@ function TemplateCard({
               <Dialog.Overlay className={dialogOverlayClassName} />
               <Dialog.Content
                 className={dialogPanelClassName(
-                  'flex w-[min(680px,calc(100vw-2rem))] flex-col p-0'
+                  'flex h-[min(880px,calc(100svh-2rem))] w-[min(1180px,calc(100vw-2rem))] flex-col overflow-hidden p-0'
                 )}
               >
                 <div className={dialogHeaderClassName}>
@@ -131,19 +176,13 @@ function TemplateCard({
                     </Button>
                   </Dialog.Close>
                 </div>
-                <div className={`${dialogBodyClassName} min-h-0 space-y-3 overflow-y-auto`}>
-                  {cover && (
-                    <img
-                      src={cover}
-                      alt=""
-                      className="max-h-[55svh] w-full rounded-lg object-contain"
-                    />
-                  )}
-                  <Dialog.Description className={dialogDescriptionClassName}>
-                    {description}
-                  </Dialog.Description>
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <TemplatePreview item={item} command={command} />
                 </div>
                 <div className={dialogFooterClassName}>
+                  <Dialog.Description className="min-w-0 flex-1 text-sm break-words text-muted-foreground line-clamp-2">
+                    {description}
+                  </Dialog.Description>
                   <Button type="button" disabled={disabled} onClick={onUse}>
                     {t('Use')}
                   </Button>
@@ -374,6 +413,7 @@ export function IntroductionDesigner({
                 <TemplateCard
                   key={item.id}
                   item={item}
+                  command={command}
                   cover={covers.get(item)}
                   loadCover={loadCover}
                   disabled={disabled}

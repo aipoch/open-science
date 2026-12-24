@@ -1616,6 +1616,11 @@ test('generates and adopts an HTML introduction after recovering from missing li
   await previewTemplate.click()
   const templateDialog = page.getByRole('dialog', { name: /v\d+\.\d+\.\d+$/ })
   await expect(templateDialog.getByRole('button', { name: 'Use', exact: true })).toBeVisible()
+  const example = templateDialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(example.locator('body')).not.toBeEmpty()
+  await expect(example.getByText('Original introduction')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('generation-template-preview.png') })
   await page.keyboard.press('Escape')
   await expect(templateDialog).toBeHidden()

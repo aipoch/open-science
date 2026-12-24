@@ -11,7 +11,7 @@ export type IntroductionTemplate = {
 export const templateRequest = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('list') }),
   z.strictObject({
-    action: z.literal('cover'),
+    action: z.enum(['cover', 'preview']),
     template: z.string().min(1).max(64),
     version: z.string().min(1).max(32)
   }),
@@ -39,6 +39,7 @@ export type TemplateRequest = z.infer<typeof templateRequest>
 export type TemplateResult =
   | { kind: 'catalog'; templates: IntroductionTemplate[] }
   | { kind: 'cover'; dataUrl: string }
+  | { kind: 'preview'; html: string }
   | { kind: 'generated'; html: string }
   | { kind: 'error'; reason: 'catalog' | 'timeout' | 'model' | 'invalid' | 'cancelled' }
 export type TemplateCommand = (request: TemplateRequest) => Promise<TemplateResult>

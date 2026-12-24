@@ -1,6 +1,7 @@
 import { open, realpath } from 'node:fs/promises'
 import { isAbsolute, join, sep } from 'node:path'
 import { z } from 'zod'
+import { researchPreview, templatePreview } from './template-preview'
 import { MAX_DECODED_IMAGE_PIXELS, isAnimatedPng } from '../raster-image-safety'
 import { verifyMarketplacePackage } from '../skill-marketplace/package'
 import type { IntroductionTemplate } from '../../shared/introduction-template'
@@ -90,6 +91,7 @@ async function readObject(
 type Loaded = {
   template: IntroductionTemplate
   cover?: (signal: AbortSignal) => Promise<string>
+  preview: (signal: AbortSignal) => Promise<string>
   instructions: (signal: AbortSignal) => Promise<string>
 }
 
@@ -106,51 +108,60 @@ export function createTemplateCatalog(root = process.env.OPEN_SCIENCE_TEMPLATE_R
             description: 'Present the research question, key findings and supporting materials.',
             bytes: 0
           },
+          preview: async () => researchPreview,
           instructions: async () =>
             'Design an editorial research overview. Use a prominent title, concise summary, section links and a responsive grid of resource cards. Omit unknown findings.'
         }
       ]
     const raw = await readObject(root, 'templates/catalog.json', 256 * 1024, signal)
     const { templates } = catalog.parse(JSON.parse(raw.toString('utf8')))
-    return templates.map(({ id, version, title, description, archive }) => ({
-      template: { id, version, title, description, bytes: archive.bytes },
-      cover: async (signal) => {
-        const png = await readObject(
-          root,
-          `templates/${id}/${version}/cover.png`,
-          16 * 1024 * 1024,
-          signal
-        )
-        if (
-          !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
-          isAnimatedPng(png)
-        )
-          throw new Error('Invalid template cover')
-        const { default: sharp } = await import('sharp')
-        signal.throwIfAborted()
-        const thumbnail = await sharp(png, { limitInputPixels: MAX_DECODED_IMAGE_PIXELS })
-          .resize(640, 360, { fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 85 })
-          .toBuffer()
-        return `data:image/webp;base64,${thumbnail.toString('base64')}`
-      },
-      instructions: async (signal) => {
-        const hash = [id, version, archive.sha256, archive.contentSha256].join('/')
-        if (cached?.hash === hash) return cached.text
+    return templates.map(({ id, version, title, description, archive }) => {
+      const loadFiles = async (
+        signal: AbortSignal
+      ): Promise<ReturnType<typeof verifyMarketplacePackage>> => {
         const bytes = await readObject(root, archive.key, archive.bytes, signal)
-        const files = verifyMarketplacePackage(
+        return verifyMarketplacePackage(
           bytes,
           id,
           { ...archive, skill_path: id },
           { ...archive, singleRoot: true }
         )
-        const document = files.find((file) => file.relativePath === 'SKILL.md')!
-        const text = new TextDecoder('utf-8', { fatal: true })
-          .decode(document.content)
-          .slice(0, 16384)
-        cached = { hash, text }
-        return text
       }
-    }))
+      return {
+        preview: async (signal) => templatePreview(await loadFiles(signal), title, description),
+        template: { id, version, title, description, bytes: archive.bytes },
+        cover: async (signal) => {
+          const png = await readObject(
+            root,
+            `templates/${id}/${version}/cover.png`,
+            16 * 1024 * 1024,
+            signal
+          )
+          if (
+            !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+            isAnimatedPng(png)
+          )
+            throw new Error('Invalid template cover')
+          const { default: sharp } = await import('sharp')
+          signal.throwIfAborted()
+          const thumbnail = await sharp(png, { limitInputPixels: MAX_DECODED_IMAGE_PIXELS })
+            .resize(640, 360, { fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 85 })
+            .toBuffer()
+          return `data:image/webp;base64,${thumbnail.toString('base64')}`
+        },
+        instructions: async (signal) => {
+          const hash = [id, version, archive.sha256, archive.contentSha256].join('/')
+          if (cached?.hash === hash) return cached.text
+          const files = await loadFiles(signal)
+          const document = files.find((file) => file.relativePath === 'SKILL.md')!
+          const text = new TextDecoder('utf-8', { fatal: true })
+            .decode(document.content)
+            .slice(0, 16384)
+          cached = { hash, text }
+          return text
+        }
+      }
+    })
   }
 }

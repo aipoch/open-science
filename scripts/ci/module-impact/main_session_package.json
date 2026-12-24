@@ -41,6 +41,7 @@
     "src/main/session-package/template-generation.test.ts",
     "src/main/session-package/template-generation.ts",
     "src/main/session-package/template-catalog.ts",
+    "src/main/session-package/template-preview.ts",
     "src/main/session-package/package-attachment-drop.test.ts",
     "src/main/session-package/package-attachment-duplicates.test.ts",
     "src/main/session-package/package-attachment-duplicates.ts",
