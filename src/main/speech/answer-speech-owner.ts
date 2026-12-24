@@ -639,7 +639,7 @@ export class AnswerSpeechOwner {
             signal: controller.signal,
             maxResponseBytes: 16 * 1024 * 1024
           })
-          const stream = async function* (): AsyncGenerator<SpeechPcmChunk> {
+          const stream = async function* (this: AnswerSpeechOwner): AsyncGenerator<SpeechPcmChunk> {
             let bytes = 0
             let cacheable = true
             let cacheBytes = 0
