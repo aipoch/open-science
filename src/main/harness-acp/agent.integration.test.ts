@@ -2204,6 +2204,38 @@ it.each([false, true])(
   }
 )
 
+it('reports MCP argument shape errors with schema-owned diagnostics and recovers', async () => {
+  const managed = await mcpServer()
+  let requests = 0
+  const model = await modelServer((body, response) => {
+    requests++
+    const tool = body.tools![0].function.name
+    if (requests === 1) finish(response, '', tool, { value: 'do-not-reflect-this' })
+    else if (requests === 2) {
+      const diagnostic = JSON.stringify(body.messages.at(-1))
+      expect(diagnostic).toContain('$.value: expected integer')
+      expect(diagnostic).not.toContain('do-not-reflect-this')
+      finish(response, '', tool, { value: 1, extra: 'do-not-reflect-extra' })
+    } else if (requests === 3) {
+      const diagnostic = JSON.stringify(body.messages.at(-1))
+      expect(diagnostic).toContain('$: expected only fields defined by the tool schema')
+      expect(diagnostic).not.toContain('do-not-reflect-extra')
+      finish(response, '', tool, { value: 1 })
+    } else finish(response, 'done')
+  })
+  const f = await fixture(model.endpoint)
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: [managed.config]
+  })
+  expect((await prompt(f.connection, sessionId)).stopReason).toBe('end_turn')
+  expect(requests).toBe(4)
+  expect(managed.calls).toEqual(['append'])
+  expect(f.approvals).toHaveLength(1)
+  expect(model.requests[1].tools).toEqual(model.requests[0].tools)
+  expect(model.requests[2].tools).toEqual(model.requests[0].tools)
+})
+
 it.each([true, false])('routes MCP through host permission, allow=%s', async (allow) => {
   const managed = await mcpServer()
   const model = await modelServer((body, response) => {
