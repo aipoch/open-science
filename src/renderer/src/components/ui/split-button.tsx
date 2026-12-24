@@ -171,6 +171,15 @@ export const SplitButtonPrimary = ({
   )
 }
 
+const neutralTrigger = [
+  'aria-expanded:bg-bg-400 aria-expanded:text-foreground',
+  'aria-expanded:hover:not-active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_6%)]',
+  'aria-expanded:active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_12%)]',
+  // A ghost trigger can sit on a filled group, as in the composer.
+  'group-[.bg-primary]/split:aria-expanded:bg-black/15 group-[.bg-primary]/split:aria-expanded:text-primary-foreground',
+  'group-[.bg-primary]/split:aria-expanded:hover:bg-black/20 group-[.bg-primary]/split:aria-expanded:active:bg-black/30'
+]
+
 export const SplitButtonTrigger = ({
   ref,
   className,
@@ -197,12 +206,7 @@ export const SplitButtonTrigger = ({
           '[&>svg]:transition-transform [&>svg]:duration-160 [&>svg]:ease-in motion-reduce:[&>svg]:transition-none',
           'aria-expanded:[&>svg]:rotate-180 aria-expanded:[&>svg]:duration-240 aria-expanded:[&>svg]:ease-[cubic-bezier(.16,1,.3,1)]',
           props.variant === 'ghost' || props.variant === 'secondary'
-            ? [
-                'aria-expanded:bg-bg-400 aria-expanded:text-foreground',
-                'aria-expanded:hover:not-active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_6%)] aria-expanded:active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_12%)]',
-                'group-[.bg-primary]/split:aria-expanded:bg-black/15 group-[.bg-primary]/split:aria-expanded:text-primary-foreground',
-                'group-[.bg-primary]/split:aria-expanded:hover:bg-black/20 group-[.bg-primary]/split:aria-expanded:active:bg-black/30'
-              ]
+            ? neutralTrigger
             : 'aria-expanded:brightness-85 aria-expanded:hover:brightness-80 aria-expanded:active:brightness-75'
         )}
         data-state={open ? 'open' : 'closed'}

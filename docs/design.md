@@ -375,10 +375,8 @@ inside `SplitButton`. Labels arrive translated from the caller.
 ```tsx
 <SplitButton disabled={disabled} busy={busy} hideMenu={!hasAlternatives}>
   <SplitButtonGroup>
-    <SplitButtonPrimary className="border-0" onClick={onPrimary}>
-      {primaryLabel}
-    </SplitButtonPrimary>
-    <SplitButtonTrigger className="border-0" size="icon" aria-label={optionsLabel}>
+    <SplitButtonPrimary onClick={onPrimary}>{primaryLabel}</SplitButtonPrimary>
+    <SplitButtonTrigger size="icon" aria-label={optionsLabel}>
       <ChevronDown aria-hidden="true" />
     </SplitButtonTrigger>
   </SplitButtonGroup>
@@ -394,10 +392,9 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Use `open` / `onOpenChange` for controlled state, or `defaultOpen` for uncontrolled state.
   Root `disabled` or `busy` disables both buttons; each segment also accepts `disabled`.
   `hideMenu` removes the arrow and panel when only the primary action is needed.
-- Both segments accept Button props, including `variant`, `size`, `className`, `ref` and
-  `asChild`. Keep the control borderless and preserve the caller’s colors and icons.
-- While open, highlight the arrow and add a soft shadow around both surfaces.
-  Square only touching corners, including on hover.
+- Both segments accept `Button` props and are borderless by default.
+- While open, highlight the arrow and give both surfaces a soft shadow. Keep joined corners
+  square even on hover.
 - Use `matchWidth` for short menus. Give larger panels their own width and `align="start"` or
   `"end"`; content retains positioning, collision, portal `container` and layer props.
   The component handles connected corners, final placement and reversible 240/160 ms animation.
