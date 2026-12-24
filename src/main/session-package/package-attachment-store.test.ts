@@ -41,6 +41,7 @@ import { readArchivePackageAttachments } from './archive'
 import {
   beginPackageAttachmentTransfers,
   discardPackageAttachmentTransfers,
+  forgetPackageAttachmentTransfer,
   recordPackageAttachmentTransfer
 } from '../uploads/package-attachment-pending'
 
@@ -271,7 +272,7 @@ it('hashes a pending file once across range reads and revokes it on discard', as
   }
 })
 
-it('cleans up staged archive members when the upload is discarded', async () => {
+it.each(['discard', 'forget'])('cleans up staged archive members on %s', async (action) => {
   const { root, store } = await fixture()
   const { commands } = createCommands(root, store)
   const operation = randomUUID()
@@ -282,7 +283,8 @@ it('cleans up staged archive members when the upload is discarded', async () => 
   await writeFile(path, bytes)
   beginPackageAttachmentTransfers(operation, identity)
   try {
-    const staged = await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+    const transferId = `pkg-${operation}-${randomUUID()}`
+    const staged = await recordPackageAttachmentTransfer(transferId, {
       id,
       name,
       originalName: name,
@@ -306,8 +308,14 @@ it('cleans up staged archive members when the upload is discarded', async () => 
     await expect(
       commands.read({ ...request, memberPath: 'SKILL.md', encoding: 'utf8' })
     ).resolves.toMatchObject({ content: skillManifest.toString() })
-    await discardPackageAttachmentTransfers(operation, [id])
-    expect(await readdir(root)).toEqual([])
+    if (action === 'forget') {
+      await forgetPackageAttachmentTransfer(transferId, id)
+      // The upload repository owns deletion of the original after a transfer abort.
+      expect(await readdir(root)).toEqual([name])
+    } else {
+      await discardPackageAttachmentTransfers(operation, [id])
+      expect(await readdir(root)).toEqual([])
+    }
   } finally {
     await discardPackageAttachmentTransfers(operation)
   }

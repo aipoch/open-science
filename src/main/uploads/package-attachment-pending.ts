@@ -17,11 +17,13 @@ const operations = new Map<
     >
   }
 >()
-export function forgetPackageAttachmentTransfer(transferId: string, attachmentId: string): void {
+export async function forgetPackageAttachmentTransfer(
+  transferId: string,
+  attachmentId: string
+): Promise<void> {
   if (!transferId.startsWith('pkg-')) return
-  const uploads = operations.get(transferId.slice(4, -37))?.uploads
-  uploads?.get(attachmentId)?.lifetime.abort()
-  uploads?.delete(attachmentId)
+  // The upload repository deletes the original file on transfer failure.
+  await releaseTransfers(transferId.slice(4, -37), [attachmentId], 'forget')
 }
 export function beginPackageAttachmentTransfers(
   operationId: string,
@@ -103,9 +105,17 @@ export async function registerPendingPreviewCleanup(
   else await cleanup()
 }
 
-export async function discardPackageAttachmentTransfers(
+export function discardPackageAttachmentTransfers(
   operationId: string,
   ids?: string[]
+): Promise<void> {
+  return releaseTransfers(operationId, ids, 'discard')
+}
+
+async function releaseTransfers(
+  operationId: string,
+  ids: string[] | undefined,
+  mode: 'forget' | 'discard'
 ): Promise<void> {
   const operation = operations.get(operationId)
   if (!operation) return
@@ -117,7 +127,7 @@ export async function discardPackageAttachmentTransfers(
     if (!transfer) continue
     uploads.delete(id)
     transfer.lifetime.abort()
-    removals.push(rm(transfer.attachment.path, { force: true }))
+    if (mode === 'discard') removals.push(rm(transfer.attachment.path, { force: true }))
     if (transfer.cleanup) removals.push(transfer.cleanup())
   }
   const results = await Promise.allSettled(removals)
