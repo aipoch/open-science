@@ -537,7 +537,6 @@ type DelegatedNotebookConnection = NotebookRpcConnection & {
   revoke(): Promise<void>
 }
 
-// Compare only the last successful install. A different mutation or binding can change its result.
 const installRequestKey = (params: Record<string, unknown>): string =>
   JSON.stringify([
     params.language,
@@ -548,6 +547,36 @@ const installRequestKey = (params: Record<string, unknown>): string =>
     params.installer,
     params.channels ?? []
   ])
+
+// A changed version or uninstall invalidates only requests for the affected packages.
+// Switching a binding changes the implicit target, leaving explicitly named environments alone.
+const recordPackageMutation = (
+  state: PackageTurnState,
+  method: string,
+  params: Record<string, unknown>
+): void => {
+  const bindingChanged = method === 'bindRuntime' || method === 'switchRuntime'
+  if (!bindingChanged && method !== 'managePackages') return
+  const target = JSON.stringify([params.language, params.environment])
+  const packages = Array.isArray(params.packages)
+    ? params.packages.map((spec: string) => {
+        const unqualified = spec.trim().split('::').at(-1) ?? spec
+        const name = unqualified.match(/^[A-Za-z0-9_./-]+/u)?.[0] ?? unqualified
+        return params.language === 'python' ? name.toLowerCase().replace(/[-_.]+/gu, '-') : name
+      })
+    : []
+  state.successfulInstalls ??= new Map()
+  const installs = state.successfulInstalls
+  for (const [key, previous] of installs) {
+    if (previous.target !== target) continue
+    if (bindingChanged || previous.packages.some((name) => packages.includes(name))) {
+      installs.delete(key)
+    }
+  }
+  if (!bindingChanged && params.operation !== 'uninstall') {
+    installs.set(installRequestKey(params), { target, packages })
+  }
+}
 
 // A kernel refusal ends automatic recovery for this language until the next user turn.
 const blockedByPackageRefusal = (
@@ -2306,7 +2335,7 @@ class NotebookLocalRpcServer {
     return (
       blockedByPackageRefusal(turn?.packageState, methods[tool], args) ||
       (tool === 'manage_packages' &&
-        turn?.packageState.lastSuccessfulInstall === installRequestKey(args))
+        turn?.packageState.successfulInstalls?.has(installRequestKey(args)) === true)
     )
   }
 
@@ -3533,7 +3562,7 @@ class NotebookLocalRpcServer {
       if (
         packageTurn &&
         method === 'managePackages' &&
-        packageTurn.lastSuccessfulInstall === installRequestKey(resolvedParams)
+        packageTurn.successfulInstalls?.has(installRequestKey(resolvedParams))
       ) {
         throw new RpcHttpError(
           409,
@@ -3607,12 +3636,7 @@ class NotebookLocalRpcServer {
               )
 
       if (packageTurn && isRecord(result) && result.ok === true) {
-        if (method === 'managePackages') {
-          packageTurn.lastSuccessfulInstall =
-            resolvedParams.operation === 'uninstall' ? undefined : installRequestKey(resolvedParams)
-        } else if (method === 'bindRuntime' || method === 'switchRuntime') {
-          packageTurn.lastSuccessfulInstall = undefined
-        }
+        recordPackageMutation(packageTurn, method, resolvedParams)
       }
       if (
         packageTurn &&

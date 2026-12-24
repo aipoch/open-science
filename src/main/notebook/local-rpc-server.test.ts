@@ -5304,6 +5304,14 @@ describe('notebook local RPC server', () => {
       expect((await call('managePackages', retry)).status).toBe(200)
       expect((await call('managePackages', { ...retry, operation: 'install' })).status).toBe(409)
       expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(200)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', retry)).status).toBe(409)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'uninstall' })).status).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(409)
       expect(
         (await call('managePackages', { ...retry, packages: ['boltons==25.0.0'] })).status
       ).toBe(200)
