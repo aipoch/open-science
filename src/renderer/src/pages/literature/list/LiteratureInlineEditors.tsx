@@ -156,8 +156,7 @@ export function LiteratureNoteControl({
   const base = dirty ? edit.base : entry
   const draft = dirty ? edit.draft : (entry.item.personalNote ?? '')
   const searchQuery = query ?? ''
-  const showSearchPreview =
-    !disabled && !focused && Boolean(draft) && searchQuery.trim().length > 0
+  const showSearchPreview = !disabled && !focused && Boolean(draft) && searchQuery.trim().length > 0
 
   const commitNote = async (): Promise<void> => {
     if (cancelNextBlurRef.current) {

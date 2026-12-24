@@ -68,12 +68,7 @@ describe('literature search highlights', () => {
       item: { ...libraryItem.item, personalNote: 'Methods and analysis' }
     }
     const { container } = render(
-      <LiteratureNoteControl
-        disabled
-        entry={noted}
-        query="methods"
-        onCommit={vi.fn()}
-      />
+      <LiteratureNoteControl disabled entry={noted} query="methods" onCommit={vi.fn()} />
     )
 
     const note = screen.getByRole('textbox', {
@@ -9152,9 +9147,7 @@ describe('LiteratureLibraryPage', () => {
     await screen.findByRole('textbox', { name: `Note for ${noted.item.title}` })
     const searchInput = screen.getByLabelText('Search references')
     const currentNoteCell = (): HTMLTableCellElement =>
-      screen
-        .getByRole('textbox', { name: `Note for ${noted.item.title}` })
-        .closest('td')!
+      screen.getByRole('textbox', { name: `Note for ${noted.item.title}` }).closest('td')!
 
     fireEvent.change(searchInput, { target: { value: 'methods' } })
     await waitFor(() =>
