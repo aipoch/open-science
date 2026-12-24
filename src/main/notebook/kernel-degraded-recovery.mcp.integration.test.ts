@@ -1,16 +1,35 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import {
+  DEFAULT_ENV_VERSION,
+  DEFAULT_PY_ENV,
+  envPrefix,
+  pythonBin,
+  writeReadyMarker
+} from '@aipoch/environment'
 import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
+import { SkillRegistry } from '@aipoch/skills'
+import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { NotebookRunDocument } from '../../shared/notebook'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import { AcpSessionPresentationPolicy } from '../acp/session-presentation-policy'
 import * as processTree from '../process-tree'
 import { windowsProcessStartTicks } from '../windows-process-query'
 import {
@@ -22,10 +41,280 @@ import { NotebookLocalRpcServer } from './local-rpc-server'
 import { createNotebookMcpServer, createNotebookMcpServerConfig } from './mcp-server'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
-import { getNotebookSessionRoot } from './repository'
+import { getNotebookSessionRoot, getRuntimeRoot } from './repository'
 import { NotebookRuntimeService } from './runtime-service'
 
 const resetRuntimeOwnership = configureTestRuntimeMetadata()
+
+async function connectNotebook(
+  client: Client,
+  rpc: NotebookLocalRpcServer,
+  service: NotebookRuntimeService,
+  scope: { sessionId: string; projectId: string; workspaceCwd: string },
+  rootId: string,
+  entryPath: string,
+  env: Record<string, string> = {}
+): Promise<void> {
+  const connection = await rpc.issueSessionConnection(
+    scope.sessionId,
+    scope.projectId,
+    rootId,
+    true,
+    service.createExecutionIntent(scope)
+  )
+  const config = createNotebookMcpServerConfig({
+    ...scope,
+    ...connection,
+    command: process.execPath,
+    entryPath,
+    memoryTools: false
+  })
+  await client.connect(
+    new StdioClientTransport({
+      command: config.command,
+      args: config.args,
+      env: { ...Object.fromEntries(config.env.map(({ name, value }) => [name, value])), ...env }
+    })
+  )
+}
+
+async function expectRefusalGuidance(
+  client: Client,
+  refusal: Record<string, unknown>
+): Promise<void> {
+  const { tools } = await client.listTools()
+  const description = tools.find((tool) => tool.name === 'manage_packages')?.description
+  expect(description).toContain(`installerStarted:${refusal.installerStarted}`)
+  expect(description).toContain(refusal.reason)
+  expect(description).toMatch(/report installation not started/i)
+
+  const prompt = new AcpSessionPresentationPolicy()
+    .applicationSystemPromptAppends({ notebook: true, artifacts: false, skillImport: false })
+    .join('\n')
+  expect(prompt).toMatch(/pre-install kernel refusal: no restart\/shutdown, .*switch or replay/i)
+  expect(prompt).toMatch(/recheck only on new user request or verified change/i)
+
+  const skill = await new SkillRegistry(join(process.cwd(), 'resources', 'skills')).body(
+    'env-management'
+  )
+  for (const key of ['ok', 'installerStarted', 'needsRestart']) {
+    expect(skill).toContain(`${key}:${refusal[key]}`)
+  }
+  expect(skill).toContain(refusal.reason)
+  expect(skill).toMatch(
+    /never try the fallback package.*recheck only on a new user request or a verified change/i
+  )
+}
+
+it('preserves package write refusals through real stdio MCP and local RPC', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'notebook-package-stdio-'))
+  const scope = { projectId: 'project', sessionId: 'session', workspaceCwd: root }
+  const installPackagesImpl = vi.fn(async () => ({ ok: true, needsRestart: false, log: '' }))
+  const service = new NotebookRuntimeService({
+    platform: 'win32',
+    configRoot: root,
+    dataRoot: root,
+    projectId: scope.projectId,
+    memoryPolicy: healthyNotebookMemoryPolicy(),
+    installPackagesImpl
+  })
+  const rpc = new NotebookLocalRpcServer(service)
+  const client = new Client({ name: 'notebook-package-test', version: '1.0.0' })
+  try {
+    const previous = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    const intent = previous.beginSpawn({
+      laneKey: 'old-session',
+      processKey: 'python:default-python',
+      kernelEpochId: 'old-epoch'
+    })
+    previous.recordSpawned(intent, { pid: 4242 })
+    const { controller } = (
+      service as unknown as {
+        kernelProcessLifecycle: { controller: KernelProcessRecoveryController }
+      }
+    ).kernelProcessLifecycle
+    vi.spyOn(controller, 'probe').mockResolvedValue('unknown')
+    const entryPath = join(root, 'stdio.cjs')
+    await build({
+      stdin: {
+        contents: "require('./mcp-server').runNotebookMcpServer()",
+        resolveDir: __dirname
+      },
+      platform: 'node',
+      bundle: true,
+      outfile: entryPath
+    })
+    await connectNotebook(client, rpc, service, scope, 'root-frame-session', entryPath)
+    const reply = await client.callTool({
+      name: 'manage_packages',
+      arguments: { language: 'python', packages: ['boltons==24.0.0'] }
+    })
+    const [content] = reply.content as Array<{ text: string }>
+    const refusal = JSON.parse(content.text)
+    expect(refusal).toMatchObject({
+      ok: false,
+      needsRestart: false,
+      reason: 'kernel_cleanup_unverified',
+      installerStarted: false,
+      error: 'Notebook processes using this environment could not be stopped.',
+      target: { language: 'python', environmentName: 'default-python' }
+    })
+    await expectRefusalGuidance(client, refusal)
+    expect(installPackagesImpl).not.toHaveBeenCalled()
+  } finally {
+    await client.close()
+    await rpc.close()
+    await service.dispose()
+    await resetRuntimeOwnership()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 20_000)
+
+// Build the backend first. This replay uses local CPython without pip or network installs.
+it.runIf(process.platform === 'win32' && process.env.RUN_WINDOWS_NOTEBOOK_STDIO_MCP === '1')(
+  'replays session 407 through stdio and preserves the Python kernel across package refusals',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'notebook-407-'))
+    const scope = { projectId: 'project', sessionId: '407', workspaceCwd: root }
+    const runtimeRoot = getRuntimeRoot(root)
+    const prefix = envPrefix(runtimeRoot, DEFAULT_PY_ENV)
+    const installPackagesImpl = vi.fn(async () => ({
+      ok: false,
+      needsRestart: false,
+      error: 'pip install failed.',
+      method: 'pip' as const,
+      log: ''
+    }))
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: scope.projectId,
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      installPackagesImpl
+    })
+    const rpc = new NotebookLocalRpcServer(service)
+    const client = new Client({ name: 'session-407', version: '1.0.0' })
+    try {
+      execFileSync(
+        process.env.OPEN_SCIENCE_TEST_PYTHON ?? 'python',
+        ['-m', 'venv', '--without-pip', prefix],
+        { windowsHide: true, timeout: 15000 }
+      )
+      // Managed Windows runtimes resolve python.exe at the prefix root.
+      await copyFile(join(prefix, 'Scripts', 'python.exe'), pythonBin(prefix))
+      writeReadyMarker(runtimeRoot, DEFAULT_ENV_VERSION, 'ready')
+      const previous = new KernelProcessLifecycleOwner({ storageRoot: root })
+      const intent = previous.beginSpawn({
+        laneKey: '["project","230","root",null,null]',
+        processKey: 'python:default-python',
+        kernelEpochId: 'epoch-230'
+      })
+      const receipt = previous.recordSpawned(intent, { pid: 2147483647 })
+      await service.recoverInterruptedOperations()
+      await connectNotebook(
+        client,
+        rpc,
+        service,
+        scope,
+        'root-407',
+        join(process.cwd(), 'out/backend/index.cjs'),
+        { OPEN_SCIENCE_E2E_STORAGE_ROOT: root }
+      )
+      const trace: Array<{ name: string; packages: unknown; outcome: unknown }> = []
+      const call = async (
+        name: string,
+        args: Record<string, unknown>
+      ): Promise<Record<string, unknown>> => {
+        const reply = await client.callTool({ name, arguments: args })
+        const [{ text }] = reply.content as Array<{ text: string }>
+        const result = JSON.parse(text)
+        trace.push({
+          name,
+          packages: args.packages,
+          outcome: result.reason ?? result.status ?? result.ok
+        })
+        return result
+      }
+      const python = (code: string): Promise<Record<string, unknown>> =>
+        call('notebook_execute', { language: 'python', code })
+      const before = await python('import os\nretained = 407\nprint(os.getpid(), retained)')
+      expect(before).toMatchObject({
+        status: 'completed',
+        stdout: expect.stringMatching(/^\d+ 407\n$/)
+      })
+      const epoch = (await service.state(scope)).runs.at(-1)?.kernelEpochId
+      expect(epoch).toBeTruthy()
+      const inspection = await call('inspect_packages', {
+        language: 'python',
+        packages: ['boltons', 'more-itertools']
+      })
+      expect(inspection).toMatchObject({
+        environmentName: 'default-python',
+        packages: [
+          { name: 'boltons', status: 'missing' },
+          { name: 'more-itertools', status: 'missing' }
+        ]
+      })
+      const install = (): Promise<Record<string, unknown>> =>
+        call('manage_packages', { language: 'python', packages: ['boltons==24.0.0'] })
+      const refusal = await install()
+      const blocked = {
+        ok: false,
+        reason: 'kernel_cleanup_unverified',
+        installerStarted: false,
+        needsRestart: false,
+        target: { environmentName: 'default-python' },
+        error: expect.any(String)
+      }
+      expect(refusal).toMatchObject(blocked)
+      await expectRefusalGuidance(client, refusal)
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      expect(await python('print(os.getpid(), retained)')).toMatchObject({
+        status: 'completed',
+        stdout: before.stdout
+      })
+      expect((await service.state(scope)).runs.at(-1)?.kernelEpochId).toBe(epoch)
+
+      // An explicit new request must still pass the backend write check.
+      expect(await install()).toMatchObject(blocked)
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      previous.complete(receipt, true)
+      // A user-requested restart after release must not replay either refused install.
+      expect(
+        await call('notebook_restart', { language: 'python', environment: 'default-python' })
+      ).toMatchObject({ status: 'restarted' })
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      const failed = await install()
+      expect(failed).toMatchObject({ ok: false, error: 'pip install failed.' })
+      expect(failed).not.toHaveProperty('reason')
+      expect(installPackagesImpl).toHaveBeenCalledOnce()
+
+      expect(await call('notebook_shutdown', {})).toMatchObject({ status: 'shutdown' })
+      const refused = {
+        name: 'manage_packages',
+        packages: ['boltons==24.0.0'],
+        outcome: 'kernel_cleanup_unverified'
+      }
+      expect(trace).toMatchObject([
+        { name: 'notebook_execute', outcome: 'completed' },
+        { name: 'inspect_packages', packages: ['boltons', 'more-itertools'] },
+        refused,
+        { name: 'notebook_execute', outcome: 'completed' },
+        refused,
+        { name: 'notebook_restart', outcome: 'restarted' },
+        { ...refused, outcome: false },
+        { name: 'notebook_shutdown', outcome: 'shutdown' }
+      ])
+    } finally {
+      await client.close()
+      await rpc.close()
+      await service.dispose()
+      await resetRuntimeOwnership()
+      await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    }
+  },
+  60000
+)
 
 it.skipIf(process.platform === 'win32').each(['execute', 'shutdown'] as const)(
   'runs a real replacement REPL through MCP and rechecks late ownership evidence on %s',

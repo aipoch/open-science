@@ -2516,6 +2516,35 @@ describe('manage_packages tool', () => {
     expect(tool?.description).toContain('notebook_execute')
   })
 
+  it('scopes package recovery to a pre-install kernel refusal', () => {
+    const guidance = NOTEBOOK_SYSTEM_PROMPT_APPEND + '\n' + tool?.description
+    expect(tool?.description).toContain('installerStarted:false')
+    for (const reason of [
+      'kernel_cleanup_unverified',
+      'kernel_record_unreadable',
+      'kernel_in_use'
+    ]) {
+      expect(guidance).toContain(reason)
+    }
+    expect(guidance).toContain('Notebook processes using this environment could not be stopped.')
+    expect(guidance).toMatch(/installation (?:has )?not started/i)
+    expect(guidance).toMatch(/only kernel_in_use confirms conflict.*permission for task details/i)
+    expect(guidance).toMatch(/new user request.*verified change/i)
+    expect(guidance).toMatch(/no .*restart.*shutdown.*channel.*switch.*replay/i)
+  })
+
+  it('keeps legacy refusals, installer errors and R restart advice distinct for the agent', () => {
+    const error = 'Notebook processes using this environment could not be stopped.'
+    expect(compactManagePackagesResult({ ok: false, error })).toEqual({ ok: false, error })
+    expect(MANAGE_PACKAGES_DOC).toContain(error)
+    const failed = { ok: false, method: 'pip', error: 'pip install failed.', needsRestart: false }
+    expect(compactManagePackagesResult(failed)).toMatchObject(failed)
+    expect(compactManagePackagesResult(failed)).not.toHaveProperty('reason')
+    const installed = { ok: true, environmentName: 'default-r', needsRestart: true }
+    expect(compactManagePackagesResult(installed)).toEqual(installed)
+    expect(MANAGE_PACKAGES_DOC).toMatch(/notebook_restart when needsRestart/)
+  })
+
   it('accepts explicit Bioconductor and GitHub installers for R requests', () => {
     const schema = z.object(tool?.inputSchema ?? {})
 
@@ -2973,6 +3002,7 @@ describe('compactManagePackagesResult', () => {
           label: 'default-python',
           prefix: '/runtime/envs/default-python'
         },
+        failureStage: 'verification',
         error: 'Package installation could not be verified: dplyr.'
       })
     ).toEqual({
@@ -2987,6 +3017,7 @@ describe('compactManagePackagesResult', () => {
         label: 'default-python',
         prefix: '/runtime/envs/default-python'
       },
+      failureStage: 'verification',
       error: 'Package installation could not be verified: dplyr.',
       diagnostics: 'very verbose diagnostics'
     })

@@ -121,6 +121,7 @@ import {
 } from './workspace-runtime-session-branch-owner'
 import { cleanupUnsentWorkspaceSession } from './workspace-runtime-session-cleanup-owner'
 type SendWorkspaceMessageIntent = {
+  packageInstructions?: string
   expectedFrameworkId?: AgentFrameworkId
   sessionId?: string
   // Optional durable caller identity for restart-safe application-owned prompts.
@@ -2149,7 +2150,8 @@ const performSendWorkspaceMessage = async (
         providerTarget: input.agentConfiguration,
         sessionId,
         messageId: appended.messageId,
-        content,
+        // Exact runtime identifiers belong to this dispatch only, not the visible conversation.
+        content: input.packageInstructions ? `${content}\n${input.packageInstructions}` : content,
         annotations,
         attachments: promptMedia?.currentAttachments ?? promptAttachments,
         forcedSkillIds: input.forcedSkillIds,

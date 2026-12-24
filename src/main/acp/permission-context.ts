@@ -145,6 +145,11 @@ type AcpPermissionContextOptions = {
       expectedProviderSessionId?: string
     ) => PiPermissionContext | undefined
     shellRuntimeBindingFor?: (sessionId: string) => ShellRuntimeBinding | undefined
+    blocksPackageRecovery?: (
+      sessionId: string,
+      tool: string,
+      args: Record<string, unknown>
+    ) => boolean
     authorizeRuntimeBindingAdmission?: (admission: {
       sessionId: string
       toolCallId: string
@@ -639,6 +644,19 @@ class AcpPermissionContext {
       const bindingArguments = isRecord(bindingInput?.arguments)
         ? bindingInput.arguments
         : bindingInput
+      const toolIdentity =
+        bindingIdentity ??
+        resolveCanonicalMcpToolIdentity(
+          extractProviderToolName(routedParams.toolCall) ?? '',
+          mcpServerNames
+        ) ??
+        resolveCanonicalMcpToolIdentity(routedParams.toolCall.title ?? '', mcpServerNames)
+      const notebookTool = /^open[-_]science[-_]notebook\/(.+)$/.exec(toolIdentity ?? '')?.[1]
+      if (
+        notebookTool &&
+        routing.blocksPackageRecovery?.(appSessionId, notebookTool, bindingArguments ?? {})
+      )
+        return { outcome: { outcome: 'cancelled' } }
       const notebookBindingHostAdmission =
         /^open[-_]science[-_]notebook\/notebook_bind_runtime$/.test(bindingIdentity ?? '') &&
         (bindingArguments?.language === 'python' || bindingArguments?.language === 'r') &&

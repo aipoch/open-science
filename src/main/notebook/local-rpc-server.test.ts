@@ -5178,6 +5178,95 @@ describe('notebook local RPC server', () => {
     expect(secondResolve).not.toHaveBeenCalled()
   })
 
+  it('stops package replay and kernel reset only for the refused language and turn', async () => {
+    const root = await createStorageRoot()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root)
+    })
+    const install = vi.spyOn(service, 'managePackages').mockResolvedValue({
+      ok: false,
+      log: '',
+      needsRestart: false,
+      reason: 'kernel_cleanup_unverified',
+      installerStarted: false
+    })
+    const server = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
+    const bind = (ownerExecutionId: string): void =>
+      server.setArtifactTurnBinding('session-1', {
+        ownerExecutionId,
+        projectId: 'default-project',
+        provenanceContext: {
+          rootFrameId: 'root-frame-session-1',
+          agentFrameId: 'root-frame-session-1',
+          messageBranchId: 'branch-1',
+          runtimeSegmentId: 'runtime-1',
+          promptMessageId: ownerExecutionId
+        }
+      })
+    const call = (method: string, params = {}): Promise<Response> =>
+      fetch(connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          method,
+          params: { sessionId: 'session-1', workspaceCwd: root, ...params }
+        })
+      })
+    const request = { language: 'python', packages: ['boltons'] }
+    try {
+      bind('first')
+      expect((await call('managePackages', request)).status).toBe(200)
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'notebook_restart', {})).toBe(true)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', { kernel: 'repl' })
+      ).toBe(false)
+      expect(server.blocksPackageRecovery('session-2', 'notebook_restart', {})).toBe(false)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', request)).toBe(true)
+      expect((await call('restart')).status).toBe(409)
+      expect((await call('shutdown')).status).toBe(409)
+      expect(install).toHaveBeenCalledOnce()
+      install.mockResolvedValue({
+        ok: false,
+        log: '',
+        needsRestart: false,
+        error: 'package missing'
+      })
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('second')
+      install.mockResolvedValue({ ok: true, log: '', needsRestart: false, method: 'pip' })
+      const retry = { ...request, usePip: true }
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'install' })).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect(
+        (await call('managePackages', { ...retry, packages: ['boltons==25.0.0'] })).status
+      ).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'second')
+      bind('third')
+      expect((await call('managePackages', retry)).status).toBe(200)
+    } finally {
+      await server.close()
+    }
+  })
+
   it('dispatches managePackages to the runtime service', async () => {
     const root = await createStorageRoot()
     const calls: unknown[] = []

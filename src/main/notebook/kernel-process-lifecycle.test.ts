@@ -24,6 +24,13 @@ import * as windowsProcessQuery from '../windows-process-query'
 const reapWindowsOwnedJob = vi.hoisted(() => vi.fn<(name: string) => Promise<boolean>>())
 
 vi.mock('../process-tree-windows', () => ({ reapWindowsOwnedJob }))
+const inspectWindowsJob = vi.hoisted(() =>
+  vi.fn<typeof import('./kernel-process-recovery.windows').inspectWindowsJob>()
+)
+vi.mock('./kernel-process-recovery.windows', () => ({
+  inspectWindowsJob,
+  readWindowsBootCheckpoint: async () => undefined
+}))
 
 const processIsAlive = (pid: number): boolean => {
   try {
@@ -79,6 +86,7 @@ describe('KernelProcessLifecycleOwner', () => {
     await Promise.all(trackedChildren.splice(0).map((child) => terminateProcessTree(child)))
     vi.restoreAllMocks()
     reapWindowsOwnedJob.mockReset()
+    inspectWindowsJob.mockReset()
     if (root) await rm(root, { recursive: true, force: true })
     root = undefined
   })
@@ -192,8 +200,10 @@ describe('KernelProcessLifecycleOwner', () => {
 
   it('reaps a verified stale owner before opening process admission', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-owner-'))
+    const platform = process.platform === 'darwin' ? 'darwin' : 'linux'
     const first = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform,
       ownerInstanceId: 'owner-a',
       controller: {
         probe: vi.fn(async () => 'owned' as const),
@@ -216,6 +226,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const terminate = vi.fn(async () => ({ reaped: true }))
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform,
       ownerInstanceId: 'owner-b',
       controller: { probe: vi.fn(async () => 'owned' as const), terminate }
     })
@@ -229,7 +240,7 @@ describe('KernelProcessLifecycleOwner', () => {
         processKey: 'python:default-python',
         pid: 4242
       }),
-      ...(process.platform === 'darwin' ? [expect.any(Function)] : [])
+      ...(platform === 'darwin' ? [expect.any(Function)] : [])
     )
     expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toEqual([])
   })
@@ -250,6 +261,7 @@ describe('KernelProcessLifecycleOwner', () => {
       root = await mkdtemp(join(tmpdir(), 'kernel-process-interrupted-receipt-'))
       const first = new KernelProcessLifecycleOwner({
         storageRoot: root,
+        platform: 'linux',
         ownerInstanceId: 'owner-a'
       })
       await first.ensureReady()
@@ -276,6 +288,7 @@ describe('KernelProcessLifecycleOwner', () => {
       })
       const restarted = new KernelProcessLifecycleOwner({
         storageRoot: root,
+        platform: 'linux',
         ownerInstanceId: 'owner-b',
         controller: { probe: async () => probe, terminate }
       })
@@ -597,7 +610,7 @@ describe('KernelProcessLifecycleOwner', () => {
   it('retries an owned process whose termination is still unconfirmed', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-termination-unconfirmed-'))
     const scope = { laneKey: 'lane-a', processKey: 'repl', kernelEpochId: 'epoch-a' }
-    const first = new KernelProcessLifecycleOwner({ storageRoot: root })
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'linux' })
     const receipt = first.recordSpawned(first.beginSpawn(scope, 'private-fixture-owner-token'), {
       pid: 4242,
       posixBirthToken: 'fixture-birth'
@@ -606,6 +619,7 @@ describe('KernelProcessLifecycleOwner', () => {
     const onRecoveryDeferred = vi.fn()
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
+      platform: 'linux',
       controller: { probe: async () => 'owned', terminate },
       onRecoveryDeferred
     })
@@ -711,10 +725,10 @@ describe('KernelProcessLifecycleOwner', () => {
   const newWindowsStartTicks = '639293606473454459'
   it.each([
     ['exited', undefined, true, true],
-    ['reused', newWindowsStartTicks, true, true],
+    ['reused', newWindowsStartTicks, true, false],
     ['still running', oldWindowsStartTicks, true, false],
     ['inaccessible', new Error('Open process for query failed (5)'), true, false],
-    ['reused with wrong proof token', newWindowsStartTicks, false, false]
+    ['exited with wrong proof token', undefined, false, false]
   ] as const)(
     'settles a legacy Windows receipt only after valid proof and verified host exit (%s)',
     async (_state, finalStartTicks, validProof, settled) => {
@@ -747,25 +761,18 @@ describe('KernelProcessLifecycleOwner', () => {
         processState: 'started-and-reaped'
       })
 
-      vi.useFakeTimers()
-      try {
-        const recovery = restarted.ensureReadyForLane(scope.laneKey)
-        await vi.advanceTimersByTimeAsync(0)
-        await expect(readFile(proof.requestPath, 'utf8')).resolves.toBe(proof.token)
-        await expect(readFile(receipt.path, 'utf8')).resolves.toContain(receipt.receiptId)
-        if (finalStartTicks instanceof Error) {
-          hostIdentity.mockImplementation(() => {
-            throw finalStartTicks
-          })
-        } else {
-          hostIdentity.mockReturnValue(finalStartTicks)
-        }
-        await writeFile(proof.path, terminalProof)
-        await vi.runAllTimersAsync()
-        await recovery
-      } finally {
-        vi.useRealTimers()
+      await restarted.ensureReadyForLane(scope.laneKey)
+      await expect(readFile(proof.requestPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(receipt.path, 'utf8')).resolves.toContain(receipt.receiptId)
+      if (finalStartTicks instanceof Error) {
+        hostIdentity.mockImplementation(() => {
+          throw finalStartTicks
+        })
+      } else {
+        hostIdentity.mockReturnValue(finalStartTicks)
       }
+      await writeFile(proof.path, terminalProof)
+      await restarted.ensureReadyForLane(scope.laneKey)
 
       if (settled) {
         for (const path of [receipt.path, proof.path, proof.requestPath]) {
@@ -825,6 +832,7 @@ describe('KernelProcessLifecycleOwner', () => {
   )
 
   it('admits the original Windows kernel only after observing a later boot on the same host', async () => {
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
     root = await mkdtemp(join(tmpdir(), 'kernel-windows-reboot-'))
     const options = { storageRoot: root, platform: 'win32' as const }
     const previous = new KernelProcessLifecycleOwner(options)
@@ -884,8 +892,80 @@ describe('KernelProcessLifecycleOwner', () => {
     }
   )
 
+  it.each([
+    'windows-job-scope-mismatch',
+    'windows-job-access-denied',
+    'windows-job-unknown'
+  ] as const)(
+    'keeps a named Job fenced and reports %s without requesting termination',
+    async (reason) => {
+      root = await mkdtemp(join(tmpdir(), 'kernel-job-inconclusive-'))
+      const options = { storageRoot: root, platform: 'win32' as const }
+      const owner = new KernelProcessLifecycleOwner(options)
+      const scope = { laneKey: 'lane', processKey: 'python:default-python', kernelEpochId: 'epoch' }
+      const intent = owner.beginSpawn(scope, undefined, undefined, true, 'a'.repeat(64))
+      const receipt = owner.recordSpawned(intent, { pid: 4242 })
+      const onRecoveryDeferred = vi.fn()
+      inspectWindowsJob.mockResolvedValue(reason)
+      const reopened = new KernelProcessLifecycleOwner({ ...options, onRecoveryDeferred })
+      await reopened.recover({ allowUnverifiedReceipts: true })
+      expect(onRecoveryDeferred).toHaveBeenCalledWith(expect.objectContaining({ reason }))
+      expect(reopened.hasReceiptsForEnvironment('default-python')).toBe(true)
+      expect(inspectWindowsJob).toHaveBeenCalledWith(intent.record.windowsJobName, 'a'.repeat(64))
+      expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
+      expect(JSON.parse(await readFile(receipt.path, 'utf8')).receiptId).toBe(receipt.receiptId)
+    }
+  )
+
+  it('retains a missing unscoped Job until a verified restart on the original machine', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-job-boot-'))
+    const options = { storageRoot: root, platform: 'win32' as const }
+    const owner = new KernelProcessLifecycleOwner(options)
+    const scope = { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' }
+    owner.recordSpawned(owner.beginSpawn(scope, undefined, undefined, true), { pid: 4242 })
+    inspectWindowsJob.mockResolvedValue('windows-job-unscoped')
+    vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks').mockReturnValue(undefined)
+    const reopen = (boot: string, host = 'a'): KernelProcessLifecycleOwner =>
+      new KernelProcessLifecycleOwner({
+        ...options,
+        readWindowsBootObservation: async () => ({
+          hostHash: host.repeat(64),
+          bootIdentity: `windows-boot:${boot}`
+        })
+      })
+    await reopen(bootA).recover({ allowUnverifiedReceipts: true })
+    await expect(reopen(bootA).ensureReady()).rejects.toThrow('KERNEL_STARTUP_FENCE')
+    await expect(reopen(bootB, 'b').ensureReady()).rejects.toThrow('KERNEL_STARTUP_FENCE')
+    await reopen(bootB).ensureReady()
+    expect(owner.hasReceipts()).toBe(false)
+  })
+
+  it('shares concurrent Job recovery and protects a replacement owner from a late result', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-job-replaced-'))
+    const options = { storageRoot: root, platform: 'win32' as const }
+    const first = new KernelProcessLifecycleOwner(options)
+    const scope = { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' }
+    const intent = first.beginSpawn(scope, undefined, undefined, true)
+    const receipt = first.recordSpawned(intent, { pid: 4242 })
+    const replacement = { ...intent.record, pid: 4242, ownerInstanceId: 'other-owner' }
+    const restarted = new KernelProcessLifecycleOwner(options)
+    let finish!: () => void
+    const result = new Promise<'dead'>((resolve) => {
+      finish = () => resolve('dead')
+    })
+    inspectWindowsJob.mockReturnValue(result)
+    const recover = (): Promise<void> => restarted.recover({ allowUnverifiedReceipts: true })
+    const checks = Promise.all([recover(), recover()])
+    await writeFile(receipt.path, JSON.stringify(replacement))
+    finish()
+    await checks
+    expect(JSON.parse(await readFile(receipt.path, 'utf8'))).toEqual(replacement)
+    expect(inspectWindowsJob).toHaveBeenCalledOnce()
+    expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
+  })
+
   it.each(['ensureReady', 'recover'] as const)(
-    'retries a named Windows Job after %s cannot confirm reaping',
+    'retries a named Windows Job after %s cannot confirm exit',
     async (initialRecovery) => {
       const readHostIdentity = vi.spyOn(windowsProcessQuery, 'windowsProcessStartTicks')
       const readHostCommandLine = vi.spyOn(windowsProcessQuery, 'windowsProcessCommandLine')
@@ -894,18 +974,20 @@ describe('KernelProcessLifecycleOwner', () => {
       const scope = { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' }
       const intent = first.beginSpawn(scope, undefined, undefined, true)
       first.recordSpawned(intent, { pid: 4242, posixBirthToken: 'fixture-birth' })
-      reapWindowsOwnedJob.mockRejectedValueOnce(new Error('Job query unavailable'))
+      inspectWindowsJob.mockResolvedValueOnce('windows-job-unknown')
       const restarted = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
       await expect(restarted[initialRecovery]()).rejects.toThrow('KERNEL_STARTUP_FENCE')
       expect(() => restarted.beginSpawn(scope)).toThrow('KERNEL_STARTUP_FENCE')
 
-      reapWindowsOwnedJob.mockResolvedValueOnce(true)
+      inspectWindowsJob.mockResolvedValueOnce('dead')
       const retry = restarted.ensureReady()
       expect(restarted.ensureReady()).toBe(retry)
       await retry
-      expect(reapWindowsOwnedJob).toHaveBeenCalledTimes(2)
-      expect(reapWindowsOwnedJob).toHaveBeenLastCalledWith(
-        `Local\\OpenScience.Notebook.${intent.record.receiptId}`
+      expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
+      expect(inspectWindowsJob).toHaveBeenCalledTimes(2)
+      expect(inspectWindowsJob).toHaveBeenLastCalledWith(
+        `Local\\OpenScience.Notebook.${intent.record.receiptId}`,
+        undefined
       )
       expect(readHostIdentity).not.toHaveBeenCalled()
       expect(readHostCommandLine).not.toHaveBeenCalled()
@@ -913,31 +995,40 @@ describe('KernelProcessLifecycleOwner', () => {
     }
   )
 
-  it.each(['different-receipt', 'different-namespace', 'different-platform'])(
-    'does not authorize a named Job from a %s receipt',
-    async (mismatch) => {
-      root = await mkdtemp(join(tmpdir(), 'kernel-process-invalid-job-'))
-      const first = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
-      const intent = first.beginSpawn(
-        { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' },
-        undefined,
-        undefined,
-        true
-      )
-      const receipt = first.recordSpawned(intent, { pid: 4242, posixBirthToken: 'fixture-birth' })
-      const record = JSON.parse(await readFile(receipt.path, 'utf8'))
-      if (mismatch === 'different-receipt') record.windowsJobName += '-other'
-      if (mismatch === 'different-namespace') {
-        record.windowsJobName = `Local\\OpenScience.Delegation.${record.receiptId}`
-      }
-      if (mismatch === 'different-platform') record.platform = 'linux'
-      await writeFile(receipt.path, JSON.stringify(record))
-      const restarted = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
-      await expect(restarted.ensureReady()).rejects.toThrow('KERNEL_STARTUP_FENCE')
-      expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
-      expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toHaveLength(1)
+  it.each([
+    'different-receipt',
+    'different-namespace',
+    'different-platform',
+    'different-filename',
+    'invalid-scope'
+  ])('does not authorize a named Job from a %s receipt', async (mismatch) => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-invalid-job-'))
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    const intent = first.beginSpawn(
+      { laneKey: 'lane', processKey: 'repl', kernelEpochId: 'epoch' },
+      undefined,
+      undefined,
+      true
+    )
+    const receipt = first.recordSpawned(intent, { pid: 4242, posixBirthToken: 'fixture-birth' })
+    const record = JSON.parse(await readFile(receipt.path, 'utf8'))
+    if (mismatch === 'different-receipt') record.windowsJobName += '-other'
+    if (mismatch === 'different-namespace') {
+      record.windowsJobName = `Local\\OpenScience.Delegation.${record.receiptId}`
     }
-  )
+    if (mismatch === 'different-platform') record.platform = 'linux'
+    if (mismatch === 'different-filename') {
+      record.receiptId = bootB
+      record.windowsJobName = `Local\\OpenScience.Notebook.${bootB}`
+    }
+    if (mismatch === 'invalid-scope') record.windowsJobScope = ''
+    await writeFile(receipt.path, JSON.stringify(record))
+    const restarted = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    await expect(restarted.ensureReady()).rejects.toThrow('KERNEL_STARTUP_FENCE')
+    expect(inspectWindowsJob).not.toHaveBeenCalled()
+    expect(reapWindowsOwnedJob).not.toHaveBeenCalled()
+    expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toHaveLength(1)
+  })
 
   it('retains a Windows tree proof until receipt completion settles', async () => {
     root = await mkdtemp(join(tmpdir(), 'kernel-process-windows-proof-settlement-'))

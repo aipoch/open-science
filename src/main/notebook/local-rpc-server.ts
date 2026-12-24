@@ -533,7 +533,38 @@ type DelegatedNotebookConnection = NotebookRpcConnection & {
   revoke(): Promise<void>
 }
 
+// Compare only the last successful install. A different mutation or binding can change its result.
+const installRequestKey = (params: Record<string, unknown>): string =>
+  JSON.stringify([
+    params.language,
+    params.environment,
+    params.packages,
+    params.operation ?? 'install',
+    params.usePip === true,
+    params.installer,
+    params.channels ?? []
+  ])
+
+// A kernel refusal ends automatic recovery for this language until the next user turn.
+const blockedByPackageRefusal = (
+  turn: BoundArtifactTurn | undefined,
+  method: string,
+  params: Record<string, unknown>
+): boolean => {
+  const refused = turn?.refusedPackageLanguages
+  if (!refused) return false
+  if (method === 'shutdown') return true
+  if (method === 'restart' && params.kernel !== 'repl' && !params.language) return true
+  return (
+    ['restart', 'managePackages', 'switchRuntime', 'bindRuntime'].includes(method) &&
+    typeof params.language === 'string' &&
+    refused.has(params.language)
+  )
+}
+
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
+  lastSuccessfulInstall?: string
+  refusedPackageLanguages?: Set<string>
   pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
@@ -2243,6 +2274,23 @@ class NotebookLocalRpcServer {
     }
   }
 
+  blocksPackageRecovery(sessionId: string, tool: string, args: Record<string, unknown>): boolean {
+    const turn = this.activeArtifactTurnBindings.get(
+      this.sessionAliases.get(sessionId) ?? sessionId
+    )
+    const methods: Record<string, string> = {
+      notebook_restart: 'restart',
+      notebook_shutdown: 'shutdown',
+      manage_packages: 'managePackages',
+      notebook_switch_runtime: 'switchRuntime',
+      notebook_bind_runtime: 'bindRuntime'
+    }
+    return (
+      blockedByPackageRefusal(turn, methods[tool], args) ||
+      (tool === 'manage_packages' && turn?.lastSuccessfulInstall === installRequestKey(args))
+    )
+  }
+
   /** Read-only identity for an embedded harness borrowing this turn's execution capability. */
   getArtifactTurnScope(sessionId: string):
     | {
@@ -3450,6 +3498,28 @@ class NotebookLocalRpcServer {
         writeJson(response, 200, { result, ...terminationMetadata() })
         return
       }
+      const packageTurn =
+        authenticatedBinding &&
+        !authenticatedBinding.delegatedNotebook &&
+        authenticatedBinding.delegatedWorkRole !== 'delegate'
+          ? initialTurn
+          : undefined
+      if (blockedByPackageRefusal(packageTurn, method, resolvedParams)) {
+        throw new RpcHttpError(
+          409,
+          'Package operation stopped before installation. Wait for a new user request. Do not retry or reset the kernel.'
+        )
+      }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        packageTurn.lastSuccessfulInstall === installRequestKey(resolvedParams)
+      ) {
+        throw new RpcHttpError(
+          409,
+          'This install already succeeded in this turn. Verify with inspect_packages or notebook_execute.'
+        )
+      }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
@@ -3494,6 +3564,28 @@ class NotebookLocalRpcServer {
                   : undefined
               )
 
+      if (packageTurn && isRecord(result) && result.ok === true) {
+        if (method === 'managePackages') {
+          packageTurn.lastSuccessfulInstall =
+            resolvedParams.operation === 'uninstall' ? undefined : installRequestKey(resolvedParams)
+        } else if (method === 'bindRuntime' || method === 'switchRuntime') {
+          packageTurn.lastSuccessfulInstall = undefined
+        }
+      }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        isRecord(result) &&
+        result.ok === false &&
+        result.installerStarted === false &&
+        (result.reason === 'kernel_cleanup_unverified' ||
+          result.reason === 'kernel_record_unreadable' ||
+          result.reason === 'kernel_in_use') &&
+        typeof resolvedParams.language === 'string'
+      ) {
+        packageTurn.refusedPackageLanguages ??= new Set()
+        packageTurn.refusedPackageLanguages.add(resolvedParams.language)
+      }
       writeJson(response, 200, { result, ...terminationMetadata() })
     } catch (error) {
       recordStopFailure(error)

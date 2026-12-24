@@ -85,6 +85,40 @@ const observe = (
 }
 
 describe('ACP permission context', () => {
+  it('suppresses a refused kernel reset before prompting for approval', async () => {
+    const emitPermissionRequest = vi.fn()
+    const blocksPackageRecovery = vi.fn(() => true)
+    const context = new AcpPermissionContext({
+      emitPermissionRequest,
+      routing: permissionRouting({
+        blocksPackageRecovery,
+        capturePrompt: () => ({
+          sequence: 1,
+          promptMessageId: 'prompt-1',
+          isCancellationAccepted: () => false
+        }),
+        currentInteractionSequence: () => 1
+      })
+    })
+    try {
+      const request = permissionRequest('session-1', 'reset', {
+        title: 'open_science_notebook_notebook_restart',
+        rawInput: { language: 'python', environment: 'default-python' }
+      })
+      expect(await context.handleProviderRequest(request)).toEqual({
+        outcome: { outcome: 'cancelled' }
+      })
+      expect(blocksPackageRecovery).toHaveBeenCalledWith(
+        'session-1',
+        'notebook_restart',
+        request.toolCall.rawInput
+      )
+      expect(emitPermissionRequest).not.toHaveBeenCalled()
+    } finally {
+      context.dispose()
+    }
+  })
+
   const scheduleTools = [
     'list_schedules',
     'create_schedule',

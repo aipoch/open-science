@@ -68,6 +68,7 @@ type WorkspaceConversationRuntime = Pick<
 >
 
 type DraftSubmitIntent = {
+  packageDraft?: { sessionId: string; text: string; instructions: string }
   forcedSkillIds: string[]
   onAccepted?: () => void
   mode?: 'continue' | 'branch' | 'plan-first' | 'retry-reconfigure'
@@ -626,6 +627,7 @@ const useWorkspaceConversationController = (
     const submitDraft = ({
       forcedSkillIds,
       mode = 'continue',
+      packageDraft,
       onAccepted
     }: DraftSubmitIntent): void => {
       const current = optionsRef.current
@@ -846,6 +848,12 @@ const useWorkspaceConversationController = (
               ? { branchSourceSessionId: activeSession.id }
               : {}),
             text: docToText(submitted.doc),
+            ...(mode === 'continue' &&
+            packageDraft &&
+            packageDraft.sessionId === activeSession?.id &&
+            packageDraft.text === docToText(submitted.doc)
+              ? { packageInstructions: packageDraft.instructions }
+              : {}),
             attachments: submitted.attachments,
             annotations: submitted.annotations,
             referencedArtifacts: docToArtifactRefs(submitted.doc),

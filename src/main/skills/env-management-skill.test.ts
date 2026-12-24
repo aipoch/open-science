@@ -45,6 +45,21 @@ describe('env-management bundled skill', () => {
     expect(body).toMatch(/missing.*manage_packages/i)
   })
 
+  it('preserves the bound kernel on a pre-install refusal and distinguishes installer failures', async () => {
+    const body = await new SkillRegistry(skillsRoot).body('env-management')
+    expect(body).toContain('installerStarted:false')
+    expect(body).toMatch(/kernel_cleanup_unverified.*kernel_record_unreadable.*cannot confirm/i)
+    expect(body).toMatch(/kernel_in_use.*verified.*permission/i)
+    expect(body).toContain('Notebook processes using this environment could not be stopped.')
+    expect(body).toMatch(/installation has not started/i)
+    expect(body).toMatch(/notebook_restart.*notebook_shutdown.*variables/i)
+    expect(body).toMatch(/new user request.*verified change/i)
+    expect(body).toMatch(/installer failure.*verification failure/i)
+    expect(body).toMatch(/never replay.*refused or cancelled/i)
+    expect(body).toMatch(/explicit user requests for kernel operations/i)
+    expect(body).toMatch(/both.*missing.*installation has not started/i)
+  })
+
   it('uses canonical create receipts and verifies imports separately from package metadata', async () => {
     const body = await new SkillRegistry(skillsRoot).body('env-management')
 

@@ -3,8 +3,9 @@ import type { NotebookRunRecord } from '../../../../shared/notebook'
 import type { ToolActivity } from '@/stores/session-store-contract'
 
 import { readNotebookCodeReview, notebookInput } from './notebook-tool-presentation'
-import { isNotebookExecuteToolName } from './notebook-tool-names'
+import { isNotebookExecuteToolName, isNotebookManagePackagesToolName } from './notebook-tool-names'
 import {
+  parseManagePackagesResult,
   getNotebookRunStatusFromActivity,
   getNotebookRunIdFromActivity
 } from './workspace-tool-activity-details'
@@ -113,6 +114,12 @@ const getToolExecutionPhase = (
     // app-owned Run join, even a terminal observer stays fail-closed at prepared (static code).
     return 'prepared'
   }
+  if (
+    (isNotebookManagePackagesToolName(activity.providerToolName) ||
+      isNotebookManagePackagesToolName(activity.title)) &&
+    parseManagePackagesResult(activity)?.ok === false
+  )
+    return 'failed'
   if (activity.status === 'failed') return 'failed'
   if (activity.status === 'completed') return 'completed'
   return 'executing'

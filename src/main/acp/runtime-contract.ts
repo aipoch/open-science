@@ -398,6 +398,7 @@ export type AcpRuntimeNotebookOptions = {
     scope: NotebookExecutionIntentScope,
     promptId: string
   ) => NotebookExecutionIntent | undefined
+  blocksPackageRecovery?: import('../notebook/local-rpc-server').NotebookLocalRpcServer['blocksPackageRecovery']
   authorizeRuntimeBindingAdmission?: import('../notebook/local-rpc-server').NotebookLocalRpcServer['authorizeRuntimeBindingAdmission']
   canOwnRuntimeBindingDecision?: import('../notebook/runtime-service').NotebookRuntimeService['canOwnRuntimeBindingDecision']
   projectId: string

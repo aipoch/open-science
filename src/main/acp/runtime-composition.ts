@@ -1150,6 +1150,8 @@ const createAcpRuntime = ({
                   notebookRpcServer.releaseSessionCapabilitiesIfOwned(sessionId, capabilityTokens),
                 registerSessionSpecialist: (sessionId, specialistId) =>
                   notebookRpcServer.registerSessionSpecialist(sessionId, specialistId),
+                blocksPackageRecovery: (sessionId, tool, args) =>
+                  notebookRpcServer.blocksPackageRecovery(sessionId, tool, args),
                 authorizeExecution: (authorization) =>
                   notebookRpcServer.authorizeExecution(authorization),
                 setArtifactTurnBinding: (sessionId, binding) =>

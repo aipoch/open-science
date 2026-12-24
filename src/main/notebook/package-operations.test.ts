@@ -88,7 +88,7 @@ const harness = (
     locale: 'en-US',
     resolvePackageMirror: vi.fn(() => ({ pypiIndex: 'https://mirror/simple' })),
     ensureRecovered: vi.fn().mockResolvedValue(undefined),
-    hasUnsettledKernelCleanup: vi.fn(() => false),
+    kernelCleanupBlocker: vi.fn(async () => undefined),
     loadSession: vi.fn().mockResolvedValue(activeSession),
     findSession: vi.fn((sessionId) =>
       sessionId === activeSession.sessionId ? activeSession : undefined
@@ -160,8 +160,18 @@ describe('NotebookPackageOperations', () => {
         'satisfied',
         binding(language, '/managed/interpreter', 'managed', 'analysis')
       )
-      const { owner, options } = harness(active)
+      const { owner, options } = harness(active, {
+        kernelCleanupBlocker: async () => 'kernel_cleanup_unverified'
+      })
       const name = language === 'python' ? 'numpy' : 'ggplot2'
+      const request = { language, packages: [name], projectId: 'project', sessionId: 'satisfied' }
+      await expect(owner.manage(request)).resolves.toMatchObject({
+        ok: false,
+        reason: 'kernel_cleanup_unverified',
+        needsRestart: false,
+        installerStarted: false
+      })
+      vi.mocked(options.resolvePackageMirror!).mockClear()
       vi.mocked(options.environmentStateTracker.inspectPackages).mockResolvedValue({
         inventory: { source: 'full-scan', validation: 'full-scan' },
         packages: [
@@ -175,12 +185,7 @@ describe('NotebookPackageOperations', () => {
           }
         ]
       })
-      const result = await owner.manage({
-        language,
-        packages: [name],
-        projectId: 'project',
-        sessionId: 'satisfied'
-      })
+      const result = await owner.manage(request)
       expect(result).toMatchObject({
         ok: true,
         needsRestart: false,
@@ -195,7 +200,30 @@ describe('NotebookPackageOperations', () => {
     }
   )
 
+  it('checks the new binding and its install permission after a kernel refusal', async () => {
+    const active = session('retry', binding('python', '/managed/python', 'managed', 'analysis'))
+    const { owner, options } = harness(active, {
+      kernelCleanupBlocker: async () => 'kernel_cleanup_unverified'
+    })
+    const request = { sessionId: 'retry', language: 'python' as const, packages: ['boltons'] }
+    await expect(owner.manage(request)).resolves.toMatchObject({
+      reason: 'kernel_cleanup_unverified',
+      target: { environmentName: 'analysis' }
+    })
+    active.setRuntimeBinding('python', binding('python', '/external/python', 'external'))
+    const retry = await owner.manage(request)
+    expect(retry).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('not authorized'),
+      target: { runtimeSource: 'external' }
+    })
+    expect(retry).not.toHaveProperty('reason')
+    expect(options.installPackages).not.toHaveBeenCalled()
+  })
+
   it.each([
+    'ERROR: Connection timed out',
+    'ERROR: ResolutionImpossible due to conflicting dependencies',
     'ERROR: No matching distribution found for nonexistent-package',
     'ERROR: Permission denied: /runtime/site-packages'
   ])(
@@ -226,7 +254,10 @@ describe('NotebookPackageOperations', () => {
         operation: 'install',
         usePip: true
       })
-      expect(compactManagePackagesResult(result), result.error).toMatchObject({
+      const compact = compactManagePackagesResult(result)
+      expect(compact).not.toHaveProperty('reason')
+      expect(compact).not.toHaveProperty('installerStarted')
+      expect(compact, result.error).toMatchObject({
         ok: false,
         needsRestart: false,
         diagnostics: diagnosis,
