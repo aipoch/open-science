@@ -92,7 +92,7 @@ async function expectRefusalGuidance(
     .applicationSystemPromptAppends({ notebook: true, artifacts: false, skillImport: false })
     .join('\n')
   expect(prompt).toMatch(/pre-install kernel refusal: no restart\/shutdown, .*switch or replay/i)
-  expect(prompt).toMatch(/recheck only on new user request or verified change/i)
+  expect(prompt).toMatch(/wait for a new user request even after a verified change/i)
 
   const skill = await new SkillRegistry(join(process.cwd(), 'resources', 'skills')).body(
     'env-management'
@@ -102,7 +102,7 @@ async function expectRefusalGuidance(
   }
   expect(skill).toContain(refusal.reason)
   expect(skill).toMatch(
-    /never try the fallback package.*recheck only on a new user request or a verified change/i
+    /never try the fallback package.*wait for a new user request to recheck, even after a verified change/i
   )
 }
 
