@@ -3,9 +3,10 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { PreviewInitialPosition } from './PreviewInitialPosition'
 import { usePreviewResourceGeneration } from './usePreviewResourceGeneration'
 
-import type {
-  ArtifactPreviewResult,
-  ReadArtifactPreviewRequest
+import {
+  MAX_PREVIEW_BYTES,
+  type ArtifactPreviewResult,
+  type ReadArtifactPreviewRequest
 } from '../../../../../shared/artifacts'
 import {
   PACKAGE_NOTE_FILENAME,
@@ -23,7 +24,6 @@ import {
 } from './preview-errors'
 
 export const PREVIEW_TEXT_MAX_BYTES = 1024 * 1024
-const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 const PACKAGE_NOTE_BOUNDARY_BYTES = 8 * 1024
 const PUBLICATION_RETRY_DELAY_MS = 200
 const PUBLICATION_RETRY_LIMIT = 4

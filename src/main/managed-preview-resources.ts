@@ -205,6 +205,7 @@ type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
         size: number
         signal?: AbortSignal
         introductionDownload?: boolean
+        draftFrame?: true
         sandboxedAttachment?: boolean
         verifyUnchanged: () => Promise<void>
       }
@@ -744,6 +745,7 @@ class ManagedPreviewResources {
       const releaseRead = this.retainResourceRead(resource)
       return {
         ...previewScope,
+        draftFrame: resource.draftFrame,
         fileHandle: {
           read: async (buffer, offset, length, position) => {
             previewScope.signal?.throwIfAborted()

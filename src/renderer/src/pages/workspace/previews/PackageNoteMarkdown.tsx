@@ -1,4 +1,14 @@
 import {
+  introductionAssetMime,
+  validIntroductionAssets
+} from '../../../../../shared/introduction-assets'
+import { introductionAssetPath } from '../../../../../shared/introduction-runtime'
+import {
+  directoryAsset,
+  type IntroductionSources,
+  type IntroductionAssetSource
+} from '@/lib/package-attachments/package-introduction-assets'
+import {
   createContext,
   useContext,
   useEffect,
@@ -24,6 +34,10 @@ const PackageNoteLinks = createContext<{
   content: string
   open: (destination: string) => boolean
   images: PackageIntroductionImages
+  presentation?: {
+    assets: Pick<Map<string, IntroductionAssetSource>, 'get'>
+    images: PackageIntroductionImages
+  }
   resolveImage?: ResolvePackageIntroductionImage
   unavailableMessage: string
 }>({
@@ -119,12 +133,15 @@ function PackageNoteImage({
   alt,
   inAuthorLink
 }: Record<string, unknown>): React.JSX.Element {
-  const { images, resolveImage } = useContext(PackageNoteLinks)
+  const { images: business, resolveImage, presentation } = useContext(PackageNoteLinks)
   const inFallbackLink = useContext(InsideFallbackLink)
   const label = typeof alt === 'string' ? alt : ''
   const source =
     isRelativePackageLink(destination) && !destination.startsWith('#') ? destination : undefined
-  const image = source ? resolveImage?.(source) : undefined
+  const path = source && introductionAssetPath(source)
+  const asset = path && presentation?.assets.get(path)
+  const images = asset && presentation ? presentation.images : business
+  const image = asset ? { asset } : source && !path ? resolveImage?.(source) : undefined
   const { t } = useTranslation()
   const identity = image && introductionImageIdentity(image)
   const container = useRef<HTMLSpanElement>(null)
@@ -207,7 +224,7 @@ function PackageNoteImage({
   )
   return (
     <span ref={container} className={className}>
-      {!source || inAuthorLink || inFallbackLink ? (
+      {!source || asset || inAuthorLink || inFallbackLink ? (
         node
       ) : (
         <PackageNoteLink destination={source} imageLabel={label || source}>
@@ -247,16 +264,34 @@ const packageNoteExtension: AgentMarkdownExtension = {
 export function PackageNoteMarkdown({
   content,
   onOpenLink,
+  assets,
   resolveImage
 }: {
   content: string
+  assets?: IntroductionSources
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
 }): React.JSX.Element {
   const { t } = useTranslation()
   const imageScope = useMemo(
-    () => ({ content, images: new PackageIntroductionImages() }),
-    [content]
+    () => ({
+      content,
+      images: new PackageIntroductionImages(),
+      presentation: assets && {
+        assets:
+          'scope' in assets
+            ? {
+                get: (path: string) =>
+                  introductionAssetMime(path)?.startsWith('image/') &&
+                  validIntroductionAssets([{ path, size: 1 }], 'md')
+                    ? directoryAsset(assets, path)
+                    : undefined
+              }
+            : new Map(assets.map((asset) => [asset.path, asset])),
+        images: new PackageIntroductionImages()
+      }
+    }),
+    [content, assets]
   )
   return (
     <PackageNoteLinks.Provider
