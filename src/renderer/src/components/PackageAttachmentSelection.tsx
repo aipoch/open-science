@@ -2276,6 +2276,8 @@ export function PackageAttachmentSelection({
             variant="ghost"
             size="icon-xs"
             aria-label={t('Preview')}
+            aria-haspopup="dialog"
+            aria-expanded={previewDialog?.item?.id === preview.id}
             className={attachmentActionClassName}
             onClick={() => setPreviewDialog({ item: preview })}
           >

@@ -3429,6 +3429,7 @@ test('closing an attachment preview preserves the export selection and draft', a
   await open()
   const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
   const note = 'Keep this draft after preview'
+  const discard = page.getByRole('alertdialog', { name: 'Discard changes?' })
   const move = figureRow.getByRole('combobox', { name: 'Move to category' })
   await expect(move).toHaveCount(0)
   const actions = figureRow.locator('[data-slot="attachment-row-actions"]')
@@ -3444,11 +3445,21 @@ test('closing an attachment preview preserves the export selection and draft', a
       async (preview) => {
         await expect(preview.locator('img')).toBeVisible()
         if (method !== 'Escape') return
-        await preview.getByTestId('preview-file-content-region').click({ button: 'right' })
+        const content = preview.getByTestId('preview-file-content-region')
+        const bounds = (await content.boundingBox())!
+        await content.click({ button: 'right' })
         const menu = page.getByTestId('preview-content-context-menu')
         await expect(menu.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
         await expect(menu.getByRole('menuitem', { name: 'Add to chat' })).toHaveCount(0)
         await page.screenshot({ path: testInfo.outputPath('preview-menu.png') })
+        // A modal context menu disables pointer events on the preview underneath it.
+        await page.mouse.click(bounds.x + 32, bounds.y + 32)
+        await expect(menu).toBeHidden()
+        await page.screenshot({ path: testInfo.outputPath('after-menu-dismiss.png') })
+        await expect(discard).toBeHidden()
+        await expect(preview).toBeVisible()
+        await content.click({ button: 'right' })
+        await expect(menu).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(menu).toBeHidden()
         await expect(preview).toBeVisible()
@@ -3475,6 +3486,12 @@ test('closing an attachment preview preserves the export selection and draft', a
   await expect.poll(() => visibleSource(editor)).toBe(note)
   await dialog.screenshot({ path: testInfo.outputPath('export-after-preview.png') })
   await closePreview('Escape')
+  // Outside clicks belong to the export again once the preview closes.
+  const exportBounds = (await dialog.boundingBox())!
+  await page.mouse.click(exportBounds.x / 2, exportBounds.y + exportBounds.height / 2)
+  await expect(discard).toBeVisible()
+  await discard.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(discard).toBeHidden()
   await save.click()
   await expect(exported).toBeVisible({ timeout: 60_000 })
   const unpacked = testInfo.outputPath('after-preview')
