@@ -1728,14 +1728,15 @@ test('copies attachment links for an agent from the introduction help', async ({
   const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(prompt).toBe(batch)
   expect(prompt).toContain('Prepare introduction.md for readers')
+  expect(prompt).toContain('All snippets and both lists below are examples only.')
   expect(prompt).toContain('group attachments by purpose')
   expect(prompt).toContain('![Logo](./assets/logo.png)')
   expect(prompt).not.toContain('introduction.getAssetText')
   expect(prompt).toContain(
     '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
   )
-  expect(prompt).toContain('Introduction assets\nNone')
-  expect(prompt).toContain('Business attachments and resources\n{')
+  expect(prompt).toContain('Introduction assets (examples only)\nNo examples')
+  expect(prompt).toContain('Business attachments and resources (examples only)\n{')
   expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
   expect(prompt).toContain('"label":"File 1"')
   expect(prompt).toContain(destination)
@@ -1776,6 +1777,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(htmlPrompt).toContain('Prepare introduction.html for readers')
+  expect(htmlPrompt).toContain('All snippets and both lists below are examples only.')
   expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
   expect(htmlPrompt).toContain('<link rel="stylesheet" href="./styles/main.css">')
   expect(htmlPrompt).toContain('introduction.getAssetText')
@@ -1783,8 +1785,8 @@ test('copies attachment links for an agent from the introduction help', async ({
     '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
   )
   expect(htmlPrompt).toContain(destination)
-  expect(htmlPrompt.slice(htmlPrompt.indexOf('Introduction assets\n'))).toBe(
-    batch.slice(batch.indexOf('Introduction assets\n'))
+  expect(htmlPrompt.slice(htmlPrompt.indexOf('Introduction assets (examples only)\n'))).toBe(
+    batch.slice(batch.indexOf('Introduction assets (examples only)\n'))
   )
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')

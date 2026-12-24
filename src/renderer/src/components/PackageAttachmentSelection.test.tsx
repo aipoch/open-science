@@ -909,8 +909,12 @@ it('separates introduction assets from business files across directory and forma
     return write.mock.calls.at(-1)![0]
   }
   const md = await copy('md')
-  expect(md).toContain('Introduction assets\n{"path":"./assets/logo.png","type":"image/png"}')
-  expect(md).toContain('"destination":"./logo.png"')
+  expect(md).toContain(
+    'Introduction assets (examples only)\n{"path":"./assets/logo.png","type":"image/png"}'
+  )
+  expect(md).toContain(
+    'Business attachments and resources (examples only)\n{"name":"logo.png","destination":"./logo.png"'
+  )
   expect(md).toContain('![Logo](./assets/logo.png)')
   expect(md).not.toContain('getAssetText')
 
@@ -920,6 +924,12 @@ it('separates introduction assets from business files across directory and forma
     folderFile('Private/data/图 #1.json', '{"secret":123}')
   )
   const html = await copy('html')
+  for (const prompt of [md, html]) {
+    expect(prompt.split('\n\n')[0]).toContain(
+      'Use the files and folders the user specifies for this task.'
+    )
+    expect(prompt).toContain('without asking which list to use')
+  }
   expect(html).toMatch(/^[\x20-\x7e\n]+$/)
   expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
   expect(html).toContain('introduction.getAssetText')
@@ -953,7 +963,9 @@ it('copies the introduction prompt with the same destinations as the attachment 
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).toContain('Business attachments and resources\n{"name":"results.csv"')
+  expect(clipboard).toContain(
+    'Business attachments and resources (examples only)\n{"name":"results.csv"'
+  )
   expect(clipboard).toContain('./results%20%282%29.csv')
   expect(clipboard).not.toContain('Category 0/')
   expect(clipboard).not.toContain('original-1.txt')
@@ -981,8 +993,9 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.html')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).toContain('Introduction assets\nNone')
-  expect(clipboard).toContain('Business attachments and resources\nNone')
+  expect(clipboard).toContain('Introduction assets (examples only)\nNo examples')
+  expect(clipboard).toContain('Business attachments and resources (examples only)\nNo examples')
+  expect(clipboard).not.toContain('./logo.png')
   expect(clipboard).toContain('<a href=')
   expect(clipboard).toContain('<img src=')
   expect(clipboard).not.toContain('Private draft')
