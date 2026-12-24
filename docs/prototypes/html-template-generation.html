@@ -264,6 +264,7 @@
         background: var(--muted);
       }
       .editor-surface,
+      .generation-surface,
       .template-state {
         background: #fbfbfa;
         border-radius: var(--radius-lg);
@@ -414,6 +415,7 @@
         font-size: 15px;
         font-weight: 600;
       }
+      .generation-surface,
       .template-state {
         padding: 12px;
         flex: 1;
@@ -894,9 +896,7 @@
         }
       }
       .chat {
-        border-top: 1px solid var(--border);
-        margin-top: 11px;
-        padding-top: 10px;
+        margin-top: 12px;
       }
       .chat-label {
         display: flex;
@@ -1378,106 +1378,109 @@
             </div>
           </div>
           <div id="conversationState" class="conversation-state">
-            <div class="conversation-head">
-              <div class="conversation-title">
-                <span class="spark">✦</span>
-                <div>
-                  <h3 id="conversationTitle">正在生成 Introduction</h3>
-                  <p id="conversationSubtitle">生成期间可以切换源码与预览，但消息暂不可发送。</p>
-                </div>
-              </div>
-            </div>
-            <div class="adopted-note" id="adoptedNote"></div>
-            <div class="versions-toolbar">
-              <label for="versionSelect">生成版本</label>
-              <select id="versionSelect" class="version-select"></select>
-              <span id="versionStatus" class="version-status"></span>
-            </div>
-            <article class="content-card" id="versionCard">
-              <div class="card-head">
-                <div>
-                  <span class="badge" id="versionBadge"></span> <strong id="cardHeadline"></strong>
-                </div>
-                <small id="cardTime"></small>
-              </div>
-              <div class="card-content">
-                <div class="template-thumb"><div class="template-glare"></div></div>
-                <div class="card-snapshot" id="snapshot"></div>
-                <div class="card-copy">
-                  <h4>Course 3D Lab · Introduction</h4>
-                  <p id="cardDescription"></p>
-                  <div class="card-metrics" id="metrics">
-                    <span class="metric">资源映射 12/12</span><span class="metric">双缓冲渲染</span
-                    ><span class="metric">链接检测</span>
+            <div class="generation-surface">
+              <div class="conversation-head">
+                <div class="conversation-title">
+                  <span class="spark">✦</span>
+                  <div>
+                    <h3 id="conversationTitle">正在生成 Introduction</h3>
+                    <p id="conversationSubtitle">生成期间可以切换源码与预览，但消息暂不可发送。</p>
                   </div>
                 </div>
               </div>
-              <div class="card-actions">
-                <div class="progress-line" id="generationProgress" hidden>
-                  <div class="progress-top">
-                    <span id="stageTitle"></span>
+              <div class="adopted-note" id="adoptedNote"></div>
+              <div class="versions-toolbar">
+                <label for="versionSelect">生成版本</label>
+                <select id="versionSelect" class="version-select"></select>
+                <span id="versionStatus" class="version-status"></span>
+              </div>
+              <article class="content-card" id="versionCard">
+                <div class="card-head">
+                  <div>
+                    <span class="badge" id="versionBadge"></span>
+                    <strong id="cardHeadline"></strong>
                   </div>
-                  <div
-                    class="progress"
-                    id="progressTrack"
-                    role="progressbar"
-                    aria-labelledby="stageTitle"
-                  >
-                    <span></span>
-                  </div>
-                  <div class="progress-meta">
-                    <span id="progressMeta"></span><span id="progressHint"></span>
-                  </div>
+                  <small id="cardTime"></small>
                 </div>
-                <div class="generation-error" id="generationError" hidden>
-                  <div class="error-summary" role="alert" aria-atomic="true">
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      aria-hidden="true"
-                    >
-                      <circle cx="12" cy="12" r="9" />
-                      <path d="M12 7.5v5m0 4h.01" />
-                    </svg>
-                    <div>
-                      <strong id="errorTitle"></strong>
-                      <p id="errorDescription"></p>
+                <div class="card-content">
+                  <div class="template-thumb"><div class="template-glare"></div></div>
+                  <div class="card-snapshot" id="snapshot"></div>
+                  <div class="card-copy">
+                    <h4>Course 3D Lab · Introduction</h4>
+                    <p id="cardDescription"></p>
+                    <div class="card-metrics" id="metrics">
+                      <span class="metric">资源映射 12/12</span
+                      ><span class="metric">双缓冲渲染</span><span class="metric">链接检测</span>
                     </div>
                   </div>
-                  <div class="error-actions">
-                    <button
-                      class="button details-toggle"
-                      id="toggleDetails"
-                      aria-controls="errorDetails"
-                      aria-expanded="false"
+                </div>
+                <div class="card-actions">
+                  <div class="progress-line" id="generationProgress" hidden>
+                    <div class="progress-top">
+                      <span id="stageTitle"></span>
+                    </div>
+                    <div
+                      class="progress"
+                      id="progressTrack"
+                      role="progressbar"
+                      aria-labelledby="stageTitle"
                     >
-                      错误详情<svg
-                        aria-hidden="true"
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
+                      <span></span>
+                    </div>
+                    <div class="progress-meta">
+                      <span id="progressMeta"></span><span id="progressHint"></span>
+                    </div>
+                  </div>
+                  <div class="generation-error" id="generationError" hidden>
+                    <div class="error-summary" role="alert" aria-atomic="true">
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        stroke-width="1.6"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        aria-hidden="true"
                       >
-                        <path d="m3 6 5 5 5-5" />
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 7.5v5m0 4h.01" />
                       </svg>
-                    </button>
-                    <button class="button" id="retryGeneration">重新生成</button>
+                      <div>
+                        <strong id="errorTitle"></strong>
+                        <p id="errorDescription"></p>
+                      </div>
+                    </div>
+                    <div class="error-actions">
+                      <button
+                        class="button details-toggle"
+                        id="toggleDetails"
+                        aria-controls="errorDetails"
+                        aria-expanded="false"
+                      >
+                        错误详情<svg
+                          aria-hidden="true"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                        >
+                          <path d="m3 6 5 5 5-5" />
+                        </svg>
+                      </button>
+                      <button class="button" id="retryGeneration">重新生成</button>
+                    </div>
+                    <div class="error-details" id="errorDetails" hidden></div>
                   </div>
-                  <div class="error-details" id="errorDetails" hidden></div>
+                  <div class="version-actions" id="versionActions" hidden>
+                    <button class="button outline" id="previewVersion">预览此版本</button>
+                    <button class="button" id="adoptVersion">采用此版本</button>
+                  </div>
                 </div>
-                <div class="version-actions" id="versionActions" hidden>
-                  <button class="button outline" id="previewVersion">预览此版本</button>
-                  <button class="button" id="adoptVersion">采用此版本</button>
-                </div>
-              </div>
-            </article>
+              </article>
+            </div>
             <div class="chat">
               <div class="chat-label">
                 <label for="chatInput">继续调整页面</label

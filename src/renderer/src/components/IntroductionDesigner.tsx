@@ -393,12 +393,12 @@ export function IntroductionDesigner({
           preview
             ? 'hidden'
             : editing
-              ? 'order-last shrink-0'
-              : 'flex min-h-0 flex-1 flex-col gap-2 overflow-auto'
+              ? 'order-last mt-1 shrink-0'
+              : 'flex min-h-0 flex-1 flex-col gap-3'
         }
       >
         {!editing && (
-          <>
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto rounded-lg bg-muted/30 p-3">
             <div className="flex items-center gap-2">
               <Sparkles className="size-4 shrink-0 text-primary" />
               <strong className="min-w-0 flex-1 truncate text-xs">
@@ -506,9 +506,9 @@ export function IntroductionDesigner({
                 />
               </div>
             )}
-          </>
+          </div>
         )}
-        <div className="flex shrink-0 items-end gap-2 border-t border-border pt-2">
+        <div className="flex shrink-0 items-end gap-2">
           <Textarea
             className="min-h-12 resize-none text-xs"
             rows={2}
