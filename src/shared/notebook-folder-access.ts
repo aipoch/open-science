@@ -4,6 +4,7 @@ import {
   escapedWindowsPythonDiagnosticPath,
   isLocalPathRoot,
   parentLocalPath,
+  resolveLocalPath,
   validateLocalPath,
   windowsShellPathTargetKind
 } from './local-fs'
@@ -140,6 +141,19 @@ const currentAttemptStderr = (stderr: string): string => {
   return newline === -1 ? '' : stderr.slice(newline + 1)
 }
 
+const trustedResolution = (run: NotebookRunRecord): NotebookRunRecord['folderAccessResolution'] => {
+  if (run.folderAccessResolution) return run.folderAccessResolution
+  if (run.executionInvocationId) return undefined
+  const marker = /FOLDER_ACCESS_(APPROVED|DENIED|REVIEW_REQUIRED):/.exec(run.text.stderr)?.[1]
+  return marker === 'APPROVED'
+    ? 'approved'
+    : marker === 'DENIED'
+      ? 'denied'
+      : marker === 'REVIEW_REQUIRED'
+        ? 'review-required'
+        : undefined
+}
+
 // A diagnostic is a navigation suggestion, never proof of a sandbox denial or authority to grant.
 // Prefer the runtime annotation, but recover a quoted absolute path from a raw permission error
 // when a platform launcher could not attach the structured annotation.
@@ -148,7 +162,8 @@ export const notebookFolderAccessPath = (
   platform: string
 ): string | undefined => {
   if (run.managedFolderAccess) return undefined
-  const stderr = currentAttemptStderr(run.text.stderr)
+  const stderr =
+    trustedResolution(run) === 'approved' ? currentAttemptStderr(run.text.stderr) : run.text.stderr
   // A pipeline or a later command can mask an earlier denial. Only consider a zero exit
   // when the gateway annotation and the command's own diagnostic agree on the path.
   const masked = run.status === 'completed' && run.exitCode === 0
@@ -245,7 +260,7 @@ export const notebookFolderAccessTargetKind = (
   path: string,
   diagnostics: string,
   command = '',
-  options: { escapedPath?: string; language?: string } = {}
+  options: { escapedPath?: string; language?: string; cwd?: string } = {}
 ): 'file' | 'directory' | undefined => {
   const kinds = new Set<'file' | 'directory'>()
   const { escapedPath, language } = options
@@ -256,7 +271,13 @@ export const notebookFolderAccessTargetKind = (
   for (const match of command.matchAll(
     /(?<![=-])(?:>>?|>\||<)\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;|&<>]+))/g
   )) {
-    if ((match[1] ?? match[2] ?? match[3]) === path) kinds.add('file')
+    const target = match[1] ?? match[2] ?? match[3]
+    if (
+      target === path ||
+      (options.cwd && resolveLocalPath(options.cwd, target, platform) === path)
+    ) {
+      kinds.add('file')
+    }
   }
   // Match Python's repr spelling as well as the decoded path. Do not unescape
   // the whole line, which could alter UNC prefixes or unrelated diagnostics.
@@ -305,7 +326,10 @@ export const notebookFolderAccessDirectoryPath = (
     {
       language: run.shellRuntime?.kind,
       escapedPath:
-        run.kernelKind === 'python' ? escapedWindowsPythonDiagnosticPath(path, platform) : undefined
+        run.kernelKind === 'python'
+          ? escapedWindowsPythonDiagnosticPath(path, platform)
+          : undefined,
+      cwd: run.frozenShellContext?.cwd ?? run.cwdBefore
     }
   )
   if (kind !== 'file') return path

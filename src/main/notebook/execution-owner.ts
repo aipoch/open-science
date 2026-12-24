@@ -2007,6 +2007,7 @@ class NotebookExecutionOwner {
               })
               let shellResult: NotebookShellResult | undefined
               let managedFolderAccess = false
+              let folderAccessResolution: 'approved' | 'denied' | 'review-required' | undefined
               try {
                 shellResult = await (dispatchBinding && !dispatchBinding.isCurrent()
                   ? Promise.resolve(retiredShellDispatchResult())
@@ -2125,6 +2126,7 @@ class NotebookExecutionOwner {
                   if (lifecycleSignal.aborted) {
                     shellResult = { ...first, exitCode: null, cancelled: true }
                   } else if (decision === 'approved') {
+                    folderAccessResolution = 'approved'
                     try {
                       await prepareNotebookExecution(request, 'dispatch')
                       const grantedRoots = (await this.options.getGrantedLocalRoots?.()) ?? []
@@ -2206,12 +2208,14 @@ class NotebookExecutionOwner {
                       }
                     }
                   } else if (decision === 'denied' || (decision !== 'ineligible' && prompted)) {
+                    folderAccessResolution = 'denied'
                     shellResult = {
                       ...first,
                       stderr:
                         first.stderr + '\nFOLDER_ACCESS_DENIED: Do not retry without permission.\n'
                     }
                   } else if (decision === 'review-required') {
+                    folderAccessResolution = 'review-required'
                     shellResult = {
                       ...first,
                       stderr:
@@ -2308,6 +2312,7 @@ class NotebookExecutionOwner {
                 confirmedReadPaths,
                 exitCode: shellResult.exitCode,
                 ...(managedFolderAccess ? { managedFolderAccess: true as const } : {}),
+                ...(folderAccessResolution ? { folderAccessResolution } : {}),
                 runtimeStatus: shellResult.runtimeStatus,
                 errorCode: shellResult.errorCode,
                 recovery: shellResult.recovery,

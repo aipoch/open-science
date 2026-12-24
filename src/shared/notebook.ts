@@ -476,6 +476,9 @@ export type NotebookRunRecord = {
   shellRuntime?: ShellRuntimeBinding
   // Host classification for display-only diagnostics. Never infer grant authority from its absence.
   managedFolderAccess?: true
+  // Host-owned folder recovery outcome. This is trusted metadata and must not be inferred from
+  // command output, which a shell can spoof.
+  folderAccessResolution?: 'approved' | 'denied' | 'review-required'
   cellId: string
   source: NotebookRunSource
   inputKind?: NotebookRunInputKind

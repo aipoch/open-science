@@ -14,18 +14,7 @@ import { GrantFolderAccessDialog, type FolderGrantResult } from './GrantFolderAc
 import { notebookFolderAccessDirectoryPath } from './notebook-folder-access'
 
 const folderAccessMarkers = (run: NotebookRunRecord): string =>
-  [
-    run.text.stderr,
-    run.text.stdout,
-    run.text.traceback,
-    ...run.outputs.flatMap((output) =>
-      output.type === 'stream'
-        ? [output.text]
-        : output.type === 'error'
-          ? [output.message ?? '', output.traceback ?? '']
-          : []
-    )
-  ].join('\n')
+  run.folderAccessResolution ?? (!run.executionInvocationId ? run.text.stderr : '')
 
 const FolderAccessAction = ({
   path,
