@@ -194,6 +194,31 @@ it('opens a completed maximum-size metadata review over Web RPC', async () => {
   expect(result, JSON.stringify(result)).toMatchObject({ status: 200 })
 }, 90_000)
 
+const measureDuplicateIdentityComparisons = (
+  candidates: Parameters<typeof findLiteratureDuplicateGroups>[0]
+): {
+  comparisons: number
+  groups: ReturnType<typeof findLiteratureDuplicateGroups>
+} => {
+  // Count actual identifier membership probes, not wall-clock time or source text.
+  const has = Set.prototype.has
+  let comparisons = 0
+  const spy = vi.spyOn(Set.prototype, 'has').mockImplementation(function (
+    this: Set<unknown>,
+    value
+  ) {
+    if (typeof value === 'string' && value.startsWith('10.1234/')) comparisons++
+    return has.call(this, value)
+  })
+  let groups: ReturnType<typeof findLiteratureDuplicateGroups>
+  try {
+    groups = findLiteratureDuplicateGroups(candidates)
+  } finally {
+    spy.mockRestore()
+  }
+  return { comparisons, groups }
+}
+
 it('avoids pairwise identity comparisons for conflicting candidates sharing metadata', () => {
   const measure = (count: number): number => {
     const candidates = Array.from({ length: count }, (_, index) => ({
@@ -204,29 +229,51 @@ it('avoids pairwise identity comparisons for conflicting candidates sharing meta
       creators: [{ creator: { familyName: 'Rivera', givenName: 'Alex', literalName: '' } }],
       identifiers: [{ scheme: 'doi', normalizedValue: `10.1234/${index}` }]
     }))
-    // Count actual identifier membership probes, not wall-clock time or source text.
-    const has = Set.prototype.has
-    let comparisons = 0
-    const spy = vi.spyOn(Set.prototype, 'has').mockImplementation(function (
-      this: Set<unknown>,
-      value
-    ) {
-      if (typeof value === 'string' && value.startsWith('10.1234/')) comparisons++
-      return has.call(this, value)
-    })
-    let groups: ReturnType<typeof findLiteratureDuplicateGroups>
-    try {
-      groups = findLiteratureDuplicateGroups(candidates)
-    } finally {
-      spy.mockRestore()
-    }
-    expect(groups).toEqual([])
-    return comparisons
+    const result = measureDuplicateIdentityComparisons(candidates)
+    expect(result.groups).toEqual([])
+    return result.comparisons
   }
   const small = measure(500)
   const large = measure(1000)
   console.info('identity comparisons', { small, large })
   expect(large).toBeLessThan(Math.max(small * 2.5, 1000))
+})
+
+it('keeps DOI partitions when a single conflicting candidate lacks a DOI', () => {
+  const measure = (count: number): ReturnType<typeof measureDuplicateIdentityComparisons> => {
+    const candidates = Array.from({ length: count - 1 }, (_, index) => ({
+      id: String(index),
+      itemType: 'journalArticle',
+      title: 'A shared title',
+      issuedYear: 2024,
+      creators: [{ creator: { familyName: 'Rivera', givenName: 'Alex', literalName: '' } }],
+      identifiers: [{ scheme: 'doi', normalizedValue: `10.1234/${index}` }]
+    }))
+    candidates.push({
+      id: 'missing-doi',
+      itemType: 'journalArticle',
+      title: 'A shared title',
+      issuedYear: 2024,
+      creators: [{ creator: { familyName: 'Rivera', givenName: 'Alex', literalName: '' } }],
+      identifiers: []
+    })
+    return measureDuplicateIdentityComparisons(candidates)
+  }
+  const small = measure(500)
+  const large = measure(2000)
+  console.info('mixed DOI identity comparisons', {
+    small: small.comparisons,
+    large: large.comparisons
+  })
+  // The incomplete record may join one compatible representative, but no two known-conflicting
+  // DOIs can merge, and comparisons must stay linear as the group grows fourfold.
+  expect(small.groups).toHaveLength(1)
+  expect(small.groups[0].itemIds).toHaveLength(2)
+  expect(small.groups[0].itemIds).toContain('missing-doi')
+  expect(large.groups).toHaveLength(1)
+  expect(large.groups[0].itemIds).toHaveLength(2)
+  expect(large.groups[0].itemIds).toContain('missing-doi')
+  expect(large.comparisons).toBeLessThan(Math.max(small.comparisons * 5, 4000))
 })
 
 it('offers a lossless bounded export for an individually oversized reference', async () => {
