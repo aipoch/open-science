@@ -260,7 +260,7 @@ export const notebookFolderAccessTargetKind = (
   path: string,
   diagnostics: string,
   command = '',
-  options: { escapedPath?: string; language?: string; cwd?: string } = {}
+  options: { escapedPath?: string; language?: string; cwd?: string; platform?: string } = {}
 ): 'file' | 'directory' | undefined => {
   const kinds = new Set<'file' | 'directory'>()
   const { escapedPath, language } = options
@@ -274,7 +274,7 @@ export const notebookFolderAccessTargetKind = (
     const target = match[1] ?? match[2] ?? match[3]
     if (
       target === path ||
-      (options.cwd && resolveLocalPath(options.cwd, target, platform) === path)
+      (options.cwd && resolveLocalPath(options.cwd, target, options.platform ?? 'linux') === path)
     ) {
       kinds.add('file')
     }
@@ -329,7 +329,8 @@ export const notebookFolderAccessDirectoryPath = (
         run.kernelKind === 'python'
           ? escapedWindowsPythonDiagnosticPath(path, platform)
           : undefined,
-      cwd: run.frozenShellContext?.cwd ?? run.cwdBefore
+      cwd: run.frozenShellContext?.cwd ?? run.cwdBefore,
+      platform
     }
   )
   if (kind !== 'file') return path
