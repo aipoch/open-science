@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { sendPrompt, openProjectSession } from './certification/helpers'
 import { realpath, readFile, writeFile } from 'node:fs/promises'
-import type { Page } from 'playwright'
+import type { Locator, Page } from 'playwright'
 
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
@@ -143,7 +143,7 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   const tools = page.locator('[data-browser-file-tools]:visible')
   await expect(tools.getByRole('button', { name: 'Versions' })).toHaveCount(0)
   await tools.getByRole('button', { name: 'Show HTML source' }).click()
-  await expect(page.locator('pre code:visible').first()).toContainText(
+  await expect(page.getByRole('textbox', { name: 'Source', exact: true }).first()).toContainText(
     'Local HTML context menu fixture'
   )
   if (process.env.EB_EVIDENCE)
@@ -397,6 +397,32 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
       await expect(field).toHaveValue(new RegExp(local + '$'))
       await expect(surface).toBeVisible()
       await expect(tools.getByRole('button', { name: 'Versions' })).toHaveCount(0)
+      await expect(tools.getByRole('button', { name: /File actions for/ })).toHaveCount(0)
+      const more = bar.getByRole('button', { name: 'More browser actions' })
+      const menu = page.getByRole('menu')
+      const command = (name: string): Locator => menu.getByRole('menuitem', { name, exact: true })
+      await more.click()
+      await expect(command('Copy path')).toBeVisible()
+      await expect(command('Find')).toBeVisible()
+      await expect(
+        menu.getByRole('menuitem', { name: /Reopen closed tab|Add resource|History/ })
+      ).toHaveCount(0)
+      const zoom = ['Zoom out', 'Reset zoom', 'Zoom in'].map(command)
+      const bounds = await Promise.all(zoom.map((item) => item.boundingBox()))
+      expect(bounds[0]!.height).toBeLessThanOrEqual((await command('Find').boundingBox())!.height)
+      expect(bounds[0]!.x).toBeLessThan(bounds[1]!.x)
+      expect(bounds[1]!.x).toBeLessThan(bounds[2]!.x)
+      expect(new Set(bounds.map((box) => box!.y)).size).toBe(1)
+      await page.screenshot({ path: join(root, label + '-menu.png'), animations: 'disabled' })
+      await page.keyboard.press('Escape')
+      await surface.click({ button: 'right', position: { x: 245, y: 150 } })
+      await expect(command('Copy path')).toBeVisible()
+      await expect(command('Built-in browser')).toBeVisible()
+      await page.screenshot({ path: join(root, label + '-context.png'), animations: 'disabled' })
+      await command('Zoom in').click()
+      await more.click()
+      await expect(command('Reset zoom')).toContainText('110%')
+      await command('Reset zoom').click()
       if (page === desktop) {
         await expect
           .poll(() =>
@@ -414,7 +440,7 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
       }
       await surface.click({ position: { x: 45, y: 30 } })
       await source.click()
-      const code = page.locator('pre code:visible').first()
+      const code = page.getByRole('textbox', { name: 'Source', exact: true }).first()
       await expect(code).toContainText('Remember')
       const position = (amount = 0): Promise<number> => sourceScroll(code, amount)
       const y = await position(405)
@@ -446,6 +472,12 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
         return Math.abs(box!.y - top!.y - top!.height)
       }
       await expect.poll(gap).toBeLessThanOrEqual(1)
+      await surface.click({ button: 'right', position: { x: 75, y: 45 } })
+      await expect(command('Copy link')).toBeVisible()
+      await expect(command('Copy path')).toHaveCount(0)
+      await expect(command('Download')).toHaveCount(0)
+      await expect(command('Find')).toBeVisible()
+      await page.keyboard.press('Escape')
       await project.click()
       await expect(render).toHaveAttribute('aria-pressed', 'true')
       await page.getByRole('tab', { name: 'Review', exact: true }).click()

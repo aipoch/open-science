@@ -107,7 +107,7 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     id: 'browser.preferences',
     panel: 'browser',
     labelKey: 'Built-in browser',
-    keywords: 'HTML bookmarks history sites cookies storage cache backup restore zoom',
+    keywords: 'HTML bookmarks history sites cookies storage cache zoom',
     searchLabels: ['HTML app data', 'Browsing history', 'Bookmarks', 'Website data']
   },
   {

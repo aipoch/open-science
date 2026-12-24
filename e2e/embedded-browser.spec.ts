@@ -20,6 +20,11 @@ test.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
 // Windows needs a presented host for native input to reach the active guest.
 if (process.platform === 'win32') test.use({ windowMode: 'normal' })
 
+async function browserDataAction(page: Page, owner: Locator, name: string): Promise<void> {
+  await owner.getByRole('button', { name: 'More actions', exact: true }).click()
+  await page.getByRole('menuitem', { name, exact: true }).click()
+}
+
 async function listenLocal(server: import('node:http').Server): Promise<string> {
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -159,7 +164,9 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
       await click(76)
       await page.screenshot({ path: join(root, platform + '.png') })
       await page.getByRole('button', { name: 'Show HTML source' }).click()
-      await expect(page.locator('pre code:visible').first()).toBeVisible()
+      const source = page.getByRole('textbox', { name: 'Source', exact: true })
+      await expect(source).toHaveAttribute('aria-readonly', 'true')
+      await expect(source).toHaveAttribute('contenteditable', 'false')
       const switching = Date.now()
       await page.getByRole('button', { name: 'Show rendered HTML' }).click()
       await expect(surface).toBeVisible()
@@ -278,7 +285,10 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
     await page.screenshot({ path: join(root, 'Desktop-file.png') })
     await page.getByRole('button', { name: 'Show HTML source' }).click()
     await expect(
-      page.locator('pre code:visible').filter({ hasText: 'localStorage' }).first()
+      page
+        .getByRole('textbox', { name: 'Source', exact: true })
+        .filter({ hasText: 'localStorage' })
+        .first()
     ).toBeVisible({ timeout: 4500 })
     await page.getByRole('button', { name: 'Show rendered HTML' }).click()
     await expect(file.locator('#note')).toHaveValue('未保存的笔记', { timeout: 2500 })
@@ -863,37 +873,52 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
     await app.completeOnboarding()
     const desktop = await readyAgent(app)
     await createProject(desktop, 'Browser tools')
+    const studySource =
+      '<h1>Study</h1><textarea>Draft</textarea>\n' +
+      Array.from({ length: 250 }, (_, i) => '<p>Lesson ' + i + '</p>').join('\n')
     await desktop.locator('input[type=file][multiple]').setInputFiles({
       name,
       mimeType: 'text/html',
-      buffer: Buffer.from(
-        '<h1>Study</h1><textarea>Draft</textarea>\n' +
-          Array.from({ length: 250 }, (_, i) => '<p>Lesson ' + i + '</p>').join('\n')
-      )
+      buffer: Buffer.from(studySource)
     })
     await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
-    await sendPrompt(desktop, 'Study the sample', 'Deterministic reply:')
-    for (const [label, page] of await pairedSession(
-      app,
-      desktop,
-      web,
-      'Browser tools',
-      'Study the sample'
-    )) {
+    const prompt = 'Review these pages: ' + origin + '/journal.html'
+    await sendPrompt(desktop, prompt, 'Reading list:')
+    for (const [label, page] of await pairedSession(app, desktop, web, 'Browser tools', prompt)) {
       await page.getByRole('button', { name: 'Files', exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Collapse conversation panel' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Collapse preview panel' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'New web page', exact: true })).toHaveCount(0)
       await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
       const bar = page.locator('[data-browser-navigation]:visible')
       const url = bar.getByRole('textbox')
       const toolbar = page.locator('[data-browser-file-tools]:visible')
       const source = page.getByRole('button', { name: 'Show HTML source' })
       await expect(source).toBeVisible()
+      await expect(source).toHaveText('')
+      await expect(source).toHaveAttribute('title', 'Show HTML source')
       await expect(toolbar).toBeVisible({ timeout: 3500 })
       await expect(page.getByTestId('preview-card-header')).toHaveCount(0)
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
       await expect(toolbar.getByRole('button', { name: 'Versions' })).toHaveCount(0)
+      await toolbar.getByRole('button', { name: 'Mention ' + name }).click()
+      await expect(page.locator(`[data-mention-filename="${name}"]`)).toBeVisible()
+      await expect(url).toHaveValue(name)
+      await expect(toolbar).toBeVisible()
+      await page.screenshot({ path: join(root, label + '-mention.png'), animations: 'disabled' })
       await source.click()
-      await expect(toolbar.getByRole('button', { name: 'Copy source' })).toBeVisible()
-      const code = page.locator('pre code:visible').first()
+      if (page === web) await web.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await toolbar.getByRole('button', { name: 'Copy source' }).click()
+      await expect
+        .poll(async () => {
+          const text =
+            page === web
+              ? await web.evaluate(() => navigator.clipboard.readText())
+              : await app.readClipboardText()
+          return text.replaceAll('\r\n', '\n')
+        })
+        .toBe(studySource)
+      const code = page.getByRole('textbox', { name: 'Source', exact: true }).first()
       await expect(code).toBeVisible()
       const scroll = (distance: number): Promise<number> => sourceScroll(code, distance)
       const pos = await scroll(450)
@@ -910,7 +935,10 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await expect(
         page.getByRole('button', { name: /Download .*study|Mention .*study|Copy source/ })
       ).toHaveCount(0)
-      await expect(bar.getByRole('button', { name: 'Back to study.html' })).toBeVisible()
+      const home = bar.getByRole('button', { name: 'Back to study.html' })
+      await expect(home).toBeVisible()
+      await expect(home).toHaveText('')
+      await expect(home).toHaveAttribute('title', 'Back to original file')
       await expect(browserSurface(page)).toBeVisible()
       await page.screenshot({ path: join(root, label + '-journal.png') })
       await bar.getByRole('button', { name: 'Back', exact: true }).click()
@@ -918,10 +946,8 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       expect(await scroll(0)).toBe(pos)
       await page.getByRole('button', { name: 'Show rendered HTML' }).click()
       await page.getByRole('button', { name: 'Close preview of study.html' }).click()
-      await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
-      await expect(url).toBeFocused()
-      await url.fill(origin + '/journal.html')
-      await url.press('Enter')
+      await page.getByRole('link', { name: 'Read /journal.html' }).click()
+      await expect(url).toHaveValue(origin + '/journal.html')
       await expect(browserSurface(page)).toBeVisible()
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
       await expect(bar.getByRole('button', { name: /Back to / })).toHaveCount(0)
@@ -992,9 +1018,9 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       const bar = page.locator('[data-browser-navigation]:visible')
       const tools = page.locator('[data-browser-file-tools]:visible')
       const versions = tools.getByRole('button', { name: 'Versions', exact: true })
-      await expect(versions).toHaveText('v2')
+      await expect(versions).toHaveAttribute('title', 'Versions · v2')
       await tools.getByRole('button', { name: 'Show HTML source' }).click()
-      const code = page.locator('pre code:visible').first()
+      const code = page.getByRole('textbox', { name: 'Source', exact: true }).first()
       await expect(code).toContainText('Course edition')
       const latest = await code.innerText()
       await page.evaluate(() => document.documentElement.classList.add('dark'))
@@ -1003,7 +1029,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       await expect(previous).toBeEnabled()
       await page.screenshot({ path: join(root, label + '-versions.png') })
       await previous.click()
-      await expect(versions).toHaveText('v1')
+      await expect(versions).toHaveAttribute('title', 'Versions · v1')
       await tools.getByRole('button', { name: 'Show HTML source' }).click()
       await expect(code).toContainText('Course edition')
       await expect(code).not.toHaveText(latest)
@@ -1054,7 +1080,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
         .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 8000 })
         .toBe(original)
       await writeFile(join(root, label + '-v1.html'), await readFile(path))
-      await expect(versions).toHaveText('v1')
+      await expect(versions).toHaveAttribute('title', 'Versions · v1')
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
     }
   } finally {
@@ -1113,21 +1139,13 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
     await app.completeOnboarding()
     const desktop = await readyAgent(app)
     await createProject(desktop, 'Windows')
-    await sendPrompt(desktop, 'Read the study', 'Deterministic reply:')
-    for (const [label, page] of await pairedSession(
-      app,
-      desktop,
-      web,
-      'Windows',
-      'Read the study'
-    )) {
+    const prompt = 'Review these pages: ' + origin + '/start'
+    await sendPrompt(desktop, prompt, 'Reading list:')
+    for (const [label, page] of await pairedSession(app, desktop, web, 'Windows', prompt)) {
       log.length = 0
-      await page.getByRole('button', { name: 'Files', exact: true }).click()
-      await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
+      await page.getByRole('link', { name: 'Read /start' }).click()
       const bar = page.locator('[data-browser-navigation]:visible').last()
       const address = bar.getByRole('textbox')
-      await address.fill(origin + '/start')
-      await address.press('Enter')
       const surface = browserSurface(page).last()
       const click = clickBrowserRow(surface, 62)
       const ready = async (): Promise<void> => {
@@ -1547,16 +1565,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
           .getByRole('button', { name: /Close preview/ })
           .click()
         await expect(frame()).toHaveCount(0)
-        if (
-          !(await page
-            .getByRole('button', { name: 'New web page', exact: true })
-            .last()
-            .isVisible())
-        )
-          await page.getByRole('button', { name: 'Files', exact: true }).click()
-        await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
-        await bar().getByRole('button', { name: 'More browser actions' }).click()
-        await page.getByRole('menuitem', { name: 'Reopen closed tab' }).click()
+        await openFile()
         await expect(bar().getByRole('textbox')).toHaveValue(name)
         const reopened = await read('reopened')
         expect(reopened).toMatchObject(durable)
@@ -1599,30 +1608,38 @@ for (const platform of ['Desktop', 'Web'] as const) {
           animations: 'disabled',
           path: join(root, platform + '-application-data.png')
         })
-        const savedFile = join(await app.createTestDirectory('backup'), 'data.json')
-        const backupDownload = web?.waitForEvent('download', { timeout: 15000 })
-        if (!web) await app.captureSaveAs(savedFile)
-        await current.getByRole('button', { name: 'Back up', exact: true }).click()
-        if (backupDownload) await (await backupDownload).saveAs(savedFile)
-        await expect
-          .poll(() => readFile(savedFile, 'utf8').catch(() => ''), { timeout: 10000 })
-          .toContain('置信区间')
-        const payload = JSON.parse(await readFile(savedFile, 'utf8'))
-        expect(payload.local).toContainEqual(['note', '第十二章'])
-        expect(payload.databases[0].stores[0].nextKey).toBe(2)
-        expect(payload.databases[0].stores[0].entries[0]).toEqual(['answer', durable.answer])
-        await writeFile(join(root, platform + '-backup.json'), JSON.stringify(payload))
+        const rowActions = current.locator('[data-browser-row-actions]')
+        const remove = rowActions.getByRole('button', { name: 'Delete', exact: true })
+        await expect(current.getByRole('button', { name: 'More actions' })).toHaveCount(0)
+        await expect(settings.locator('input[type=file][accept=".json"]')).toHaveCount(0)
+        await settings.getByRole('button', { name: 'Refresh' }).hover()
+        await expect(rowActions).toHaveCSS('position', 'absolute')
+        await expect(rowActions).toHaveCSS('opacity', '0')
+        await current.hover()
+        await expect(rowActions).toHaveCSS('opacity', '1')
+        await rowActions.getByRole('button', { name: 'Select', exact: true }).hover()
+        await expect(page.getByRole('tooltip')).toHaveText('Select')
+        await remove.hover()
+        await expect(page.getByRole('tooltip')).toHaveText('Delete')
+        await page.screenshot({
+          animations: 'disabled',
+          path: join(root, platform + '-app-hover.png')
+        })
         await settings.getByRole('button', { name: 'Preferences', exact: true }).click()
         await settings.getByRole('combobox', { name: 'Default zoom' }).click()
         await page.getByRole('option', { name: '110%' }).click()
-        await settings.getByRole('button', { name: 'Clear cache', exact: true }).click()
+        await browserDataAction(
+          page,
+          settings.locator('[data-browser-section-actions]'),
+          'Clear cache'
+        )
         await dialog.getByRole('button', { name: 'Clear cache', exact: true }).click()
         await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 20000 })
         await closeData()
         expect(await read('cached')).toMatchObject(durable)
         await showData()
-        const clearApp = current.getByRole('button', { name: 'Clear', exact: true })
-        await clearApp.click()
+        await current.hover()
+        await remove.click()
         await expect(dialog).toContainText(name)
         await page.screenshot({
           animations: 'disabled',
@@ -1632,69 +1649,14 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await closeData()
         expect(await read('cancelled')).toMatchObject(durable)
         await showData()
-        await clearApp.click()
+        await current.hover()
+        await remove.click()
         await dialog.getByRole('button', { name: 'Clear HTML app data', exact: true }).click()
         await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 16000 })
+        await expect(current).toHaveCount(0)
         await closeData()
         await resume()
         expect(await read('erased')).toMatchObject({ note: null, answer: null })
-        await showData()
-        const upload = settings.locator('input[type=file][accept=".json"]')
-        await current.getByRole('button', { name: 'Restore backup' }).click()
-        await upload.setInputFiles({
-          name: 'invalid.json',
-          mimeType: 'application/json',
-          buffer: Buffer.from(JSON.stringify({ ...payload, version: 9 }))
-        })
-        await expect(
-          settings.getByText('Invalid, incomplete or incompatible backup.')
-        ).toBeVisible()
-        await current.getByRole('button', { name: 'Restore backup' }).click()
-        await upload.setInputFiles(savedFile)
-        await expect(dialog).toContainText('exercise')
-        await expect(dialog.getByText(/Replace existing data/)).toHaveCSS('word-break', 'normal')
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-import.png')
-        })
-        await dialog.getByRole('button', { name: 'Restore backup' }).click()
-        await expect(current.getByRole('button', { name: 'Undo' })).toBeVisible({ timeout: 18000 })
-        await expect(settings.getByText('Done', { exact: true })).toBeVisible()
-        await closeData()
-        await resume()
-        expect(await read('restored')).toMatchObject(durable)
-        await showData()
-        const conflict = structuredClone(payload)
-        conflict.local = [['note', 'temporary replacement']]
-        const incoming = async (data: unknown): Promise<void> => {
-          await current.getByRole('button', { name: 'Restore backup' }).click()
-          await upload.setInputFiles({
-            name: 'other.json',
-            mimeType: 'application/json',
-            buffer: Buffer.from(JSON.stringify(data))
-          })
-          await dialog.getByRole('button', { name: 'Restore backup' }).click()
-        }
-        // A real IndexedDB constraint violation after deletion must roll back both stores.
-        const invalid = structuredClone(conflict)
-        invalid.databases[0].stores[0].entries.push(['answer', { score: 3 }])
-        await incoming(invalid)
-        await expect(
-          settings.getByRole('alert').filter({ hasText: /Could not update browser data/ })
-        ).toBeVisible({ timeout: 20000 })
-        await closeData()
-        await resume()
-        expect(await read('rollback')).toMatchObject(durable)
-        await showData()
-        await incoming(conflict)
-        await current.getByRole('button', { name: 'Undo', exact: true }).click()
-        await dialog.getByRole('button', { name: 'Restore backup' }).click()
-        await expect(current.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled()
-        await expect(settings.getByText('Done', { exact: true })).toBeVisible()
-        await closeData()
-        await resume()
-        expect(await read('undo')).toMatchObject(durable)
-        expect(JSON.parse(await readFile(savedFile, 'utf8'))).toEqual(payload)
         await page.getByRole('button', { name: 'All projects', exact: true }).click()
         await createProject(desktop, 'Separate course')
         await desktop
@@ -1756,7 +1718,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
       })
       const base = await listenLocal(site)
       const project = 'No replays'
-      const prompt = 'Review study results'
+      const prompt = `Review these pages: ${base}/exercise ${base}/review`
       const web =
         platform === 'Web'
           ? await browser.newPage({ viewport: { width: 1390, height: 900 } })
@@ -1765,19 +1727,16 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await app.completeOnboarding()
         const desktop = await readyAgent(app)
         await createProject(desktop, project)
-        await sendPrompt(desktop, prompt, 'Deterministic reply:')
+        await sendPrompt(desktop, prompt, 'Reading list:')
         let page = web ?? desktop
         if (web) {
           await web.goto(await app.authenticatedWebUrl())
           await openProjectSession(page, project, prompt)
         }
-        await page.getByRole('button', { name: 'Files', exact: true }).click()
         const bar = (): Locator => page.locator('[data-browser-navigation]:visible')
         const open = async (path: string): Promise<void> => {
-          await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
-          const field = bar().getByRole('textbox')
-          await field.fill(base + path)
-          await field.press('Enter')
+          await page.getByRole('link', { name: 'Read ' + path }).click()
+          await expect(bar().getByRole('textbox')).toHaveValue(base + path)
           await expect(bar().getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled({
             timeout: 11000
           })
@@ -2166,10 +2125,9 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
         timeout: 15000
       })
       await page.screenshot({ animations: 'disabled', path: join(root, platform + '-missing.png') })
-      await bar.getByRole('button', { name: 'More browser actions' }).click()
       const picker = page.waitForEvent('filechooser')
       await page
-        .getByRole('menuitem', {
+        .getByRole('button', {
           name: platform === 'Desktop' ? 'Add resource folder…' : 'Add resource ZIP…'
         })
         .click()
@@ -2311,7 +2269,7 @@ for (const platform of ['Desktop', 'Web'] as const)
       })
       const origin = await listenLocal(site)
       const project = 'Optical measurements',
-        prompt = 'Find readings'
+        prompt = 'Review these pages: ' + origin + '/start'
       const web =
         platform === 'Web'
           ? await browser.newPage({ viewport: { width: 1380, height: 920 } })
@@ -2320,24 +2278,19 @@ for (const platform of ['Desktop', 'Web'] as const)
         await app.completeOnboarding()
         const desktop = await readyAgent(app)
         await createProject(desktop, project)
-        await sendPrompt(desktop, prompt, 'Deterministic reply:')
+        await sendPrompt(desktop, prompt, 'Reading list:')
         const page = web ?? desktop
         if (web) {
           await web.goto(await app.authenticatedWebUrl())
           await openProjectSession(web, project, prompt)
         }
-        await page.getByRole('button', { name: 'Files', exact: true }).click()
-        await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
+        await page.getByRole('link', { name: 'Read /start' }).click()
         const bar = page.locator('[data-browser-navigation]:visible')
         const field = bar.getByRole('textbox')
         const view = browserSurface(page)
-        const visit = async (path: string): Promise<void> => {
-          await field.fill(origin + path)
-          await field.press('Enter')
-          await expect(view).toBeVisible({ timeout: 18000 })
-          await expect(bar.getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled()
-        }
-        await visit('/start')
+        await expect(field).toHaveValue(origin + '/start')
+        await expect(view).toBeVisible({ timeout: 18000 })
+        await expect(bar.getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled()
         await expect.poll(() => states.at(-1)).toBe('saved-1')
         await view.click({ position: { x: 50, y: 28 } })
         await expect(field).toHaveValue(origin + '/article')
@@ -2372,17 +2325,31 @@ for (const platform of ['Desktop', 'Web'] as const)
           await menu('Built-in browser')
           await expect(row).toContainText('Cookies: 1', { timeout: 14000 })
           if (operation !== 'Clear cookies') await expect(row).toContainText('24 B')
+          await expect(row.getByText(origin, { exact: true })).toBeVisible()
+          const label = operation === 'Clear' ? 'Clear site data' : operation
+          const button = row.getByRole('button', { name: label, exact: true })
+          if (operation !== 'Clear cache') {
+            await row.hover()
+            await button.hover()
+            await expect(page.getByRole('tooltip')).toHaveText(label)
+          }
           await page.screenshot({
             animations: 'disabled',
             path: join(root, platform + '-site-' + operation.replaceAll(' ', '-') + '.png')
           })
-          await (operation === 'Clear cache' ? settings : row)
-            .getByRole('button', { name: operation, exact: true })
-            .click()
+          if (operation === 'Clear cache') {
+            await browserDataAction(
+              page,
+              settings.locator('[data-browser-section-actions]'),
+              operation
+            )
+          } else {
+            await button.click()
+          }
           const confirm = page.getByRole('alertdialog')
           await confirm
             .getByRole('button', {
-              name: operation === 'Clear' ? 'Clear site data' : operation,
+              name: label,
               exact: true
             })
             .click()
@@ -2394,7 +2361,11 @@ for (const platform of ['Desktop', 'Web'] as const)
               path: join(root, platform + '-signed-out.png')
             })
             await settings.getByRole('button', { name: 'Browsing history', exact: true }).click()
-            await settings.getByRole('button', { name: 'Clear browsing history' }).click()
+            await browserDataAction(
+              page,
+              settings.locator('[data-browser-section-actions]'),
+              'Clear browsing history'
+            )
             await confirm.getByRole('button', { name: 'Clear browsing history' }).click()
             await settings.getByRole('button', { name: 'Bookmarks', exact: true }).click()
             await expect(settings.getByText(origin + '/article', { exact: false })).toBeVisible()
@@ -2458,8 +2429,14 @@ test('S14 settings search synchronizes browser preferences between windows on th
         await first.getByRole('option', { name: value, exact: true }).click()
         await expect(b.getByRole('combobox', { name, exact: true })).toHaveText(value)
       }
-      await a.getByRole('switch', { name: 'Restore tabs on startup' }).click()
-      await expect(b.getByRole('switch', { name: 'Restore tabs on startup' })).not.toBeChecked()
+      const restore = a.getByRole('switch', { name: 'Restore tabs on startup' })
+      await restore.hover()
+      await expect(first.getByRole('tooltip')).toHaveText('Restore tabs on startup')
+      await expect(restore).toHaveAttribute('data-state', 'checked')
+      await restore.click()
+      const synced = b.getByRole('switch', { name: 'Restore tabs on startup' })
+      await expect(synced).not.toBeChecked()
+      await expect(synced).toHaveAttribute('data-state', 'unchecked')
       await second.screenshot({
         animations: 'disabled',
         path: join(root, platform + '-preferences.png')
@@ -2693,14 +2670,9 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
       .locator('input[type=file][multiple]')
       .setInputFiles({ name, mimeType: 'text/html', buffer: content })
     await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
-    await sendPrompt(desktop, 'Confidence intervals', 'Deterministic reply:')
-    for (const [label, page] of await pairedSession(
-      app,
-      desktop,
-      web,
-      'Statistics',
-      'Confidence intervals'
-    )) {
+    const prompt = `Review these pages: ${origin}/read/0 ${origin}/read/1`
+    await sendPrompt(desktop, prompt, 'Reading list:')
+    for (const [label, page] of await pairedSession(app, desktop, web, 'Statistics', prompt)) {
       const bar = page.locator('[data-browser-navigation]:visible')
       const field = bar.getByRole('textbox')
       const surface = browserSurface(page)
@@ -2754,9 +2726,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
         }
         requests.length = 0
         for (const index of [0, 1]) {
-          await page.getByRole('button', { name: 'New web page', exact: true }).last().click()
-          await field.fill(origin + '/read/' + index)
-          await field.press('Enter')
+          await page.getByRole('link', { name: 'Read /read/' + index }).click()
           await expect(
             page.getByRole('tab', { name: 'Paper /read/' + index, exact: true })
           ).toBeVisible({ timeout: 15000 })

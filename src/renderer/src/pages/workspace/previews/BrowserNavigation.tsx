@@ -1,4 +1,5 @@
-import { copyText } from '@/lib/clipboard'
+import { ActionMenuItems, useActionMenuTarget } from '@/components/action-menu'
+import type { PreviewCapabilityId } from '../preview-actions/preview-action-model'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -9,19 +10,8 @@ import {
   CornerUpLeft,
   Ellipsis,
   Star,
-  Search,
-  ZoomIn,
-  ZoomOut,
-  Maximize,
-  ExternalLink,
-  Copy,
-  FileCode2,
-  History,
-  SquareArrowOutUpRight,
-  Database,
-  Settings2
+  FileCode2
 } from 'lucide-react'
-import { useSettingsStore } from '@/stores/settings-store'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
@@ -30,18 +20,13 @@ import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubTrigger,
-  DropdownMenuSubContent,
-  DropdownMenuSeparator
+  DropdownMenuItem
 } from '@/components/ui/dropdown-menu'
 import { Alert } from '@/components/ui/alert'
 import {
   browserLocation,
   subscribeBrowserLibrary,
   readBrowserLibrary,
-  openPlace,
   updateBrowserLibrary,
   type BrowserPlace
 } from './browser-library'
@@ -58,19 +43,10 @@ type Props = {
   loading: boolean
   blank: boolean
   projectId?: string
-  reopen: (item: NonNullable<ReturnType<typeof openPlace>>) => void
-  applicationId?: string
   place?: BrowserPlace
   navigate: (url: string) => void
   home: () => void
   refresh: () => void
-  find: () => void
-  duplicate: () => void
-  clear?: () => void
-  zoom: number
-  scale: (zoom: number) => void
-  addResources?: (folder: boolean) => void
-  fullscreen: () => void
   close?: () => void
   title: string
   children?: ReactNode
@@ -88,8 +64,8 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
   const hold = useRef<number | undefined>(undefined)
   const held = useRef(false)
   const addressRef = useRef<HTMLInputElement>(null)
+  const actions = useActionMenuTarget<PreviewCapabilityId>()
   const place = props.place
-  const recent = library.closed.find((p) => p.projectId === props.projectId && (p.url || p.file))
   const bookmarked = place && library.bookmarks.some((p) => p.key === place.key)
   useEffect(() => {
     const stop = subscribeBrowserLibrary(setLibrary)
@@ -200,6 +176,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           className={icon}
           disabled={props.blank}
           aria-label={props.loading ? t('Stop') : t('Reload')}
+          title={props.loading ? t('Stop') : t('Reload')}
           onClick={props.refresh}
         >
           {props.loading ? <X /> : <RotateCw />}
@@ -211,7 +188,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           }}
         >
           <PopoverAnchor asChild>
-            <div className="mx-1 flex h-7 min-w-0 flex-1 items-center gap-1 rounded-lg bg-bg-100 px-1 focus-within:ring-1 focus-within:ring-primary">
+            <div className="mx-1 flex h-7 min-w-0 flex-1 items-center gap-1 rounded-lg bg-bg-200 px-1 transition-colors duration-150 hover:bg-bg-300 has-[input:focus]:bg-bg-400 has-[input:focus]:ring-1 has-[input:focus]:ring-primary motion-reduce:transition-none">
               {props.url || props.blank ? (
                 <Globe2 className="ml-1 hidden size-3.5 shrink-0 text-text-300 @[370px]:block" />
               ) : (
@@ -219,7 +196,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
               )}
               <Input
                 ref={addressRef}
-                className="h-6 min-w-0 flex-1 truncate border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                className="h-6 min-w-0 flex-1 truncate border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0 dark:bg-transparent"
                 aria-label={t('URL')}
                 autoComplete="off"
                 aria-autocomplete="list"
@@ -322,15 +299,14 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
         </Popover>
         {props.original && (
           <Button
-            size="sm"
+            size="icon"
             variant="ghost"
-            className="h-7 shrink-0 gap-1 px-1.5 text-xs"
+            className={icon}
             aria-label={t('Back to {{panel}}', { panel: props.original })}
             title={t('Back to original file')}
             onClick={props.home}
           >
             <CornerUpLeft />
-            <span className="hidden @[560px]:inline">{t('Back to original file')}</span>
           </Button>
         )}
         <DropdownMenu key={props.address}>
@@ -340,118 +316,18 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
               size="icon"
               className={icon}
               aria-label={t('More browser actions')}
+              title={t('More browser actions')}
             >
               <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="z-[90] min-w-48">
-            <DropdownMenuItem onSelect={props.duplicate} disabled={props.blank}>
-              <SquareArrowOutUpRight />
-              {t('Open in new tab')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={!recent}
-              onSelect={() => {
-                const item = recent && openPlace(recent, props.projectId)
-                if (!item) return
-                props.reopen(item)
-                updateBrowserLibrary((s) => ({
-                  ...s,
-                  closed: s.closed.filter((p) => p.key !== recent.key)
-                }))
-              }}
-            >
-              {t('Reopen closed tab')}
-            </DropdownMenuItem>
-            {props.url && (
-              <>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void copyText(props.url!).catch(() =>
-                      setMessage(
-                        t('Could not copy the browser link. Select it and copy it manually.')
-                      )
-                    )
-                  }
-                >
-                  <Copy />
-                  {t('Copy link')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    window.open(props.url, '_blank', 'noopener,noreferrer')
-                  }}
-                >
-                  <ExternalLink />
-                  {t('Open in browser')}
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              disabled={props.blank}
-              onSelect={() => requestAnimationFrame(props.find)}
-            >
-              <Search />
-              {t('Find')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => props.scale(props.zoom + 10)}
-              disabled={props.zoom >= 200}
-            >
-              <ZoomIn />
-              {t('Zoom in')}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => props.scale(props.zoom - 10)}
-              disabled={props.zoom <= 50}
-            >
-              <ZoomOut />
-              {t('Zoom out')}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => props.scale(100)}>
-              {t('Reset zoom')} · {props.zoom}%
-            </DropdownMenuItem>
-            {props.addResources && (
-              <>
-                <DropdownMenuItem onSelect={() => props.addResources?.(true)}>
-                  {t('Add resource folder…')}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => props.addResources?.(false)}>
-                  {t('Add resource ZIP…')}
-                </DropdownMenuItem>
-              </>
-            )}
-            <DropdownMenuItem
-              onSelect={() => {
-                const target = props.applicationId ?? (props.url ? new URL(props.url).origin : '')
-                if (target) sessionStorage.setItem('browser-settings-target', target)
-                else sessionStorage.removeItem('browser-settings-target')
-                useSettingsStore.getState().openSettingsToPanel('browser')
-              }}
-            >
-              <Settings2 />
-              {t('Built-in browser')}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={props.fullscreen}>
-              <Maximize />
-              {document.fullscreenElement ? t('Exit full screen') : t('Full screen')}
-            </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger disabled={!props.back.length && !props.forward.length}>
-                <History />
-                {t('History')}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-64 max-w-sm overflow-auto">
-                {historyItems([...props.back, ...props.forward])}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            {props.clear && (
-              <DropdownMenuItem onSelect={props.clear}>
-                <Database />
-                {t('Clear site data')}
-              </DropdownMenuItem>
-            )}
+            <ActionMenuItems
+              entries={actions.entries}
+              onSelect={actions.execute}
+              renderLabel={actions.renderLabel}
+              compact={false}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
         {props.close && (
@@ -460,6 +336,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
             size="icon"
             className={icon}
             aria-label={t('Close preview of {{title}}', { title: props.title })}
+            title={t('Close preview of {{title}}', { title: props.title })}
             onClick={props.close}
           >
             <X />

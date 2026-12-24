@@ -5,8 +5,9 @@ import { ActionMenuTarget, ActionMenuProvider, useActionMenu } from '@/component
 import { PreviewActionMenuAdapterProvider } from '../preview-actions/preview-action-adapter'
 import {
   PREVIEW_CAPABILITY_CATALOG,
-  BROWSER_LINK_MENU_RECIPE,
-  SOURCE_PREVIEW_MENU_RECIPE,
+  BROWSER_MENU_RECIPE,
+  type PreviewActionBindings,
+  type PreviewCapabilityId,
   shouldHandlePreviewContextMenu
 } from '../preview-actions/preview-action-model'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
@@ -24,7 +25,8 @@ import {
   useLayoutEffect,
   type ReactNode
 } from 'react'
-import { X } from 'lucide-react'
+import { X, FolderPlus, FileArchive, Minimize } from 'lucide-react'
+import { useSettingsStore } from '@/stores/settings-store'
 import { BrowserNavigation, type BrowserStep } from './BrowserNavigation'
 import { BrowserFileContext } from './browser-file-context'
 import { subscribeMaintenance } from './browser-maintenance'
@@ -261,7 +263,7 @@ function BrowserContent({
   const direct = item.type === 'source' ? item.url || (child ? 'about:blank' : '') : ''
   const [popup, setPopup] = useState<PreviewSourceItem>()
   const { openMenu } = useActionMenu()
-  const linkTarget = 'browser-link:' + item.id
+  const menuTarget = 'browser:' + item.id
   const [operationError, setOperationError] = useState<string>()
   const reportFailure = useCallback(
     (): void => setOperationError(t('Something went wrong. Try again.')),
@@ -515,18 +517,23 @@ function BrowserContent({
       if (child) onClose?.()
       return
     }
-    if (event.type === 'link-menu') {
+    if (event.type === 'link-menu' || event.type === 'page-menu') {
       if (
         active === engine &&
-        (browserAddress(event.url) || (engine === 'file' && event.url.startsWith('/')))
+        activeTab &&
+        !showSource &&
+        !popup &&
+        (event.type === 'page-menu' ||
+          browserAddress(event.url) ||
+          (engine === 'file' && event.url.startsWith('/')))
       ) {
         const offset = container.current
           ?.querySelector(`[data-browser-engine="${engine}"]`)
           ?.getBoundingClientRect()
         if (offset)
           openMenu({
-            targetId: linkTarget,
-            invocation: event.url,
+            targetId: menuTarget,
+            invocation: event.type === 'link-menu' ? event.url : undefined,
             pointer: { x: offset.left + event.x, y: offset.top + event.y },
             focusTarget: hosted ? container.current : (ref.current as HTMLElement)
           })
@@ -792,7 +799,87 @@ function BrowserContent({
       )}
     </div>
   )
-  return (
+  const close = tools?.close ?? onClose
+  const duplicate = (): void => {
+    if (active === 'file' && origin && location.startsWith(origin + '/')) {
+      openChapter(location.slice(origin.length), false)
+      return
+    }
+    usePreviewWorkbenchStore.getState().openNewBrowserTab(
+      online
+        ? {
+            type: 'source',
+            id: item.id,
+            projectId: item.projectId,
+            sessionId: item.sessionId,
+            title: entry?.title || online,
+            url: online
+          }
+        : item
+    )
+  }
+  const bindings: PreviewActionBindings = {
+    ...(file && tools?.bindings),
+    'new-link-tab': {
+      disabled: !location,
+      execute: (url) => {
+        if (!url) return duplicate()
+        if (url.startsWith('/')) openChapter(url, true)
+        else onEvent(active, { type: 'new-tab', guestId: 0, url, background: true })
+      }
+    },
+    'follow-link': {
+      hidden: (url) => !url,
+      execute: (url) => {
+        if (url) openWeb(url)
+      }
+    },
+    'copy-source-url': {
+      hidden: (url) => !url && !online,
+      execute: (url) => copyLink(url ?? online!)
+    },
+    'open-source': {
+      hidden: !online,
+      labelKey: 'Open in browser',
+      execute: () => {
+        if (online) window.open(online, '_blank', 'noopener,noreferrer')
+      }
+    },
+    find: {
+      disabled: !location,
+      execute: () => {
+        requestAnimationFrame(() =>
+          hosted ? (active === 'file' ? hostedFile : hostedWeb).current?.find() : setFind(true)
+        )
+      }
+    },
+    'zoom-out': { disabled: zoom <= 50, execute: () => setZoom(zoom - 10) },
+    'reset-zoom': { execute: () => setZoom(100) },
+    'zoom-in': { disabled: zoom >= 200, execute: () => setZoom(zoom + 10) },
+    fullscreen: {
+      ...(document.fullscreenElement ? { labelKey: 'Exit full screen', icon: Minimize } : {}),
+      execute: () =>
+        void (
+          document.fullscreenElement
+            ? document.exitFullscreen()
+            : (!hosted && !showSource && ref.current && 'requestFullscreen' in ref.current
+                ? ref.current
+                : container.current
+              )?.requestFullscreen()
+        )?.catch(reportFailure)
+    },
+    'browser-settings': {
+      execute: () => {
+        const target = active === 'file' ? application?.id : online && new URL(online).origin
+        if (target) sessionStorage.setItem('browser-settings-target', target)
+        else sessionStorage.removeItem('browser-settings-target')
+        useSettingsStore.getState().openSettingsToPanel('browser')
+      }
+    },
+    'clear-site': { hidden: !site, execute: () => setClearSite(site) },
+    close: close ? { execute: close } : undefined
+  }
+  const surface = (
     <div
       ref={container}
       data-browser-surface=""
@@ -846,51 +933,16 @@ function BrowserContent({
         url={online}
         original={file ? undefined : original}
         travel={jump}
-        addResources={file ? addResources : undefined}
         back={back}
         forward={forward}
         loading={loading}
         blank={!location}
         place={place}
-        applicationId={active === 'file' ? application?.id : undefined}
         projectId={item.projectId}
-        reopen={(page) => usePreviewWorkbenchStore.getState().openNewBrowserTab(page)}
         navigate={openWeb}
         home={home}
         refresh={refresh}
-        find={() =>
-          hosted ? (active === 'file' ? hostedFile : hostedWeb).current?.find() : setFind(true)
-        }
-        duplicate={() =>
-          active === 'file' && origin && location.startsWith(origin + '/')
-            ? openChapter(location.slice(origin.length), false)
-            : usePreviewWorkbenchStore.getState().openNewBrowserTab(
-                online
-                  ? {
-                      type: 'source',
-                      id: item.id,
-                      projectId: item.projectId,
-                      sessionId: item.sessionId,
-                      title: entry?.title || online,
-                      url: online
-                    }
-                  : item
-              )
-        }
-        zoom={zoom}
-        scale={setZoom}
-        clear={site ? () => setClearSite(site) : undefined}
-        close={tools?.close ?? onClose}
-        fullscreen={() =>
-          void (
-            document.fullscreenElement
-              ? document.exitFullscreen()
-              : (!hosted && !showSource && ref.current && 'requestFullscreen' in ref.current
-                  ? ref.current
-                  : container.current
-                )?.requestFullscreen()
-          )?.catch(reportFailure)
-        }
+        close={close}
       >
         {file && toolbar}
       </BrowserNavigation>
@@ -915,6 +967,7 @@ function BrowserContent({
             size="icon-xs"
             variant="ghost"
             aria-label={t('Close')}
+            title={t('Close')}
             onClick={() => {
               ;(active === 'file' ? fileRef : webRef).current?.stopFindInPage('clearSelection')
               setFind(false)
@@ -953,6 +1006,34 @@ function BrowserContent({
           level="warning"
           variant="inline"
           description={t('Missing resource: {{path}}', { path: missing })}
+          actions={
+            file && addResources
+              ? {
+                  extra: (
+                    <>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        title={t('Add resource folder…')}
+                        aria-label={t('Add resource folder…')}
+                        onClick={() => addResources(true)}
+                      >
+                        <FolderPlus />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        title={t('Add resource ZIP…')}
+                        aria-label={t('Add resource ZIP…')}
+                        onClick={() => addResources(false)}
+                      >
+                        <FileArchive />
+                      </Button>
+                    </>
+                  )
+                }
+              : undefined
+          }
           onDismiss={() => setMissing(undefined)}
         />
       )}
@@ -976,74 +1057,9 @@ function BrowserContent({
           />
         </div>
       )}
-      <ActionMenuTarget
-        asChild
-        targetId={linkTarget}
-        identityKey={JSON.stringify([item.id, active, current.attempt, history?.index, location])}
-        catalog={PREVIEW_CAPABILITY_CATALOG}
-        recipe={BROWSER_LINK_MENU_RECIPE}
-        invocation=""
-        resolveInvocation={() => null}
-        bindings={{
-          'new-link-tab': {
-            execute: (url: string) =>
-              url.startsWith('/')
-                ? openChapter(url, true)
-                : onEvent(active, { type: 'new-tab', guestId: 0, url, background: true })
-          },
-          'follow-link': { execute: openWeb },
-          'copy-source-url': { execute: copyLink }
-        }}
-      >
-        <div className="contents">
-          {application && view('file', contexts.file)}
-          {contexts.web?.url && (
-            <ActionMenuTarget
-              asChild
-              targetId={`source-content:${item.id}`}
-              identityKey={item.id + '-' + (online ?? '')}
-              catalog={PREVIEW_CAPABILITY_CATALOG}
-              recipe={SOURCE_PREVIEW_MENU_RECIPE}
-              onRestoreFocus={(restore) => {
-                const target = hosted ? container.current : webRef.current
-                if (
-                  target?.isConnected &&
-                  !target.closest('[hidden], [inert], [aria-hidden="true"]') &&
-                  target.getClientRects().length
-                )
-                  restore()
-              }}
-              invocation={undefined}
-              resolveInvocation={(event) =>
-                shouldHandlePreviewContextMenu(event.target) ? undefined : null
-              }
-              bindings={{
-                'open-source': {
-                  execute: () => {
-                    if (online) window.open(online, '_blank', 'noreferrer')
-                  },
-                  hidden: !online
-                },
-                'copy-source-url': {
-                  execute: () => copyLink(online!),
-                  hidden: !online
-                },
-                close: {
-                  execute: () => (tools?.close ?? onClose)?.(),
-                  hidden: !(tools?.close ?? onClose)
-                }
-              }}
-            >
-              <div className="contents">
-                <PreviewActionMenuAdapterProvider targetId={`source-content:${item.id}`}>
-                  {parked && view('web', parked.web, true)}
-                  {view('web', contexts.web)}
-                </PreviewActionMenuAdapterProvider>
-              </div>
-            </ActionMenuTarget>
-          )}
-        </div>
-      </ActionMenuTarget>
+      {application && view('file', contexts.file)}
+      {parked && view('web', parked.web, true)}
+      {contexts.web?.url && view('web', contexts.web)}
       {!location && (
         <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-text-300">
           {t('Enter a web address')}
@@ -1057,5 +1073,39 @@ function BrowserContent({
         </div>
       )}
     </div>
+  )
+  return (
+    <PreviewActionMenuAdapterProvider targetId={menuTarget}>
+      <ActionMenuTarget<PreviewCapabilityId, string | undefined>
+        asChild
+        targetId={menuTarget}
+        identityKey={JSON.stringify([
+          tools?.identityKey ?? item.id,
+          active,
+          current.attempt,
+          history?.index,
+          location
+        ])}
+        catalog={PREVIEW_CAPABILITY_CATALOG}
+        recipe={BROWSER_MENU_RECIPE}
+        bindings={bindings}
+        invocation={undefined}
+        resolveInvocation={(event) =>
+          shouldHandlePreviewContextMenu(event.target) ? undefined : null
+        }
+        renderLabel={(entry) => (entry.action === 'reset-zoom' ? zoom + '%' : undefined)}
+        onRestoreFocus={(restore) => {
+          const target = container.current
+          if (
+            target?.isConnected &&
+            !target.closest('[hidden], [inert], [aria-hidden="true"]') &&
+            target.getClientRects().length
+          )
+            restore()
+        }}
+      >
+        {surface}
+      </ActionMenuTarget>
+    </PreviewActionMenuAdapterProvider>
   )
 }

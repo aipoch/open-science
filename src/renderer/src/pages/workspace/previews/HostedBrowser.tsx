@@ -218,6 +218,7 @@ export function HostedBrowser({
               navigationId: ++navigationId
             })
             break
+          case 'page-menu':
           case 'link-menu':
             handlers.current.onBrowserEvent?.({
               ...event,

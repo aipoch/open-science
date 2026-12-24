@@ -39,19 +39,63 @@ export const ActionMenuItems = <ActionId extends string>({
           return <DropdownMenuSeparator key={`separator-${index}`} />
         }
 
-        if (entry.submenu) {
+        if (entry.submenu || entry.row) {
           const previous = entries[index - 1]
-          if (previous?.kind === 'action' && previous.submenu === entry.submenu) return null
-          const children: ResolvedActionMenuEntry<ActionId>[] = []
+          if (
+            previous?.kind === 'action' &&
+            previous.submenu === entry.submenu &&
+            previous.row === entry.row
+          )
+            return null
+          const children: ResolvedActionMenuAction<ActionId>[] = []
           for (const candidate of entries.slice(index)) {
-            if (candidate.kind !== 'action' || candidate.submenu !== entry.submenu) break
-            children.push({ ...candidate, submenu: undefined })
+            if (
+              candidate.kind !== 'action' ||
+              candidate.submenu !== entry.submenu ||
+              candidate.row !== entry.row
+            )
+              break
+            children.push({ ...candidate, submenu: undefined, row: undefined })
+          }
+          if (!entry.submenu) {
+            return (
+              <div
+                key={entry.action}
+                role="group"
+                className="my-0.5 flex items-center gap-0.5 rounded-md bg-bg-200"
+              >
+                {children.map((child) => {
+                  const Icon = child.icon
+                  const label = t(child.labelKey)
+                  return (
+                    <DropdownMenuItem
+                      key={child.action}
+                      data-action-id={child.action}
+                      className={cn(
+                        'min-h-0 flex-1 justify-center gap-1 rounded-md px-1 py-0 tabular-nums hover:bg-bg-300 data-[highlighted]:bg-bg-300',
+                        compact ? 'h-6 text-xs' : 'h-7 text-[13px]'
+                      )}
+                      aria-label={label}
+                      title={label}
+                      disabled={child.disabled}
+                      onSelect={() => onSelect(child.action)}
+                    >
+                      <Icon
+                        className={cn(compact ? 'size-3.5' : 'size-4', 'shrink-0')}
+                        aria-hidden="true"
+                      />
+                      {renderLabel?.(child, label)}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </div>
+            )
           }
           const GroupIcon = entry.submenu.icon
           return (
             <DropdownMenuSub key={`submenu-${index}`}>
               <DropdownMenuSubTrigger
-                disabled={children.every((child) => child.kind === 'action' && child.disabled)}
+                disabled={children.every((child) => child.disabled)}
                 className={cn('gap-2', compact && 'h-6 min-h-0 rounded-md px-2 py-0 text-[12px]')}
               >
                 <GroupIcon

@@ -806,7 +806,7 @@ async function manageData(
             (frame) => browserAddress(frame.url)?.origin === request.site
           ))
     )
-  if (guests.length && request.action !== 'inspect' && request.action !== 'backup') {
+  if (guests.length && request.action !== 'inspect') {
     // Renderer unmount and the settings IPC can arrive in either order.
     const signal = AbortSignal.timeout(3000)
     await Promise.all(

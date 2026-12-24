@@ -1,4 +1,3 @@
-import { Download as BrowserDownload, ChevronDown as BrowserChevron } from 'lucide-react'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
@@ -17,6 +16,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
+  History,
   Eye,
   ExternalLink,
   FileDiff,
@@ -273,19 +274,13 @@ const PreviewViewInContextButton = ({
 // the dialog reuses this header without exposing a nested full-screen action.
 const BrowserFileActions = ({
   item,
-  source,
-  close
+  source
 }: {
   item: PreviewFileItem
   source: boolean
-  close: () => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const actions = usePreviewActions()
-  const entries = actions.entries.filter(
-    (entry) =>
-      entry.kind !== 'action' || !['close', 'download', 'open-fullscreen'].includes(entry.action)
-  )
   const download = actions.entries.find(
     (entry) => entry.kind === 'action' && entry.action === 'download'
   )
@@ -297,7 +292,6 @@ const BrowserFileActions = ({
         item.projectId &&
         (kind === 'artifact' || kind === 'upload') && (
           <ProjectFileMentionButton
-            showLabelWhenWide
             target={{
               id: item.managedFileId,
               source: kind,
@@ -308,7 +302,6 @@ const BrowserFileActions = ({
               versionId: item.selectedVersionId,
               mimeType: item.mimeType
             }}
-            onMentioned={close}
           />
         )}
       {download?.kind === 'action' && (
@@ -316,30 +309,12 @@ const BrowserFileActions = ({
           size="icon-xs"
           variant="ghost"
           disabled={download.disabled}
-          className="@[570px]:w-auto @[570px]:gap-1 @[570px]:px-2"
           aria-label={t('Download original')}
           title={t('Download original')}
           onClick={() => void actions.execute('download')}
         >
-          <BrowserDownload />
-          <span className="hidden @[570px]:inline">{t('Download original')}</span>
+          <Download />
         </Button>
-      )}
-      {entries.some((e) => e.kind === 'action') && (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={t('File actions for {{title}}', { title: item.title })}
-            >
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="z-[80]">
-            <ActionMenuItems entries={entries} onSelect={actions.execute} compact={false} />
-          </DropdownMenuContent>
-        </DropdownMenu>
       )}
     </>
   )
@@ -362,9 +337,13 @@ const BrowserVersions = ({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="xs" variant="ghost" aria-label={t('Versions')}>
-          v{versions[index].versionNumber}
-          <BrowserChevron />
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t('Versions')}
+          title={`${t('Versions')} · v${versions[index].versionNumber}`}
+        >
+          <History />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="z-[80] max-h-72 overflow-y-auto">
@@ -2083,10 +2062,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [browserView, setBrowserView] = useState<'file' | 'web'>()
     const browserControls: BrowserFileControls = {
       attach: setBrowserView,
+      bindings: previewActionBindings,
+      identityKey: previewActionIdentityKey,
       close: closePreview,
-      actions: (source) => (
-        <BrowserFileActions item={contentItem} source={source} close={closePreview} />
-      ),
+      actions: (source) => <BrowserFileActions item={contentItem} source={source} />,
       versions: managedNavigationInspect ? (
         <BrowserVersions
           versions={managedNavigationInspect.versions}

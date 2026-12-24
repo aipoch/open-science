@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { noteView } from '@/components/source-editor/test-helpers'
 import { ActionMenuProvider } from '@/components/action-menu'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -1903,8 +1904,10 @@ describe('PreviewFileContent', () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Show HTML source"]')?.click()
     })
 
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
-    expect(container.textContent).toContain('<h1>Report</h1>')
+    await vi.waitFor(() => expect(container.querySelector('.cm-content')).not.toBeNull())
+    const editor = noteView(container.querySelector<HTMLElement>('.cm-content')!)
+    expect(editor.state.readOnly).toBe(true)
+    expect(editor.state.doc.line(2).text).toBe('<h1>Report</h1>')
     expect(window.api.artifacts.readPreview).toHaveBeenCalledTimes(1)
     expect(registerPreviewFrameSpy).not.toHaveBeenCalled()
     expect(container.querySelector('webview')).toBe(originalGuest)

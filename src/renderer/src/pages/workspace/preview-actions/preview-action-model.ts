@@ -9,6 +9,14 @@ import {
   Link,
   GitBranch,
   Maximize2,
+  Maximize,
+  ZoomOut,
+  ZoomIn,
+  RotateCcw,
+  Search,
+  Settings2,
+  Database,
+  SquareArrowOutUpRight,
   PackagePlus,
   X
 } from 'lucide-react'
@@ -23,6 +31,13 @@ export type PreviewCapabilityId =
   | 'add-to-chat'
   | 'follow-link'
   | 'new-link-tab'
+  | 'find'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'reset-zoom'
+  | 'fullscreen'
+  | 'browser-settings'
+  | 'clear-site'
   | 'open-source'
   | 'copy-source-url'
   | 'pdf-context'
@@ -37,7 +52,7 @@ export type PreviewCapabilityId =
   | 'open-fullscreen'
   | 'close'
 
-export type PreviewActionBinding = ActionMenuBinding<undefined>
+export type PreviewActionBinding = ActionMenuBinding<string | undefined>
 
 export type PreviewActionBindings = Partial<Record<PreviewCapabilityId, PreviewActionBinding>>
 
@@ -46,7 +61,14 @@ export type PreviewMenuRecipeEntry = ActionMenuRecipeEntry<PreviewCapabilityId>
 export const PREVIEW_CAPABILITY_CATALOG: Record<PreviewCapabilityId, ActionMenuDefinition> = {
   'add-to-chat': { labelKey: 'Add to chat', icon: PackagePlus },
   'follow-link': { labelKey: 'Open link', icon: Link },
-  'new-link-tab': { labelKey: 'Open in new tab', icon: ExternalLink },
+  'new-link-tab': { labelKey: 'Open in new tab', icon: SquareArrowOutUpRight },
+  find: { labelKey: 'Find', icon: Search },
+  'zoom-out': { labelKey: 'Zoom out', icon: ZoomOut },
+  'reset-zoom': { labelKey: 'Reset zoom', icon: RotateCcw },
+  'zoom-in': { labelKey: 'Zoom in', icon: ZoomIn },
+  fullscreen: { labelKey: 'Full screen', icon: Maximize },
+  'browser-settings': { labelKey: 'Built-in browser', icon: Settings2 },
+  'clear-site': { labelKey: 'Clear site data', icon: Database },
   'open-source': { labelKey: 'Open source in browser', icon: ExternalLink },
   'copy-source-url': { labelKey: 'Copy link', icon: Link },
   'pdf-context': { labelKey: 'Read with agent', icon: BookOpen },
@@ -96,15 +118,27 @@ export const MANAGED_PDF_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] 
   ...MANAGED_PREVIEW_MENU_RECIPE
 ]
 
-export const BROWSER_LINK_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
-  { kind: 'action', action: 'new-link-tab' },
+export const BROWSER_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
   { kind: 'action', action: 'follow-link' },
-  { kind: 'action', action: 'copy-source-url' }
-]
-
-export const SOURCE_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
-  { kind: 'action', action: 'open-source' },
+  { kind: 'action', action: 'new-link-tab' },
   { kind: 'action', action: 'copy-source-url' },
+  { kind: 'action', action: 'open-source' },
+  { kind: 'separator' },
+  { kind: 'action', action: 'copy-path' },
+  { kind: 'action', action: 'open-in-browser' },
+  { kind: 'action', action: 'reveal-in-folder' },
+  { kind: 'action', action: 'save-as-artifact' },
+  { kind: 'action', action: 'add-to-chat' },
+  { kind: 'action', action: 'provenance' },
+  { kind: 'action', action: 'view-in-context' },
+  { kind: 'action', action: 'download' },
+  { kind: 'separator' },
+  { kind: 'action', action: 'find' },
+  { kind: 'row', actions: ['zoom-out', 'reset-zoom', 'zoom-in'] },
+  { kind: 'action', action: 'fullscreen' },
+  { kind: 'separator' },
+  { kind: 'action', action: 'browser-settings' },
+  { kind: 'action', action: 'clear-site' },
   { kind: 'action', action: 'close' }
 ]
 

@@ -6138,7 +6138,10 @@ for (const archiveKind of ['skill', 'web'] as const)
           })
           await page.getByRole('button', { name: 'Show HTML source' }).click()
           await expect(
-            page.locator('pre code:visible').filter({ hasText: 'assets/plot.js' }).first()
+            page
+              .getByRole('textbox', { name: 'Source', exact: true })
+              .filter({ hasText: 'assets/plot.js' })
+              .first()
           ).toBeVisible()
           await page.screenshot({
             animations: 'disabled',

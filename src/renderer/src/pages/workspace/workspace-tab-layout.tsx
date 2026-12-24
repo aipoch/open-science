@@ -7,9 +7,7 @@ import {
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
-import { Button } from '@/components/ui/button'
-import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
-import { MessageSquare, X, Plus } from 'lucide-react'
+import { MessageSquare, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { useSessionStore } from '@/stores/session-store'
@@ -190,32 +188,7 @@ export function WorkspaceStrip({
       ))}
     </div>
   )
-  return createPortal(
-    <>
-      {content}
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        aria-label={t('New web page')}
-        title={t('New web page')}
-        onClick={() =>
-          usePreviewWorkbenchStore.getState().openNewBrowserTab(
-            {
-              id: 'source:' + crypto.randomUUID(),
-              type: 'source',
-              sessionId: '__sources__',
-              url: '',
-              title: t('New web page')
-            },
-            pane
-          )
-        }
-      >
-        <Plus />
-      </Button>
-    </>,
-    slots[pane].strip
-  )
+  return createPortal(content, slots[pane].strip)
 }
 
 // Keep the portal container stable across moves so tools retain their React and iframe state.

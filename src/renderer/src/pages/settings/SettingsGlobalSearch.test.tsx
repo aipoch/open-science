@@ -514,12 +514,15 @@ describe('SettingsGlobalSearch', () => {
   })
 })
 
-it('finds browser preferences and application backups separately from pairing', () => {
+it('finds browser storage without advertising removed backup actions', () => {
   expect(SETTINGS_SEARCH_INDEX).toContainEqual(
     expect.objectContaining({
       panel: 'browser',
       labelKey: 'Built-in browser',
-      keywords: expect.stringContaining('backup')
+      keywords: expect.stringContaining('storage')
     })
+  )
+  expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.panel === 'browser')?.keywords).not.toMatch(
+    /backup|restore/
   )
 })

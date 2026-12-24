@@ -9,12 +9,10 @@ import { useProjectFileMentionAction } from './use-project-file-mention-action'
 export const ProjectFileMentionButton = ({
   target,
   tooltipClassName,
-  showLabelWhenWide,
   onMentioned
 }: {
   target: ProjectFileMentionTarget
   tooltipClassName?: string
-  showLabelWhenWide?: boolean
   onMentioned?: () => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -28,11 +26,7 @@ export const ProjectFileMentionButton = ({
             type="button"
             variant="ghost"
             size="icon-xs"
-            className={
-              showLabelWhenWide
-                ? 'text-text-000 hover:text-text-000 @[570px]:w-auto @[570px]:gap-1 @[570px]:px-2'
-                : 'text-text-000 hover:text-text-000'
-            }
+            className="text-text-000 hover:text-text-000"
             aria-label={label}
             disabled={!mention.available || mention.pending}
             aria-busy={mention.pending}
@@ -46,9 +40,6 @@ export const ProjectFileMentionButton = ({
               <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <AtSign aria-hidden="true" />
-            )}
-            {showLabelWhenWide && (
-              <span className="hidden @[570px]:inline">{t('Add to chat')}</span>
             )}
           </Button>
         </TooltipTrigger>

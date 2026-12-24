@@ -524,7 +524,7 @@ export class HostedBrowsers {
           .filter(
             (p) => p !== page && p.frames().some((f) => browserAddress(f.url())?.origin === origin)
           )
-        if (owners.length && input.action !== 'inspect' && input.action !== 'backup') {
+        if (owners.length && input.action !== 'inspect') {
           await Promise.all(
             owners.map((p) =>
               p.isClosed()
@@ -877,7 +877,18 @@ export class HostedBrowsers {
           tab.background = button === 'middle' || (!!(modifiers & 6) && !(modifiers & 8))
         if (event === 'mousePressed' && button === 'right') {
           const href = await page.evaluate(
-            ({ x, y }) => document.elementFromPoint(x, y)?.closest('a')?.href,
+            ({ x, y }) => {
+              const target = document.elementFromPoint(x, y)
+              if (
+                !target ||
+                target.closest(
+                  'input, textarea, select, button, iframe, [data-preview-context-menu-passthrough]'
+                ) ||
+                (target instanceof HTMLElement && target.isContentEditable)
+              )
+                return null
+              return target.closest('a')?.href ?? ''
+            },
             { x, y }
           )
           if (typeof href === 'string' && browserAddress(href))
@@ -890,6 +901,7 @@ export class HostedBrowsers {
               x,
               y
             })
+          else if (href === '') emit(tab, { type: 'page-menu', x, y })
         }
         await cdp.send('Input.dispatchMouseEvent', {
           type: event,

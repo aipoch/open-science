@@ -100,6 +100,24 @@ export type ManagedPreviewRangeResult = {
   data: Uint8Array
 }
 
+// Desktop supplies a Uint8Array. The Web bridge can serialize its numeric indices as JSON.
+export const previewRangeBytes = (
+  value: unknown,
+  expectedLength: number
+): Uint8Array | undefined => {
+  if (value instanceof Uint8Array) return value
+  if (typeof value !== 'object' || value === null) return undefined
+
+  const serialized = value as Record<number, unknown>
+  const bytes = new Uint8Array(expectedLength)
+  for (let index = 0; index < expectedLength; index += 1) {
+    const byte = serialized[index]
+    if (!Number.isInteger(byte) || (byte as number) < 0 || (byte as number) > 255) return undefined
+    bytes[index] = byte as number
+  }
+  return Object.keys(serialized).length === expectedLength ? bytes : undefined
+}
+
 export type ReleaseManagedPreviewRequest = {
   resourceId: string
 }

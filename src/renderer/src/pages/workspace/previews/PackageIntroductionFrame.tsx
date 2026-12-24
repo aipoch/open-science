@@ -215,7 +215,7 @@ export function PackageIntroductionFrame({
           data-browser-file-tools=""
           role="group"
           aria-label={t('HTML file actions')}
-          className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border-300 bg-bg-000 px-2 py-1.5 @container"
+          className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border-300 bg-bg-000 px-2 py-1.5"
         >
           <HtmlModeToggle
             mode={mode}

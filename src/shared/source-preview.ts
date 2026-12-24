@@ -68,6 +68,7 @@ export type BrowserGuestEvent = { guestId: number } & (
   | { type: 'chapter'; path: string; background: boolean }
   | { type: 'attachment'; destination: string }
   | { type: 'open-web'; url: string }
+  | { type: 'page-menu'; x: number; y: number }
   | { type: 'link-menu'; url: string; x: number; y: number }
   | { type: 'new-tab'; url: string; background: boolean; child?: string }
   | { type: 'child-closed' }

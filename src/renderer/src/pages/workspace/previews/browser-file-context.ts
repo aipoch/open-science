@@ -1,10 +1,13 @@
 import { createContext, type ReactNode } from 'react'
+import type { PreviewActionBindings } from '../preview-actions/preview-action-model'
 
 // The file owner keeps version, download, annotation and leave transactions.
 // Only the current document decides when these actions can be invoked.
 export type BrowserFileControls = {
   attach: (state: 'file' | 'web' | undefined) => void
   close: () => void
+  bindings: PreviewActionBindings
+  identityKey: string
   versions?: ReactNode
   actions: (source: boolean) => ReactNode
 }

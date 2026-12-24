@@ -3337,6 +3337,11 @@ if (process.argv.includes('--version')) {
             }
           })
           reply = ''
+        } else if (prompt.includes('Review these pages: http://127.0.0.1:')) {
+          const urls = prompt.match(/http:\/\/127\.0\.0\.1:\d+\/[\w./-]+/g)
+          reply =
+            'Reading list: ' +
+            urls.map((url) => `[Read ${new URL(url).pathname}](${url})`).join(' · ')
         } else if (/Cite the journal at http:\/\/127\.0\.0\.1:\d+\/journal\.html/.test(prompt)) {
           const url = prompt.match(/http:\/\/127\.0\.0\.1:\d+\/journal\.html/)[0]
           reply = 'Review the evidence in [Journal article](' + url + ').'

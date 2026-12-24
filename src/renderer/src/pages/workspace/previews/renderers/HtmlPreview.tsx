@@ -10,6 +10,7 @@ import {
   localModelDownloadProgress,
   type LocalModelSnapshot
 } from '../../../../../../shared/local-models'
+import { previewRangeBytes } from '../../../../../../shared/preview-resources'
 import { DownloadProgressLine } from '../../../../components/DownloadProgressLine'
 import { ResearchVideoProgressLine } from '../../../../components/research-video-progress'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
@@ -39,25 +40,15 @@ import { PreviewTextAnnotationSurface } from '../PreviewTextAnnotationSurface'
 import { SourcePreviewContent } from './SourcePreview'
 import { useManagedFileDownload } from '../../use-managed-file-download'
 import { isLocalFilmPreview } from '../../preview-support'
-import {
-  Check,
-  ChevronDown,
-  Download,
-  Loader2,
-  Video,
-  Copy,
-  PanelsTopLeft,
-  CodeXml
-} from 'lucide-react'
+import { Check, Download, Loader2, Video, Copy, Eye, CodeXml } from 'lucide-react'
 import { ResearchVideoExportComplete } from './ResearchVideoExportComplete'
 
 type HtmlPreviewMode = 'render' | 'source'
 
-// Catalog keys rather than text so the toggle relabels on a language switch.
 const HTML_PREVIEW_MODES = [
-  { id: 'render', labelKey: 'Render', ariaLabelKey: 'Show rendered HTML' },
-  { id: 'source', labelKey: 'Source', ariaLabelKey: 'Show HTML source' }
-] as const satisfies readonly { id: HtmlPreviewMode; labelKey: string; ariaLabelKey: string }[]
+  { id: 'render', label: 'Show rendered HTML', Icon: Eye },
+  { id: 'source', label: 'Show HTML source', Icon: CodeXml }
+] as const
 
 export function HtmlModeToggle({
   mode,
@@ -69,25 +60,23 @@ export function HtmlModeToggle({
   const { t } = useTranslation()
   return (
     <div className="flex items-center gap-1 rounded-md bg-bg-200 p-0.5">
-      {HTML_PREVIEW_MODES.map((option) => (
-        <button
-          key={option.id}
+      {HTML_PREVIEW_MODES.map(({ id, label, Icon }) => (
+        <Button
+          key={id}
           type="button"
-          aria-label={t(option.ariaLabelKey)}
-          aria-pressed={mode === option.id}
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t(label)}
+          title={t(label)}
+          aria-pressed={mode === id}
           className={cn(
-            'inline-flex items-center gap-1 h-6 rounded px-2 focus-visible:keyboard-focus text-[12px] text-text-300 transition-colors hover:bg-bg-000 hover:text-text-000',
-            mode === option.id && 'bg-bg-000 text-text-000 shadow-sm'
+            'text-text-300 hover:bg-bg-000 hover:text-text-000',
+            mode === id && 'bg-bg-000 text-text-000 shadow-sm'
           )}
-          onClick={() => onChange(option.id)}
+          onClick={() => onChange(id)}
         >
-          {option.id === 'source' ? (
-            <CodeXml className="size-3.5 hidden @[380px]:inline" />
-          ) : (
-            <PanelsTopLeft className="size-3.5 hidden @[380px]:inline" />
-          )}
-          {t(option.labelKey)}
-        </button>
+          <Icon className="size-3.5" />
+        </Button>
       ))}
     </div>
   )
@@ -121,6 +110,7 @@ const HtmlSourceContent = ({
   return (
     <PreviewTextAnnotationSurface item={item} {...annotationProps}>
       <SourcePreviewContent
+        language="html"
         content={state.preview.content}
         pagination={state.pagination}
         topContent={topContent}
@@ -215,11 +205,13 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     let current = true
     void window.api.previewResources
       .readRange({ resourceId: id, begin: 0, end: Math.min(size, 4096) })
-      .then(({ data }) => {
+      .then(({ data, end }) => {
+        const bytes = previewRangeBytes(data, end)
         if (
           current &&
+          bytes &&
           new TextDecoder()
-            .decode(data)
+            .decode(bytes)
             .includes('<meta name="open-science-research-video" content="1">')
         ) {
           setVideo((previous) => (previous?.key === requestKey ? previous : { key: requestKey }))
@@ -348,14 +340,18 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       const decoder = new TextDecoder()
       let text = ''
       for (let begin = 0; begin < size;) {
-        const { data } = await window.api.previewResources.readRange({
-          resourceId: id,
-          begin,
-          end: Math.min(size, begin + 512 * 1024)
-        })
-        if (!data.byteLength) throw Error()
-        begin += data.byteLength
-        text += decoder.decode(data, { stream: true })
+        const end = Math.min(size, begin + 512 * 1024)
+        const range = await window.api.previewResources.readRange({ resourceId: id, begin, end })
+        const bytes = previewRangeBytes(range.data, end - begin)
+        if (
+          range.begin !== begin ||
+          range.end !== end ||
+          range.total !== size ||
+          bytes?.length !== end - begin
+        )
+          throw Error()
+        text += decoder.decode(bytes, { stream: true })
+        begin = end
       }
       await navigator.clipboard.writeText(text + decoder.decode())
       setCopied('success')
@@ -370,7 +366,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       role="group"
       aria-label={t('HTML file actions')}
       data-research-video-export-toolbar
-      className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border-300 bg-bg-000 px-2 py-1.5 @container"
+      className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border-300 bg-bg-000 px-2 py-1.5"
     >
       <HtmlModeToggle
         mode={mode}
@@ -385,13 +381,11 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         <Button
           size="icon-xs"
           variant="ghost"
-          className="@[570px]:w-auto @[570px]:gap-1 @[570px]:px-2"
           aria-label={t('Copy source')}
           title={t('Copy source')}
           onClick={() => void copySource()}
         >
           {copied === 'success' ? <Check /> : <Copy />}
-          <span className="hidden @[570px]:inline">{t('Copy source')}</span>
         </Button>
       )}
       {tools?.actions(mode === 'source')}
@@ -406,13 +400,13 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               <DropdownMenuTrigger asChild>
                 <Button
                   ref={exportButtonRef}
-                  size="xs"
-                  variant="secondary"
+                  size="icon-xs"
+                  variant="ghost"
+                  title={t('Render video (MP4)')}
                   disabled={htmlDownload.status === 'saving'}
                 >
                   <Video aria-hidden="true" />
-                  {t('Render video (MP4)')}
-                  <ChevronDown aria-hidden="true" />
+                  <span className="sr-only">{t('Render video (MP4)')}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
@@ -436,8 +430,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               </DropdownMenuContent>
             </DropdownMenu>
             <Button
-              size="xs"
-              variant="outline"
+              size="icon-xs"
+              variant="ghost"
+              title={t('Save shareable HTML')}
               disabled={htmlDownload.status === 'saving'}
               aria-busy={htmlDownload.status === 'saving'}
               aria-label={t('Save shareable HTML')}
@@ -451,11 +446,13 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
               ) : (
                 <Download aria-hidden="true" />
               )}
-              {htmlDownload.status === 'saving'
-                ? t('Saving...')
-                : htmlDownload.status === 'saved'
-                  ? t('Saved')
-                  : t('Save shareable HTML')}
+              <span className="sr-only" role="status">
+                {htmlDownload.status === 'saving'
+                  ? t('Saving...')
+                  : htmlDownload.status === 'saved'
+                    ? t('Saved')
+                    : null}
+              </span>
             </Button>
             <p
               id={sharingDescriptionId}
