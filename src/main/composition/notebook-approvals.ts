@@ -73,7 +73,12 @@ export function bindNotebookFolderApprovals(
     if (request.signal.aborted) return 'ineligible'
     let path = request.path
     try {
-      if (!(await stat(path)).isDirectory()) path = dirname(path)
+      const targetStat = await stat(path)
+      if (!targetStat.isDirectory()) {
+        // Resolve existing symlinked files before deriving the grant parent. This
+        // keeps the approval scoped to the directory containing the real target.
+        path = dirname(await realpath(path))
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'ineligible'
       // Node CLI failures identify the operation. Never infer a directory from a file extension.
