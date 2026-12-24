@@ -166,8 +166,18 @@ export const NotebookFolderAccessPrompt = ({
   const [locked, setLocked] = useState<{ path: string; runId: string } | null>(null)
   const localAvailable =
     typeof window !== 'undefined' && !isRemoteWebSurface() && Boolean(window.api?.localFs)
+  const lockedRun = locked ? runsById.get(locked.runId) : undefined
+  const currentLockedPath =
+    lockedRun && typeof window !== 'undefined'
+      ? notebookFolderAccessDirectoryPath(lockedRun, window.api?.platform ?? '')
+      : undefined
   const validLocked =
-    locked && !dismissed.has(locked.runId) && runsById.has(locked.runId) ? locked : null
+    locked &&
+    lockedRun &&
+    isEligibleLiveRun(lockedRun, mountedAt, dismissed) &&
+    currentLockedPath === locked.path
+      ? locked
+      : null
   const candidate = localAvailable ? liveFolderCandidate(runsById, mountedAt, dismissed) : undefined
   const active = validLocked ?? (isPresentationActive ? candidate : undefined)
 
