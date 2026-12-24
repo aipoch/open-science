@@ -380,6 +380,36 @@ describe('HTML package introduction preview', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
+  it.each([{ requestId: 'request-1' }, { projectId: 'project-1', sessionId: 'session-1' }])(
+    'rejects oversized HTML assets before decoding or paging for %o',
+    async (scope) => {
+      const reader = directoryReader({ scope, attachmentId: file.id, expectedSha256: file.sha256 })!
+      read.mockResolvedValueOnce({
+        ...encoded('x'),
+        size: 10 * 1024 ** 2 + 1,
+        truncated: true,
+        nextOffset: 1
+      })
+      const decode = vi.spyOn(window, 'atob')
+      await expect(reader('scripts/main.js', new AbortController().signal)).rejects.toThrow(
+        'too large'
+      )
+      expect(read).toHaveBeenCalledOnce()
+      expect(decode).not.toHaveBeenCalled()
+    }
+  )
+
+  it('checks draft file size before slicing an HTML asset', async () => {
+    const path = 'styles/main.css'
+    const size = 10 * 1024 ** 2 + 1
+    const file = new File(['body {}'], 'main.css')
+    Object.defineProperty(file, 'size', { value: size })
+    const slice = vi.spyOn(file, 'slice')
+    const reader = directoryReader([{ path, size, file, mimeType: 'text/css' }])!
+    await expect(reader(path, new AbortController().signal)).rejects.toThrow('too large')
+    expect(slice).not.toHaveBeenCalled()
+  })
+
   it('joins bounded case reads and sends offsets until the asset is complete', async () => {
     const reader = directoryReader({
       scope: { requestId: 'request-1' },

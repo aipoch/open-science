@@ -1,3 +1,4 @@
+import { MAX_PREVIEW_BYTES, type ArtifactPreviewResult } from '../../../../shared/artifacts'
 import {
   getPackageIntroduction,
   type PackageAttachmentIndex
@@ -56,12 +57,15 @@ export function directoryReader(
 export async function readIntroductionAsset(
   asset: IntroductionAssetSource,
   signal: AbortSignal,
-  maxBytes?: number
+  maxBytes = MAX_PREVIEW_BYTES
 ): Promise<IntroductionAsset> {
   signal.throwIfAborted()
   const { path, mimeType } = asset
   if (introductionAssetMime(path) !== mimeType)
     throw new Error('Unexpected introduction asset type.')
+  // Bound the whole preview independently of the IPC page size, including local drafts.
+  if (asset.size !== undefined && asset.size > maxBytes)
+    throw new Error('Introduction asset too large.')
   if ('file' in asset) {
     if (asset.file.size !== asset.size) throw new Error('Unexpected introduction asset size.')
     return { path, mimeType, blob: asset.file.slice(0, asset.size, mimeType) }
@@ -74,10 +78,10 @@ export async function readIntroductionAsset(
     maxBytes: 8 * 1024 ** 2
   }
   const chunks: Uint8Array<ArrayBuffer>[] = []
-  let size: number | undefined
+  let size = asset.size
   let offset = 0
   do {
-    const result: import('../../../../shared/artifacts').ArtifactPreviewResult =
+    const result: ArtifactPreviewResult =
       'requestId' in asset.scope
         ? await window.api.caseAttachments.read({ ...asset.scope, ...request, offset })
         : await window.api.packageAttachments.read({
@@ -88,9 +92,10 @@ export async function readIntroductionAsset(
           })
     signal.throwIfAborted()
     size ??= result.size
-    if (maxBytes !== undefined && size > maxBytes) throw new Error('Introduction image too large.')
+    if (size > maxBytes) throw new Error('Introduction asset too large.')
     const end = result.truncated ? result.nextOffset : result.size
     if (
+      !Number.isSafeInteger(size) ||
       !end ||
       end <= offset ||
       end > size ||
