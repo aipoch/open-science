@@ -256,14 +256,62 @@ it('uses the renderer format and MIME fallback for files inside categories', asy
   }
 })
 
+it('retries an unavailable ZIP check without adding a keyboard stop or extracting the archive', async () => {
+  const index = savedIndex(1)
+  Object.assign(index.files[0], {
+    name: 'method.zip',
+    originalName: 'method.zip',
+    mimeType: 'application/zip'
+  })
+  let showRow!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element): void {
+        if (!target.hasAttribute('data-package-note-row')) return
+        showRow = () => this.callback([{ isIntersecting: true }])
+      }
+      disconnect = vi.fn()
+    }
+  )
+  const { ui } = await render(index)
+  const preparePreview = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValue({ status: 'file', archiveSupported: true })
+  window.api.packageAttachments.preparePreview = preparePreview
+  const row = ui.getByTitle('method.zip').closest('[data-package-note-row]')!
+  expect(row.tabIndex).toBe(-1)
+  showRow()
+  await vi.waitFor(() => expect(preparePreview).toHaveBeenCalledOnce())
+  expect(ui.queryByRole('button', { name: 'Preview' })).toBeNull()
+  await act(async () => {
+    fireEvent.pointerEnter(row)
+  })
+  expect(ui.getByRole('button', { name: 'Preview' })).toBeDefined()
+  expect(preparePreview.mock.calls.map(([request]) => request.inspectOnly)).toEqual([true, true])
+})
+
 it('does not preview old bytes when a saved file has a pending replacement', async () => {
   const index = savedIndex(1, 1)
   const draft = packageAttachmentDraftFromIndex(index)
-  Object.assign(draft.files[0], { pendingId: crypto.randomUUID(), size: 10 })
+  const pendingId = crypto.randomUUID()
+  const sha256 = 'b'.repeat(64)
+  Object.assign(draft.files[0], {
+    pendingId,
+    size: 10,
+    pendingPreview: { sha256, mimeType: 'text/csv' }
+  })
   const { ui } = await render(index, undefined, draft)
   expect(ui.getByText('10 B')).toBeDefined()
   expect(ui.getByRole('combobox', { name: 'Move to category' })).toBeDefined()
-  expect(ui.queryByRole('button', { name: 'Preview' })).toBeNull()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({
+    path: `pending_${operationId}_${pendingId}:${sha256}`,
+    size: 10,
+    mimeType: 'text/csv'
+  })
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {

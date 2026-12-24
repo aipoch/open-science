@@ -84,7 +84,7 @@ import {
   introductionAttachment,
   type ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
-import { createPackageAttachmentPreview } from '@/lib/package-attachments/package-attachment-actions'
+import { createPackageAttachmentPreview } from '@/pages/workspace/preview-file-item'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import {
   PackageIntroductionEditor,
@@ -104,8 +104,7 @@ import { packageAttachmentDescription } from '@/lib/package-attachment-descripti
 import { stageUploadFile } from '@/lib/upload-transfer'
 import { cn } from '@/lib/utils'
 import { FileTypeIcon } from '@/pages/workspace/file-type-icon'
-import { usePackageAttachmentPreview } from '@/pages/workspace/previews/use-package-attachment-preview'
-import { getFileExtension, hasPreviewRenderer } from '@/pages/workspace/preview-support'
+import { getFileExtension } from '@/pages/workspace/preview-support'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
@@ -116,7 +115,7 @@ import {
   getPackageIntroductionFormat,
   getPackageAttachmentReservedFileCount,
   isPackageIntroductionFilename,
-  isPackageAttachmentZip,
+  parsePackageAttachmentPreviewPath,
   type PackageIntroductionFormat,
   type PackageNotePage,
   normalizePackageAttachmentCategoryName,
@@ -213,13 +212,62 @@ function guardTooltipFocus(event: React.FocusEvent<HTMLElement>): void {
 // A ZIP may be an ordinary archive. Only inspect it when the user reaches its row.
 function ArchivePreviewAction({
   item,
+  queue,
   children
 }: {
   item: PreviewFileItem
+  queue: React.RefObject<Promise<void>>
   children: React.ReactNode
 }): React.ReactNode {
-  const { preview } = usePackageAttachmentPreview(item, true)
-  return preview?.status === 'archive' ? children : null
+  const marker = useRef<HTMLSpanElement>(null)
+  const [supported, setSupported] = useState<boolean>()
+  const { projectId, sessionId, path } = item
+  useEffect(() => {
+    const row = marker.current?.closest('[data-package-note-row]')
+    if (!row || !projectId || supported !== undefined) return
+    let visible = false
+    let checking = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const inspect = async (): Promise<void> => {
+      if (!visible || checking) return
+      checking = true
+      try {
+        const result = await window.api.packageAttachments.preparePreview({
+          projectId,
+          sessionId,
+          ...parsePackageAttachmentPreviewPath(path),
+          inspectOnly: true
+        })
+        if (visible) setSupported(result.status === 'file' && result.archiveSupported === true)
+      } catch {
+        // Allow another attempt after a transient failure, including on a read-only row.
+        if (!visible) return
+        row.addEventListener('pointerenter', retry)
+        row.addEventListener('focusin', retry)
+      } finally {
+        checking = false
+      }
+    }
+    const retry = (): void => {
+      if (!checking) queue.current = queue.current.then(inspect)
+    }
+    // Probe one visible archive at a time. Skip rows scrolled away before their turn.
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting
+      clearTimeout(timer)
+      if (visible) timer = setTimeout(retry, 150)
+    })
+    observer.observe(row)
+    return () => {
+      visible = false
+      clearTimeout(timer)
+      observer.disconnect()
+      row.removeEventListener('pointerenter', retry)
+      row.removeEventListener('focusin', retry)
+    }
+  }, [projectId, sessionId, path, supported, queue])
+  if (supported === undefined) return <span ref={marker} aria-busy="true" hidden />
+  return supported ? children : null
 }
 
 function resolveUploadFolders(
@@ -800,8 +848,8 @@ export function PackageAttachmentSelection({
   const noteErrorId = useId()
   const categoryEditorId = useId()
   const [expanded, setExpanded] = useState(false)
+  const archiveChecks = useRef(Promise.resolve())
   // Mount on first use, then keep the dialog mounted for its exit animation and focus return.
-  const [requestedArchives, setRequestedArchives] = useState(() => new Set<string>())
   const [previewDialog, setPreviewDialog] = useState<{ item?: PreviewFileItem }>()
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
@@ -852,7 +900,7 @@ export function PackageAttachmentSelection({
     const editor = usePackageOperationStore.getState().introductionEditor
     return editor?.operationId === operationId ? editor : new PackageIntroductionEditor(operationId)
   })
-  const { sources, uploadedText, uploadedImages, pendingPreviews, queue: draftSave } = memory
+  const { sources, uploadedText, uploadedImages, queue: draftSave } = memory
   const exportSession = usePackageOperationStore((state) =>
     state.operation?.id === operationId ? state.operation.session : undefined
   )
@@ -1453,6 +1501,9 @@ export function PackageAttachmentSelection({
         const row: Row = {
           id: old?.id,
           pendingId: pending.id,
+          pendingPreview: pending.checksum
+            ? { sha256: pending.checksum, mimeType: pending.mimeType }
+            : undefined,
           categoryId: destination.categoryId,
           originalName: pending.originalName,
           size: pending.size
@@ -1460,12 +1511,6 @@ export function PackageAttachmentSelection({
         next.files.push(row)
         if (!row.id) {
           row.canonicalName = packageAttachmentDraftNames(selection.index, next.files).get(row)
-        }
-        if (pending.checksum) {
-          pendingPreviews.set(pending.id, {
-            sha256: pending.checksum,
-            mimeType: pending.mimeType || file.type
-          })
         }
         if (introductionImageMimeType(file.name, file.size)) {
           uploadedImages.set(pending.id, file)
@@ -2033,11 +2078,10 @@ export function PackageAttachmentSelection({
     return files.map((row) => {
       const detail = names.get(row)!
       const stored = row.id && !row.pendingId ? storedFiles.get(row.id) : undefined
-      const pending = row.pendingId && pendingPreviews.get(row.pendingId)
       const attachment =
-        row.pendingId && pending
+        row.pendingId && row.pendingPreview
           ? {
-              ...pending,
+              ...row.pendingPreview,
               id: pendingAttachmentPreviewId(operationId, row.pendingId),
               name: detail,
               originalName: row.originalName,
@@ -2045,15 +2089,12 @@ export function PackageAttachmentSelection({
             }
           : stored
       const preview =
-        session &&
-        attachment &&
-        (hasPreviewRenderer({ name: attachment.originalName, mimeType: attachment.mimeType }) ||
-          isPackageAttachmentZip(attachment))
+        session && attachment
           ? createPackageAttachmentPreview(session, attachment, selection.readOnly)
           : undefined
       const mimeType = introductionImageMimeType(detail, row.size, stored?.mimeType)
       return {
-        preview,
+        preview: preview?.format === 'unknown' && !preview.attachmentIsZip ? undefined : preview,
         row,
         stored,
         detail,
@@ -2072,7 +2113,6 @@ export function PackageAttachmentSelection({
     selection.readOnly,
     exportSession,
     operationId,
-    pendingPreviews,
     draft.files,
     files,
     storedFiles,
@@ -2227,10 +2267,6 @@ export function PackageAttachmentSelection({
       </div>
     </form>
   )
-  const inspectArchive = (item?: PreviewFileItem): void => {
-    if (item?.attachmentIsZip && !requestedArchives.has(item.id))
-      setRequestedArchives((current) => new Set(current).add(item.id))
-  }
   const renderPreviewAction = (preview: PreviewFileItem): React.ReactNode => {
     const button = (
       <Tooltip>
@@ -2251,9 +2287,9 @@ export function PackageAttachmentSelection({
     )
     if (!preview.attachmentIsZip) return button
     return (
-      requestedArchives.has(preview.id) && (
-        <ArchivePreviewAction item={preview}>{button}</ArchivePreviewAction>
-      )
+      <ArchivePreviewAction key={preview.id} item={preview} queue={archiveChecks}>
+        {button}
+      </ArchivePreviewAction>
     )
   }
   const renderCategories = (parentId?: string): React.JSX.Element[] => {
@@ -2271,9 +2307,7 @@ export function PackageAttachmentSelection({
           <div
             className={attachmentItemRowClassName}
             key={f.id ?? f.pendingId}
-            tabIndex={preview?.attachmentIsZip ? 0 : -1}
-            onPointerEnter={() => inspectArchive(preview)}
-            onFocus={() => inspectArchive(preview)}
+            tabIndex={-1}
             data-package-note-row={destination}
             draggable={!editingDisabled}
             onDragStart={(event) => startFileDrag(event, f)}
@@ -2350,10 +2384,7 @@ export function PackageAttachmentSelection({
                     void deleteAttachment(f.id, 'files')
                     return
                   }
-                  if (f.pendingId) {
-                    uploadedImages.delete(f.pendingId)
-                    pendingPreviews.delete(f.pendingId)
-                  }
+                  if (f.pendingId) uploadedImages.delete(f.pendingId)
                   const current = draftRef.current
                   update({
                     ...current,

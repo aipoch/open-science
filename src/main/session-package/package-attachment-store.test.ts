@@ -1,4 +1,15 @@
-import { mkdir, mkdtemp, writeFile, readFile, readdir, rename, rm, symlink } from 'node:fs/promises'
+import { ManagedPreviewResources } from '../managed-preview-resources'
+import {
+  open,
+  mkdir,
+  mkdtemp,
+  writeFile,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  symlink
+} from 'node:fs/promises'
 import { SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
 import { SPECIALIST_PACKAGE_ARCHIVE_LIMITS } from '@aipoch/specialists'
 import { zipSync } from 'fflate'
@@ -217,6 +228,49 @@ it('limits draft preview reads to the live export, session and staged bytes', as
   }
 })
 
+it('hashes a pending file once across range reads and revokes it on discard', async () => {
+  const { root, store } = await fixture()
+  const operation = randomUUID()
+  const page = 64 * 1024
+  const content = 'a'.repeat(8 * page)
+  beginPackageAttachmentTransfers(operation, identity)
+  try {
+    const upload = await stageAttachment(root, operation, 'large.txt', content)
+    const id = pendingAttachmentPreviewId(operation, upload.pendingId!)
+    const digest = createHash('sha256').update(content).digest('hex')
+    const resources = new ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openPackageAttachment: () => store.openPreview(identity, id, digest)
+    })
+    const handle = await open(join(root, 'large.txt'), 'r')
+    await handle.close()
+    const reads = vi.spyOn(Object.getPrototypeOf(handle), 'read')
+    try {
+      const { id: resourceId } = await resources.acquire(1, {
+        ...identity,
+        source: 'packageAttachment',
+        path: id + ':' + digest
+      })
+      const readPage = (begin: number): ReturnType<typeof resources.readRange> =>
+        resources.readRange(1, { resourceId, begin, end: begin + page })
+      await readPage(0)
+      await readPage(page)
+      expect(reads.mock.calls.reduce((total, call) => total + Number(call[2]), 0)).toBe(
+        content.length + 2 * page
+      )
+      await writeFile(join(root, 'large.txt'), 'b'.repeat(content.length))
+      await expect(readPage(0)).rejects.toThrow(/changed/i)
+      await discardPackageAttachmentTransfers(operation, [upload.pendingId!])
+      await expect(readPage(0)).rejects.toThrow(/unavailable|not available|unknown/i)
+    } finally {
+      reads.mockRestore()
+      resources.releaseOwner(1)
+    }
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+})
+
 it('cleans up staged archive members when the upload is discarded', async () => {
   const { root, store } = await fixture()
   const { commands } = createCommands(root, store)
@@ -241,7 +295,14 @@ it('cleans up staged archive members when the upload is discarded', async () => 
       attachmentId: pendingAttachmentPreviewId(operation, id),
       expectedSha256: staged.checksum!
     }
-    await expect(commands.preparePreview(request)).resolves.toMatchObject({ status: 'archive' })
+    await expect(commands.preparePreview({ ...request, inspectOnly: true })).resolves.toMatchObject(
+      { archiveSupported: true }
+    )
+    expect(await readdir(root)).toEqual([name])
+    await expect(commands.preparePreview(request)).resolves.toMatchObject({
+      status: 'archive',
+      reused: false
+    })
     await expect(
       commands.read({ ...request, memberPath: 'SKILL.md', encoding: 'utf8' })
     ).resolves.toMatchObject({ content: skillManifest.toString() })

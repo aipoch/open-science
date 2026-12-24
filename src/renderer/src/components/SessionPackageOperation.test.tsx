@@ -1,3 +1,4 @@
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
@@ -11,10 +12,7 @@ import {
   useWorkspaceTabs,
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
-import {
-  packageGuideId,
-  packagePreviewId
-} from '@/lib/package-attachments/package-attachment-actions'
+import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
 import { PreviewToolContent } from '@/pages/workspace/previews/PreviewToolContent'
 import type { PackageAttachmentGroup } from '../../../shared/package-attachment'
 import { ApplicationStartup } from './ApplicationStartup'

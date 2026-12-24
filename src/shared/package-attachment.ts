@@ -268,6 +268,9 @@ export const packageAttachmentDraftSchema = z
           .strictObject({
             id: file.shape.id.optional(),
             pendingId: z.uuid().optional(),
+            pendingPreview: z
+              .strictObject({ sha256: file.shape.sha256, mimeType: z.string().optional() })
+              .optional(),
             categoryId: categoryId.nullable(),
             deleted: z.boolean().optional(),
             canonicalName: file.shape.name.optional(),
@@ -525,21 +528,28 @@ export const packageAttachmentDeleteSchema = packageAttachmentVersionSchema
 const pendingPreviewId = z.templateLiteral(['pending_', z.uuid(), '_', z.uuid()])
 export const pendingAttachmentPreviewId = (operationId: string, pendingId: string): string =>
   `pending_${operationId}_${pendingId}`
+export const isPendingAttachmentPreview = (path: string): boolean => path.startsWith('pending_')
 export function parsePendingAttachmentPreviewId(
   id: string
 ): { operationId: string; pendingId: string } | undefined {
-  if (!id.startsWith('pending_')) return undefined
+  if (!isPendingAttachmentPreview(id)) return undefined
   const [, operationId, pendingId] = pendingPreviewId.parse(id).split('_')
   return { operationId, pendingId }
 }
 const previewReference = { attachmentId: z.union([file.shape.id, pendingPreviewId]) }
-export const packageAttachmentPreviewVersionSchema =
-  packageAttachmentVersionSchema.extend(previewReference)
+export const packageAttachmentPreviewVersionSchema = packageAttachmentVersionSchema.extend({
+  ...previewReference,
+  inspectOnly: z.literal(true).optional()
+})
 export const packageAttachmentPreviewReadSchema =
   packageAttachmentReadSchema.extend(previewReference)
 
 const attachmentPreviewSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('file'), kind: packageResourceKindSchema.optional() }),
+  z.strictObject({
+    status: z.literal('file'),
+    kind: packageResourceKindSchema.optional(),
+    archiveSupported: z.literal(true).optional()
+  }),
   z.strictObject({ status: z.literal('invalid'), kind: packageResourceKindSchema }),
   z.strictObject({
     status: z.literal('archive'),

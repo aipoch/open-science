@@ -181,7 +181,11 @@ export class PackageAttachmentPreviewCache {
   private readonly directories = new Map<string, Prepared>()
 
   // The attachment store serializes this with replacement, deletion and reads for the same Session.
-  async prepare(file: AttachmentPreviewFile, path: string): Promise<PackageAttachmentPreview> {
+  async prepare(
+    file: AttachmentPreviewFile,
+    path: string,
+    inspectOnly = false
+  ): Promise<PackageAttachmentPreview> {
     const kind = file.resource?.kind
     const ordinary = { status: 'file', ...(kind ? { kind } : {}) } as const
     const invalid = kind ? ({ status: 'invalid', kind } as const) : ordinary
@@ -198,6 +202,7 @@ export class PackageAttachmentPreviewCache {
     const directory = join(dirname(path), directoryName(file))
     const previous = this.directories.get(directory)
     if (previous) {
+      if (inspectOnly) return { status: 'file', archiveSupported: true }
       if ((await fileChecksum(path)) !== file.sha256)
         throw new Error(
           'Package attachment changed. Reopen the attachment to preview the latest version.'
@@ -254,6 +259,8 @@ export class PackageAttachmentPreviewCache {
       return invalid
     const resource = classifyArchive(files, kind)
     if (!resource || (retrySkill && resource.kind !== 'skill')) return invalid
+
+    if (inspectOnly) return { status: 'file', archiveSupported: true }
 
     const occupied = await lstat(directory).catch((error: unknown) => {
       if (!missing(error)) throw error

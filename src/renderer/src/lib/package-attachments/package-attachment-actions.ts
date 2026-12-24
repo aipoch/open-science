@@ -1,8 +1,6 @@
 import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
-  isPackageAttachmentZip,
-  packageAttachmentPreviewPath,
   packageResourceKey,
   type PackageAttachmentGroup,
   type PackageResource
@@ -17,7 +15,7 @@ import type { PreviewItem } from '@/stores/preview-workbench-contract'
 import type { ResourceCenterIntent } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
-import { createPreviewFileItem } from '@/pages/workspace/preview-file-item'
+import { createPackageAttachmentPreview } from '@/pages/workspace/preview-file-item'
 
 export const packageGuideId = (projectId: string, sessionId: string): string =>
   JSON.stringify(['packageGuide', projectId, sessionId])
@@ -74,49 +72,13 @@ export function revealPackageGuide(
 
 type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
 
-type PreviewSession = Pick<PackageAttachmentGroup['index'], 'projectId' | 'sessionId'>
-type PreviewAttachment = Pick<
-  AttachmentFile,
-  'id' | 'name' | 'originalName' | 'sha256' | 'size' | 'resource'
-> & { mimeType?: string }
-
-export const packagePreviewId = (
-  { projectId, sessionId }: PreviewSession,
-  file: Pick<AttachmentFile, 'id' | 'sha256'>
-): string => `packageAttachment:${projectId}:${sessionId}:${file.id}:${file.sha256}`
-
-export function packageAttachmentPreviewItem(
+function packageAttachmentPreviewItem(
   group: Pick<PackageAttachmentGroup, 'index' | 'readOnly'>,
   file: AttachmentFile
-): ReturnType<typeof createPreviewFileItem> | undefined {
+): ReturnType<typeof createPackageAttachmentPreview> | undefined {
   const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
   if (!isPackageNote && isPackageIntroductionFilename(file.name)) return undefined
   return createPackageAttachmentPreview(group.index, file, group.readOnly, isPackageNote)
-}
-
-export function createPackageAttachmentPreview(
-  session: PreviewSession,
-  file: PreviewAttachment,
-  readOnly: boolean,
-  isPackageNote = false
-): ReturnType<typeof createPreviewFileItem> {
-  return {
-    ...createPreviewFileItem({
-      projectId: session.projectId,
-      sessionId: session.sessionId,
-      id: packagePreviewId(session, file),
-      path: packageAttachmentPreviewPath(file.id, file.sha256),
-      name: isPackageNote ? file.name : file.originalName,
-      source: 'packageAttachment',
-      mimeType: file.mimeType,
-      size: file.size
-    }),
-    attachmentIsZip: isPackageAttachmentZip(file),
-    attachmentResource: file.resource
-      ? { kind: file.resource.kind, importedSession: readOnly }
-      : null,
-    isPackageNote
-  }
 }
 
 // A default only applies to new tabs. Passing a target for an existing tab would move it.

@@ -11,19 +11,23 @@ const operations = new Map<
   string,
   {
     session?: SessionPackageRequest
-    uploads: Map<string, UploadedAttachment>
-    previews: Map<string, () => Promise<void>>
+    uploads: Map<
+      string,
+      { attachment: UploadedAttachment; lifetime: AbortController; cleanup?: () => Promise<void> }
+    >
   }
 >()
 export function forgetPackageAttachmentTransfer(transferId: string, attachmentId: string): void {
-  if (transferId.startsWith('pkg-'))
-    operations.get(transferId.slice(4, -37))?.uploads.delete(attachmentId)
+  if (!transferId.startsWith('pkg-')) return
+  const uploads = operations.get(transferId.slice(4, -37))?.uploads
+  uploads?.get(attachmentId)?.lifetime.abort()
+  uploads?.delete(attachmentId)
 }
 export function beginPackageAttachmentTransfers(
   operationId: string,
   session?: SessionPackageRequest
 ): void {
-  operations.set(operationId, { session, uploads: new Map(), previews: new Map() })
+  operations.set(operationId, { session, uploads: new Map() })
 }
 export async function recordPackageAttachmentTransfer(
   transferId: string,
@@ -46,7 +50,7 @@ export async function recordPackageAttachmentTransfer(
     if (operations.get(operationId) !== pending)
       throw new Error('Package attachment operation has ended.')
     attachment = { ...attachment, checksum }
-    pending.uploads.set(attachment.id, attachment)
+    pending.uploads.set(attachment.id, { attachment, lifetime: new AbortController() })
   } catch (error) {
     await rm(attachment.path, { force: true }).catch((cleanupError) => {
       createLogger('session-package').warn(
@@ -58,11 +62,20 @@ export async function recordPackageAttachmentTransfer(
   }
   return attachment
 }
+export function pendingPreviewMetadata(
+  operationId: string,
+  id: string
+): { sha256: string; mimeType?: string } | undefined {
+  const file = operations.get(operationId)?.uploads.get(id)?.attachment
+  if (!file?.checksum) return undefined
+  return { sha256: file.checksum, mimeType: file.mimeType }
+}
+
 export async function pendingPackageAttachment(
   operationId: string,
   id: string,
   previewSession?: SessionPackageRequest
-): Promise<UploadedAttachment> {
+): Promise<UploadedAttachment & { signal: AbortSignal }> {
   const operation = operations.get(operationId)
   if (
     previewSession &&
@@ -70,12 +83,14 @@ export async function pendingPackageAttachment(
       operation.session.sessionId !== previewSession.sessionId)
   )
     throw new Error('Unknown pending package attachment.')
-  const attachment = operation?.uploads.get(id)
-  if (!attachment) throw new Error('Unknown pending package attachment.')
+  const transfer = operation?.uploads.get(id)
+  if (!transfer) throw new Error('Unknown pending package attachment.')
+  const { attachment, lifetime } = transfer
   const info = await lstat(attachment.path)
   if (!info.isFile() || info.size !== attachment.size)
     throw new Error('Pending package attachment changed.')
-  return attachment
+  lifetime.signal.throwIfAborted()
+  return { ...attachment, signal: lifetime.signal }
 }
 // An archive may finish extraction after its row or the export was discarded.
 export async function registerPendingPreviewCleanup(
@@ -83,8 +98,8 @@ export async function registerPendingPreviewCleanup(
   id: string,
   cleanup: () => Promise<void>
 ): Promise<void> {
-  const operation = operations.get(operationId)
-  if (operation?.uploads.has(id)) operation.previews.set(id, cleanup)
+  const transfer = operations.get(operationId)?.uploads.get(id)
+  if (transfer) transfer.cleanup = cleanup
   else await cleanup()
 }
 
@@ -94,18 +109,17 @@ export async function discardPackageAttachmentTransfers(
 ): Promise<void> {
   const operation = operations.get(operationId)
   if (!operation) return
-  const { uploads: pending, previews } = operation
+  const { uploads } = operation
   if (!ids) operations.delete(operationId)
-  const removals = (ids ?? [...pending.keys()]).flatMap((id) => {
-    const attachment = pending.get(id)
-    pending.delete(id)
-    const cleanup = previews.get(id)
-    previews.delete(id)
-    return [
-      ...(attachment ? [rm(attachment.path, { force: true })] : []),
-      ...(cleanup ? [cleanup()] : [])
-    ]
-  })
+  const removals: Promise<void>[] = []
+  for (const id of ids ?? uploads.keys()) {
+    const transfer = uploads.get(id)
+    if (!transfer) continue
+    uploads.delete(id)
+    transfer.lifetime.abort()
+    removals.push(rm(transfer.attachment.path, { force: true }))
+    if (transfer.cleanup) removals.push(transfer.cleanup())
+  }
   const results = await Promise.allSettled(removals)
   for (const result of results) {
     if (result.status === 'rejected')

@@ -1,3 +1,4 @@
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, Link2, LockKeyhole, MessageSquare, PackageOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +10,6 @@ import { cn } from '@/lib/utils'
 import {
   openPackageAttachment,
   openPackageItem,
-  packagePreviewId,
   resolvePackageResourceIntent
 } from '@/lib/package-attachments/package-attachment-actions'
 import { ImportedSessionActions } from '../ImportedSessionActions'

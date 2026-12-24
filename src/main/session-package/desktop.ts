@@ -883,7 +883,7 @@ export class SessionPackageDesktop {
         before.filter((id) => !after.has(id))
       ).then(() => result)
     }
-    if (request.action !== 'reveal') return this.operations.respond(request)
+    if (request.action !== 'reveal') return this.operations.respond(request, desktopCallerId)
     const snapshot = this.operations.snapshot
     if (
       snapshot?.id !== request.operationId ||
@@ -1719,19 +1719,24 @@ export class SessionPackageDesktop {
                             let excluded: import('../../shared/session-package').PackageFileSelection
                             let localDestination: string | undefined
                             for (;;) {
-                              const { packageAttachments: attachmentSelection, ...selection } =
-                                await this.operations.selectFiles(
-                                  files,
-                                  budgetSignal,
-                                  summary,
-                                  title
-                                )
+                              const {
+                                packageAttachments: attachmentSelection,
+                                desktopCallerId,
+                                ...selection
+                              } = await this.operations.selectFiles(
+                                files,
+                                budgetSignal,
+                                summary,
+                                title
+                              )
                               excluded = selection
                               const requestedDraft = this.operations.attachmentDraft
                               const selectedUpload = this.operations.uploadTarget
                               if (!selectedUpload && !stage && !localDestination) {
                                 this.operations.report({ phase: 'choosing-location' })
                                 signal.throwIfAborted()
+                                // The current selection owns the dialog even if the initiating renderer reloaded.
+                                const dialogSignal = AbortSignal.any([signal, budgetSignal])
                                 const selected = await this.nativeDialog(
                                   desktopFileInteraction().chooseSavePath(
                                     {
@@ -1741,9 +1746,10 @@ export class SessionPackageDesktop {
                                         { name: 'Open-Science Session', extensions: ['science'] }
                                       ]
                                     },
-                                    callerId
+                                    desktopCallerId ?? callerId,
+                                    dialogSignal
                                   ),
-                                  AbortSignal.any([signal, budgetSignal])
+                                  dialogSignal
                                 )
                                 if (selected.canceled || !selected.filePath) {
                                   if (requestedDraft) continue

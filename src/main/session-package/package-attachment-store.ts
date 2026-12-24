@@ -327,7 +327,11 @@ export class PackageAttachmentStore {
     identity: SessionPackageRequest,
     id: string,
     expectedSha256: string | undefined,
-    read: (file: AttachmentPreviewFile, path: string) => Promise<T>
+    read: (
+      file: AttachmentPreviewFile,
+      path: string,
+      pending?: { operationId: string; pendingId: string; signal: AbortSignal }
+    ) => Promise<T>
   ): Promise<T> {
     const pending = parsePendingAttachmentPreviewId(id)
     if (!pending) return this.withFile(identity, id, expectedSha256, read)
@@ -348,7 +352,8 @@ export class PackageAttachmentStore {
           mimeType: upload.mimeType || 'application/octet-stream',
           sha256: expectedSha256
         },
-        upload.path
+        upload.path,
+        { ...pending, signal: upload.signal }
       )
     })
   }
@@ -359,17 +364,17 @@ export class PackageAttachmentStore {
     expectedSha256: string | undefined,
     options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'>
   ): Promise<ArtifactPreviewResult> {
-    return this.withPreviewFile(identity, id, expectedSha256, async (file, path) => {
+    return this.withPreviewFile(identity, id, expectedSha256, async (file, path, pending) => {
       const request = { path, ...options }
       const invalidEncoding = 'Invalid preview encoding.'
       const htmlIntroduction = file.name === PACKAGE_HTML_INTRODUCTION_FILENAME
-      if (!htmlIntroduction && !parsePendingAttachmentPreviewId(id))
+      if (!htmlIntroduction && !pending)
         return readBoundedManagedFilePreview(path, request, invalidEncoding)
 
       if (htmlIntroduction && file.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
         throw new Error('This HTML introduction is too large to preview.')
 
-      const preview = await this.openIndexedPreview(file, path, htmlIntroduction)
+      const preview = await this.openIndexedPreview(file, path, htmlIntroduction, pending?.signal)
       try {
         return await readBoundedManagedFilePreviewLease(preview, request, invalidEncoding)
       } finally {
@@ -381,12 +386,12 @@ export class PackageAttachmentStore {
   preparePreview(
     identity: SessionPackageRequest,
     id: string,
-    expectedSha256: string
+    expectedSha256: string,
+    inspectOnly = false
   ): Promise<PackageAttachmentPreview> {
-    return this.withPreviewFile(identity, id, expectedSha256, async (file, path) => {
+    return this.withPreviewFile(identity, id, expectedSha256, async (file, path, pending) => {
       if (this.previewClosing) throw new Error('Package attachment preview is closed.')
-      const preview = await this.previewCache.prepare(file, path)
-      const pending = parsePendingAttachmentPreviewId(id)
+      const preview = await this.previewCache.prepare(file, path, inspectOnly)
       if (pending && preview.status === 'archive') {
         await registerPendingPreviewCleanup(pending.operationId, pending.pendingId, () =>
           this.previewCache.removePreview(file, path)
@@ -412,12 +417,17 @@ export class PackageAttachmentStore {
       identity,
       id,
       expectedSha256,
-      async (attachment, attachmentPath) => {
+      async (attachment, attachmentPath, pending) => {
         const member =
           memberPath === undefined
             ? undefined
             : await this.previewCache.member(attachment, dirname(attachmentPath), memberPath)
-        return this.openIndexedPreview(member ?? attachment, member?.diskPath ?? attachmentPath)
+        return this.openIndexedPreview(
+          member ?? attachment,
+          member?.diskPath ?? attachmentPath,
+          false,
+          pending?.signal
+        )
       }
     )
   }
@@ -425,7 +435,8 @@ export class PackageAttachmentStore {
   private async openIndexedPreview(
     file: { size: number; sha256: string; mimeType?: string },
     path: string,
-    retainContents = false
+    retainContents = false,
+    signal?: AbortSignal
   ): Promise<ManagedPreviewTrustedLease> {
     const input = await open(
       path,
@@ -435,6 +446,7 @@ export class PackageAttachmentStore {
       const snapshot = await input.stat({ bigint: true })
       const changed = (): Error => new Error('Package attachment changed. Reopen its preview.')
       const verifyUnchanged = async (): Promise<void> => {
+        signal?.throwIfAborted()
         const current = await input.stat({ bigint: true })
         if (!current.isFile() || fileIdentity(current) !== fileIdentity(snapshot)) throw changed()
       }
@@ -445,6 +457,7 @@ export class PackageAttachmentStore {
       const contents = retainContents ? Buffer.alloc(file.size) : undefined
       const bytes = contents ?? Buffer.alloc(Math.min(file.size, 64 * 1024))
       for (let offset = 0; offset < file.size; offset += bytes.length) {
+        signal?.throwIfAborted()
         const chunk = bytes.subarray(0, Math.min(bytes.length, file.size - offset))
         await readExactRange(input, chunk, offset)
         hash.update(chunk)
@@ -460,6 +473,7 @@ export class PackageAttachmentStore {
       }
       return {
         path,
+        signal,
         size: file.size,
         snapshot,
         versionToken: Number(snapshot.mtimeNs / 1_000_000n),

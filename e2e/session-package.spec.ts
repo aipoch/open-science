@@ -1095,19 +1095,21 @@ test('previews imported resource ZIPs in the File Tab and read-only export dialo
   await expect(row).toHaveAttribute('draggable', 'false')
   await expect(row.getByRole('button', { name: 'Remove attachment method.zip' })).toBeDisabled()
   const ordinary = dialog.locator('[data-package-note-row]').filter({ hasText: 'ordinary.zip' })
-  await ordinary.hover()
-  await expect(ordinary.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
   const button = row.getByRole('button', { name: 'Preview', exact: true })
-  await row.focus()
-  await button.hover()
+  await expect(button).toBeVisible()
+  await dialog.getByRole('button', { name: 'Methods', exact: true }).focus()
+  await page.keyboard.press('Tab')
+  await expect(button).toBeFocused()
   await expect(row.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
   await dialog.screenshot({ path: testInfo.outputPath('read-only.png') })
-  await button.click()
+  await page.keyboard.press('Enter')
   const archivePreview = page.getByRole('dialog', { name: 'Preview method.zip' })
   await expect(archivePreview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
   await archivePreview.screenshot({ path: testInfo.outputPath('archive.png') })
   await archivePreview.getByRole('button', { name: 'Close preview of method.zip' }).click()
   await expect(button).toBeFocused()
+  await expect(ordinary.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(ordinary.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
 })
 
 test('receives a package from cold launch arguments and a subsequent file-open event', async ({
@@ -2607,6 +2609,22 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   )
 })
 
+async function checkAttachmentPreview(
+  button: Locator,
+  filename: string,
+  check: (dialog: Locator) => Promise<void>,
+  close: 'button' | 'Escape' = 'button'
+): Promise<void> {
+  const page = button.page()
+  const preview = page.getByRole('dialog', { name: `Preview ${filename}`, exact: true })
+  await button.click()
+  await check(preview)
+  if (close === 'Escape') await page.keyboard.press('Escape')
+  else await preview.getByRole('button', { name: `Close preview of ${filename}` }).click()
+  await expect(preview).toBeHidden()
+  await expect(button).toBeFocused()
+}
+
 async function expectAttachmentActions(
   actions: Locator,
   count: number,
@@ -3159,12 +3177,10 @@ test('commits supplemental files and Markdown only after confirming the package 
   await fileRow.screenshot({ path: testInfo.outputPath('pending-file.png') })
   await csvPreview.hover()
   await dialog.screenshot({ path: testInfo.outputPath('categorized-csv.png') })
-  await csvPreview.click()
-  const csvDialog = page.getByRole('dialog', { name: 'Preview measurements.csv' })
-  await expect(csvDialog.getByRole('cell', { name: '42', exact: true })).toBeVisible()
-  await csvDialog.screenshot({ path: testInfo.outputPath('csv-preview.png') })
-  await csvDialog.getByRole('button', { name: 'Close preview of measurements.csv' }).click()
-  await expect(csvPreview).toBeFocused()
+  await checkAttachmentPreview(csvPreview, 'measurements.csv', async (preview) => {
+    await expect(preview.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+    await preview.screenshot({ path: testInfo.outputPath('csv-preview.png') })
+  })
   const removeMeasurement = dialog.getByRole('button', {
     name: 'Remove attachment measurements.csv'
   })
@@ -3398,12 +3414,10 @@ test('closing an attachment preview preserves the export selection and draft', a
   await previewButton.hover()
   await expect(figureRow.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
   await figureRow.screenshot({ path: testInfo.outputPath('pending-svg.png') })
-  const preview = page.getByRole('dialog', { name: 'Preview figure.svg' })
-  await previewButton.click()
-  await expect(preview.locator('img')).toBeVisible()
-  await preview.screenshot({ path: testInfo.outputPath('svg-preview.png') })
-  await preview.getByRole('button', { name: 'Close preview of figure.svg' }).click()
-  await expect(previewButton).toBeFocused()
+  await checkAttachmentPreview(previewButton, 'figure.svg', async (preview) => {
+    await expect(preview.locator('img')).toBeVisible()
+    await preview.screenshot({ path: testInfo.outputPath('svg-preview.png') })
+  })
   await save.click()
   await expect(exported).toBeVisible({ timeout: 60_000 })
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
@@ -3424,23 +3438,23 @@ test('closing an attachment preview preserves the export selection and draft', a
   await expect(previewButton).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await dialog.screenshot({ path: testInfo.outputPath('no-category.png') })
   const closePreview = async (method: 'button' | 'Escape'): Promise<void> => {
-    await previewButton.click()
-    await expect(preview.locator('img')).toBeVisible()
-    if (method === 'button') {
-      await preview.getByRole('button', { name: 'Close preview of figure.svg' }).click()
-    } else {
-      await preview.getByTestId('preview-file-content-region').click({ button: 'right' })
-      const menu = page.getByTestId('preview-content-context-menu')
-      await expect(menu.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
-      await expect(menu.getByRole('menuitem', { name: 'Add to chat' })).toHaveCount(0)
-      await page.screenshot({ path: testInfo.outputPath('preview-menu.png') })
-      await page.keyboard.press('Escape')
-      await expect(menu).toBeHidden()
-      await expect(preview).toBeVisible()
-      await page.keyboard.press('Escape')
-    }
-    await expect(preview).toBeHidden()
-    await expect(previewButton).toBeFocused()
+    await checkAttachmentPreview(
+      previewButton,
+      'figure.svg',
+      async (preview) => {
+        await expect(preview.locator('img')).toBeVisible()
+        if (method !== 'Escape') return
+        await preview.getByTestId('preview-file-content-region').click({ button: 'right' })
+        const menu = page.getByTestId('preview-content-context-menu')
+        await expect(menu.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
+        await expect(menu.getByRole('menuitem', { name: 'Add to chat' })).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath('preview-menu.png') })
+        await page.keyboard.press('Escape')
+        await expect(menu).toBeHidden()
+        await expect(preview).toBeVisible()
+      },
+      method
+    )
     await expect(save).toBeEnabled()
   }
   // Outside dismissal cancels a clean export and prompts to discard a dirty one.
@@ -3665,16 +3679,33 @@ test('deletes a collapsed attachment folder and all descendants with one confirm
   const uploadFolder = panel.locator('input[webkitdirectory]')
   await uploadFolder.setInputFiles(source)
   await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await window.api.sessions.packageOperation({ action: 'snapshot' }))
+            ?.packageAttachmentDraft?.files.length
+      )
+    )
+    .toBe(3)
+  await page.reload()
+  await expect(dialog).toBeVisible()
+  if (!(await panel.isVisible()))
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  await expect(panel.getByTitle('samples.csv')).toBeVisible()
   const sampleRow = panel.locator('[data-package-note-row]').filter({ hasText: 'samples.csv' })
   const previewSample = sampleRow.getByRole('button', { name: 'Preview', exact: true })
   await previewSample.hover()
   await expect(sampleRow.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
   await dialog.screenshot({ path: testInfo.outputPath('nested-folder.png') })
-  await previewSample.click()
-  const samplePreview = page.getByRole('dialog', { name: 'Preview samples.csv' })
-  await expect(samplePreview.getByRole('table')).toContainText('sample')
-  await page.keyboard.press('Escape')
-  await expect(previewSample).toBeFocused()
+  await checkAttachmentPreview(
+    previewSample,
+    'samples.csv',
+    async (preview) => {
+      await expect(preview.getByRole('table')).toContainText('sample')
+    },
+    'Escape'
+  )
   const root = panel.getByRole('button', { name: 'Experiments', exact: true })
   await root.locator('..').getByRole('button', { name: 'Delete category' }).click()
   const draftConfirmation = page.getByRole('dialog', { name: 'Delete folder “Experiments”?' })

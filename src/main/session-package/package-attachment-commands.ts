@@ -96,13 +96,14 @@ export function createPackageAttachmentCommands(
       return groups
     },
     async preparePreview(raw) {
-      const { projectId, sessionId, attachmentId, expectedSha256 } =
+      const { projectId, sessionId, attachmentId, expectedSha256, inspectOnly } =
         packageAttachmentPreviewVersionSchema.parse(raw)
       await session(projectId, sessionId)
       return surfaces.sessionPackageService.packageAttachments.preparePreview(
         { projectId, sessionId },
         attachmentId,
-        expectedSha256
+        expectedSha256,
+        inspectOnly
       )
     },
     async resourceStatus(raw) {

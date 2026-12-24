@@ -9,6 +9,7 @@ import type {
 } from '../../../../../shared/artifacts'
 import {
   PACKAGE_NOTE_FILENAME,
+  isPendingAttachmentPreview,
   packageAttachmentKey,
   safePackageAttachmentName
 } from '../../../../../shared/package-attachment'
@@ -165,7 +166,7 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
-  if (request.source === 'packageAttachment' || request.source === 'caseAttachment') {
+  if (!owner && (request.source === 'packageAttachment' || request.source === 'caseAttachment')) {
     return request.paginatePackageNote &&
       Number.isSafeInteger(request.maxBytes) &&
       request.maxBytes > 0
@@ -367,7 +368,10 @@ export const usePreviewFileContent = ({
         offset,
         signal: abortController.signal
       },
-      source === 'artifact' || source === 'upload' || source === 'compute-output'
+      source === 'artifact' ||
+        source === 'upload' ||
+        source === 'compute-output' ||
+        (source === 'packageAttachment' && isPendingAttachmentPreview(path))
         ? resourceOwnerRef.current
         : undefined
     )
