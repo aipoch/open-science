@@ -422,6 +422,162 @@ describe('answer speech provider PCM streaming', () => {
   const sse = (output: unknown): string =>
     `event:result\ndata:${JSON.stringify({ output })}\r\n\r\n`
 
+  it('writes completed PCM playback into the shared answer cache', async () => {
+    const first = Buffer.from([0, 64]).toString('base64')
+    const transport = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          `${sse({ type: 'sentence-synthesis', audio: { data: first } })}${sse({ finish_reason: 'stop' })}`
+        )
+    )
+    const resolve = vi.fn(async () => ({
+      kind: 'external' as const,
+      revision: 'revision',
+      label: 'bailian',
+      speech: {
+        kind: 'remote-http' as const,
+        style: 'bailian' as const,
+        endpoint:
+          'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+        model: 'qwen-audio-3.1-tts-flash',
+        voice: 'longanhuan_v3.1',
+        apiKey: 'key'
+      }
+    }))
+    const owner = new AnswerSpeechOwner({ resolve }, localModels, transport)
+    const content = 'Cache this streamed answer.'
+    const firstRequest = request(content)
+    const firstChunk = await owner.readPcmChunk(client, firstRequest, new AbortController().signal)
+    expect(firstChunk).toMatchObject({ supported: true, isLast: false })
+    const last = await owner.readPcmChunk(
+      client,
+      { requestId: firstRequest.requestId, sequence: 1 },
+      new AbortController().signal
+    )
+    expect(last).toMatchObject({ supported: true, isLast: true })
+    expect(transport).toHaveBeenCalledOnce()
+
+    const secondRequest = request(content)
+    await expect(
+      owner.readPcmChunk(client, secondRequest, new AbortController().signal)
+    ).resolves.toEqual({
+      supported: false,
+      requestId: secondRequest.requestId,
+      messageId: secondRequest.messageId,
+      sequence: 0
+    })
+    await expect(
+      owner.readSegment(client, { ...secondRequest, sequence: 0 }, new AbortController().signal)
+    ).resolves.toMatchObject({ isLast: true })
+    expect(transport).toHaveBeenCalledOnce()
+    await owner.close()
+  })
+
+  it.each(['bailian', 'volcengine'] as const)(
+    'rejects concurrent PCM pulls for %s before consuming another provider chunk',
+    async (style) => {
+      const chunk = Buffer.from([0, 64]).toString('base64')
+      const end =
+        style === 'bailian'
+          ? sse({ finish_reason: 'stop' })
+          : '{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}\n'
+      const frame =
+        style === 'bailian'
+          ? sse({ type: 'sentence-synthesis', audio: { data: chunk } })
+          : `{"event":"audio","audio":"${chunk}"}\n`
+      let writer!: ReadableStreamDefaultController<Uint8Array>
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          writer = controller
+        }
+      })
+      const transport = vi.fn<typeof fetch>(async () => new Response(body))
+      const resolve = vi.fn(async () => ({
+        kind: 'external' as const,
+        revision: 'revision',
+        label: style,
+        speech: {
+          kind: 'remote-http' as const,
+          style,
+          endpoint:
+            style === 'bailian'
+              ? 'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer'
+              : 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech/voice_1/streaming',
+          model: style === 'bailian' ? 'qwen-audio-3.1-tts-flash' : 'doubao-seed-tts-3.0',
+          voice: style === 'bailian' ? 'longanhuan_v3.1' : 'voice_1',
+          apiKey: 'key'
+        }
+      }))
+      const owner = new AnswerSpeechOwner({ resolve }, localModels, transport)
+      const first = request('Concurrent streamed answer.')
+      writer.enqueue(Buffer.from(frame))
+      await expect(
+        owner.readPcmChunk(client, first, new AbortController().signal)
+      ).resolves.toMatchObject({
+        supported: true,
+        sequence: 0,
+        isLast: false
+      })
+      const next = { requestId: first.requestId, sequence: 1 }
+      const pending = owner.readPcmChunk(client, next, new AbortController().signal)
+      await expect(owner.readPcmChunk(client, next, new AbortController().signal)).rejects.toThrow(
+        'Unexpected speech PCM chunk request'
+      )
+      writer.enqueue(Buffer.from(end))
+      await expect(pending).resolves.toMatchObject({ supported: true, sequence: 1, isLast: true })
+      expect(transport).toHaveBeenCalledOnce()
+      await owner.close()
+    }
+  )
+
+  it('does not cache a cancelled PCM stream', async () => {
+    const chunk = Buffer.from([0, 64]).toString('base64')
+    const writers: ReadableStreamDefaultController<Uint8Array>[] = []
+    const transport = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              writers.push(controller)
+            }
+          })
+        )
+    )
+    const resolve = vi.fn(async () => ({
+      kind: 'external' as const,
+      revision: 'revision',
+      label: 'bailian',
+      speech: {
+        kind: 'remote-http' as const,
+        style: 'bailian' as const,
+        endpoint:
+          'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+        model: 'qwen-audio-3.1-tts-flash',
+        voice: 'longanhuan_v3.1',
+        apiKey: 'key'
+      }
+    }))
+    const owner = new AnswerSpeechOwner({ resolve }, localModels, transport)
+    const content = 'Cancel this streamed answer.'
+    const first = request(content)
+    const firstPull = owner.readPcmChunk(client, first, new AbortController().signal)
+    await vi.waitFor(() => expect(writers).toHaveLength(1))
+    writers[0].enqueue(Buffer.from(sse({ type: 'sentence-synthesis', audio: { data: chunk } })))
+    await firstPull
+    owner.cancel(client, first.requestId)
+    const second = request(content)
+    const secondPull = owner.readPcmChunk(client, second, new AbortController().signal)
+    await vi.waitFor(() => expect(writers).toHaveLength(2))
+    writers[1].enqueue(Buffer.from(sse({ type: 'sentence-synthesis', audio: { data: chunk } })))
+    writers[1].enqueue(Buffer.from(sse({ finish_reason: 'stop' })))
+    await expect(secondPull).resolves.toMatchObject({ supported: true, isLast: false })
+    await expect(
+      owner.readPcmChunk(client, { requestId: second.requestId, sequence: 1 }, signal)
+    ).resolves.toMatchObject({ supported: true, isLast: true })
+    expect(transport).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
   it('pulls Bailian PCM chunks without waiting for the final marker', async () => {
     const first = Buffer.alloc(14_400, 1).toString('base64')
     const cancel = vi.fn()

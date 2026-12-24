@@ -109,6 +109,15 @@ const LOCAL_SPEECH_IDENTITY = 'kokoro-js-1.2.1/af_heart/q8/speed-1'
 // Even an 8 MiB, 8 kHz PCM16 segment plays in less than nine minutes.
 const PULL_IDLE_MS = 10 * 60_000
 
+const pcm16ToWavBase64 = (chunks: readonly Uint8Array[], sampleRate: number): string => {
+  const pcm = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+  if (!pcm.length || pcm.length % 2) throw new Error('Invalid speech audio length')
+  const samples = new Float32Array(pcm.length / 2)
+  for (let index = 0; index < samples.length; index++)
+    samples[index] = pcm.readInt16LE(index * 2) / 32768
+  return encodeWav(samples, sampleRate).toString('base64')
+}
+
 const answerSpeechLog = createLogger('speech:answer')
 const reportAnswerSpeechMetric: AnswerSpeechMetricReporter = (metric) => {
   answerSpeechLog.info('answer speech metric', metric)
@@ -630,17 +639,61 @@ export class AnswerSpeechOwner {
             signal: controller.signal,
             maxResponseBytes: 16 * 1024 * 1024
           })
-          const stream = (async function* (): AsyncGenerator<SpeechPcmChunk> {
+          const stream = async function* (): AsyncGenerator<SpeechPcmChunk> {
             let bytes = 0
-            for (const segment of segments) {
+            let cacheable = true
+            let cacheBytes = 0
+            const cacheCandidate: CachedSpeechSegment[] = []
+            for (const [index, segment] of segments.entries()) {
+              let sampleRate = 24_000
+              let segmentBytes = 0
+              const segmentPcm: Uint8Array[] = []
               for await (const chunk of providerStream.stream(segment)) {
                 bytes += chunk.data.byteLength
                 if (bytes > MAX_ANSWER_SECONDS * 48_000)
                   throw new RemoteSpeechStreamError('invalid_audio')
-                if (!chunk.isLast) yield chunk
+                if (!chunk.isLast) {
+                  if (cacheable) {
+                    sampleRate = chunk.sampleRate
+                    segmentBytes += chunk.data.byteLength
+                    if (segmentBytes > MAX_SPEECH_SEGMENT_BYTES) {
+                      cacheable = false
+                      cacheCandidate.length = 0
+                      cacheBytes = 0
+                    } else segmentPcm.push(chunk.data)
+                  }
+                  yield chunk
+                  continue
+                }
+                if (cacheable) {
+                  try {
+                    const audioBase64 = pcm16ToWavBase64(segmentPcm, sampleRate)
+                    const audioBytes = Buffer.byteLength(audioBase64, 'base64')
+                    if (
+                      audioBytes > MAX_SPEECH_SEGMENT_BYTES ||
+                      cacheBytes + audioBytes > MAX_ANSWER_SPEECH_CACHE_BYTES
+                    ) {
+                      cacheable = false
+                      cacheCandidate.length = 0
+                      cacheBytes = 0
+                    } else {
+                      cacheCandidate.push({
+                        audioBase64,
+                        isLast: index === segments.length - 1
+                      })
+                      cacheBytes += audioBytes
+                    }
+                  } catch {
+                    cacheable = false
+                    cacheCandidate.length = 0
+                    cacheBytes = 0
+                  }
+                }
               }
             }
-          })()
+            if (cacheable && cacheCandidate.length === segments.length)
+              this.setCached(key, cacheCandidate)
+          }.call(this)
           read.stream = this.boundedPcmStream(stream)
           read.supported = true
           resolveInit()
@@ -652,78 +705,84 @@ export class AnswerSpeechOwner {
     if (!current || current.id !== request.requestId || current.sequence !== request.sequence)
       throw new Error('Unexpected speech PCM chunk request.')
     if (!firstPull && current.busy) throw new Error('Unexpected speech PCM chunk request.')
-    try {
-      await current.initializing
-      current.controller.signal.throwIfAborted()
-      signal.throwIfAborted()
-    } catch (error) {
-      if (this.activePcm.get(client) === current) {
-        this.reportPcmFailure(current, error, 'configuration')
-        this.cancel(client, current.id)
-      }
-      throw error
-    }
-    current.busy = false
-    if (current.supported === false) {
-      if (request.sequence !== 0) throw new Error('Speech PCM stream is unavailable.')
-      this.detachPcm(client, current)
-      return {
-        supported: false,
-        requestId: current.id,
-        messageId: current.messageId,
-        sequence: 0
-      }
-    }
-    const stream = current.stream
-    if (!stream || current.busy) throw new Error('Unexpected speech PCM chunk request.')
     const read = current
-    const cancelPull = (): void => read.controller.abort()
-    signal.addEventListener('abort', cancelPull, { once: true })
-    clearTimeout(read.timer)
+    // Claim the pull before any asynchronous initialization or stream read. This makes a
+    // duplicate sequence fail deterministically instead of allowing two callers to consume
+    // different provider chunks under the same sequence number.
     read.busy = true
     try {
-      const { value, done } = await stream.next()
-      read.controller.signal.throwIfAborted()
-      if (done) {
+      try {
+        await read.initializing
+        read.controller.signal.throwIfAborted()
+        signal.throwIfAborted()
+      } catch (error) {
+        if (this.activePcm.get(client) === read) {
+          this.reportPcmFailure(read, error, 'configuration')
+          this.cancel(client, read.id)
+        }
+        throw error
+      }
+      if (read.supported === false) {
+        if (request.sequence !== 0) throw new Error('Speech PCM stream is unavailable.')
         this.detachPcm(client, read)
-        this.reportPcm(read, 'completed')
+        return {
+          supported: false,
+          requestId: read.id,
+          messageId: read.messageId,
+          sequence: 0
+        }
+      }
+      const stream = read.stream
+      if (!stream) throw new Error('Unexpected speech PCM chunk request.')
+      const cancelPull = (): void => read.controller.abort()
+      signal.addEventListener('abort', cancelPull, { once: true })
+      clearTimeout(read.timer)
+      try {
+        const { value, done } = await stream.next()
+        read.controller.signal.throwIfAborted()
+        if (done) {
+          this.detachPcm(client, read)
+          this.reportPcm(read, 'completed')
+          return {
+            supported: true,
+            requestId: read.id,
+            messageId: read.messageId,
+            sequence: request.sequence,
+            pcmBase64: '',
+            sampleRate: 24_000,
+            channels: 1,
+            isLast: true
+          }
+        }
+        if (read.sequence >= MAX_SPEECH_PCM_CHUNKS - 1)
+          throw new RemoteSpeechStreamError('invalid_audio')
+        read.totalAudioBytes += value.data.length
+        if (read.sequence === 0) this.reportPcm(read, 'first-segment')
+        read.sequence++
+        read.timer = setTimeout(() => this.cancel(client, read.id), PULL_IDLE_MS)
+        read.timer.unref()
         return {
           supported: true,
           requestId: read.id,
           messageId: read.messageId,
           sequence: request.sequence,
-          pcmBase64: '',
-          sampleRate: 24_000,
-          channels: 1,
-          isLast: true
+          pcmBase64: Buffer.from(value.data).toString('base64'),
+          sampleRate: value.sampleRate,
+          channels: value.channels,
+          isLast: false
         }
+      } catch (error) {
+        if (this.activePcm.get(client) === read) {
+          if (!read.controller.signal.aborted) this.reportPcmFailure(read, error, 'provider')
+          this.cancel(client, read.id)
+        }
+        throw error
+      } finally {
+        read.busy = false
+        signal.removeEventListener('abort', cancelPull)
       }
-      if (read.sequence >= MAX_SPEECH_PCM_CHUNKS - 1)
-        throw new RemoteSpeechStreamError('invalid_audio')
-      read.totalAudioBytes += value.data.length
-      if (read.sequence === 0) this.reportPcm(read, 'first-segment')
-      read.sequence++
-      read.timer = setTimeout(() => this.cancel(client, read.id), PULL_IDLE_MS)
-      read.timer.unref()
-      return {
-        supported: true,
-        requestId: read.id,
-        messageId: read.messageId,
-        sequence: request.sequence,
-        pcmBase64: Buffer.from(value.data).toString('base64'),
-        sampleRate: value.sampleRate,
-        channels: value.channels,
-        isLast: false
-      }
-    } catch (error) {
-      if (this.activePcm.get(client) === read) {
-        if (!read.controller.signal.aborted) this.reportPcmFailure(read, error, 'provider')
-        this.cancel(client, read.id)
-      }
-      throw error
     } finally {
       read.busy = false
-      signal.removeEventListener('abort', cancelPull)
     }
   }
 
