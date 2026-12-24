@@ -142,10 +142,9 @@ export const SplitButtonGroup = ({
       data-open={open}
       data-single={hideMenu}
       className={cn(
-        'group/split relative inline-flex max-w-full shrink-0 items-stretch rounded-lg pointer-coarse:min-w-fit [&>span]:rounded-[inherit]',
+        'group/split relative inline-flex max-w-full shrink-0 items-stretch rounded-lg border-0 pointer-coarse:min-w-fit [&>span]:rounded-[inherit]',
         className,
         splitShape,
-        'border-0',
         open &&
           'shadow-[0_1px_4px_rgb(24_36_32/9%),0_5px_16px_rgb(24_36_32/8.5%)] dark:shadow-[0_1px_4px_rgb(0_0_0/27%),0_5px_16px_rgb(0_0_0/25%)]'
       )}
@@ -199,15 +198,15 @@ export const SplitButtonTrigger = ({
         ref={bind}
         data-split-trigger=""
         className={cn(
+          props.variant === 'ghost' || props.variant === 'secondary'
+            ? neutralTrigger
+            : 'aria-expanded:brightness-85 aria-expanded:hover:brightness-80 aria-expanded:active:brightness-75',
           className,
           segment,
           'relative rounded-l-none',
           'after:pointer-events-none after:absolute after:inset-y-[28%] after:left-0 after:w-px after:bg-current after:opacity-16 group-hover/split:after:opacity-0 aria-expanded:after:opacity-0',
           '[&>svg]:transition-transform [&>svg]:duration-160 [&>svg]:ease-in motion-reduce:[&>svg]:transition-none',
-          'aria-expanded:[&>svg]:rotate-180 aria-expanded:[&>svg]:duration-240 aria-expanded:[&>svg]:ease-[cubic-bezier(.16,1,.3,1)]',
-          props.variant === 'ghost' || props.variant === 'secondary'
-            ? neutralTrigger
-            : 'aria-expanded:brightness-85 aria-expanded:hover:brightness-80 aria-expanded:active:brightness-75'
+          'aria-expanded:[&>svg]:rotate-180 aria-expanded:[&>svg]:duration-240 aria-expanded:[&>svg]:ease-[cubic-bezier(.16,1,.3,1)]'
         )}
         data-state={open ? 'open' : 'closed'}
         disabled={disabled || groupDisabled || busy}
@@ -286,6 +285,7 @@ export const SplitButtonContent = ({
   const { kind, open, group, trigger, hideMenu } = useSplit()
   const [panel, setPanel] = useState<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
+  const [menuOffset, setMenuOffset] = useState(0)
   const [resolvedSide, setResolvedSide] = useState<string>()
   const motion = useRef<Animation | null>(null)
   const bind = useBoundRef(ref, setPanel)
@@ -346,12 +346,25 @@ export const SplitButtonContent = ({
 
   useLayoutEffect(() => {
     if (!group) return
-    const update = (): void => setWidth(group.getBoundingClientRect().width)
+    const update = (): void => {
+      const anchor = group.getBoundingClientRect()
+      setWidth(anchor.width)
+      // Radix menus anchor to the arrow. Include any group border in the alignment.
+      if (kind !== 'menu' || !trigger) return
+      const arrow = trigger.getBoundingClientRect()
+      const left = anchor.left - arrow.left
+      const right = arrow.right - anchor.right
+      const rtl = getComputedStyle(group).direction === 'rtl'
+      const start = rtl ? right : left
+      const end = rtl ? left : right
+      setMenuOffset(align === 'start' ? start : align === 'end' ? end : (start + end) / 2)
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(group)
+    if (trigger && kind === 'menu') observer.observe(trigger)
     return () => observer.disconnect()
-  }, [group])
+  }, [group, trigger, kind, align])
 
   useLayoutEffect(() => {
     if (!panel || !group) return
@@ -419,18 +432,13 @@ export const SplitButtonContent = ({
 
   if (hideMenu) return null
   const Content = kind === 'menu' ? DropdownMenuContent : SplitPopoverPanel
-  const offset =
-    kind === 'menu' && align !== 'end' && group && trigger
-      ? -(group.getBoundingClientRect().width - trigger.getBoundingClientRect().width) /
-        (align === 'center' ? 2 : 1)
-      : 0
   return (
     <Content
       {...props}
       ref={bind}
       side={side}
       align={align}
-      alignOffset={alignOffset + offset}
+      alignOffset={alignOffset + (kind === 'menu' ? menuOffset : 0)}
       sideOffset={0}
       onInteractOutside={(event) => {
         onInteractOutside?.(event)

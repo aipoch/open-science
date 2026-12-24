@@ -198,8 +198,12 @@ test('question skip is recorded per question while the menu still declines the w
   )
   await expect(page.getByTestId('elicitation-answer-summary')).toContainText('User skipped')
   await page.goto('/ask-user.html?mixed=1')
-  await page.getByRole('button', { name: 'More skip options' }).click()
-  await page.getByRole('menuitem', { name: 'Skip all' }).click()
+  const trigger = page.getByRole('button', { name: 'More skip options' })
+  const skipAll = page.getByRole('menuitem', { name: 'Skip all' })
+  await trigger.click()
+  await skipAll.hover()
+  await expect(trigger).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await skipAll.click()
   expect(JSON.parse(await page.getByTestId('submitted-answer').innerText()).action).toBe('decline')
 })
 
@@ -208,7 +212,12 @@ test('short conversation picker keeps search and new conversation reachable whil
 }) => {
   await page.setViewportSize({ width: 390, height: 430 })
   await page.goto('/library-workbench.html')
-  await page.getByRole('button', { name: 'Choose another conversation' }).click()
+  const trigger = page.getByRole('button', { name: 'Choose another conversation' })
+  await expect(page.locator('[data-split-group]').filter({ has: trigger })).toHaveCSS(
+    'border-width',
+    '0px'
+  )
+  await trigger.click()
   const search = page.getByRole('combobox', { name: 'Search conversations' })
   for (let index = 0; index < 9; index++) await search.press('ArrowDown')
   await expect(search).toBeInViewport({ ratio: 1 })
@@ -419,6 +428,19 @@ test('interrupted conversation picker reopen focuses its search field', async ({
   expect(
     await original!.evaluate((node) => node === document.querySelector('[data-split-panel]'))
   ).toBe(true)
+})
+
+test('respects an explicit group border and expanded trigger background', async ({ page }) => {
+  await page.goto('/split-button.html?ghost&custom')
+  const trigger = page.getByRole('button', { name: 'Options' })
+  await trigger.click()
+  await page.getByRole('menu').hover()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('[data-split-group]')).toHaveCSS('border-width', '1px')
+  await expect(trigger).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const rect = await geometry(page)
+  expect(rect.groupRadii.slice(2)).toEqual(['0px', '0px'])
+  expect(rect.radii.slice(0, 2)).toEqual(['0px', '0px'])
 })
 
 for (const kind of ['menu', 'popover']) {
