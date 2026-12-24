@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowRight, LayoutTemplate, Sparkles, X } from 'lucide-react'
+import { LayoutTemplate, Sparkles, X } from 'lucide-react'
 import type {
   IntroductionTemplate,
   TemplateCommand,
@@ -9,8 +9,19 @@ import type {
 import { PackageIntroductionFrame } from '@/pages/workspace/previews/PackageIntroductionFrame'
 import { Alert } from './ui/alert'
 import { Button } from './ui/button'
+import { Card, CardContent } from './ui/card'
+import * as Dialog from './ui/dialog'
+import {
+  dialogBodyClassName,
+  dialogCloseButtonClassName,
+  dialogDescriptionClassName,
+  dialogFooterClassName,
+  dialogHeaderClassName,
+  dialogOverlayClassName,
+  dialogPanelClassName,
+  dialogTitleClassName
+} from './ui/dialog-chrome'
 import { Textarea } from './ui/textarea'
-import { ProgressBar } from './ui/progress-bar'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
 import { matchReferences } from './package-note-check'
 import { parseReferences } from './package-note-references'
@@ -35,81 +46,123 @@ type Round = { source: string; instruction: string }
 
 function TemplateCard({
   item,
-  command,
+  cover,
+  loadCover,
   disabled,
   onUse
 }: {
   item: IntroductionTemplate
-  command: TemplateCommand
+  cover?: string
+  loadCover: (item: IntroductionTemplate) => void
   disabled: boolean
   onUse: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const ref = useRef<HTMLButtonElement>(null)
-  const [cover, setCover] = useState<string>()
+  const ref = useRef<HTMLDivElement>(null)
   const label = useId()
   useEffect(() => {
     if (!item.bytes || !ref.current) return
-    let disposed = false
     const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting || disposed) return
+      if (!entry.isIntersecting) return
       observer.disconnect()
-      void command({ action: 'cover', template: item.id, version: item.version })
-        .then((result) => {
-          if (!disposed && result.kind === 'cover') setCover(result.dataUrl)
-        })
-        .catch(() => undefined)
+      loadCover(item)
     })
     observer.observe(ref.current)
-    return () => {
-      disposed = true
-      observer.disconnect()
-    }
-  }, [command, item])
+    return () => observer.disconnect()
+  }, [loadCover, item])
 
+  const title = item.bytes ? item.title : t('Research overview')
+  const description = item.bytes
+    ? item.description
+    : t('Present the research question, key findings and supporting materials.')
   return (
-    <Button
+    <Card
       ref={ref}
-      type="button"
-      variant="outline"
-      aria-describedby={label}
-      aria-label={t('Use template')}
-      className="group/template h-auto min-w-0 flex-col items-stretch justify-start gap-0 overflow-hidden rounded-xl border-border p-0 text-start whitespace-normal hover:border-primary/60 hover:bg-card hover:shadow-sm focus-visible:border-primary motion-safe:transition-[border-color,box-shadow]"
-      disabled={disabled}
-      onClick={onUse}
+      size="sm"
+      className="group/template min-w-0 pt-0 ring-border hover:ring-primary/60 hover:shadow-sm focus-within:ring-primary motion-safe:transition-shadow"
     >
-      <span className="grid aspect-video w-full place-items-center overflow-hidden bg-primary/5 text-primary">
+      <div className="grid aspect-video w-full place-items-center overflow-hidden bg-primary/5 text-primary">
         {cover ? (
           <img
             src={cover}
             alt=""
-            className="size-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/template:scale-105 motion-safe:group-focus-visible/template:scale-105"
+            className="size-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/template:scale-105 motion-safe:group-focus-within/template:scale-105"
           />
         ) : (
           <LayoutTemplate className="size-8" aria-hidden="true" />
         )}
-      </span>
-      <span className="flex flex-1 flex-col gap-1.5 p-3">
-        <span id={label} className="flex flex-wrap items-baseline gap-x-2">
-          <strong className="min-w-0 break-words text-sm font-semibold">
-            {item.bytes ? item.title : t('Research overview')}
-          </strong>
-          <span className="text-xs font-normal text-muted-foreground">v{item.version}</span>
-        </span>
-        <span className="line-clamp-2 text-xs font-normal break-words text-muted-foreground">
-          {item.bytes
-            ? item.description
-            : t('Present the research question, key findings and supporting materials.')}
-        </span>
-        <span className="mt-auto flex items-center justify-between gap-1 pt-1 text-xs text-primary">
-          {t('Use template')}
-          <ArrowRight
-            aria-hidden="true"
-            className="size-3.5 motion-safe:transition-transform motion-safe:group-hover/template:translate-x-0.5"
-          />
-        </span>
-      </span>
-    </Button>
+      </div>
+      <CardContent className="flex flex-1 flex-col gap-1.5">
+        <div id={label} className="flex flex-wrap items-baseline gap-x-2">
+          <strong className="min-w-0 break-words font-semibold">{title}</strong>
+          <span className="text-xs text-muted-foreground">v{item.version}</span>
+        </div>
+        <p className="line-clamp-2 text-xs break-words text-muted-foreground">{description}</p>
+        <div className="mt-auto grid grid-cols-2 gap-2 pt-1 [&_button]:h-auto [&_button]:min-h-7 [&_button]:whitespace-normal [&_button]:[overflow-wrap:anywhere]">
+          <Dialog.Root>
+            <Dialog.Trigger asChild>
+              <Button type="button" size="sm" variant="outline" aria-describedby={label}>
+                {t('Preview')}
+              </Button>
+            </Dialog.Trigger>
+            <Dialog.Portal>
+              <Dialog.Overlay className={dialogOverlayClassName} />
+              <Dialog.Content
+                className={dialogPanelClassName(
+                  'flex w-[min(680px,calc(100vw-2rem))] flex-col p-0'
+                )}
+              >
+                <div className={dialogHeaderClassName}>
+                  <Dialog.Title className={dialogTitleClassName}>
+                    {title}{' '}
+                    <span className="text-sm font-normal text-muted-foreground">
+                      v{item.version}
+                    </span>
+                  </Dialog.Title>
+                  <Dialog.Close asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className={dialogCloseButtonClassName}
+                      aria-label={t('Close')}
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
+                  </Dialog.Close>
+                </div>
+                <div className={`${dialogBodyClassName} min-h-0 space-y-3 overflow-y-auto`}>
+                  {cover && (
+                    <img
+                      src={cover}
+                      alt=""
+                      className="max-h-[55svh] w-full rounded-lg object-contain"
+                    />
+                  )}
+                  <Dialog.Description className={dialogDescriptionClassName}>
+                    {description}
+                  </Dialog.Description>
+                </div>
+                <div className={dialogFooterClassName}>
+                  <Button type="button" disabled={disabled} onClick={onUse}>
+                    {t('Use')}
+                  </Button>
+                </div>
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+          <Button
+            type="button"
+            size="sm"
+            aria-describedby={label}
+            disabled={disabled}
+            onClick={onUse}
+          >
+            {t('Use')}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -130,8 +183,21 @@ export function IntroductionDesigner({
 }: Props): React.JSX.Element {
   const { t } = useTranslation()
   const [catalog, setCatalog] = useState<IntroductionTemplate[]>()
+  const [covers, setCovers] = useState(() => new Map<IntroductionTemplate, string>())
+  const loadCover = useCallback(
+    (item: IntroductionTemplate) => {
+      void command({ action: 'cover', template: item.id, version: item.version })
+        .then((result) => {
+          if (result.kind === 'cover')
+            setCovers((previous) => new Map(previous).set(item, result.dataUrl))
+        })
+        .catch(() => undefined)
+    },
+    [command]
+  )
   const [reload, setReload] = useState(0)
   const [template, setTemplate] = useState<IntroductionTemplate>()
+  const selectedCover = template && covers.get(template)
   const [versions, setVersions] = useState<string[]>([])
   const [index, setIndex] = useState(0)
   const [input, setInput] = useState('')
@@ -277,7 +343,10 @@ export function IntroductionDesigner({
     return (
       <>
         {preview && renderPreview(source)}
-        <div hidden={preview} className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+        <div
+          hidden={preview}
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-lg bg-muted/30 p-3"
+        >
           <div className="flex items-center justify-between text-sm font-medium">
             {t('Choose a template')}
             {close}
@@ -300,23 +369,19 @@ export function IntroductionDesigner({
               }}
             />
           ) : (
-            <div className="grid grid-cols-2 gap-3 p-1">
+            <div className="grid grid-cols-2 gap-3">
               {catalog.map((item) => (
                 <TemplateCard
                   key={item.id}
                   item={item}
-                  command={command}
+                  cover={covers.get(item)}
+                  loadCover={loadCover}
                   disabled={disabled}
                   onUse={() => void generate(item, { source, instruction: '' })}
                 />
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">
-            {t(
-              'The model receives the Session title and description, HTML, and resource names and links.'
-            )}
-          </p>
         </div>
       </>
     )
@@ -361,11 +426,31 @@ export function IntroductionDesigner({
               {close}
             </div>
             <div className="flex min-h-36 flex-1 overflow-auto flex-col gap-2 rounded-xl border border-primary/25 bg-card p-2">
-              <div className="min-h-16 flex-1 overflow-auto rounded-lg bg-muted/30">
-                <pre className="whitespace-pre-wrap break-all p-2 font-mono text-xs">
-                  {content || 'introduction.html'}
-                </pre>
-              </div>
+              {latest && busy ? (
+                <div
+                  aria-hidden="true"
+                  className="grid min-h-16 flex-1 place-items-center [container-type:size]"
+                >
+                  <div className="relative overflow-hidden rounded-lg">
+                    {selectedCover ? (
+                      <img src={selectedCover} alt="" className="max-h-[100cqh] max-w-[100cqw]" />
+                    ) : (
+                      <div className="grid h-[100cqh] w-[100cqw] place-items-center bg-primary/5">
+                        <LayoutTemplate className="size-12 text-primary/60" />
+                      </div>
+                    )}
+                    <div className="absolute inset-y-0 left-0 hidden w-1/3 motion-safe:block motion-safe:animate-[install-progress-indeterminate_2.6s_ease-in-out_infinite]">
+                      <div className="absolute inset-y-0 inset-x-[15%] -skew-x-12 bg-linear-to-r from-transparent via-white/55 to-transparent" />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="min-h-16 flex-1 overflow-auto rounded-lg bg-muted/30">
+                  <pre className="whitespace-pre-wrap break-all p-2 font-mono text-xs">
+                    {content || 'introduction.html'}
+                  </pre>
+                </div>
+              )}
               {latest && failure ? (
                 <Alert
                   level="error"
@@ -385,9 +470,17 @@ export function IntroductionDesigner({
                   }}
                 />
               ) : latest && busy ? (
-                <div role="status" className="space-y-2 text-xs text-primary">
-                  {progress}
-                  <ProgressBar label={progress} />
+                <div className="space-y-2 px-1 py-1.5">
+                  <div role="status" className="text-xs font-medium text-primary">
+                    {progress}
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label={progress}
+                    className="h-1 overflow-hidden rounded-full bg-primary/10"
+                  >
+                    <div className="h-full w-1/3 rounded-full bg-linear-to-r from-primary/30 via-primary to-primary/60 motion-safe:animate-[install-progress-indeterminate_1.8s_ease-in-out_infinite] motion-reduce:mx-auto" />
+                  </div>
                 </div>
               ) : (
                 <div className="flex flex-wrap justify-end gap-2">

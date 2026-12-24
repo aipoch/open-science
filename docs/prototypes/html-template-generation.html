@@ -263,12 +263,15 @@
       #aiEntry:focus-visible {
         background: var(--muted);
       }
+      .editor-surface,
+      .template-state {
+        background: #fbfbfa;
+        border-radius: var(--radius-lg);
+      }
       .editor-surface {
         min-height: 386px;
         flex: 1;
         border: 1px solid var(--border);
-        border-radius: var(--radius-lg);
-        background: #fbfbfa;
         overflow: auto;
       }
       .code-editor {
@@ -411,10 +414,10 @@
         font-size: 15px;
         font-weight: 600;
       }
-      .state-head p {
-        margin: 4px 0 0;
-        color: var(--muted-foreground);
-        font-size: 12px;
+      .template-state {
+        padding: 12px;
+        flex: 1;
+        overflow: auto;
       }
       .close-state {
         border: 0;
@@ -535,8 +538,8 @@
         background: var(--muted);
       }
       .template-actions {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
         gap: 6px;
       }
       .conversation-state {
@@ -607,25 +610,26 @@
         position: relative;
         overflow: hidden;
       }
-      .content-card.latest::before {
-        content: '';
-        position: absolute;
-        inset: -80px auto auto 45%;
-        width: 260px;
-        height: 145px;
-        background: radial-gradient(ellipse, rgb(80 196 169 / 18%), transparent 68%);
-        animation: glow 3s ease-in-out infinite;
+      .latest .card-content {
+        display: block;
       }
-      @keyframes glow {
-        0%,
-        100% {
-          opacity: 0.45;
-          transform: translateX(-10px);
-        }
-        50% {
-          opacity: 1;
-          transform: translateX(12px);
-        }
+      .latest .card-copy,
+      .latest .card-snapshot {
+        display: none;
+      }
+      .content-card:not(.latest) .template-thumb {
+        display: none;
+      }
+      .template-glare {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          105deg,
+          transparent 30%,
+          rgb(255 255 255 / 60%),
+          transparent 70%
+        );
+        animation: sweep 2.6s ease-in-out infinite;
       }
       .card-head {
         position: relative;
@@ -846,8 +850,8 @@
         font-variant-numeric: tabular-nums;
       }
       .progress {
-        height: 5px;
-        background: var(--muted);
+        height: 4px;
+        background: color-mix(in oklab, var(--primary) 10%, transparent);
         border-radius: 99px;
         overflow: hidden;
       }
@@ -855,22 +859,17 @@
         display: block;
         height: 100%;
         border-radius: inherit;
-        background: var(--primary);
-        transition: width 0.35s ease;
-        position: relative;
-        overflow: hidden;
+        width: 33.333%;
+        background: linear-gradient(90deg, transparent, var(--primary), transparent);
+        animation: slide 1.8s ease-in-out infinite;
       }
-      .progress span::after {
-        content: '';
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(
-          100deg,
-          transparent 28%,
-          rgb(255 255 255 / 32%),
-          transparent 72%
-        );
-        animation: sweep 2s ease-in-out infinite;
+      @keyframes slide {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(400%);
+        }
       }
       @keyframes sweep {
         from {
@@ -885,14 +884,13 @@
         font-size: 10px;
       }
       @media (prefers-reduced-motion: reduce) {
-        .content-card.latest::before,
-        .progress span::after,
+        .progress span,
         .card-actions > :not([hidden]),
         .conversation-state.active {
           animation: none;
         }
-        .progress span {
-          transition: none;
+        .template-glare {
+          display: none;
         }
       }
       .chat {
@@ -1358,7 +1356,6 @@
             <div class="state-head">
               <div>
                 <h3>选择一个模板</h3>
-                <p>选择后进入对话式设计模式，AI 会根据当前会话资源生成 Introduction 页面。</p>
               </div>
               <button class="close-state" id="closeTemplate" title="返回源码编辑">×</button>
             </div>
@@ -1374,8 +1371,8 @@
                   </div>
                 </div>
                 <div class="template-actions">
-                  <button class="button outline" id="previewTemplate">预览模板</button
-                  ><button class="button" id="useTemplate">使用此模板</button>
+                  <button class="button outline" id="previewTemplate">预览</button
+                  ><button class="button" id="useTemplate">采用</button>
                 </div>
               </div>
             </div>
@@ -1404,6 +1401,7 @@
                 <small id="cardTime"></small>
               </div>
               <div class="card-content">
+                <div class="template-thumb"><div class="template-glare"></div></div>
                 <div class="card-snapshot" id="snapshot"></div>
                 <div class="card-copy">
                   <h4>Course 3D Lab · Introduction</h4>
@@ -1417,7 +1415,7 @@
               <div class="card-actions">
                 <div class="progress-line" id="generationProgress" hidden>
                   <div class="progress-top">
-                    <span id="stageTitle"></span><span id="progressPercent"></span>
+                    <span id="stageTitle"></span>
                   </div>
                   <div
                     class="progress"
@@ -1425,7 +1423,7 @@
                     role="progressbar"
                     aria-labelledby="stageTitle"
                   >
-                    <span id="progressBar"></span>
+                    <span></span>
                   </div>
                   <div class="progress-meta">
                     <span id="progressMeta"></span><span id="progressHint"></span>
@@ -1655,7 +1653,7 @@
             <div class="spacer"></div>
             <div class="dialog-actions">
               <button class="button secondary" id="cancelPreview">返回列表</button
-              ><button class="button" id="dialogUse">使用此模板</button>
+              ><button class="button" id="dialogUse">采用</button>
             </div>
           </div>
         </div>
@@ -1668,10 +1666,10 @@
         conversationState = $('conversationState'),
         dialog = $('previewDialog')
       const stages = [
-        ['正在整理模板资源', '读取模板清单与会话资源', 42, '准备生成页面'],
-        ['正在生成页面结构', '已完成资源映射，正在写入 introduction.html', 63, '等待语法检查'],
-        ['正在运行语法检查', 'HTML 结构有效', 78, '准备检查资源链接'],
-        ['正在检测资源链接', '保留上一次有效预览', 88, '等待检查结果']
+        ['正在整理模板资源', '读取模板清单与会话资源', '准备生成页面'],
+        ['正在生成页面结构', '已完成资源映射，正在写入 introduction.html', '等待语法检查'],
+        ['正在运行语法检查', 'HTML 结构有效', '准备检查资源链接'],
+        ['正在检测资源链接', '保留上一次有效预览', '等待检查结果']
       ]
       const failures = {
         timeout: {
@@ -1839,12 +1837,9 @@
         $('versionActions').hidden = showProgress || failed
         $('versionCard').classList.toggle('latest', showProgress)
         if (showProgress) {
-          const [title, meta, percent, hint] = stages[step]
+          const [title, meta, hint] = stages[step]
           $('stageTitle').textContent = title
           $('progressMeta').textContent = meta
-          $('progressPercent').textContent = percent + '%'
-          $('progressBar').style.width = percent + '%'
-          $('progressTrack').setAttribute('aria-valuenow', percent)
           $('progressHint').textContent = hint
         }
         $('versionBadge').textContent = failed ? '生成失败' : latest ? '最新版本' : '历史版本'
