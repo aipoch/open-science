@@ -99,6 +99,13 @@ describe('literature search highlights', () => {
     expect(container.textContent).toBe('ΟΣ')
     expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ΟΣ')
   })
+
+  it('highlights substring matches inside compatibility graphemes', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ﬃ" query="f" />)
+
+    expect(container.textContent).toBe('ﬃ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ﬃ')
+  })
 })
 
 if (!Element.prototype.scrollIntoView) {

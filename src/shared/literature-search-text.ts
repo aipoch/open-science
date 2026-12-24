@@ -61,12 +61,9 @@ export const findLiteratureSearchMatches = (
     const index = normalizedText.indexOf(needle, offset)
     if (index < 0) break
     const end = index + needle.length
-    if (
-      (index === 0 || starts[index - 1] !== starts[index]) &&
-      (end === normalizedText.length || ends[end - 1] !== ends[end])
-    ) {
-      matches.push({ start: starts[index]!, end: ends[end - 1]! })
-    }
+    const match = { start: starts[index]!, end: ends[end - 1]! }
+    const previous = matches.at(-1)
+    if (previous?.start !== match.start || previous.end !== match.end) matches.push(match)
     offset = end
   }
   return matches
