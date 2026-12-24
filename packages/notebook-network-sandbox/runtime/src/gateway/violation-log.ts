@@ -45,9 +45,29 @@ const diagnosticLines = function* (
   output: string,
   failure: RegExp
 ): Generator<string | { path: string }> {
-  if (output.includes('\n')) {
+  if (output.length <= 64 * 1024 && output.trimStart().startsWith('{')) {
     const path = structuredPath(output, failure)
-    if (path) yield { path }
+    if (path) {
+      yield { path }
+      return
+    }
+    // A matching structured envelope with conflicting paths is deliberately
+    // ambiguous. Do not let line parsing select one of those paths.
+    try {
+      const record = JSON.parse(output) as Record<string, unknown>
+      const diagnosticText = [record.error, record.message]
+        .filter((value): value is string => typeof value === 'string')
+        .join('\n')
+      if (
+        typeof record.path === 'string' &&
+        validDiagnosticPath(record.path) &&
+        diagnosticPaths(diagnosticText).some((path) => path !== record.path)
+      ) {
+        return
+      }
+    } catch {
+      // Fall through to line-based diagnostics for incomplete output.
+    }
   }
   for (const line of output.split(/\r?\n/)) {
     // Unicode escapes can also encode the error phrase itself in a JSON message.
@@ -85,6 +105,23 @@ const diagnosticLines = function* (
       }
     }
     if (!yieldedMatchingDecoded) yield line
+  }
+}
+
+const hasStructuredPathConflict = (text: string): boolean => {
+  if (text.length > 64 * 1024 || !text.trimStart().startsWith('{')) return false
+  try {
+    const record = JSON.parse(text) as Record<string, unknown>
+    const diagnosticText = [record.error, record.message]
+      .filter((value): value is string => typeof value === 'string')
+      .join('\n')
+    return (
+      typeof record.path === 'string' &&
+      validDiagnosticPath(record.path) &&
+      diagnosticPaths(diagnosticText).some((path) => path !== record.path)
+    )
+  } catch {
+    return false
   }
 }
 
@@ -154,6 +191,8 @@ class ViolationLog {
     const events = this.#events.get(commandId)
     this.#events.delete(commandId)
     const matchedDenied = [...new Set([...deniedPaths(stderr), ...deniedPaths(stdout)])]
+    const ambiguousStructured =
+      hasStructuredPathConflict(stderr) || hasStructuredPathConflict(stdout)
     const missing = missingPath(stderr) ?? missingPath(stdout)
     const hiddenMissingPath = missing && hiddenBySandbox(missing) ? missing : undefined
     const lines = [...(events ?? [])]
@@ -173,7 +212,7 @@ class ViolationLog {
     }
     const singleDenied = matchedDenied.length === 1 ? matchedDenied[0] : undefined
     const path = matchedDenied.length > 1 ? undefined : (singleDenied ?? hiddenMissingPath)
-    const hasBlocked = Boolean(path) || matchedDenied.length > 1
+    const hasBlocked = Boolean(path) || matchedDenied.length > 1 || ambiguousStructured
     if (hasBlocked) {
       lines.push(
         `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED${path ? `: ${path}` : ''} ` +

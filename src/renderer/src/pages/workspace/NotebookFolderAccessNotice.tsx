@@ -113,7 +113,7 @@ export const NotebookFolderAccessNotice = ({
   run: NotebookRunRecord
 }): React.JSX.Element | null => {
   if (typeof window === 'undefined' || isRemoteWebSurface() || !window.api?.localFs) return null
-  if (/FOLDER_ACCESS_(?:APPROVED|DENIED|REVIEW_REQUIRED):/.test(folderAccessMarkers(run))) {
+  if (/FOLDER_ACCESS_(?:APPROVED|DENIED):/.test(folderAccessMarkers(run))) {
     return null
   }
   const path = notebookFolderAccessDirectoryPath(run, window.api.platform ?? '')
