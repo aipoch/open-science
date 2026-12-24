@@ -1478,7 +1478,7 @@ describe('codexFramework', () => {
         CODEX_HOME: '/data/codex-subscription',
         HTTP_PROXY: 'http://system-proxy.example.test:3128',
         HTTPS_PROXY: 'http://system-proxy.example.test:3128',
-        NO_PROXY: 'localhost,127.0.0.1,::1'
+        NO_PROXY: 'system-bypass.example.test'
       },
       args: []
     })
@@ -1487,9 +1487,11 @@ describe('codexFramework', () => {
     expect(env).toMatchObject({
       HTTP_PROXY: 'http://system-proxy.example.test:3128',
       HTTPS_PROXY: 'http://system-proxy.example.test:3128',
-      NO_PROXY: 'localhost,127.0.0.1,::1'
+      NO_PROXY: expect.stringContaining('system-bypass.example.test')
     })
     expect(env.ALL_PROXY).toBeUndefined()
+    expect(env.NO_PROXY?.split(',')).toContain('127.0.0.1')
+    expect(env.no_proxy).toBe(env.NO_PROXY)
     expect(env.NO_PROXY).not.toContain('stale-bypass.example.test')
 
     framework.spawn({
@@ -1502,8 +1504,29 @@ describe('codexFramework', () => {
     expect(directEnv.HTTP_PROXY).toBeUndefined()
     expect(directEnv.HTTPS_PROXY).toBeUndefined()
     expect(directEnv.ALL_PROXY).toBeUndefined()
-    expect(directEnv.NO_PROXY).toBeUndefined()
+    expect(directEnv.NO_PROXY?.split(',')).toContain('127.0.0.1')
+    expect(directEnv.NO_PROXY).not.toContain('stale-bypass.example.test')
+    expect(directEnv.no_proxy).toBe(directEnv.NO_PROXY)
   })
+
+  it.each(['inherit', undefined] as const)(
+    'keeps loopback direct without explicit proxy variables on Windows (mode %s)',
+    (proxyEnvironmentMode) => {
+      const spawnProcess = vi.fn().mockReturnValue(fakeChild)
+      const framework = createCodexFramework({ platform: 'win32', sourceEnv: {}, spawnProcess })
+      framework.spawn({
+        executablePath: 'codex-acp.exe',
+        proxyEnvironmentMode,
+        env: { no_proxy: 'existing.internal' },
+        args: []
+      })
+      const env = spawnProcess.mock.calls[0][2].env as NodeJS.ProcessEnv
+      expect(env.NO_PROXY?.split(',')).toEqual(
+        expect.arrayContaining(['existing.internal', '127.0.0.1'])
+      )
+      expect(env.no_proxy).toBe(env.NO_PROXY)
+    }
+  )
 
   it('preserves inherited proxies when subscription proxy resolution fails', () => {
     const spawnProcess = vi.fn().mockReturnValue(fakeChild)
