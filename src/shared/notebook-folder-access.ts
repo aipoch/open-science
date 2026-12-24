@@ -5,6 +5,7 @@ import {
   isLocalPathRoot,
   parentLocalPath,
   resolveLocalPath,
+  sameLocalDirectory,
   validateLocalPath,
   windowsShellPathTargetKind
 } from './local-fs'
@@ -274,7 +275,13 @@ export const notebookFolderAccessTargetKind = (
     const target = match[1] ?? match[2] ?? match[3]
     if (
       target === path ||
-      (options.cwd && resolveLocalPath(options.cwd, target, options.platform ?? 'linux') === path)
+      sameLocalDirectory(target, path, options.platform ?? 'linux') ||
+      (options.cwd &&
+        sameLocalDirectory(
+          resolveLocalPath(options.cwd, target, options.platform ?? 'linux'),
+          path,
+          options.platform ?? 'linux'
+        ))
     ) {
       kinds.add('file')
     }
