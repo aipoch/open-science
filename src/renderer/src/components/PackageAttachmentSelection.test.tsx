@@ -251,7 +251,14 @@ it('stores assets from an introduction folder in the draft', async () => {
     expand: true
   })
 
-  await pick('[data-introduction-directory]', entry, asset)
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/.DS_Store', ''),
+    entry,
+    asset,
+    folderFile('intro/assets/Thumbs.db', 'x'),
+    folderFile('intro/.git/file', 'x')
+  )
 
   const draft = updates.at(-1)
   expect(draft?.folderUploads).toEqual([
@@ -989,6 +996,9 @@ it('separates introduction assets from business files across directory and forma
     'Business attachments and resources (examples only)\n{"name":"logo.png","destination":"./logo.png"'
   )
   expect(md).toContain('![Logo](./assets/logo.png)')
+  expect(md).toContain('group attachments by purpose')
+  expect(md).toContain('[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)')
+  expect(md).toContain('Images are loaded on demand.')
   expect(md).not.toMatch(/getAssetText|Base64|10,000/)
 
   await pick(
@@ -1005,8 +1015,14 @@ it('separates introduction assets from business files across directory and forma
     expect(prompt).toContain(`introduction/introduction.${format}`)
     expect(prompt).toContain('without asking which list to use')
     expect(prompt).toContain('package attachment index')
+    expect(prompt).toContain('All snippets and both lists below are examples only.')
+    expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+    expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   }
-  expect(html).toMatch(/^[\x20-\x7e\n]+$/)
+  expect(html).toContain('<link rel="stylesheet" href="./styles/main.css">')
+  expect(html).toContain(
+    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
+  )
   expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
   expect(html).toContain('introduction/styles/ for CSS')
   expect(html).toContain('A simple text introduction can use just the entry file.')

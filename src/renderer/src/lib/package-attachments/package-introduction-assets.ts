@@ -6,10 +6,11 @@ import {
 import {
   INTRODUCTION_ASSET_READ_CONCURRENCY,
   introductionAssetMime,
+  type IntroductionPreviewReader,
+  introductionPreviewReader,
   validIntroductionAsset
 } from '../../../../shared/introduction-assets'
 import type { IntroductionAsset } from '../../../../shared/introduction-runtime'
-import { INTRODUCTION_PREVIEW_ACTIVE_BYTES } from './package-introduction-content'
 
 export { INTRODUCTION_ASSET_READ_CONCURRENCY }
 export type DirectorySource = {
@@ -45,27 +46,16 @@ export type IntroductionAssetReader = (path: string, signal: AbortSignal) => Pro
 
 // One reader per frame. Both initial dependencies and script requests can stay alive
 // in the guest until it closes, so only failed reads return their reservation.
-export function directoryReader(source?: IntroductionSources): IntroductionAssetReader | undefined {
+export function directoryReader(
+  source?: IntroductionSources
+): IntroductionPreviewReader | undefined {
   if (!source) return
   const files = 'scope' in source ? undefined : new Map(source.map((asset) => [asset.path, asset]))
-  let remaining = INTRODUCTION_PREVIEW_ACTIVE_BYTES
-  return async (path, signal) => {
+  return introductionPreviewReader(async (path, signal, reserve) => {
     const asset = 'scope' in source ? directoryAsset(source, path) : files?.get(path)
     if (!asset) throw new Error('Unavailable introduction dependency: ' + path)
-    if (!remaining) throw new Error('Introduction preview budget exceeded.')
-    let reserved = 0
-    const reserve = (bytes: number): void => {
-      if (bytes > remaining) throw new Error('Introduction preview budget exceeded.')
-      remaining -= bytes
-      reserved = bytes
-    }
-    try {
-      return (await readIntroductionAsset(asset, signal, MAX_PREVIEW_BYTES, reserve)).blob
-    } catch (error) {
-      remaining += reserved
-      throw error
-    }
-  }
+    return (await readIntroductionAsset(asset, signal, MAX_PREVIEW_BYTES, reserve)).blob
+  })
 }
 
 export async function readIntroductionAsset(

@@ -4,6 +4,7 @@ import { gfm } from 'micromark-extension-gfm'
 import { decodeString } from 'micromark-util-decode-string'
 import { normalizeIdentifier } from 'micromark-util-normalize-identifier'
 import { parseFragment, defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5'
+import { unsupportedIntroductionScript } from '../../../shared/introduction-assets'
 import type { PackageIntroductionFormat } from '../../../shared/package-attachment'
 
 type Destination = {
@@ -161,7 +162,9 @@ function htmlReferences(source: string, base: number, add: (target: Destination)
         to: offset(value.trimEnd().length),
         unsupported: !supported,
         assetKind:
-          tag === 'script' && name === 'src'
+          tag === 'script' &&
+          name === 'src' &&
+          !unsupportedIntroductionScript(node.attrs.find((a) => a.name === 'type')?.value)
             ? 'script'
             : tag === 'link' &&
                 name === 'href' &&

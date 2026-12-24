@@ -15,7 +15,7 @@ export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-
 // Preview-only limits. Directory assets and on-demand business images each have
 // their own working set. Neither changes what can be packaged or exported.
 const MAX_RASTER_BYTES = 64 * 1024 * 1024
-export const INTRODUCTION_PREVIEW_ACTIVE_BYTES = 128 * 1024 * 1024
+export { INTRODUCTION_PREVIEW_ACTIVE_BYTES } from '../../../../shared/introduction-assets'
 export const INTRODUCTION_IMAGE_MAX_CONCURRENT_READS = 4
 const imageByteLimits = new Map([
   ['image/png', MAX_RASTER_BYTES],

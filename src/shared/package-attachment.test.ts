@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   PACKAGE_NOTE_FILENAME,
@@ -16,6 +18,17 @@ import {
   resolvePackageNoteLink,
   safePackageAttachmentName
 } from './package-attachment'
+
+const web = process.env.AIPOCH_WEB
+it.skipIf(!web).each(['assets', 'bootstrap', 'runtime'])(
+  'keeps introduction-%s byte-identical to the Web runtime',
+  (module) => {
+    const name = `introduction-${module}.ts`
+    const desktop = readFileSync(join(__dirname, name))
+    const mirror = readFileSync(join(web!, 'lib/science-package', name))
+    expect(desktop.equals(mirror)).toBe(true)
+  }
+)
 
 const file = {
   id: 'att_1',

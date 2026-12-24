@@ -342,3 +342,31 @@ it('does not decode unused draft assets when previewing a folder', async () => {
   )
   expect(parts).toEqual(['<p>Body</p>'])
 })
+
+it('trims local HTML URLs before discovering and binding directory assets', async () => {
+  const parts = await prepareIntroduction(
+    '<script src=" ./js/main.js "></script><img src=" ./img/a.png ">',
+    {
+      signal,
+      readAsset: async () => new Blob(['x']),
+      businessImage: async () => undefined
+    }
+  )
+  for (const asset of ['js/main.js', 'img/a.png'])
+    expect(parts).toContainEqual(expect.objectContaining({ asset, as: 'src' }))
+})
+
+it('decodes a shared external stylesheet only once for discovery and output', async () => {
+  const decode = vi.spyOn(TextDecoder.prototype, 'decode')
+  try {
+    const parts = await prepareIntroduction('<link rel=stylesheet href="css/a.css">'.repeat(2), {
+      signal,
+      readAsset: async () => new Blob(['p{background:url(../img/a.png)}']),
+      businessImage: async () => undefined
+    })
+    expect(parts.filter((part) => typeof part !== 'string' && 'css' in part)).toHaveLength(2)
+    expect(decode).toHaveBeenCalledTimes(1)
+  } finally {
+    decode.mockRestore()
+  }
+})

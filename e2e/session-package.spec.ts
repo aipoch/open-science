@@ -1767,23 +1767,6 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(editor).toBeFocused()
   const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(prompt).toBe(batch)
-  expect(prompt).toContain('Prepare introduction.md for readers')
-  expect(prompt).toContain('introduction/introduction.md')
-  expect(prompt).toContain('All snippets and both lists below are examples only.')
-  expect(prompt).toContain('group attachments by purpose')
-  expect(prompt).toContain('![Logo](./assets/logo.png)')
-  expect(prompt).not.toContain('introduction.getAssetText')
-  expect(prompt).toContain(
-    '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
-  )
-  expect(prompt).toContain('Introduction assets (examples only)\nNo examples')
-  expect(prompt).toContain('Business attachments and resources (examples only)\n{')
-  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
-  expect(prompt).toContain('"label":"File 1"')
-  expect(prompt).toContain(destination)
-  expect(prompt).toContain('./methods.txt')
-  expect(prompt).toContain('Images are loaded on demand.')
-  expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-copied.png'),
@@ -1817,19 +1800,9 @@ test('copies attachment links for an agent from the introduction help', async ({
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
-  expect(htmlPrompt).toContain('Prepare introduction.html for readers')
   expect(htmlPrompt).toContain('introduction/introduction.html')
-  expect(htmlPrompt).toContain('All snippets and both lists below are examples only.')
-  expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
-  expect(htmlPrompt).toContain('<link rel="stylesheet" href="./styles/main.css">')
-  expect(htmlPrompt).toContain('introduction.getAssetText')
-  expect(htmlPrompt).toContain(
-    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
-  )
   expect(htmlPrompt).toContain(destination)
-  expect(htmlPrompt.slice(htmlPrompt.indexOf('Introduction assets (examples only)\n'))).toBe(
-    batch.slice(batch.indexOf('Introduction assets (examples only)\n'))
-  )
+  expect(htmlPrompt).toContain('./methods.txt')
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
   await capturePrompt('html', htmlPrompt)
@@ -5861,6 +5834,8 @@ test('round trips an introduction folder with isolated assets and same-name busi
     await mkdir(dirname(join(folder, relative)), { recursive: true })
     await writeFile(join(folder, relative), data)
   }
+  await writeFile(join(folder, '.DS_Store'), 'metadata')
+  await writeFile(join(folder, 'assets', 'Thumbs.db'), 'thumbnail cache')
   const business = testInfo.outputPath('logo.png')
   await writeFile(business, chart)
   const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })

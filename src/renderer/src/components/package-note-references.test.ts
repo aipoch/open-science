@@ -191,3 +191,21 @@ it('checks presentation paths separately from ordinary package files', () => {
     ['scripts/app.js', 'unsupported']
   ])
 })
+
+it.each(['module', ' importmap ', 'SpeculationRules'])(
+  'locates unsupported %s scripts without flagging classic scripts',
+  (type) => {
+    const source =
+      '<script src="scripts/app.js"></script>\n<img src=" ./img/logo.png ">\n<script type="' +
+      type +
+      '" src="  ./scripts/app.js  "></script>'
+    const issues = matchReferences(
+      parseReferences('html', source),
+      [],
+      ['scripts/app.js', 'img/logo.png']
+    )
+    expect(issues).toMatchObject([{ reason: 'unsupported', locations: [{ line: 3 }] }])
+    const { from, to } = issues[0].locations[0]
+    expect(source.slice(from, to)).toBe('./scripts/app.js')
+  }
+)

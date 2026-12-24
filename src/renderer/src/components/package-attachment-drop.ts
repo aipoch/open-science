@@ -19,15 +19,19 @@ export type PackageAttachmentFileSelection = {
 const skipEntry = (name: string): boolean =>
   name.startsWith('.') || name.toLowerCase() === 'thumbs.db'
 
+export function packageFolderPath(file: File): string[] | undefined {
+  const path = file.webkitRelativePath.split('/')
+  return path.slice(1).some(skipEntry) ? undefined : path
+}
+
 export function readPackageAttachmentFolderSelection(
   files: File[]
 ): PackageAttachmentFileSelection {
   if (files.length > PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT)
     return { items: [], skipped: 0, limitReached: true }
   const items = files.flatMap((file) => {
-    const path = file.webkitRelativePath.split('/')
-    if (path.slice(1).some(skipEntry)) return []
-    return [{ file, folders: path.slice(0, -1) }]
+    const path = packageFolderPath(file)
+    return path ? [{ file, folders: path.slice(0, -1) }] : []
   })
   return { items, skipped: files.length - items.length }
 }

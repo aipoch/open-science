@@ -11,7 +11,9 @@ import {
 import {
   INTRODUCTION_ASSET_READ_CONCURRENCY,
   introductionAssetMime,
+  type IntroductionPreviewReader,
   introductionQueue,
+  unsupportedIntroductionScript,
   validIntroductionAsset,
   validIntroductionAssets
 } from './introduction-assets'
@@ -209,6 +211,8 @@ async function dependencies(
   root: DefaultTreeAdapterTypes.Document,
   content: string,
   options: PrepareOptions<BusinessImage>,
+  sheets: Map<string, CssPart[]>,
+  count: () => void,
   fail: () => never
 ): Promise<IntroductionAsset[] | undefined> {
   const { readAsset, signal, maxNodes = 10000, maxDepth = 10000 } = options
@@ -220,8 +224,10 @@ async function dependencies(
     if (paths.size > maxNodes) fail()
   }
   const css = (value: string, from: string): void => {
-    for (const part of cssParts(value, from, undefined, () => {}))
-      if (typeof part !== 'string') add(part.path)
+    const external = from !== 'introduction.html'
+    const parts = cssParts(value, from, undefined, external ? count : () => {})
+    if (external) sheets.set(from, parts)
+    for (const part of parts) if (typeof part !== 'string') add(part.path)
   }
   const stack: { node: DefaultTreeAdapterTypes.Node; depth: number }[] = [{ node: root, depth: 0 }]
   while (stack.length) {
@@ -244,7 +250,10 @@ async function dependencies(
         'introduction.html'
       )
     const sheet = tag === 'link' && attr('rel')?.toLowerCase().split(/\s+/).includes('stylesheet')
-    const src = sheet ? attr('href') : tag === 'img' || tag === 'script' ? attr('src') : undefined
+    if (tag === 'script' && unsupportedIntroductionScript(attr('type'))) unsupported('script')
+    const src = (
+      sheet ? attr('href') : tag === 'img' || tag === 'script' ? attr('src') : undefined
+    )?.trim()
     if (!src || /^(?:https?:|data:)/i.test(src)) continue
     const path = introductionAssetPath(src)
     if (path) add(path)
@@ -312,7 +321,8 @@ export async function prepareIntroduction<T extends BusinessImage>(
   }
   const assets = new Map<string, IntroductionAsset>()
   const parts: (string | T | IntroductionAssetPart)[] = []
-  const resources = await dependencies(root, content, options, fail)
+  const sheets = new Map<string, CssPart[]>()
+  const resources = await dependencies(root, content, options, sheets, count, fail)
   for (const entry of resources ?? []) {
     signal.throwIfAborted()
     const { path, mimeType } = entry
@@ -323,7 +333,6 @@ export async function prepareIntroduction<T extends BusinessImage>(
     assets.set(path, { path, mimeType, blob })
     if (image) parts.push({ asset: path, blob, as: 'image' })
   }
-  const sheets = new Map<string, CssPart[]>()
   const changes: Replacement[] = []
   const style = (span: Span, value: string, attribute: boolean): void => {
     const css = cssParts(value, 'introduction.html', assets, count)
@@ -382,13 +391,11 @@ export async function prepareIntroduction<T extends BusinessImage>(
       const endOffset = loc.endTag?.startOffset ?? loc.endOffset
       style({ startOffset, endOffset }, content.slice(startOffset, endOffset), false)
     }
-    if (tag === 'script' && /^(module|importmap|speculationrules)$/i.test(value('type').trim()))
-      unsupported('script')
     if (!sheet && tag !== 'script' && tag !== 'img') continue
     const as = sheet ? 'href' : 'src'
     const span = attrs[as]
     if (!span) continue
-    const src = value(as)
+    const src = value(as).trim()
     if (tag === 'img' && /^data:/i.test(src)) continue
     const path = introductionAssetPath(src)
     if (!path && tag === 'img') {
@@ -405,8 +412,6 @@ export async function prepareIntroduction<T extends BusinessImage>(
     const part: IntroductionAssetPart = { asset: asset.path, blob, as }
     if (sheet) {
       if (mimeType !== 'text/css') unsupported(src)
-      if (!sheets.has(asset.path))
-        sheets.set(asset.path, cssParts(await readText(asset), asset.path, assets, count))
       part.css = sheets.get(asset.path)
     } else if (tag === 'script') {
       if (!/^(text|application)\/javascript$/.test(mimeType)) unsupported(src)
@@ -462,7 +467,7 @@ export async function prepareIntroduction<T extends BusinessImage>(
 export function introductionRequests(
   nonce: string,
   signal: AbortSignal,
-  read?: PrepareOptions<BusinessImage>['readAsset']
+  read?: IntroductionPreviewReader
 ) {
   const enqueue = introductionQueue()
   let serial = 0
@@ -490,12 +495,12 @@ export function introductionRequests(
       reply()
       return true
     }
-    void enqueue(signal, async () => {
-      const blob = await read(path, signal)
-      signal.throwIfAborted()
-      const asset = { path, mimeType, blob }
-      return data.image ? await prepareIntroductionImage(asset) : await readText(asset)
-    }).then(reply, () => reply())
+    void enqueue(signal, () =>
+      read.prepare<Blob | string>(path, signal, (blob) => {
+        const asset = { path, mimeType, blob }
+        return data.image ? prepareIntroductionImage(asset) : readText(asset)
+      })
+    ).then(reply, () => reply())
     return true
   }
 }

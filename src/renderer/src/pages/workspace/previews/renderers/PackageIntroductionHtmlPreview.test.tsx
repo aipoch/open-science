@@ -308,6 +308,51 @@ describe('HTML package introduction preview', () => {
     rendered.unmount()
   })
 
+  it('shares concurrent guest reads by normalized path and kind and retries failures', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const guest = iframe.contentWindow as Window & {
+      eval: (src: string) => (port: unknown, parts: unknown[], web: boolean, nonce: string) => void
+      introduction: {
+        getAssetText: (path: string) => Promise<string>
+        getAssetUrl: (path: string) => Promise<string>
+      }
+    }
+    const port = {
+      postMessage: vi.fn(),
+      close: vi.fn(),
+      onmessage: null as null | ((event: { data: unknown }) => void)
+    }
+    Object.defineProperty(guest, 'URL', {
+      value: { createObjectURL: () => 'blob:picture', revokeObjectURL: vi.fn() }
+    })
+    try {
+      guest.eval(`(${introductionBootstrap})`)(port, [], true, 'nonce')
+      const { getAssetText, getAssetUrl } = guest.introduction
+      const reply = (serial: number, value?: unknown): void =>
+        port.onmessage?.({ data: { type: 'asset', nonce: 'nonce', serial, value } })
+      port.postMessage.mockClear()
+      const texts = Array.from({ length: 17 }, (_, i) =>
+        getAssetText(i % 2 ? './data/a.txt' : 'data/%61.txt')
+      )
+      const urls = [getAssetUrl('img/a.png'), getAssetUrl('./img/a.png')]
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      reply(1, 'hello')
+      reply(2, new Blob(['image']))
+      expect(await Promise.all(texts)).toEqual(Array(17).fill('hello'))
+      expect(await Promise.all(urls)).toEqual(['blob:picture', 'blob:picture'])
+      expect(await getAssetText('data/a.txt')).toBe('hello')
+      const failed = getAssetText('data/b.txt')
+      reply(3)
+      await expect(failed).rejects.toThrow('INTRODUCTION_ASSET_UNAVAILABLE')
+      const retry = getAssetText('data/b.txt')
+      reply(4, 'ok')
+      expect(await retry).toBe('ok')
+    } finally {
+      iframe.remove()
+    }
+  })
+
   it('materializes font URLs before stylesheet CSS in a real iframe bootstrap', async () => {
     const iframe = document.createElement('iframe')
     document.body.append(iframe)

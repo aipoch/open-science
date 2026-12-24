@@ -1,5 +1,52 @@
 // Portable contract shared by the editor, archive validator and case reader.
 export const INTRODUCTION_ASSET_READ_CONCURRENCY = 8
+// One budget per preview, shared by initial dependencies and later script requests.
+// Streaming readers reserve chunks before buffering. Already materialized blobs pay on return.
+export const INTRODUCTION_PREVIEW_ACTIVE_BYTES = 128 * 1024 ** 2
+
+export type IntroductionPreviewReader = {
+  (path: string, signal: AbortSignal): Promise<Blob>
+  prepare<T>(path: string, signal: AbortSignal, convert: (blob: Blob) => T | Promise<T>): Promise<T>
+}
+
+export function introductionPreviewReader(
+  read: (path: string, signal: AbortSignal, reserve: (bytes: number) => void) => Promise<Blob>
+): IntroductionPreviewReader {
+  let remaining = INTRODUCTION_PREVIEW_ACTIVE_BYTES
+  const prepare = async <T>(
+    path: string,
+    signal: AbortSignal,
+    convert: (blob: Blob) => T | Promise<T>
+  ): Promise<T> => {
+    signal.throwIfAborted()
+    if (!remaining) throw new Error('Introduction preview budget exceeded.')
+    let reserved = 0
+    const reserve = (bytes: number): void => {
+      if (bytes > remaining) throw new Error('Introduction preview budget exceeded.')
+      remaining -= bytes
+      reserved += bytes
+    }
+    try {
+      const blob = await read(path, signal, reserve)
+      signal.throwIfAborted()
+      if (blob.size > reserved) reserve(blob.size - reserved)
+      const result = await convert(blob)
+      signal.throwIfAborted()
+      return result
+    } catch (error) {
+      remaining += reserved
+      throw error
+    }
+  }
+  const load = (path: string, signal: AbortSignal): Promise<Blob> =>
+    prepare(path, signal, (blob) => blob)
+  return Object.assign(load, { prepare })
+}
+
+export function unsupportedIntroductionScript(type: string | undefined): boolean {
+  return /^(module|importmap|speculationrules)$/i.test(type?.trim() ?? '')
+}
+
 const types = new Map(
   Object.entries({
     png: 'image/png',

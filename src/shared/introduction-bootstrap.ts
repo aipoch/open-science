@@ -131,19 +131,27 @@ export const introductionBootstrap = `(port,parts,web,nonce,bindImages) => {
   const lookup = table => {
     const get = table.get.bind(table);
     const set = table.set.bind(table);
+    const remove = table.delete.bind(table);
     const image = table === images;
     return async src => {
       const path = assetPath(src);
       if (!path) throw new Error('INTRODUCTION_ASSET_UNAVAILABLE');
-      if (get(path) === undefined) {
-        const value = await new Promise(resolve => {
-          remember(++serial,resolve);
-          send({type:'asset',nonce,serial,path,image});
-        });
+      const cached = get(path);
+      if (cached !== undefined) return cached;
+      const request = new Promise(resolve => {
+        remember(++serial,resolve);
+        send({type:'asset',nonce,serial,path,image});
+      }).then(value => {
         if (value === undefined) throw new Error('INTRODUCTION_ASSET_UNAVAILABLE');
-        set(path,image ? urlFor(path,value) : value);
+        return image ? urlFor(path,value) : value;
+      });
+      set(path,request);
+      try {
+        return await request;
+      } catch (error) {
+        remove(path);
+        throw error;
       }
-      return get(path);
     };
   };
   Object.defineProperty(window, 'introduction', {

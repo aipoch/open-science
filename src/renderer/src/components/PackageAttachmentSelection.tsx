@@ -90,6 +90,7 @@ import {
   capturePackageAttachmentDrop,
   readPackageAttachmentDrop,
   readPackageAttachmentFolderSelection,
+  packageFolderPath,
   type PackageAttachmentFileInput,
   type PackageAttachmentFileSelection
 } from './package-attachment-drop'
@@ -1909,13 +1910,11 @@ export function PackageAttachmentSelection({
   const selectIntroductionFolder = (files: File[]): void => {
     if (!files.length) return
     const root = files[0].webkitRelativePath.split('/')[0]
-    const selected = files.map((file) => ({
-      file,
-      path:
-        root && file.webkitRelativePath.startsWith(root + '/')
-          ? file.webkitRelativePath.slice(root.length + 1)
-          : ''
-    }))
+    const selected = files.flatMap((file) => {
+      const path = packageFolderPath(file)
+      if (!path) return []
+      return [{ file, path: root && path[0] === root ? path.slice(1).join('/') : '' }]
+    })
     void runIntake('note', async (signal, report) => {
       await uploadIntroductionFolder(selected, signal, report)
     })

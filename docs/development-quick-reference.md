@@ -203,7 +203,8 @@ The desktop host, standalone Node host, and shared modules live under `src/`:
 Maintain the portable introduction runtime in `src/shared/`. Keep IPC, CDN access and navigation
 in the platform adapters. Desktop can defer business images through the optional `bindImages`
 hook and return image references where Web supplies blobs. With `AIPOCH_WEB` set to the Web
-checkout, verify the mirrored sources before changing the package contract.
+checkout, `src/shared/package-attachment.test.ts` compares the three files byte for byte.
+To check them directly before changing the package contract, run the following command.
 
 ```sh
 for file in src/shared/introduction-{assets,bootstrap,runtime}.ts; do
