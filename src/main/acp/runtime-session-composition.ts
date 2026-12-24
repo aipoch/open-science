@@ -521,7 +521,9 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         tool: effect.tool,
         toolCallId: effect.toolCallId,
         sessionId: effect.sessionId,
-        reason: effect.reason
+        reason: effect.reason,
+        httpStatus: effect.httpStatus,
+        errorCode: effect.errorCode
       })
       toolFailureObserver?.(effect)
     }
