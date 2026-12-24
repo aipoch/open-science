@@ -18,12 +18,12 @@ export const findLiteratureSearchMatches = (
   if (!needle) return []
 
   const folded: string[] = []
-  const starts: number[] = []
-  const ends: number[] = []
+  const foldedStarts: number[] = []
+  const foldedEnds: number[] = []
   let pendingWhitespace: { start: number; end: number } | undefined
 
   for (const { segment, index } of segmenter.segment(text)) {
-    const normalized = segment.normalize('NFKC').toLowerCase()
+    const normalized = segment.normalize('NFKC')
     for (const character of normalized) {
       if (/\s/u.test(character)) {
         if (folded.length) {
@@ -34,19 +34,27 @@ export const findLiteratureSearchMatches = (
       }
       if (pendingWhitespace) {
         folded.push(' ')
-        starts.push(pendingWhitespace.start)
-        ends.push(pendingWhitespace.end)
+        foldedStarts.push(pendingWhitespace.start)
+        foldedEnds.push(pendingWhitespace.end)
         pendingWhitespace = undefined
       }
-      for (let offset = 0; offset < character.length; offset++) {
-        folded.push(character[offset]!)
-        starts.push(index)
-        ends.push(index + segment.length)
-      }
+      folded.push(character)
+      foldedStarts.push(index)
+      foldedEnds.push(index + segment.length)
     }
   }
 
-  const normalizedText = folded.join('')
+  const foldedText = folded.join('')
+  const normalizedText = foldedText.toLowerCase()
+  const starts: number[] = []
+  const ends: number[] = []
+  folded.forEach((character, index) => {
+    const lowerLength = character.toLowerCase().length
+    for (let offset = 0; offset < lowerLength; offset++) {
+      starts.push(foldedStarts[index]!)
+      ends.push(foldedEnds[index]!)
+    }
+  })
   const matches: SearchMatch[] = []
   let offset = 0
   while (offset < normalizedText.length && matches.length < limit) {

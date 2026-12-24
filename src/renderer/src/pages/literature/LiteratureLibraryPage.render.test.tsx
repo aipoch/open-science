@@ -97,6 +97,13 @@ describe('literature search highlights', () => {
       'Deep\n  learning'
     )
   })
+
+  it('highlights Greek final sigma using whole-string case folding', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ΟΣ" query="ος" />)
+
+    expect(container.textContent).toBe('ΟΣ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ΟΣ')
+  })
 })
 
 if (!Element.prototype.scrollIntoView) {
@@ -9142,9 +9149,7 @@ describe('LiteratureLibraryPage', () => {
 
     render(<LiteratureLibraryPage />)
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
-    const note = (await screen.findByRole('textbox', {
-      name: `Note for ${noted.item.title}`
-    })) as HTMLInputElement
+    await screen.findByRole('textbox', { name: `Note for ${noted.item.title}` })
     const searchInput = screen.getByLabelText('Search references')
     const currentNoteCell = (): HTMLTableCellElement =>
       screen
