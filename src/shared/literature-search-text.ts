@@ -39,8 +39,10 @@ export const findLiteratureSearchMatches = (
         pendingWhitespace = undefined
       }
       folded.push(character)
-      foldedStarts.push(index)
-      foldedEnds.push(index + segment.length)
+      for (let offset = 0; offset < character.length; offset++) {
+        foldedStarts.push(index)
+        foldedEnds.push(index + segment.length)
+      }
     }
   }
 
@@ -48,12 +50,14 @@ export const findLiteratureSearchMatches = (
   const normalizedText = foldedText.toLowerCase()
   const starts: number[] = []
   const ends: number[] = []
-  folded.forEach((character, index) => {
+  let foldedOffset = 0
+  folded.forEach((character) => {
     const lowerLength = character.toLowerCase().length
     for (let offset = 0; offset < lowerLength; offset++) {
-      starts.push(foldedStarts[index]!)
-      ends.push(foldedEnds[index]!)
+      starts.push(foldedStarts[foldedOffset]!)
+      ends.push(foldedEnds[foldedOffset]!)
     }
+    foldedOffset += character.length
   })
   const matches: SearchMatch[] = []
   let offset = 0

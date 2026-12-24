@@ -106,6 +106,13 @@ describe('literature search highlights', () => {
     expect(container.textContent).toBe('ﬃ')
     expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ﬃ')
   })
+
+  it('preserves UTF-16 offsets after astral characters', () => {
+    const { container } = render(<LiteratureSearchHighlight text="😀 study" query="study" />)
+
+    expect(container.textContent).toBe('😀 study')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('study')
+  })
 })
 
 if (!Element.prototype.scrollIntoView) {
