@@ -2,11 +2,6 @@ import { Fragment, useState, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowUpRight,
-  ChevronDown,
-  Download,
-  Link2,
-  PanelsTopLeft,
-  ZoomIn,
   Globe2,
   History,
   SlidersHorizontal,
@@ -169,67 +164,30 @@ function Actions({
 }
 
 const rowClass =
-  'group/entry relative flex min-w-0 items-center gap-2 px-2 py-1.5 first:rounded-t-md last:rounded-b-md even:bg-bg-200/65 hover:bg-primary/10 has-[:focus-visible]:bg-primary/10'
-
-function PreferenceRow({
-  icon: Icon,
-  label,
-  children
-}: {
-  icon: LucideIcon
-  label: string
-  children: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <SettingsRow
-      className={cn(rowClass, 'min-h-12 justify-between sm:gap-3')}
-      controlClassName="max-w-[52%] shrink-0"
-      label={
-        <span className="flex items-center gap-2 [overflow-wrap:anywhere]">
-          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {label}
-        </span>
-      }
-    >
-      {/* Radix tooltips and preference controls each own their data-state. */}
-      <Hint label={label}>
-        <span className="inline-flex min-w-0 max-w-full">{children}</span>
-      </Hint>
-    </SettingsRow>
-  )
-}
+  'group/entry relative flex min-w-0 items-center gap-2 px-2 py-1.5 first:rounded-t-md last:rounded-b-md bg-[color:light-dark(var(--bg-10),transparent)] even:bg-bg-200/65 hover:bg-primary/10 has-[:focus-visible]:bg-primary/10'
 
 function Choice({
   label,
-  icon,
   value,
   options,
   onChange
 }: {
   label: string
-  icon: LucideIcon
   value: string
   options: string[][]
   onChange: (value: string) => void
 }): React.JSX.Element {
   return (
-    <PreferenceRow label={label} icon={icon}>
+    <SettingsRow label={label} className="first:pt-0">
       <Select value={value} onValueChange={onChange}>
-        <SelectTrigger
-          aria-label={label}
-          className="h-auto min-h-8 w-fit min-w-0 max-w-full gap-2 border-0 bg-transparent px-2 text-xs text-muted-foreground group-hover/entry:bg-card group-hover/entry:text-foreground group-hover/entry:shadow-sm focus-visible:bg-card data-[state=open]:bg-card data-[state=open]:shadow-sm [&>span]:whitespace-normal [overflow-wrap:anywhere]"
-          indicator={
-            <span className="flex shrink-0 items-center gap-2" aria-hidden="true">
-              <Separator orientation="vertical" className="h-3 w-px" asChild>
-                <span />
-              </Separator>
-              <ChevronDown className="size-4" />
-            </span>
-          }
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent align="end">
+        <Hint label={label}>
+          <span className="min-w-0 w-full">
+            <SelectTrigger aria-label={label}>
+              <SelectValue />
+            </SelectTrigger>
+          </span>
+        </Hint>
+        <SelectContent>
           {options.map(([v, title]) => (
             <SelectItem value={v} key={v}>
               {title}
@@ -237,7 +195,7 @@ function Choice({
           ))}
         </SelectContent>
       </Select>
-    </PreferenceRow>
+    </SettingsRow>
   )
 }
 
@@ -686,7 +644,6 @@ export default function BrowserPanel(): React.JSX.Element {
         {tab === 'preferences' ? (
           <SettingsSection title={t('Preferences')} action={actions} headerClassName="items-center">
             <Choice
-              icon={Link2}
               label={t('Open chat and terminal links in')}
               value={lib.linkTarget}
               options={[
@@ -696,14 +653,12 @@ export default function BrowserPanel(): React.JSX.Element {
               onChange={(v) => change({ linkTarget: v === 'external' ? 'external' : 'tab' })}
             />
             <Choice
-              icon={ZoomIn}
               label={t('Default zoom')}
               value={String(lib.zoom)}
               options={[80, 90, 100, 110, 125, 150].map((value) => [String(value), value + '%'])}
               onChange={(v) => change({ zoom: Number(v) })}
             />
             <Choice
-              icon={Download}
               label={t('Downloads')}
               value={lib.download}
               options={[
@@ -712,13 +667,18 @@ export default function BrowserPanel(): React.JSX.Element {
               ]}
               onChange={(v) => change({ download: v === 'ask' ? 'ask' : 'save' })}
             />
-            <PreferenceRow icon={PanelsTopLeft} label={t('Restore tabs on startup')}>
-              <SettingsToggle
-                aria-label={t('Restore tabs on startup')}
-                enabled={lib.restore}
-                onToggle={() => change({ restore: !lib.restore })}
-              />
-            </PreferenceRow>
+            <SettingsRow label={t('Restore tabs on startup')}>
+              {/* Give the tooltip its own data-state so the switch retains its checked style. */}
+              <Hint label={t('Restore tabs on startup')}>
+                <span className="inline-flex">
+                  <SettingsToggle
+                    aria-label={t('Restore tabs on startup')}
+                    enabled={lib.restore}
+                    onToggle={() => change({ restore: !lib.restore })}
+                  />
+                </span>
+              </Hint>
+            </SettingsRow>
           </SettingsSection>
         ) : tab === 'history' || tab === 'bookmarks' ? (
           <>
