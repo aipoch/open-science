@@ -1715,7 +1715,7 @@ export class SessionPackageDesktop {
                       ? {}
                       : {
                           selectFiles: async (files, budgetSignal, summary, title) => {
-                            beginPackageAttachmentTransfers(attachmentOperationId)
+                            beginPackageAttachmentTransfers(attachmentOperationId, request)
                             let excluded: import('../../shared/session-package').PackageFileSelection
                             let localDestination: string | undefined
                             for (;;) {

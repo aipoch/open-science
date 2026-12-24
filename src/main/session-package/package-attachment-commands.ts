@@ -6,7 +6,8 @@ import {
   packageAttachmentDeleteSchema,
   packageAttachmentVersionSchema,
   packageAttachmentProjectSchema,
-  packageAttachmentReadSchema,
+  packageAttachmentPreviewReadSchema,
+  packageAttachmentPreviewVersionSchema,
   packageAttachmentStageSchema,
   type PackageAttachmentApi,
   type PackageAttachmentGroup
@@ -96,7 +97,7 @@ export function createPackageAttachmentCommands(
     },
     async preparePreview(raw) {
       const { projectId, sessionId, attachmentId, expectedSha256 } =
-        packageAttachmentVersionSchema.parse(raw)
+        packageAttachmentPreviewVersionSchema.parse(raw)
       await session(projectId, sessionId)
       return surfaces.sessionPackageService.packageAttachments.preparePreview(
         { projectId, sessionId },
@@ -163,7 +164,7 @@ export function createPackageAttachmentCommands(
     },
     async read(raw) {
       const { projectId, sessionId, attachmentId, expectedSha256, memberPath, ...options } =
-        packageAttachmentReadSchema.parse(raw)
+        packageAttachmentPreviewReadSchema.parse(raw)
       await session(projectId, sessionId)
       const attachments = surfaces.sessionPackageService.packageAttachments
       if (memberPath !== undefined) {

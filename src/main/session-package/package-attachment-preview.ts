@@ -28,7 +28,10 @@ import { parseConnectorTemplate } from '../settings/connector-template'
 import { fileChecksum } from './archive'
 import { CONNECTOR_ARCHIVE_LIMITS, connectorArchiveEntry } from './package-connector-template'
 
-type Attachment = PackageAttachmentIndex['files'][number]
+export type AttachmentPreviewFile = Pick<
+  PackageAttachmentIndex['files'][number],
+  'id' | 'sha256' | 'size' | 'name' | 'originalName' | 'resource' | 'mimeType'
+>
 type Archive = Extract<PackageAttachmentPreview, { status: 'archive' }>
 type Member = Archive['members'][number] & { sha256: string }
 type Prepared = { preview: Archive; members: Map<string, Member> }
@@ -43,7 +46,7 @@ const SKILL_PREVIEW_LIMITS = {
 }
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
-const directoryName = ({ id, sha256 }: Attachment): string =>
+const directoryName = ({ id, sha256 }: AttachmentPreviewFile): string =>
   packageAttachmentKey(`.attachment-preview-${id}-${sha256}`)
 
 function portableArchiveSegment(segment: string): boolean {
@@ -178,7 +181,7 @@ export class PackageAttachmentPreviewCache {
   private readonly directories = new Map<string, Prepared>()
 
   // The attachment store serializes this with replacement, deletion and reads for the same Session.
-  async prepare(file: Attachment, path: string): Promise<PackageAttachmentPreview> {
+  async prepare(file: AttachmentPreviewFile, path: string): Promise<PackageAttachmentPreview> {
     const kind = file.resource?.kind
     const ordinary = { status: 'file', ...(kind ? { kind } : {}) } as const
     const invalid = kind ? ({ status: 'invalid', kind } as const) : ordinary
@@ -282,7 +285,7 @@ export class PackageAttachmentPreviewCache {
   }
 
   async member(
-    file: Attachment,
+    file: AttachmentPreviewFile,
     dir: string,
     name: string
   ): Promise<Member & { diskPath: string }> {
@@ -292,7 +295,7 @@ export class PackageAttachmentPreviewCache {
     return { ...member, diskPath: await readMember(directory, member) }
   }
 
-  keep(dir: string, files: readonly Attachment[]): string[] {
+  keep(dir: string, files: readonly AttachmentPreviewFile[]): string[] {
     return files.map(directoryName).filter((name) => this.directories.has(join(dir, name)))
   }
 
@@ -300,6 +303,10 @@ export class PackageAttachmentPreviewCache {
     for (const directory of this.directories.keys())
       if (dirname(directory) === dir && !keep.has(basename(directory)))
         this.directories.delete(directory)
+  }
+
+  removePreview(file: AttachmentPreviewFile, path: string): Promise<void> {
+    return this.remove(join(dirname(path), directoryName(file)))
   }
 
   async remove(directory: string): Promise<void> {

@@ -7,7 +7,7 @@ import { isUtf8 } from 'node:buffer'
 import { open, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { mkdir, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import {
   defaultFileDurability,
@@ -30,6 +30,7 @@ import {
   packageAttachmentDraftNames,
   packageAttachmentCategoryPath,
   packageAttachmentIndexSchema,
+  parsePendingAttachmentPreviewId,
   packageAttachmentKey,
   packageIntroductionFilename,
   packageResourceKey,
@@ -46,10 +47,16 @@ import {
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { assertPathInsideRoot } from '../uploads/storage-helpers'
-import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
+import {
+  pendingPackageAttachment,
+  registerPendingPreviewCleanup
+} from '../uploads/package-attachment-pending'
 import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
-import { PackageAttachmentPreviewCache } from './package-attachment-preview'
+import {
+  PackageAttachmentPreviewCache,
+  type AttachmentPreviewFile
+} from './package-attachment-preview'
 import { fileIdentity } from './materialize'
 import {
   readBoundedManagedFilePreview,
@@ -316,22 +323,53 @@ export class PackageAttachmentStore {
     })
   }
 
+  private withPreviewFile<T>(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string | undefined,
+    read: (file: AttachmentPreviewFile, path: string) => Promise<T>
+  ): Promise<T> {
+    const pending = parsePendingAttachmentPreviewId(id)
+    if (!pending) return this.withFile(identity, id, expectedSha256, read)
+    return this.serial(this.directory(identity), async () => {
+      const upload = await pendingPackageAttachment(
+        pending.operationId,
+        pending.pendingId,
+        identity
+      )
+      if (!expectedSha256 || upload.checksum !== expectedSha256)
+        throw new Error('Pending package attachment changed.')
+      return read(
+        {
+          id,
+          name: upload.originalName,
+          originalName: upload.originalName,
+          size: upload.size,
+          mimeType: upload.mimeType || 'application/octet-stream',
+          sha256: expectedSha256
+        },
+        upload.path
+      )
+    })
+  }
+
   readPreview(
     identity: SessionPackageRequest,
     id: string,
     expectedSha256: string | undefined,
     options: Pick<ReadArtifactPreviewRequest, 'encoding' | 'offset' | 'maxBytes'>
   ): Promise<ArtifactPreviewResult> {
-    return this.withFile(identity, id, expectedSha256, async (file, path) => {
+    return this.withPreviewFile(identity, id, expectedSha256, async (file, path) => {
       const request = { path, ...options }
       const invalidEncoding = 'Invalid preview encoding.'
-      if (file.name !== PACKAGE_HTML_INTRODUCTION_FILENAME)
+      const htmlIntroduction = file.name === PACKAGE_HTML_INTRODUCTION_FILENAME
+      if (!htmlIntroduction && !parsePendingAttachmentPreviewId(id))
         return readBoundedManagedFilePreview(path, request, invalidEncoding)
 
-      if (file.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+      if (htmlIntroduction && file.size > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
         throw new Error('This HTML introduction is too large to preview.')
 
-      const preview = await this.openIndexedPreview(file, path, true)
+      const preview = await this.openIndexedPreview(file, path, htmlIntroduction)
       try {
         return await readBoundedManagedFilePreviewLease(preview, request, invalidEncoding)
       } finally {
@@ -345,9 +383,16 @@ export class PackageAttachmentStore {
     id: string,
     expectedSha256: string
   ): Promise<PackageAttachmentPreview> {
-    return this.withFile(identity, id, expectedSha256, (file, path) => {
+    return this.withPreviewFile(identity, id, expectedSha256, async (file, path) => {
       if (this.previewClosing) throw new Error('Package attachment preview is closed.')
-      return this.previewCache.prepare(file, path)
+      const preview = await this.previewCache.prepare(file, path)
+      const pending = parsePendingAttachmentPreviewId(id)
+      if (pending && preview.status === 'archive') {
+        await registerPendingPreviewCleanup(pending.operationId, pending.pendingId, () =>
+          this.previewCache.removePreview(file, path)
+        )
+      }
+      return preview
     })
   }
 
@@ -363,13 +408,18 @@ export class PackageAttachmentStore {
     expectedSha256: string,
     memberPath?: string
   ): Promise<ManagedPreviewTrustedLease> {
-    return this.withFile(identity, id, expectedSha256, async (attachment, attachmentPath) => {
-      const member =
-        memberPath === undefined
-          ? undefined
-          : await this.previewCache.member(attachment, this.directory(identity), memberPath)
-      return this.openIndexedPreview(member ?? attachment, member?.diskPath ?? attachmentPath)
-    })
+    return this.withPreviewFile(
+      identity,
+      id,
+      expectedSha256,
+      async (attachment, attachmentPath) => {
+        const member =
+          memberPath === undefined
+            ? undefined
+            : await this.previewCache.member(attachment, dirname(attachmentPath), memberPath)
+        return this.openIndexedPreview(member ?? attachment, member?.diskPath ?? attachmentPath)
+      }
+    )
   }
 
   private async openIndexedPreview(

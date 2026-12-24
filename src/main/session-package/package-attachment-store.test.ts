@@ -12,6 +12,8 @@ import {
   getPackageAttachmentReservedFileCount,
   getPackageIntroduction,
   packageAttachmentDraftFromIndex,
+  pendingAttachmentPreviewId,
+  packageAttachmentDeleteSchema,
   type PackageResourceKind,
   type PackageAttachmentPreview,
   packageAttachmentDraftNames,
@@ -176,6 +178,79 @@ async function stageAttachment(
   })
   return { pendingId, originalName: name, size, categoryId: null }
 }
+
+it('limits draft preview reads to the live export, session and staged bytes', async () => {
+  const { root, store } = await fixture()
+  const { commands } = createCommands(root, store)
+  const operation = randomUUID()
+  beginPackageAttachmentTransfers(operation, identity)
+  try {
+    const upload = await stageAttachment(root, operation, 'draft.csv', 'value\n42')
+    const attachmentId = pendingAttachmentPreviewId(operation, upload.pendingId!)
+    const expectedSha256 = createHash('sha256').update('value\n42').digest('hex')
+    const request = { ...identity, attachmentId, expectedSha256 }
+    expect(packageAttachmentDeleteSchema.safeParse(request).success).toBe(false)
+    await expect(commands.read({ ...request, offset: 6, encoding: 'utf8' })).resolves.toMatchObject(
+      { content: '42' }
+    )
+    const preview = await store.openPreview(identity, attachmentId, expectedSha256)
+    try {
+      expect(Buffer.from(await preview.readRange(0, preview.size)).toString()).toBe('value\n42')
+    } finally {
+      await preview.close()
+    }
+    await expect(
+      store.openPreview({ ...identity, sessionId: 'other' }, attachmentId, expectedSha256)
+    ).rejects.toThrow(/unknown pending/i)
+    await expect(commands.read({ ...request, expectedSha256: undefined })).rejects.toThrow(
+      /changed/i
+    )
+    await expect(commands.read({ ...request, expectedSha256: '0'.repeat(64) })).rejects.toThrow(
+      /changed/i
+    )
+    await writeFile(join(root, 'draft.csv'), 'value\n41')
+    await expect(commands.read(request)).rejects.toThrow(/changed/i)
+    await discardPackageAttachmentTransfers(operation)
+    await expect(commands.read(request)).rejects.toThrow(/unknown pending/i)
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+})
+
+it('cleans up staged archive members when the upload is discarded', async () => {
+  const { root, store } = await fixture()
+  const { commands } = createCommands(root, store)
+  const operation = randomUUID()
+  const id = randomUUID()
+  const name = 'method.zip'
+  const path = join(root, name)
+  const bytes = zip({ 'SKILL.md': skillManifest })
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operation, identity)
+  try {
+    const staged = await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+      id,
+      name,
+      originalName: name,
+      path,
+      size: bytes.length,
+      sessionId: '.pending'
+    })
+    const request = {
+      ...identity,
+      attachmentId: pendingAttachmentPreviewId(operation, id),
+      expectedSha256: staged.checksum!
+    }
+    await expect(commands.preparePreview(request)).resolves.toMatchObject({ status: 'archive' })
+    await expect(
+      commands.read({ ...request, memberPath: 'SKILL.md', encoding: 'utf8' })
+    ).resolves.toMatchObject({ content: skillManifest.toString() })
+    await discardPackageAttachmentTransfers(operation, [id])
+    expect(await readdir(root)).toEqual([])
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+})
 
 const htmlDraft = (
   index: PackageAttachmentIndex,

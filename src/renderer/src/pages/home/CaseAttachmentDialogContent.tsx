@@ -35,7 +35,7 @@ import {
 } from '../../../../shared/package-attachment'
 import { PackageAttachmentBannerView } from '../workspace/PackageAttachmentBanner'
 import { createPreviewFileItem } from '../workspace/preview-file-item'
-import { getPreviewFormatForFile } from '../workspace/preview-support'
+import { getPreviewFormatForFile, hasPreviewRenderer } from '../workspace/preview-support'
 
 const PreviewFileContent = lazy(() =>
   import('../workspace/previews/PreviewFileContent').then(({ PreviewFileContent }) => ({
@@ -70,9 +70,7 @@ type RequestState = {
 }
 
 function defaultAttachment(index: PackageAttachmentIndex | null): Selection | undefined {
-  const file =
-    getPackageIntroduction(index) ??
-    index?.files.find((file) => getPreviewFormatForFile(file) !== 'unknown')
+  const file = getPackageIntroduction(index) ?? index?.files.find(hasPreviewRenderer)
   return file ? { file } : undefined
 }
 

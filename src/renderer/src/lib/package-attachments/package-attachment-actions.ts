@@ -74,9 +74,15 @@ export function revealPackageGuide(
 
 type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
 
+type PreviewSession = Pick<PackageAttachmentGroup['index'], 'projectId' | 'sessionId'>
+type PreviewAttachment = Pick<
+  AttachmentFile,
+  'id' | 'name' | 'originalName' | 'sha256' | 'size' | 'resource'
+> & { mimeType?: string }
+
 export const packagePreviewId = (
-  { projectId, sessionId }: PackageAttachmentGroup['index'],
-  file: AttachmentFile
+  { projectId, sessionId }: PreviewSession,
+  file: Pick<AttachmentFile, 'id' | 'sha256'>
 ): string => `packageAttachment:${projectId}:${sessionId}:${file.id}:${file.sha256}`
 
 export function packageAttachmentPreviewItem(
@@ -85,11 +91,20 @@ export function packageAttachmentPreviewItem(
 ): ReturnType<typeof createPreviewFileItem> | undefined {
   const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
   if (!isPackageNote && isPackageIntroductionFilename(file.name)) return undefined
+  return createPackageAttachmentPreview(group.index, file, group.readOnly, isPackageNote)
+}
+
+export function createPackageAttachmentPreview(
+  session: PreviewSession,
+  file: PreviewAttachment,
+  readOnly: boolean,
+  isPackageNote = false
+): ReturnType<typeof createPreviewFileItem> {
   return {
     ...createPreviewFileItem({
-      projectId: group.index.projectId,
-      sessionId: group.index.sessionId,
-      id: packagePreviewId(group.index, file),
+      projectId: session.projectId,
+      sessionId: session.sessionId,
+      id: packagePreviewId(session, file),
       path: packageAttachmentPreviewPath(file.id, file.sha256),
       name: isPackageNote ? file.name : file.originalName,
       source: 'packageAttachment',
@@ -98,7 +113,7 @@ export function packageAttachmentPreviewItem(
     }),
     attachmentIsZip: isPackageAttachmentZip(file),
     attachmentResource: file.resource
-      ? { kind: file.resource.kind, importedSession: group.readOnly }
+      ? { kind: file.resource.kind, importedSession: readOnly }
       : null,
     isPackageNote
   }

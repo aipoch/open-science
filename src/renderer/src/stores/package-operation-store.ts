@@ -76,6 +76,7 @@ export class PackageIntroductionEditor {
   readonly sources: Partial<Record<PackageIntroductionFormat, IntroductionSource>> = {}
   readonly uploadedText = new Map<string, string>()
   readonly uploadedImages = new Map<string, File>()
+  readonly pendingPreviews = new Map<string, { sha256: string; mimeType?: string }>()
   private confirmed?: { id: string; text: string }
   private measured?: { text: string; bytes: number }
   current?: PackageAttachmentDraft

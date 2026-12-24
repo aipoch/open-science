@@ -235,6 +235,27 @@ it('mounts a restricted dialog only when previewing a stored attachment', async 
   expect(ui.getByTitle('original-0.txt')).toBeDefined()
 })
 
+it('uses the renderer format and MIME fallback for files inside categories', async () => {
+  const index = savedIndex(3, 1)
+  const metadata = [
+    ['report.PDF', 'application/octet-stream'],
+    ['data', 'text/csv'],
+    ['binary.unknown', 'application/octet-stream']
+  ]
+  index.files.forEach((file, i) => {
+    const [name, mimeType] = metadata[i]
+    Object.assign(file, { name, originalName: name, mimeType, categoryId: index.categories[0].id })
+  })
+  const { ui } = await render(index)
+  const buttons = ui.getAllByRole('button', { name: 'Preview' })
+  expect(buttons).toHaveLength(2)
+  for (const [i, format] of ['pdf', 'csv'].entries()) {
+    await act(async () => buttons[i].click())
+    expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({ name: metadata[i][0], format })
+    await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  }
+})
+
 it('does not preview old bytes when a saved file has a pending replacement', async () => {
   const index = savedIndex(1, 1)
   const draft = packageAttachmentDraftFromIndex(index)
