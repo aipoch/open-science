@@ -171,6 +171,12 @@ Run installation, development, and validation commands from the repository root:
 Create Git worktrees only under the repository's `.worktree/<name>` directory, with each change
 branch based on the default branch. Do not remove or move another worktree.
 
+Install the repository's git hooks once with `npm run hooks:install` (an alias for
+`node scripts/install-git-hooks.mjs`; sets `core.hooksPath` to `.githooks`). The `commit-msg`
+hook enforces the [commit subject format](../CONTRIBUTING.md#commit-messages), and the
+`pre-commit` hook runs the i18n catalog guard when `src/shared/i18n/locales/` files are staged;
+it needs installed dependencies.
+
 Get explicit approval before destructive Git or filesystem operations, dependency installation that
 downloads or executes new code, publishing packages or releases, handling credentials outside the
 project's existing flows, or external writes (such as pushes, pull requests, issues, and messages) that

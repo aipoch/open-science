@@ -19,6 +19,20 @@ document before changing the area it covers.
 | Database schema changes                                          | [Database schema changes](docs/development-quick-reference.md#database-schema-changes) |
 | Commit and PR conventions                                        | [Commit messages](CONTRIBUTING.md#commit-messages)                                     |
 
+## Git hooks
+
+Install the local hooks once per clone with `npm run hooks:install` (an alias for
+`node scripts/install-git-hooks.mjs`, which sets `core.hooksPath` to `.githooks`).
+
+- `commit-msg` rejects any subject that is not `<type>(<scope>): <description>`, per
+  [Commit messages](CONTRIBUTING.md#commit-messages).
+- `pre-commit` runs the i18n catalog guard when `src/shared/i18n/locales/` files are staged, and
+  needs installed dependencies.
+
+A failed hook means the commit is wrong: correct the message or the checked content and commit
+again. Do not unset `core.hooksPath` or delete the hook files; reserve `git commit --no-verify` for
+the transient commits described in [Commit messages](CONTRIBUTING.md#commit-messages).
+
 ## CLI/MCP contract
 
 For every new or changed business capability, decide external-agent exposure before coding.
