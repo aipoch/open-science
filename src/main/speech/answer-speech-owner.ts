@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { dirname, join } from 'node:path'
 import {
+  createRemoteSpeechPcmStream,
   createRemoteSpeechSynthesizer,
   remoteSpeechIdentity,
+  RemoteSpeechStreamError,
+  type SpeechPcmChunk,
   encodeWav,
   pcm16WavBytes,
   type SpeechSynthesizer
@@ -19,7 +22,11 @@ import {
 import type { LocalModelOwner } from '../local-models/owner'
 import {
   MAX_SPEECH_ANSWER_SEGMENTS,
+  MAX_SPEECH_PCM_CHUNK_BYTES,
+  MAX_SPEECH_PCM_CHUNKS,
   MAX_SPEECH_SEGMENT_BYTES,
+  type SpeechPcmChunkRequest,
+  type SpeechPcmChunkResult,
   type SpeechSegmentRequest,
   type SpeechSegmentResult
 } from '../../shared/speech-answer'
@@ -36,6 +43,10 @@ type AnswerSpeechMetric = Readonly<{
   segmentCount?: number
   latencyMs?: number
   totalAudioBytes?: number
+  mode?: 'pcm'
+  provider?: 'bailian' | 'volcengine'
+  category?: RemoteSpeechStreamError['category']
+  httpStatus?: number
 }>
 
 type AnswerSpeechMetricReporter = (metric: AnswerSpeechMetric) => void
@@ -60,6 +71,24 @@ type ActiveRead = {
   timer?: NodeJS.Timeout
   detach: () => void
 }
+type ActivePcmRead = {
+  id: string
+  messageId: string
+  controller: AbortController
+  stream?: AsyncGenerator<SpeechPcmChunk>
+  startedAt: number
+  provider?: 'bailian' | 'volcengine'
+  segmentCount: number
+  totalAudioBytes: number
+  failed?: boolean
+  initializing: Promise<void>
+  rejectInitialization: (error: unknown) => void
+  supported?: boolean
+  sequence: number
+  busy: boolean
+  timer?: NodeJS.Timeout
+  detach: () => void
+}
 type SpeechAudioReply = Extract<SpeechReply, { kind: 'speech-result' }>
 type CachedSpeechSegment = Readonly<{ audioBase64: string; isLast: boolean }>
 type AnswerSpeechCacheEntry = Readonly<{
@@ -79,6 +108,15 @@ const ANSWER_SPEECH_PIPELINE_VERSION = 'answer-speech-v1'
 const LOCAL_SPEECH_IDENTITY = 'kokoro-js-1.2.1/af_heart/q8/speed-1'
 // Even an 8 MiB, 8 kHz PCM16 segment plays in less than nine minutes.
 const PULL_IDLE_MS = 10 * 60_000
+
+const pcm16ToWavBase64 = (chunks: readonly Uint8Array[], sampleRate: number): string => {
+  const pcm = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
+  if (!pcm.length || pcm.length % 2) throw new Error('Invalid speech audio length')
+  const samples = new Float32Array(pcm.length / 2)
+  for (let index = 0; index < samples.length; index++)
+    samples[index] = pcm.readInt16LE(index * 2) / 32768
+  return encodeWav(samples, sampleRate).toString('base64')
+}
 
 const answerSpeechLog = createLogger('speech:answer')
 const reportAnswerSpeechMetric: AnswerSpeechMetricReporter = (metric) => {
@@ -184,6 +222,7 @@ const createLocalSynthesizer = async (
 
 export class AnswerSpeechOwner {
   private readonly active = new Map<object, ActiveRead>()
+  private readonly activePcm = new Map<object, ActivePcmRead>()
   private readonly draining = new Set<Promise<unknown>>()
   // A Web cancellation can arrive before its first HTTP pull.
   private readonly cancelled = new WeakMap<object, Set<string>>()
@@ -422,9 +461,15 @@ export class AnswerSpeechOwner {
     signal.throwIfAborted()
     let current = this.active.get(client)
     if ('content' in request) {
-      if (current?.id === request.requestId || this.cancelled.get(client)?.has(request.requestId))
+      if (
+        current?.id === request.requestId ||
+        this.activePcm.get(client)?.id === request.requestId ||
+        this.cancelled.get(client)?.has(request.requestId)
+      )
         throw new Error('Speech request already used.')
       if (current) this.cancel(client, current.id)
+      const previousPcm = this.activePcm.get(client)
+      if (previousPcm) this.cancel(client, previousPcm.id)
       const controller = new AbortController()
       const startedAt = Date.now()
       const metrics: SpeechGenerationContext = {
@@ -490,6 +535,294 @@ export class AnswerSpeechOwner {
     }
   }
 
+  private async *boundedPcmStream(
+    stream: AsyncGenerator<SpeechPcmChunk>
+  ): AsyncGenerator<SpeechPcmChunk> {
+    for await (const chunk of stream) {
+      if (chunk.isLast) {
+        yield chunk
+        continue
+      }
+      for (let offset = 0; offset < chunk.data.length; offset += MAX_SPEECH_PCM_CHUNK_BYTES) {
+        yield {
+          ...chunk,
+          data: chunk.data.subarray(offset, offset + MAX_SPEECH_PCM_CHUNK_BYTES)
+        }
+      }
+    }
+  }
+
+  private drainPcm(client: object, read: ActivePcmRead): void {
+    const stream = read.stream
+    if (!stream) return
+    this.detachPcm(client, read)
+    const cleanup = stream.return(undefined)
+    this.draining.add(cleanup)
+    const settled = (): void => {
+      this.draining.delete(cleanup)
+    }
+    void cleanup.then(settled, settled)
+  }
+
+  async readPcmChunk(
+    client: object,
+    request: SpeechPcmChunkRequest,
+    signal: AbortSignal
+  ): Promise<SpeechPcmChunkResult> {
+    if (this.closed) throw new Error('Speech commands are closed.')
+    signal.throwIfAborted()
+    let current = this.activePcm.get(client)
+    let firstPull = false
+    if ('content' in request) {
+      const previous = this.active.get(client)
+      if (
+        current?.id === request.requestId ||
+        previous?.id === request.requestId ||
+        this.cancelled.get(client)?.has(request.requestId)
+      )
+        throw new Error('Speech request already used.')
+      if (previous) this.cancel(client, previous.id)
+      if (current) this.cancel(client, current.id)
+      const text = extractSpeakableAnswer(request.content)
+      if (!text || text.length > MAX_SPEAKABLE_ANSWER_CHARS)
+        throw new Error('Invalid answer length for speech.')
+      const segments = splitSpeakableAnswer(text)
+      if (segments.length > MAX_SPEECH_ANSWER_SEGMENTS)
+        throw new Error('The answer has too many speech segments.')
+      const controller = new AbortController()
+      let resolveInit!: () => void
+      let rejectInit!: (error: unknown) => void
+      const initializing = new Promise<void>((resolve, reject) => {
+        resolveInit = resolve
+        rejectInit = reject
+      })
+      const abort = (): void => this.cancel(client, request.requestId)
+      current = {
+        id: request.requestId,
+        messageId: request.messageId,
+        controller,
+        initializing,
+        rejectInitialization: rejectInit,
+        startedAt: performance.now(),
+        segmentCount: segments.length,
+        totalAudioBytes: 0,
+        sequence: 0,
+        busy: true,
+        detach: () => signal.removeEventListener('abort', abort)
+      }
+      firstPull = true
+      const read = current
+      this.activePcm.set(client, read)
+      signal.addEventListener('abort', abort, { once: true })
+      void (async () => {
+        try {
+          const target = await this.speechModels.resolve('assistant')
+          controller.signal.throwIfAborted()
+          if (target.kind === 'unavailable') throw new RemoteSpeechStreamError('configuration')
+          if (
+            target.kind !== 'external' ||
+            (target.speech.style !== 'bailian' && target.speech.style !== 'volcengine')
+          ) {
+            read.supported = false
+            resolveInit()
+            return
+          }
+          read.provider = target.speech.style
+          const key = this.cacheKey(text, remoteSpeechIdentity(target.speech))
+          if (this.getCached(key)) {
+            read.supported = false
+            resolveInit()
+            return
+          }
+          const providerStream = createRemoteSpeechPcmStream(target.speech, {
+            fetch: this.transport,
+            signal: controller.signal,
+            maxResponseBytes: 16 * 1024 * 1024
+          })
+          const stream = async function* (this: AnswerSpeechOwner): AsyncGenerator<SpeechPcmChunk> {
+            let bytes = 0
+            let cacheable = true
+            let cacheBytes = 0
+            const cacheCandidate: CachedSpeechSegment[] = []
+            for (const [index, segment] of segments.entries()) {
+              let sampleRate = 24_000
+              let segmentBytes = 0
+              const segmentPcm: Uint8Array[] = []
+              for await (const chunk of providerStream.stream(segment)) {
+                bytes += chunk.data.byteLength
+                if (bytes > MAX_ANSWER_SECONDS * 48_000)
+                  throw new RemoteSpeechStreamError('invalid_audio')
+                if (!chunk.isLast) {
+                  if (cacheable) {
+                    sampleRate = chunk.sampleRate
+                    segmentBytes += chunk.data.byteLength
+                    if (segmentBytes > MAX_SPEECH_SEGMENT_BYTES) {
+                      cacheable = false
+                      cacheCandidate.length = 0
+                      cacheBytes = 0
+                    } else segmentPcm.push(chunk.data)
+                  }
+                  yield chunk
+                  continue
+                }
+                if (cacheable) {
+                  try {
+                    const audioBase64 = pcm16ToWavBase64(segmentPcm, sampleRate)
+                    const audioBytes = Buffer.byteLength(audioBase64, 'base64')
+                    if (
+                      audioBytes > MAX_SPEECH_SEGMENT_BYTES ||
+                      cacheBytes + audioBytes > MAX_ANSWER_SPEECH_CACHE_BYTES
+                    ) {
+                      cacheable = false
+                      cacheCandidate.length = 0
+                      cacheBytes = 0
+                    } else {
+                      cacheCandidate.push({
+                        audioBase64,
+                        isLast: index === segments.length - 1
+                      })
+                      cacheBytes += audioBytes
+                    }
+                  } catch {
+                    cacheable = false
+                    cacheCandidate.length = 0
+                    cacheBytes = 0
+                  }
+                }
+              }
+            }
+            if (cacheable && cacheCandidate.length === segments.length)
+              this.setCached(key, cacheCandidate)
+          }.call(this)
+          read.stream = this.boundedPcmStream(stream)
+          read.supported = true
+          resolveInit()
+        } catch (error) {
+          rejectInit(error)
+        }
+      })()
+    }
+    if (!current || current.id !== request.requestId || current.sequence !== request.sequence)
+      throw new Error('Unexpected speech PCM chunk request.')
+    if (!firstPull && current.busy) throw new Error('Unexpected speech PCM chunk request.')
+    const read = current
+    // Claim the pull before any asynchronous initialization or stream read. This makes a
+    // duplicate sequence fail deterministically instead of allowing two callers to consume
+    // different provider chunks under the same sequence number.
+    read.busy = true
+    try {
+      try {
+        await read.initializing
+        read.controller.signal.throwIfAborted()
+        signal.throwIfAborted()
+      } catch (error) {
+        if (this.activePcm.get(client) === read) {
+          this.reportPcmFailure(read, error, 'configuration')
+          this.cancel(client, read.id)
+        }
+        throw error
+      }
+      if (read.supported === false) {
+        if (request.sequence !== 0) throw new Error('Speech PCM stream is unavailable.')
+        this.detachPcm(client, read)
+        return {
+          supported: false,
+          requestId: read.id,
+          messageId: read.messageId,
+          sequence: 0
+        }
+      }
+      const stream = read.stream
+      if (!stream) throw new Error('Unexpected speech PCM chunk request.')
+      const cancelPull = (): void => read.controller.abort()
+      signal.addEventListener('abort', cancelPull, { once: true })
+      clearTimeout(read.timer)
+      try {
+        const { value, done } = await stream.next()
+        read.controller.signal.throwIfAborted()
+        if (done) {
+          this.detachPcm(client, read)
+          this.reportPcm(read, 'completed')
+          return {
+            supported: true,
+            requestId: read.id,
+            messageId: read.messageId,
+            sequence: request.sequence,
+            pcmBase64: '',
+            sampleRate: 24_000,
+            channels: 1,
+            isLast: true
+          }
+        }
+        if (read.sequence >= MAX_SPEECH_PCM_CHUNKS - 1)
+          throw new RemoteSpeechStreamError('invalid_audio')
+        read.totalAudioBytes += value.data.length
+        if (read.sequence === 0) this.reportPcm(read, 'first-segment')
+        read.sequence++
+        read.timer = setTimeout(() => this.cancel(client, read.id), PULL_IDLE_MS)
+        read.timer.unref()
+        return {
+          supported: true,
+          requestId: read.id,
+          messageId: read.messageId,
+          sequence: request.sequence,
+          pcmBase64: Buffer.from(value.data).toString('base64'),
+          sampleRate: value.sampleRate,
+          channels: value.channels,
+          isLast: false
+        }
+      } catch (error) {
+        if (this.activePcm.get(client) === read) {
+          if (!read.controller.signal.aborted) this.reportPcmFailure(read, error, 'provider')
+          this.cancel(client, read.id)
+        }
+        throw error
+      } finally {
+        read.busy = false
+        signal.removeEventListener('abort', cancelPull)
+      }
+    } finally {
+      read.busy = false
+    }
+  }
+
+  private reportPcm(
+    read: ActivePcmRead,
+    event: AnswerSpeechMetric['event'],
+    failure?: Pick<RemoteSpeechStreamError, 'category' | 'httpStatus'>
+  ): void {
+    this.report({
+      event,
+      requestId: read.id,
+      mode: 'pcm',
+      provider: read.provider,
+      providerKind: read.provider ? 'external' : undefined,
+      segmentCount: read.segmentCount,
+      totalAudioBytes: read.totalAudioBytes,
+      latencyMs: Math.round(performance.now() - read.startedAt),
+      ...(failure && { category: failure.category, httpStatus: failure.httpStatus })
+    })
+  }
+
+  private reportPcmFailure(
+    read: ActivePcmRead,
+    error: unknown,
+    fallback: RemoteSpeechStreamError['category']
+  ): void {
+    read.failed = true
+    this.reportPcm(
+      read,
+      'failed',
+      error instanceof RemoteSpeechStreamError ? error : { category: fallback }
+    )
+  }
+
+  private detachPcm(client: object, read: ActivePcmRead): void {
+    clearTimeout(read.timer)
+    read.detach()
+    if (this.activePcm.get(client) === read) this.activePcm.delete(client)
+  }
+
   private detach(client: object, read: ActiveRead): void {
     clearTimeout(read.timer)
     read.detach()
@@ -502,7 +835,20 @@ export class AnswerSpeechOwner {
     if (ids.size > 32) ids.delete(ids.values().next().value!)
     this.cancelled.set(client, ids)
     const read = this.active.get(client)
-    if (read?.id !== requestId) return
+    const pcm = this.activePcm.get(client)
+    if (read?.id !== requestId && pcm?.id !== requestId) return
+    if (pcm?.id === requestId) {
+      if (!pcm.failed) this.reportPcm(pcm, 'cancelled')
+      pcm.controller.abort()
+      pcm.rejectInitialization(new Error('Speech PCM request cancelled.'))
+      if (pcm.stream) this.drainPcm(client, pcm)
+      else {
+        this.detachPcm(client, pcm)
+        pcm.initializing.catch(() => undefined)
+      }
+      return
+    }
+    if (!read || read.id !== requestId) return
     this.detach(client, read)
     if (!read.metrics.failureReported) {
       read.metrics.failureReported = true
@@ -528,6 +874,7 @@ export class AnswerSpeechOwner {
   async close(): Promise<void> {
     this.closed = true
     for (const [client, read] of this.active) this.cancel(client, read.id)
+    for (const [client, read] of this.activePcm) this.cancel(client, read.id)
     await Promise.allSettled(this.draining)
   }
 }

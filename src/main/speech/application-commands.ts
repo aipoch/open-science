@@ -9,8 +9,12 @@ import {
   validationCodec
 } from '../../shared/application-command-contract'
 import {
+  speechPcmChunkRequestSchema,
+  speechPcmChunkResultSchema,
   speechSegmentRequestSchema,
   speechSegmentResultSchema,
+  type SpeechPcmChunkRequest,
+  type SpeechPcmChunkResult,
   type SpeechSegmentRequest,
   type SpeechSegmentResult
 } from '../../shared/speech-answer'
@@ -18,6 +22,17 @@ import type { AnswerSpeechOwner } from './answer-speech-owner'
 import type { ApplicationCommandInstallation } from '../application-command-router'
 
 const speechApplicationCommands = Object.freeze({
+  readAnswerPcmChunk: defineApplicationCommand<
+    'speech:read-answer-pcm-chunk',
+    readonly [request: SpeechPcmChunkRequest],
+    SpeechPcmChunkResult
+  >(
+    'speech:read-answer-pcm-chunk',
+    defineApplicationCommandContract(
+      validationCodec(z.tuple([speechPcmChunkRequestSchema])),
+      validationCodec(speechPcmChunkResultSchema)
+    )
+  ),
   readAnswerSegment: defineApplicationCommand<
     'speech:read-answer-segment',
     readonly [request: SpeechSegmentRequest],
@@ -43,6 +58,7 @@ const speechApplicationCommands = Object.freeze({
 })
 
 const speechApplicationCommandGroup = defineApplicationCommandGroup('speech', [
+  speechApplicationCommands.readAnswerPcmChunk,
   speechApplicationCommands.readAnswerSegment,
   speechApplicationCommands.cancelReadAnswer
 ])
@@ -65,6 +81,8 @@ const registerSpeechApplicationCommands = (
   }
   try {
     scope.registerGroup(speechApplicationCommandGroup, {
+      'speech:read-answer-pcm-chunk': ({ callerLease, args }) =>
+        track(owner.readPcmChunk(callerLease.owner ?? callerLease, args[0], callerLease.signal)),
       'speech:read-answer-segment': ({ callerLease, args }) =>
         track(owner.readSegment(callerLease.owner ?? callerLease, args[0], callerLease.signal)),
       'speech:cancel-read-answer': ({ callerLease, args }) => {

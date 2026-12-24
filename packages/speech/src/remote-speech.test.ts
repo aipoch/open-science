@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  createRemoteSpeechPcmStream,
   createRemoteSpeechSynthesizer,
   remoteSpeechIdentity,
   type RemoteSpeechConfig
@@ -30,6 +31,116 @@ describe('streaming speech presets', () => {
   const final = '{"event":"final","reason":"TTS_STREAM_FINAL_REASON_CLOSED","is_final":true}'
   const chunk = sse({ type: 'sentence-synthesis', finish_reason: 'null', audio: { data: 'AEA=' } })
   const audio = '{"event":"audio","audio":"AEA="}\n'
+  it.each([bailian, seed])(
+    'returns $style PCM before the provider finishes and releases its reader',
+    async (config) => {
+      const ali = config.style === 'bailian'
+      let writer!: ReadableStreamDefaultController<Uint8Array>
+      const cancel = vi.fn()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          writer = controller
+        },
+        cancel
+      })
+      const { stream } = createRemoteSpeechPcmStream(config, {
+        fetch: async () => new Response(body)
+      })
+      writer.enqueue(Buffer.from(ali ? chunk : audio))
+      const iterator = stream('你好')
+      const first = await iterator.next()
+      expect(first).toMatchObject({
+        done: false,
+        value: { data: Buffer.from([0, 64]), sampleRate: 24_000, channels: 1, isLast: false }
+      })
+      writer.enqueue(Buffer.from(ali ? stop : final + '\n'))
+      expect(await iterator.next()).toMatchObject({ done: false, value: { isLast: true } })
+      expect(await iterator.next()).toMatchObject({ done: true })
+      expect(body.locked).toBe(false)
+      expect(cancel).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('does not count time paused between PCM pulls as a network timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const config = { ...bailian, timeoutMs: 60_000 }
+      const { stream } = createRemoteSpeechPcmStream(config, {
+        fetch: async () => new Response(chunk + stop)
+      })
+      const iterator = stream('test')
+      expect(await iterator.next()).toMatchObject({ done: false, value: { isLast: false } })
+      await vi.advanceTimersByTimeAsync(70_000)
+      expect(await iterator.next()).toMatchObject({ done: false, value: { isLast: true } })
+      expect(await iterator.next()).toMatchObject({ done: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a pending network read and releases the response reader', async () => {
+    vi.useFakeTimers()
+    try {
+      const cancel = vi.fn()
+      const body = new ReadableStream<Uint8Array>({ cancel })
+      const { stream } = createRemoteSpeechPcmStream(
+        { ...seed, timeoutMs: 50 },
+        { fetch: async () => new Response(body) }
+      )
+      const pending = expect(stream('test').next()).rejects.toMatchObject({ category: 'timeout' })
+      await vi.advanceTimersByTimeAsync(51)
+      await pending
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(body.locked).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps only allowlisted failure categories and HTTP statuses', async () => {
+    for (const [status, category] of [
+      [401, 'configuration'],
+      [429, 'provider'],
+      [503, 'provider']
+    ] as const) {
+      const { stream } = createRemoteSpeechPcmStream(seed, {
+        fetch: async () => new Response('test secret', { status })
+      })
+      await expect(stream('test').next()).rejects.toMatchObject({
+        category,
+        httpStatus: status,
+        message: `Remote speech stream: ${category}`
+      })
+    }
+    const { stream } = createRemoteSpeechPcmStream(seed, {
+      fetch: async () => {
+        throw new Error('sensitive proxy details')
+      }
+    })
+    await expect(stream('test').next()).rejects.toMatchObject({
+      category: 'network',
+      message: 'Remote speech stream: network'
+    })
+  })
+
+  it('preserves a sample split across provider frames in both synthesis paths', async () => {
+    const body = '{"event":"audio","audio":"AA=="}\n{"event":"audio","audio":"QA=="}\n' + final
+    const fetch = async (): Promise<Response> => new Response(body)
+    expect(
+      (await createRemoteSpeechSynthesizer(seed, { fetch }).synthesize('test')).samples
+    ).toEqual(new Float32Array([0.5]))
+    const iterator = createRemoteSpeechPcmStream(seed, { fetch }).stream('test')
+    expect(await iterator.next()).toMatchObject({ value: { data: Buffer.from([0, 64]) } })
+    await iterator.return(undefined)
+  })
+
+  it('rejects a stream with only silence at the terminal marker', async () => {
+    const fetch = async (): Promise<Response> => new Response(audio.replace('AEA=', 'AAA=') + final)
+    const iterator = createRemoteSpeechPcmStream(seed, { fetch }).stream('test')
+    expect(await iterator.next()).toMatchObject({ done: false, value: { isLast: false } })
+    await expect(iterator.next()).rejects.toMatchObject({ category: 'invalid_audio' })
+  })
+
   it.each([bailian, { ...bailian, model: 'qwen-audio-3.1-tts-plus' }, seed])(
     'decodes fragmented $model data with the correct request',
     async (config) => {

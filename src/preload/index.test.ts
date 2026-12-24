@@ -990,6 +990,7 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.setSessionSpecialist',
       'specialist.update',
       'speech.cancelReadAnswer',
+      'speech.readAnswerPcmChunk',
       'speech.readAnswerSegment',
       'storage.acceptMissingDataRoot',
       'storage.ackDataRootHandoffFlush',
