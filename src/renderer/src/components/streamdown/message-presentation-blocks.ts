@@ -1,6 +1,5 @@
-import { FENCE_LINE } from './code-fence'
+import { createMarkdownFenceScanner } from './code-fence'
 import { createIncrementalMarkdownBlocks } from './incremental-markdown-blocks'
-import { getUnclosedTrailingFence } from './unclosed-trailing-fence'
 
 const SOFT_LIMIT = 320
 const HARD_LIMIT = 640
@@ -44,20 +43,33 @@ const tokenEnd = (source: string, start: number, token: string): number => {
   return end
 }
 
+// Match the renderer's handling of quoted and list-nested fences.
+export const hasOpenFence = (markdown: string): boolean => {
+  const scanner = createMarkdownFenceScanner()
+  for (const line of markdown.split('\n')) scanner.feed(line)
+  return scanner.isOpen()
+}
+
 const createPresentationReader = (): ((
   source: string,
   from: number,
   open: boolean
 ) => number[]) => {
   const parse = createIncrementalMarkdownBlocks()
+  // The parser reuses the same array while draining a burst. Resume at the
+  // last token boundary, including when a large token is only partly visible.
+  let cursor = { tokens: [] as string[], index: 0, offset: 0 }
   return (source, from, open) => {
     const tokens = parse(source)
     const ends: number[] = []
-    let end = 0
+    if (tokens !== cursor.tokens || from < cursor.offset) cursor = { tokens, index: 0, offset: 0 }
+    let end = cursor.offset
     // Only the next reveal is needed while streaming. On close look one
     // block beyond the backlog threshold to decide whether to catch up.
     const limit = open ? 1 : MAX_PENDING + 1
-    for (let i = 0; i < tokens.length && ends.length < limit; i++) {
+    for (let i = cursor.index; i < tokens.length && ends.length < limit; i++) {
+      cursor.index = i
+      cursor.offset = end
       const token = tokens[i]!
       end = tokenEnd(source, end, token)
       if (!token.trim()) continue
@@ -66,10 +78,7 @@ const createPresentationReader = (): ((
       }
       if (end <= from) continue
       const complete =
-        !open ||
-        end < source.length ||
-        (/\n[ \t]*\r?\n$/.test(source) &&
-          !(FENCE_LINE.test(token) && getUnclosedTrailingFence(token)))
+        !open || end < source.length || (/\n[ \t]*\r?\n$/.test(source) && !hasOpenFence(token))
       while (from < end && ends.length < limit) {
         from += chunkLength(source.slice(from, end))
         if (from < end || complete) ends.push(from)

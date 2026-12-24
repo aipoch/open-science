@@ -1,7 +1,6 @@
 import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { providerDisplayName } from '@/lib/provider-display-name'
 import { Alert } from '@/components/ui/alert'
-import { RevealContext } from '@/components/streamdown/use-animated-presentation-height'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -1561,7 +1560,7 @@ const WorkspaceMessageItemImpl = ({
     assistantSourceOpen,
     shouldAnimateAssistant && assistantSourceOpen && (presentationAnimateOnMount ?? true)
   )
-  const isAssistantPresenting = presentsAssistantMessage && assistantPresentation.isPresenting
+  const isAssistantPresenting = presentsAssistantMessage && assistantPresentation.isAnimating
 
   // Keep later transcript items behind this message's visual buffer. Layout timing prevents a tool
   // boundary from painting once before the parent learns that this row is still presenting.
@@ -2163,45 +2162,41 @@ const WorkspaceMessageItemImpl = ({
             )
           ) : (
             <WorkspaceAssistantMessageSurface className="select-text overflow-visible">
-              <RevealContext value={assistantPresentation.reveal}>
-                {liveMessageContent ? (
-                  annotationPort || bookmarks.scoped ? (
-                    <TextAnnotationSurface
-                      source={{
-                        kind: 'agent-message',
-                        sessionId: annotationPort?.sessionId ?? bookmarks.sessionId ?? '',
-                        messageId: message.id
-                      }}
-                      activeAnnotations={annotationPort?.activeAnnotations}
-                      onAdd={annotationPort?.onAdd}
-                      onUpdateNote={annotationPort?.onUpdateNote}
-                      onRemove={annotationPort?.onRemove}
-                      onError={annotationPort?.onError}
-                      isAnimating={isAssistantPresenting}
-                    >
-                      <SessionMessageMarkdown
-                        content={assistantPresentation.content}
-                        isAnimating={isAssistantPresenting}
-                        artifacts={fileReferences}
-                        workspaceCwd={workspaceCwd}
-                        notebookReference={notebookReference}
-                        onPreviewArtifact={onPreviewArtifact}
-                        onPreviewArtifactModal={onPreviewArtifactModal}
-                      />
-                    </TextAnnotationSurface>
-                  ) : (
+              {liveMessageContent ? (
+                annotationPort || bookmarks.scoped ? (
+                  <TextAnnotationSurface
+                    source={{
+                      kind: 'agent-message',
+                      sessionId: annotationPort?.sessionId ?? bookmarks.sessionId ?? '',
+                      messageId: message.id
+                    }}
+                    activeAnnotations={annotationPort?.activeAnnotations}
+                    onAdd={annotationPort?.onAdd}
+                    onUpdateNote={annotationPort?.onUpdateNote}
+                    onRemove={annotationPort?.onRemove}
+                    onError={annotationPort?.onError}
+                    isAnimating={isAssistantPresenting}
+                  >
                     <SessionMessageMarkdown
-                      content={assistantPresentation.content}
-                      isAnimating={isAssistantPresenting}
+                      {...assistantPresentation}
                       artifacts={fileReferences}
                       workspaceCwd={workspaceCwd}
                       notebookReference={notebookReference}
                       onPreviewArtifact={onPreviewArtifact}
                       onPreviewArtifactModal={onPreviewArtifactModal}
                     />
-                  )
-                ) : null}
-              </RevealContext>
+                  </TextAnnotationSurface>
+                ) : (
+                  <SessionMessageMarkdown
+                    {...assistantPresentation}
+                    artifacts={fileReferences}
+                    workspaceCwd={workspaceCwd}
+                    notebookReference={notebookReference}
+                    onPreviewArtifact={onPreviewArtifact}
+                    onPreviewArtifactModal={onPreviewArtifactModal}
+                  />
+                )
+              ) : null}
               <MessageImageList images={message.images ?? []} />
               <MessageArtifactList onPreviewArtifact={onPreviewArtifact} artifacts={artifacts} />
               {showAssistantFooter && !isAssistantPresenting ? (

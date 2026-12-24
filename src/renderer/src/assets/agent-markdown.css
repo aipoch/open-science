@@ -1102,6 +1102,20 @@
     );
   }
 
+  @keyframes reveal-mask-fade {
+    to {
+      opacity: 0;
+    }
+  }
+
+  .agent-markdown-presentation-mask[data-fade='open'] {
+    animation: reveal-mask-fade 100ms linear 240ms forwards;
+  }
+
+  .agent-markdown-presentation-mask[data-fade='closed'] {
+    animation: reveal-mask-fade 50ms linear forwards;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .agent-markdown-presentation-mask {
       display: none;

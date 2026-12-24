@@ -25,6 +25,15 @@ describe('presentation source boundaries', () => {
     expect(read(first + 'y()\n'.repeat(30) + '```\n\n', 0, true)).toEqual([first.length])
   })
 
+  it('resumes inside a long token and resets when the caller rewinds or replaces it', () => {
+    const read = createPresentationReader()
+    const text = 'one\n\n' + 'x'.repeat(1400) + '\n\ntwo'
+    expect(read(text, 5, true)).toEqual([325])
+    expect(read(text, 325, true)).toEqual([645])
+    expect(read(text, 0, true)).toEqual([5])
+    expect(read('changed\n\ntail', 0, true)).toEqual([9])
+  })
+
   it('never releases an unfinished small fence just because it contains a blank line', () => {
     expect(createPresentationReader()('```ts\nlet x = 1\n\n', 0, true)).toEqual([])
   })

@@ -2,8 +2,9 @@
 import { act, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useSmoothStreamingContent } from './use-smooth-streaming-content'
 import { AnimatedPresentationContainer } from './AnimatedPresentationContainer'
-import { RevealContext, useAnimatedPresentationHeight } from './use-animated-presentation-height'
+import { revealDuration, useAnimatedPresentationHeight } from './use-animated-presentation-height'
 
 describe('useAnimatedPresentationHeight', () => {
   let reflow: () => void
@@ -20,6 +21,37 @@ describe('useAnimatedPresentationHeight', () => {
     )
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('waits for a late Markdown commit before releasing a closed row', async () => {
+    vi.useFakeTimers()
+    try {
+      const Reply = ({ open, ready }: { open: boolean; ready: boolean }): React.JSX.Element => {
+        const { content, isAnimating, reveal } = useSmoothStreamingContent('final', open)
+        return (
+          <AnimatedPresentationContainer
+            active={isAnimating}
+            contentLength={content.length}
+            reveal={reveal}
+          >
+            {ready && content}
+          </AnimatedPresentationContainer>
+        )
+      }
+      const { container, rerender } = render(<Reply open ready={false} />)
+      const shell = container.firstElementChild as HTMLElement
+      rerender(<Reply open={false} ready={false} />)
+      await act(async () => vi.advanceTimersByTimeAsync(200))
+      await act(async () => vi.advanceTimersByTimeAsync(300))
+      expect(shell.dataset.active).toBe('true')
+      expect(shell.querySelector('[data-agent-markdown-presentation-mask]')).toBeNull()
+      await act(async () => rerender(<Reply open={false} ready />))
+      await act(async () => vi.advanceTimersByTimeAsync(32))
+      expect(shell.textContent).toBe('final')
+      expect(shell.dataset.active).toBe('false')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('waits for the Markdown DOM commit and ignores later reflow after a same-line append', async () => {
     const block = (length: number, text: string): React.JSX.Element => (
@@ -38,7 +70,6 @@ describe('useAnimatedPresentationHeight', () => {
     act(() => reflow())
     expect(shell.style.transition).toBe('height 480ms linear')
     expect(shell.querySelector('[data-agent-markdown-presentation-mask]')).not.toBeNull()
-    ;(shell.lastElementChild as HTMLElement).animate = vi.fn().mockReturnValue({ cancel: vi.fn() })
     await act(async () => rerender(block(15, 'first more')))
     act(() =>
       shell.dispatchEvent(
@@ -60,31 +91,13 @@ describe('useAnimatedPresentationHeight', () => {
     ).toBe('80px')
   })
 
-  it('keeps the same linear window across nearby blocks without skipping the handoff frame', async () => {
-    const block = (text: string): React.JSX.Element => (
-      <AnimatedPresentationContainer active contentLength={text.length}>
-        {text}
-      </AnimatedPresentationContainer>
-    )
-    const { container, rerender } = render(block(''))
-    const shell = container.firstElementChild as HTMLElement
-    const transition = {
-      transitionProperty: 'height',
-      startTime: null,
-      timeline: { currentTime: 120 }
-    }
-    shell.getAnimations = () => [transition as unknown as Animation]
-    let target = 20
-    shell.firstElementChild!.getBoundingClientRect = () => new DOMRect(0, 0, 320, target)
-    await act(async () => rerender(block('first')))
-    expect(shell.style.transition).toBe('height 480ms linear')
-    shell.getBoundingClientRect = () => new DOMRect(0, 0, 320, 10)
-    target = 180
-    transition.startTime = null
-    transition.timeline.currentTime = 360
-    await act(async () => rerender(block('first and second')))
-    expect(shell.style.transition).toBe('height 480ms linear')
-    expect(transition.startTime).toBe(360)
+  it.each([
+    [20, 480],
+    [180, 480],
+    [480, 1000],
+    [720, 1500]
+  ])('paces %i pixels in %i ms', (distance, expected) => {
+    expect(revealDuration(distance)).toBe(expected)
   })
 
   it('limits tall blocks and measures a burst from the currently visible edge', async () => {
@@ -118,17 +131,17 @@ describe('useAnimatedPresentationHeight', () => {
 
   it('bridges short gaps, cancels the fade on growth and shortens it on close', async () => {
     const close = vi.fn()
-    const fade = { cancel: vi.fn(), onfinish: () => {} }
-    const animate = vi.fn().mockReturnValue(fade)
     const block = (
       text: string,
       phase: 'open' | 'draining' | 'closed' = 'open'
     ): React.JSX.Element => (
-      <RevealContext value={{ phase, onRevealChange: close }}>
-        <AnimatedPresentationContainer active contentLength={text.length}>
-          {text}
-        </AnimatedPresentationContainer>
-      </RevealContext>
+      <AnimatedPresentationContainer
+        reveal={{ phase, onRevealChange: close }}
+        active
+        contentLength={text.length}
+      >
+        {text}
+      </AnimatedPresentationContainer>
     )
     const { container, rerender } = render(block(''))
     const shell = container.firstElementChild as HTMLElement
@@ -143,35 +156,39 @@ describe('useAnimatedPresentationHeight', () => {
     shell.firstElementChild!.getBoundingClientRect = () => new DOMRect(0, 0, 320, height)
     await act(async () => rerender(block('one')))
     const mask = shell.lastElementChild as HTMLElement
-    mask.animate = animate
     end()
-    expect(animate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ delay: 240 }))
+    expect(mask.dataset.fade).toBe('open')
     height = 48
     await act(async () => rerender(block('one two')))
-    expect(fade.cancel).toHaveBeenCalled()
+    expect(mask.dataset.fade).toBeUndefined()
     expect(shell.lastElementChild).toBe(mask)
     end()
-    animate.mockClear()
-    fade.cancel.mockClear()
     rerender(block('one two', 'draining'))
-    expect(fade.cancel).toHaveBeenCalled()
-    expect(animate).not.toHaveBeenCalled()
+    expect(mask.dataset.fade).toBeUndefined()
     rerender(block('one two', 'closed'))
-    expect(animate).toHaveBeenLastCalledWith(
-      expect.anything(),
-      expect.objectContaining({ delay: 0 })
-    )
-    act(() => fade.onfinish())
+    expect(mask.dataset.fade).toBe('closed')
+    act(() => {
+      // React selects the prefixed event in jsdom builds without AnimationEvent.
+      const endEvent = 'AnimationEvent' in window ? 'animationend' : 'webkitAnimationEnd'
+      mask.dispatchEvent(new Event(endEvent, { bubbles: true }))
+    })
+    expect(close).toHaveBeenLastCalledWith(false)
     expect(mask.isConnected).toBe(false)
   })
 
   it('speeds up an already running reveal even if the final height is unchanged', async () => {
     const block = (text: string, sourceOpen: boolean): React.JSX.Element => (
-      <RevealContext value={{ phase: sourceOpen ? 'open' : 'closed', onRevealChange: vi.fn() }}>
-        <AnimatedPresentationContainer active contentLength={text.length}>
-          {text}
-        </AnimatedPresentationContainer>
-      </RevealContext>
+      <AnimatedPresentationContainer
+        reveal={{
+          phase: sourceOpen ? 'open' : 'closed',
+          remainingMs: sourceOpen ? undefined : () => 1500,
+          onRevealChange: vi.fn()
+        }}
+        active
+        contentLength={text.length}
+      >
+        {text}
+      </AnimatedPresentationContainer>
     )
     const { container, rerender } = render(block('', true))
     const shell = container.firstElementChild as HTMLElement

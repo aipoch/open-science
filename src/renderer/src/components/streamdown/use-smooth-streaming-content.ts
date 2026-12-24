@@ -1,20 +1,39 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
-import { createPresentationReader, MAX_PENDING } from './message-presentation-blocks'
-import { getUnclosedTrailingFence } from './unclosed-trailing-fence'
+import { createPresentationReader, hasOpenFence, MAX_PENDING } from './message-presentation-blocks'
 
 const BLOCK_INTERVAL_MS = 140
-const SENTENCE_PAUSE_MS = 800
+const IDLE_FLUSH_MS = 650
+const DRAIN_MS = 1600
 
 export type RevealControl = {
   phase: 'open' | 'draining' | 'closed'
-  onRevealChange: (expanding: boolean) => void
+  remainingMs?: () => number
+  onRevealChange: (busy: boolean) => void
 }
 
 type SmoothStreamingContent = {
   content: string
-  isPresenting: boolean
+  isAnimating: boolean
   reveal: RevealControl
+}
+
+// A durable close can trail the last delta. Count that quiet time once, while
+// leaving room for one last reveal even after a prolonged provider pause.
+const createDrainClock = (): { markInput: () => void; remainingMs: () => number } => {
+  let lastInput: number | undefined
+  let deadline: number | undefined
+  return {
+    markInput() {
+      lastInput = performance.now()
+      deadline = undefined
+    },
+    remainingMs() {
+      const now = performance.now()
+      deadline ??= Math.max((lastInput ?? now) + DRAIN_MS, now + 600)
+      return Math.max(0, deadline - now)
+    }
+  }
 }
 
 const useSmoothStreamingContent = (
@@ -25,9 +44,9 @@ const useSmoothStreamingContent = (
   const [visible, setVisible] = useState(() => ({
     source: content,
     end: animateOnMount ? 0 : content.length,
-    isPresenting: animateOnMount
+    isAnimating: animateOnMount
   }))
-  const [expanding, onRevealChange] = useState(false)
+  const [busy, onRevealChange] = useState(false)
   const [read] = useState(createPresentationReader)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
@@ -38,7 +57,7 @@ const useSmoothStreamingContent = (
 
   const finish = useEffectEvent(() => {
     cancel()
-    setVisible({ source: content, end: content.length, isPresenting: false })
+    setVisible({ source: content, end: content.length, isAnimating: false })
   })
 
   // Receiving a delta must never reset the next display deadline. The callback
@@ -46,25 +65,33 @@ const useSmoothStreamingContent = (
   const reveal = useEffectEvent(() => {
     timer.current = undefined
     const [end] = read(content, visible.end, sourceOpen)
-    if (end !== undefined) setVisible({ source: content, end, isPresenting: true })
+    if (end !== undefined) setVisible({ source: content, end, isAnimating: true })
   })
 
   const pending = visible.end !== content.length || visible.source !== content
-  const active = visible.isPresenting || pending
+  const active = visible.isAnimating || pending
   const phase = sourceOpen ? 'open' : pending ? 'draining' : 'closed'
-  const revealControl = useMemo<RevealControl>(() => ({ phase, onRevealChange }), [phase])
+  const [clock] = useState(createDrainClock)
+  useEffect(() => {
+    if (sourceOpen) clock.markInput()
+  }, [clock, content, sourceOpen])
+  const remainingMs = !sourceOpen && active ? clock.remainingMs : undefined
+  const revealControl = useMemo<RevealControl>(
+    () => ({ phase, remainingMs, onRevealChange }),
+    [phase, remainingMs]
+  )
   // Corrections and accessibility bypasses must be visible in the same commit.
   const immediate =
     active &&
-    ((!sourceOpen && !visible.isPresenting) ||
+    ((!sourceOpen && !visible.isAnimating) ||
       !content.startsWith(visible.source) ||
       globalThis.document?.visibilityState === 'hidden' ||
       globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   if (immediate) {
-    setVisible({ source: content, end: content.length, isPresenting: false })
+    setVisible({ source: content, end: content.length, isAnimating: false })
   } else if (!sourceOpen && pending && read(content, visible.end, false).length > MAX_PENDING) {
     // Coalesce the backlog into one Markdown update, keeping the height cap in force.
-    setVisible({ source: content, end: content.length, isPresenting: true })
+    setVisible({ source: content, end: content.length, isAnimating: true })
   }
 
   useEffect(() => {
@@ -75,32 +102,30 @@ const useSmoothStreamingContent = (
     if (timer.current === undefined) timer.current = setTimeout(reveal, BLOCK_INTERVAL_MS)
   }, [content, pending, visible, sourceOpen])
 
-  // An agent can pause before calling a tool without sending a paragraph break.
-  // Keep the turn active while showing the sentence above Thinking.
+  // A quiet provider may be waiting for a tool with no punctuation or separator.
   useEffect(() => {
-    if (!sourceOpen || !pending || !/[。！？.!?][ \t]*$/u.test(content)) return
+    if (!sourceOpen || !pending) return
     const pause = setTimeout(() => {
-      if (!getUnclosedTrailingFence(content)) {
-        setVisible({ source: content, end: content.length, isPresenting: true })
+      if (!hasOpenFence(content)) {
+        setVisible({ source: content, end: content.length, isAnimating: true })
       }
-    }, SENTENCE_PAUSE_MS)
+    }, IDLE_FLUSH_MS)
     return () => clearTimeout(pause)
   }, [sourceOpen, pending, content, visible.end])
 
-  // Bound the entire drain, even if a renderer drops transitionend or commits late.
-  // Updates to the final Markdown must not restart this deadline.
+  // One deadline covers pending text, late DOM commits and lost transition events.
   useEffect(() => {
-    if (sourceOpen || !active) return
-    const limit = setTimeout(finish, 1750)
+    if (!remainingMs) return
+    const limit = setTimeout(finish, remainingMs())
     return () => clearTimeout(limit)
-  }, [active, sourceOpen])
+  }, [remainingMs])
 
   useEffect(() => {
-    if (pending || sourceOpen || !active || expanding) return
-    // Allow the async Markdown commit to start a reveal before releasing the row.
-    const release = setTimeout(finish, BLOCK_INTERVAL_MS)
-    return () => clearTimeout(release)
-  }, [active, pending, sourceOpen, expanding])
+    if (pending || sourceOpen || !active || busy) return
+    // Let the child's layout effect claim the reveal in the same paint.
+    const frame = requestAnimationFrame(finish)
+    return () => cancelAnimationFrame(frame)
+  }, [active, pending, sourceOpen, busy])
 
   useEffect(() => {
     if (!active) return
@@ -118,7 +143,7 @@ const useSmoothStreamingContent = (
   useEffect(() => cancel, [])
   return {
     content: visible.source.slice(0, visible.end),
-    isPresenting: active,
+    isAnimating: active,
     reveal: revealControl
   }
 }

@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import type { RevealControl } from './use-smooth-streaming-content'
 
@@ -7,13 +7,33 @@ const MAX_REVEAL_PX_PER_SECOND = 480
 // Span adjacent commits (including short paragraphs) with ~29 frames at 60 Hz.
 // Only taller reveals and accumulated travel need longer to respect the speed cap.
 const BLOCK_REVEAL_MS = 480
-const CATCH_UP_MS = 1500
-const MASK_HOLD_MS = 240
+export const revealDuration = (distance: number): number =>
+  Math.max(BLOCK_REVEAL_MS, Math.ceil((distance * 1000) / MAX_REVEAL_PX_PER_SECOND))
 
-export const RevealContext = createContext<RevealControl | null>(null)
+// Leave the last part of the drain for the mask fade and the final paint.
+const retimeHeightTransition = (
+  shell: Element,
+  duration: number,
+  remainingMs?: () => number
+): void => {
+  const transition = shell
+    .getAnimations?.()
+    .find(
+      (animation) => 'transitionProperty' in animation && animation.transitionProperty === 'height'
+    )
+  if (!transition) return
+  if (transition.startTime === null && transition.timeline?.currentTime != null) {
+    transition.startTime = transition.timeline.currentTime
+  }
+  if (remainingMs) {
+    const remaining = Math.max(1, remainingMs() - 100)
+    transition.playbackRate = Math.max(1, (duration - Number(transition.currentTime)) / remaining)
+  }
+}
 
 type AnimatedPresentationHeight = {
-  maskRef: RefObject<HTMLDivElement | null>
+  fade: 'open' | 'closed' | undefined
+  clearMask: () => void
   attachNode: RefObject<HTMLDivElement | null>
   height: number | undefined
   maskHeight: number
@@ -23,12 +43,10 @@ type AnimatedPresentationHeight = {
 
 const useAnimatedPresentationHeight = (
   active: boolean,
-  contentLength: number
+  contentLength: number,
+  control?: RevealControl
 ): AnimatedPresentationHeight => {
-  const { phase = 'open', onRevealChange } = useContext(RevealContext) ?? {}
-  const sourceOpen = phase === 'open'
-  const maskRef = useRef<HTMLDivElement>(null)
-  const deadline = useRef(0)
+  const { phase = 'open', onRevealChange, remainingMs } = control ?? {}
   const attachNode = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ height: 0, maskHeight: 0, duration: 0 })
   const previousLength = useRef(active ? 0 : contentLength)
@@ -39,10 +57,12 @@ const useAnimatedPresentationHeight = (
 
   // Streamdown may commit a block in a later React transition or worker pass.
   // Arm one reveal per append, then measure when the text actually reaches the DOM.
+  const [waiting, setWaiting] = useState(false)
   const pending = useRef(false)
   useLayoutEffect(() => {
     pending.current = animate && contentLength > previousLength.current
     previousLength.current = contentLength
+    setWaiting(pending.current)
   }, [animate, contentLength])
 
   useLayoutEffect(() => {
@@ -64,23 +84,22 @@ const useAnimatedPresentationHeight = (
         return {
           height,
           maskHeight: height - start,
-          duration: Math.max(
-            BLOCK_REVEAL_MS,
-            Math.ceil(((height - edge) * 1000) / MAX_REVEAL_PX_PER_SECOND)
-          )
+          duration: revealDuration(height - edge)
         }
       })
     }
-    const changes = new MutationObserver(() => {
-      if (!pending.current) return
+    const commit = (): void => {
+      measure(pending.current)
       pending.current = false
-      measure(true)
+      setWaiting(false)
+    }
+    const changes = new MutationObserver(() => {
+      if (pending.current) commit()
     })
     changes.observe(node, { subtree: true, childList: true, characterData: true })
-    // Reflow alone (fonts, width, media) must never hide already visible lines.
     const resize = new ResizeObserver(() => measure(false))
     resize.observe(node)
-    measure(pending.current)
+    commit()
     return () => {
       changes.disconnect()
       resize.disconnect()
@@ -90,54 +109,21 @@ const useAnimatedPresentationHeight = (
   const maskHeight = animate ? size.maskHeight : 0
   const expanding = animate && size.duration > 0
 
-  // Keep the same drain deadline across late Markdown reflows.
   useLayoutEffect(() => {
-    if (!animate || sourceOpen) deadline.current = 0
-    else deadline.current ||= performance.now() + CATCH_UP_MS
-    if (!expanding) return
+    if (expanding)
+      retimeHeightTransition(attachNode.current!.parentElement!, size.duration, remainingMs)
+  }, [expanding, size, remainingMs])
 
-    const shell = attachNode.current!.parentElement!
-    const transition = shell
-      .getAnimations?.()
-      .find(
-        (animation) =>
-          'transitionProperty' in animation && animation.transitionProperty === 'height'
-      )
-    if (!transition) return
-
-    // A pending CSS transition normally starts on the next tick. Anchor it to
-    // this frame so each retarget continues straight from the painted edge.
-    if (transition.startTime === null && transition.timeline?.currentTime != null) {
-      transition.startTime = transition.timeline.currentTime
-    }
-    if (!sourceOpen) {
-      const remaining = Math.max(1, deadline.current - performance.now())
-      const travel = size.duration - Number(transition.currentTime)
-      transition.playbackRate = Math.max(1, travel / remaining)
-    }
-  }, [animate, sourceOpen, expanding, size])
-
-  // A new block cancels both the quiet period and the fade. Only a settled
-  // height can start the countdown, so long reveals never lose their mask.
+  const busy = animate && (waiting || expanding || maskHeight > 0)
   useLayoutEffect(() => {
-    const mask = maskRef.current
-    if (!mask || expanding || phase === 'draining') return
-    const fade = mask.animate([{ opacity: 1 }, { opacity: 0 }], {
-      delay: sourceOpen ? MASK_HOLD_MS : 0,
-      duration: sourceOpen ? 100 : 50,
-      fill: 'forwards'
-    })
-    fade.onfinish = () => setSize((previous) => ({ ...previous, maskHeight: 0 }))
-    return () => fade.cancel()
-  }, [contentLength, expanding, maskHeight, phase, sourceOpen])
-
-  useLayoutEffect(() => {
-    if (!expanding || !onRevealChange) return
+    if (!busy || !onRevealChange) return
     onRevealChange(true)
     return () => onRevealChange(false)
-  }, [expanding, onRevealChange])
+  }, [busy, onRevealChange])
+
   return {
-    maskRef,
+    fade: expanding || waiting || phase === 'draining' ? undefined : phase,
+    clearMask: () => setSize((previous) => ({ ...previous, maskHeight: 0 })),
     attachNode,
     height: animate ? size.height : undefined,
     maskHeight,

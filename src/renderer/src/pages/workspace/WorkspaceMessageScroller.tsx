@@ -94,7 +94,7 @@ import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
 import { WorkspaceCollapsibleAnimationProvider } from './WorkspaceCollapsiblePanel'
-import { AgentLoadingIndicator, WorkspaceAgentLoadingRow } from './WorkspaceAgentLoadingRow'
+import { WorkspaceAgentLoadingRow } from './WorkspaceAgentLoadingRow'
 import { createMessageFileReferenceResolver } from './message-working-files'
 import { useWorkspaceArtifactVisibility, type MessageArtifact } from './WorkspaceArtifactVisibility'
 import { WorkspaceContextCompactionActivityRow } from './WorkspaceContextCompactionActivityRow'
@@ -3222,16 +3222,13 @@ const WorkspaceMessageScrollerImpl = ({
                 ) : transcriptWindow.end === conversationItems.length &&
                   showThinkingFooter &&
                   activeSession ? (
-                  <TurnFooterRow messageId={`${activeSession.id}-agent-loading`}>
-                    <div className="mt-3 min-h-6">
-                      <AgentLoadingIndicator
-                        sessionId={activeSession.id}
-                        phase="thinking"
-                        agentStatus={activeSession.agentStatus}
-                        visiblePermissionPending={visiblePermissionPending}
-                      />
-                    </div>
-                  </TurnFooterRow>
+                  <WorkspaceAgentLoadingRow
+                    compact
+                    sessionId={activeSession.id}
+                    phase="thinking"
+                    agentStatus={activeSession.agentStatus}
+                    visiblePermissionPending={visiblePermissionPending}
+                  />
                 ) : transcriptWindow.end === conversationItems.length &&
                   agentLoadingPhase !== 'hidden' &&
                   activeSession ? (

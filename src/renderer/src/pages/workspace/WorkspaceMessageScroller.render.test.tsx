@@ -59,7 +59,7 @@ vi.mock('@/components/streamdown/use-smooth-streaming-content', () => ({
     content: string,
     sourceOpen: boolean,
     animateOnMount = sourceOpen
-  ) => ({ content, isPresenting: animateOnMount })
+  ) => ({ content, isAnimating: animateOnMount })
 }))
 
 vi.mock('@/components/ui/message-scroller', () => {

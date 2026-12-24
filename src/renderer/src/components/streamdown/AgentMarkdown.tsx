@@ -50,12 +50,11 @@ import {
 import { LinkSafetyModal } from './LinkSafetyModal'
 import { SessionMessageLink } from './SessionMessageLink'
 import { createStreamingBlockquote } from './streaming-blockquote'
-import { RevealContext } from './use-animated-presentation-height'
 import { AnimatedPresentationContainer } from './AnimatedPresentationContainer'
 import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
 import { useCodeHighlighter } from './use-code-highlighter'
-import { useSmoothStreamingContent } from './use-smooth-streaming-content'
+import { useSmoothStreamingContent, type RevealControl } from './use-smooth-streaming-content'
 import { registerAgentMarkdownRoot } from './mermaid-source-registry'
 import { cn } from '@/lib/utils'
 
@@ -79,6 +78,7 @@ type AgentMarkdownProps = {
 }
 
 type RichAgentMarkdownProps = AgentMarkdownProps & {
+  reveal?: RevealControl
   incrementalBlocks?: boolean
 }
 
@@ -350,6 +350,7 @@ const RichAgentMarkdown = memo(
     allowMedia = true,
     sessionLinks = false,
     components,
+    reveal,
     incrementalBlocks = false,
     extension
   }: RichAgentMarkdownProps): React.JSX.Element => {
@@ -412,7 +413,11 @@ const RichAgentMarkdown = memo(
     }, [components, extension, sessionLinks, isAnimating])
 
     return (
-      <AnimatedPresentationContainer active={isAnimating} contentLength={renderedContent.length}>
+      <AnimatedPresentationContainer
+        reveal={reveal}
+        active={isAnimating}
+        contentLength={renderedContent.length}
+      >
         <div
           ref={rootRef}
           className={cn(
@@ -462,6 +467,7 @@ const PresentedAgentMarkdown = memo(
     allowMedia = true,
     sessionLinks = false,
     components,
+    reveal,
     incrementalBlocks = true,
     extension,
     fallback
@@ -479,6 +485,7 @@ const PresentedAgentMarkdown = memo(
         allowMedia={allowMedia}
         sessionLinks={sessionLinks}
         components={components}
+        reveal={reveal}
         incrementalBlocks={incrementalBlocks}
         extension={extension}
       />
@@ -490,31 +497,9 @@ PresentedAgentMarkdown.displayName = 'PresentedAgentMarkdown'
 
 // Keeps renderer-specific failures from unmounting the surrounding workspace.
 const AgentMarkdown = memo(
-  ({
-    content,
-    isAnimating = false,
-    allowMedia = true,
-    sessionLinks = false,
-    components,
-    extension,
-    fallback
-  }: AgentMarkdownProps): React.JSX.Element => {
+  ({ content, isAnimating = false, ...props }: AgentMarkdownProps): React.JSX.Element => {
     const presentation = useSmoothStreamingContent(content, isAnimating)
-
-    return (
-      <RevealContext value={presentation.reveal}>
-        <PresentedAgentMarkdown
-          content={presentation.content}
-          isAnimating={presentation.isPresenting}
-          allowMedia={allowMedia}
-          sessionLinks={sessionLinks}
-          components={components}
-          incrementalBlocks={false}
-          extension={extension}
-          fallback={fallback}
-        />
-      </RevealContext>
-    )
+    return <PresentedAgentMarkdown {...props} {...presentation} incrementalBlocks={false} />
   }
 )
 

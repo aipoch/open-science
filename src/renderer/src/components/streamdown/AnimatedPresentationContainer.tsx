@@ -3,16 +3,24 @@ import { memo, type CSSProperties, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { useAnimatedPresentationHeight } from './use-animated-presentation-height'
 
+import type { RevealControl } from './use-smooth-streaming-content'
+
 type AnimatedPresentationContainerProps = {
+  reveal?: RevealControl
   active: boolean
   contentLength: number
   children: ReactNode
 }
 
 const AnimatedPresentationContainer = memo(
-  ({ active, contentLength, children }: AnimatedPresentationContainerProps): React.JSX.Element => {
-    const { maskRef, attachNode, height, transition, maskHeight, settle } =
-      useAnimatedPresentationHeight(active, contentLength)
+  ({
+    active,
+    contentLength,
+    children,
+    reveal
+  }: AnimatedPresentationContainerProps): React.JSX.Element => {
+    const { fade, clearMask, attachNode, height, transition, maskHeight, settle } =
+      useAnimatedPresentationHeight(active, contentLength, reveal)
 
     return (
       <div
@@ -29,7 +37,8 @@ const AnimatedPresentationContainer = memo(
         </div>
         {height !== undefined && maskHeight > 0 ? (
           <div
-            ref={maskRef}
+            data-fade={fade}
+            onAnimationEnd={fade ? clearMask : undefined}
             aria-hidden="true"
             data-agent-markdown-presentation-mask=""
             className="agent-markdown-presentation-mask"

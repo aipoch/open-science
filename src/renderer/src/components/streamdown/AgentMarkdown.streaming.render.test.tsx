@@ -27,18 +27,6 @@ vi.mock('@streamdown/mermaid', () => {
 })
 
 describe('AgentMarkdown streaming presentation', () => {
-  it('does not mask a waiting stream before any height growth or after completion', async () => {
-    const content = 'First block.\n\nSecond block.'
-    await act(async () => root.render(<PresentedAgentMarkdown content={content} isAnimating />))
-    const shell = container.querySelector<HTMLElement>('[data-agent-markdown-presentation]')
-    expect(shell?.style.transition).toBe('none')
-    expect(container.querySelector('[data-agent-markdown-presentation-mask]')).toBeNull()
-
-    await act(async () => root.render(<PresentedAgentMarkdown content={content} />))
-    expect(container.querySelector('[data-agent-markdown-presentation-mask]')).toBeNull()
-    expect(shell?.style.height).toBe('')
-  })
-
   let container: HTMLDivElement
   let root: Root
 
