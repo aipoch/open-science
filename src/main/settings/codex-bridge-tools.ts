@@ -23,6 +23,7 @@ import {
 import { listPdfElementsInput, readPdfElementInput } from '../literature/pdf-structure/agent-reader'
 import {
   LITERATURE_LIBRARY_MCP_SERVER_NAME,
+  LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_DOCUMENT_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_REFERENCES_TOOL_NAME,
   LITERATURE_LIBRARY_PREPARE_LATEX_TOOL_NAME,
@@ -174,6 +175,15 @@ const LIBRARY_CORE_TOOLS: ResponsesNamespacedTool[] = [
       candidate: candidate.optional(),
       pdfUrl: z.string().url().max(4_096).optional()
     })
+  ),
+  tool(
+    LITERATURE_LIBRARY_MCP_SERVER_NAME,
+    LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME,
+    'Attach a PDF already saved in the current session workspace or Notebook data to one existing Library record as its full-text attachment. Does not create a record or fetch URLs.',
+    z.object({
+      itemId,
+      path: z.string().trim().min(1).max(4_096)
+    })
   )
 ]
 
@@ -182,11 +192,13 @@ const LIBRARY_OPTIONAL_TOOLS: Readonly<{
   formatCitationDocument: ResponsesNamespacedTool
   prepareLatexBundle: ResponsesNamespacedTool
   acquirePdf: ResponsesNamespacedTool
+  attachPdf: ResponsesNamespacedTool
 }> = {
   formatReferences: LIBRARY_CORE_TOOLS[3]!,
   formatCitationDocument: LIBRARY_CORE_TOOLS[4]!,
   prepareLatexBundle: LIBRARY_CORE_TOOLS[5]!,
-  acquirePdf: LIBRARY_CORE_TOOLS[7]!
+  acquirePdf: LIBRARY_CORE_TOOLS[7]!,
+  attachPdf: LIBRARY_CORE_TOOLS[8]!
 }
 
 const libraryTools = (
@@ -195,6 +207,7 @@ const libraryTools = (
     formatCitationDocument?: boolean
     prepareLatexBundle?: boolean
     acquirePdf?: boolean
+    attachPdf?: boolean
   } = {}
 ): ResponsesNamespacedTool[] => [
   ...LIBRARY_CORE_TOOLS.slice(0, 3),
@@ -204,7 +217,8 @@ const libraryTools = (
     : [LIBRARY_OPTIONAL_TOOLS.formatCitationDocument]),
   ...(options.prepareLatexBundle === false ? [] : [LIBRARY_OPTIONAL_TOOLS.prepareLatexBundle]),
   LIBRARY_CORE_TOOLS[6]!,
-  ...(options.acquirePdf === false ? [] : [LIBRARY_OPTIONAL_TOOLS.acquirePdf])
+  ...(options.acquirePdf === false ? [] : [LIBRARY_OPTIONAL_TOOLS.acquirePdf]),
+  ...(options.attachPdf === false ? [] : [LIBRARY_OPTIONAL_TOOLS.attachPdf])
 ]
 
 const LITERATURE_CORE_TOOLS: ResponsesNamespacedTool[] = [
@@ -308,6 +322,7 @@ export const createCodexBridgeMcpTools = (options: {
         formatCitationDocument?: boolean
         prepareLatexBundle?: boolean
         acquirePdf?: boolean
+        attachPdf?: boolean
       }
   literature?: boolean | { elements?: boolean; annotations?: boolean }
   artifacts?: boolean

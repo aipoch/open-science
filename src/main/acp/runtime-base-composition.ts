@@ -486,6 +486,17 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
                 projectId,
                 sessionId: appSessionId
               }),
+            ...(options.literatureLibrary!.attachPdf
+              ? {
+                  attachPdf: (request) =>
+                    options.literatureLibrary!.attachPdf!({
+                      ...request,
+                      projectId,
+                      sessionId: appSessionId,
+                      workspaceCwd
+                    })
+                }
+              : {}),
             ...(options.literatureLibrary!.acquirePdf
               ? {
                   acquirePdf: (request) =>

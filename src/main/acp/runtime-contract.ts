@@ -202,6 +202,14 @@ export type AcpRuntimeOptions = {
     agent: import('../pptx-edit/agent-handler').PptxAgentHandler
   }>
   literatureLibrary?: Readonly<{
+    attachPdf?: (request: {
+      projectId: string
+      sessionId: string
+      workspaceCwd: string
+      itemId: string
+      path: string
+      signal?: AbortSignal
+    }) => Promise<import('../literature/library-mcp-server').LiteratureLibraryAttachPdfResult>
     acquirePdf?: (request: {
       candidate: LiteratureLibraryDiscovery
       pdfUrl?: string

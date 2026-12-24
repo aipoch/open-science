@@ -396,6 +396,7 @@ const LIBRARY_AUTO_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
   'open-science-library/format_citation_document',
   'open-science-library/prepare_latex_bundle',
   'open-science-library/save_to_inbox',
+  'open-science-library/attach_library_pdf',
   'open-science-library/acquire_pdf',
   'open-science-literature/read_document',
   'open-science-literature/list_pdf_elements',

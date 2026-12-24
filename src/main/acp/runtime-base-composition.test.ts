@@ -214,6 +214,25 @@ describe('ACP Runtime base composition', () => {
       const acquirePdf = vi.fn<
         (request: { signal?: AbortSignal }) => Promise<{ status: 'not-found' }>
       >(async () => ({ status: 'not-found' }))
+      const attachPdf = vi.fn(
+        async (request: {
+          itemId: string
+          path: string
+          signal?: AbortSignal
+          projectId: string
+          sessionId: string
+          workspaceCwd: string
+        }) => ({
+          itemId: request.itemId,
+          title: 'A paper',
+          attachmentId: 'attachment-1',
+          versionId: 'version-1',
+          filename: 'paper.pdf',
+          checksum: 'a'.repeat(64),
+          sizeBytes: 12,
+          pageCount: 3
+        })
+      )
       const saveToInbox = vi.fn(async () => ({ results: [], cancelled: true }))
       const resolveSaveReferences = vi.fn(async () => [])
       const readCandidateFile = vi.fn(async () => '{}')
@@ -223,6 +242,7 @@ describe('ACP Runtime base composition', () => {
         mcpHttpHost: host,
         literatureLibrary: {
           acquirePdf,
+          attachPdf,
           searchLibrary: vi.fn(),
           readAbstract: vi.fn(),
           readPdf: vi.fn(),
@@ -251,6 +271,20 @@ describe('ACP Runtime base composition', () => {
         signal: controller.signal,
         projectId: 'project-1',
         sessionId: 'session-1'
+      })
+      const attached = await handler!.attachPdf!({
+        itemId: 'item-1',
+        path: 'inputs/paper.pdf',
+        signal: controller.signal
+      })
+      expect(attached).toMatchObject({ attachmentId: 'attachment-1', pageCount: 3 })
+      expect(attachPdf).toHaveBeenCalledWith({
+        itemId: 'item-1',
+        path: 'inputs/paper.pdf',
+        signal: controller.signal,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        workspaceCwd: '/workspace'
       })
       const saved = await handler!.saveToInbox({
         candidates: [candidate],
