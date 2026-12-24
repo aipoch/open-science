@@ -8,7 +8,8 @@ import {
   introductionAssetMime,
   validIntroductionAsset
 } from '../../../../shared/introduction-assets'
-import { type IntroductionAsset } from '../../../../shared/introduction-runtime'
+import type { IntroductionAsset } from '../../../../shared/introduction-runtime'
+import { INTRODUCTION_PREVIEW_ACTIVE_BYTES } from './package-introduction-content'
 
 export { INTRODUCTION_ASSET_READ_CONCURRENCY }
 export type DirectorySource = {
@@ -40,24 +41,38 @@ export function directoryAsset(source: DirectorySource, path: string): Introduct
     throw new Error('Invalid introduction asset path.')
   return { ...source, path, mimeType }
 }
-export function directoryReader(
-  source?: IntroductionSources
-): ((path: string, signal: AbortSignal) => Promise<Blob>) | undefined {
+export type IntroductionAssetReader = (path: string, signal: AbortSignal) => Promise<Blob>
+
+// One reader per frame. Both initial dependencies and script requests can stay alive
+// in the guest until it closes, so only failed reads return their reservation.
+export function directoryReader(source?: IntroductionSources): IntroductionAssetReader | undefined {
   if (!source) return
-  if ('scope' in source)
-    return async (path, signal) =>
-      (await readIntroductionAsset(directoryAsset(source, path), signal)).blob
-  const files = new Map(source.map((asset) => [asset.path, asset]))
+  const files = 'scope' in source ? undefined : new Map(source.map((asset) => [asset.path, asset]))
+  let remaining = INTRODUCTION_PREVIEW_ACTIVE_BYTES
   return async (path, signal) => {
-    const asset = files.get(path)
+    const asset = 'scope' in source ? directoryAsset(source, path) : files?.get(path)
     if (!asset) throw new Error('Unavailable introduction dependency: ' + path)
-    return (await readIntroductionAsset(asset, signal)).blob
+    if (!remaining) throw new Error('Introduction preview budget exceeded.')
+    let reserved = 0
+    const reserve = (bytes: number): void => {
+      if (bytes > remaining) throw new Error('Introduction preview budget exceeded.')
+      remaining -= bytes
+      reserved = bytes
+    }
+    try {
+      return (await readIntroductionAsset(asset, signal, MAX_PREVIEW_BYTES, reserve)).blob
+    } catch (error) {
+      remaining += reserved
+      throw error
+    }
   }
 }
+
 export async function readIntroductionAsset(
   asset: IntroductionAssetSource,
   signal: AbortSignal,
-  maxBytes = MAX_PREVIEW_BYTES
+  maxBytes: number,
+  reserve?: (bytes: number) => void
 ): Promise<IntroductionAsset> {
   signal.throwIfAborted()
   const { path, mimeType } = asset
@@ -68,6 +83,7 @@ export async function readIntroductionAsset(
     throw new Error('Introduction asset too large.')
   if ('file' in asset) {
     if (asset.file.size !== asset.size) throw new Error('Unexpected introduction asset size.')
+    reserve?.(asset.file.size)
     return { path, mimeType, blob: asset.file.slice(0, asset.size, mimeType) }
   }
   const request = {
@@ -106,6 +122,7 @@ export async function readIntroductionAsset(
       result.content.length !== Math.ceil((end - offset) / 3) * 4
     )
       throw new Error('Incomplete introduction asset.')
+    if (offset === 0) reserve?.(size)
     const binary = atob(result.content)
     if (binary.length !== end - offset) throw new Error('Unexpected introduction asset size.')
     chunks.push(Uint8Array.from(binary, (c) => c.charCodeAt(0)))

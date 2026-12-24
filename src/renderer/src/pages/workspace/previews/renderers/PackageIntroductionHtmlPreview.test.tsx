@@ -410,6 +410,65 @@ describe('HTML package introduction preview', () => {
     expect(slice).not.toHaveBeenCalled()
   })
 
+  it('bounds the combined draft assets before slicing and starts fresh for a new preview', async () => {
+    // Simulate the file metadata without allocating 128 MiB in the test runner.
+    const file = new File(['png'], 'image.png')
+    const size = 8 * 1024 ** 2
+    Object.defineProperty(file, 'size', { value: size })
+    const slice = vi.spyOn(file, 'slice')
+    const assets = Array.from({ length: 17 }, (_, i) => ({
+      file,
+      size,
+      path: 'images/' + i + '.png',
+      mimeType: 'image/png'
+    }))
+    const signal = new AbortController().signal
+    const reader = directoryReader(assets)!
+    const markup = assets.map(({ path }) => '<img src="./' + path + '">').join('')
+    await expect(
+      prepareIntroduction(markup, {
+        readAsset: reader,
+        signal,
+        businessImage: async () => undefined
+      })
+    ).rejects.toThrow('budget')
+    expect(slice).toHaveBeenCalledTimes(16)
+    await expect(directoryReader(assets)!(assets[0].path, signal)).resolves.toBeDefined()
+  })
+
+  it('reserves the reported size while pages are pending and releases failed reads', async () => {
+    const reader = directoryReader({
+      scope: { requestId: 'request-1' },
+      attachmentId: file.id,
+      expectedSha256: file.sha256
+    })!
+    const gate = Promise.withResolvers<ArtifactPreviewResult>()
+    read.mockImplementation(({ offset }) =>
+      offset
+        ? gate.promise
+        : {
+            ...encoded('x'),
+            size: 8 * 1024 ** 2,
+            truncated: true,
+            nextOffset: 1
+          }
+    )
+    const signal = new AbortController().signal
+    const pending = Promise.allSettled(
+      Array.from({ length: 16 }, (_, i) => reader('data/' + i + '.txt', signal))
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(32))
+    read.mockResolvedValue(encoded('ok'))
+    try {
+      await expect(reader('data/extra.txt', signal)).rejects.toThrow('budget')
+      expect(read).toHaveBeenCalledTimes(32)
+    } finally {
+      gate.reject(new Error('disconnected'))
+      await pending
+    }
+    await expect(reader('data/extra.txt', signal)).resolves.toBeDefined()
+  })
+
   it('joins bounded case reads and sends offsets until the asset is complete', async () => {
     const reader = directoryReader({
       scope: { requestId: 'request-1' },

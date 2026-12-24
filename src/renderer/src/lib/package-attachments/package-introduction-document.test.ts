@@ -4,8 +4,9 @@ import {
   packageAttachmentPreviewPath,
   parsePackageNoteDestination
 } from '../../../../shared/package-attachment'
+import { directoryReader } from './package-introduction-assets'
 import { introductionDocumentParts } from './package-introduction-document'
-import { INTRODUCTION_IMAGE_ACTIVE_BYTES } from './package-introduction-content'
+import { INTRODUCTION_PREVIEW_ACTIVE_BYTES } from './package-introduction-content'
 import {
   PackageIntroductionImages,
   type ResolvePackageIntroductionImage
@@ -147,7 +148,7 @@ it('resumes the same visible image after the last shared reference frees space',
     Object.defineProperty(file, 'size', { value: size })
     return { file, mimeType: file.type }
   }
-  const half = INTRODUCTION_IMAGE_ACTIVE_BYTES / 2
+  const half = INTRODUCTION_PREVIEW_ACTIVE_BYTES / 2
   const source = draft('first.png', half)
   const first = images.retain(source)!
   const duplicate = images.retain(source)!
@@ -337,7 +338,7 @@ it('does not decode unused draft assets when previewing a folder', async () => {
     '<p>Body</p>',
     () => undefined,
     new AbortController().signal,
-    [{ file, path: 'data/unused.txt', size: 1, mimeType: 'text/plain' }]
+    directoryReader([{ file, path: 'data/unused.txt', size: 1, mimeType: 'text/plain' }])
   )
   expect(parts).toEqual(['<p>Body</p>'])
 })

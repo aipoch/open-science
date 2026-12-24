@@ -4,7 +4,7 @@ import type { PackageAttachmentIndex } from '../../../../shared/package-attachme
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
-  INTRODUCTION_IMAGE_ACTIVE_BYTES,
+  INTRODUCTION_PREVIEW_ACTIVE_BYTES,
   INTRODUCTION_IMAGE_MAX_CONCURRENT_READS,
   canPreviewIntroductionImage,
   readIntroductionRasterBlob
@@ -120,7 +120,7 @@ export class PackageIntroductionImages {
   private readonly waiting = new Set<() => void>()
 
   private wakeReaders(): void {
-    if (this.activeBytes === INTRODUCTION_IMAGE_ACTIVE_BYTES) return
+    if (this.activeBytes === INTRODUCTION_PREVIEW_ACTIVE_BYTES) return
     for (const start of this.waiting) {
       if (this.activeReads >= INTRODUCTION_IMAGE_MAX_CONCURRENT_READS) break
       start()
@@ -137,7 +137,7 @@ export class PackageIntroductionImages {
       const start = (): void => {
         if (
           this.activeReads >= INTRODUCTION_IMAGE_MAX_CONCURRENT_READS ||
-          this.activeBytes + needed > INTRODUCTION_IMAGE_ACTIVE_BYTES
+          this.activeBytes + needed > INTRODUCTION_PREVIEW_ACTIVE_BYTES
         )
           return
         this.waiting.delete(start)
@@ -164,7 +164,7 @@ export class PackageIntroductionImages {
     // when full, then retry the same shared promise once enough bytes are free.
     let needed = 1
     const reserve = (bytes: number): boolean => {
-      if (this.activeBytes + bytes > INTRODUCTION_IMAGE_ACTIVE_BYTES) {
+      if (this.activeBytes + bytes > INTRODUCTION_PREVIEW_ACTIVE_BYTES) {
         needed = bytes
         return false
       }

@@ -137,7 +137,8 @@ export function PackageIntroductionFrame({
       port = event.ports[0]
       if (!supportsIntroduction(event.data)) return fail()
       const acceptOpen = introductionOpens(nonce)
-      const requestAsset = introductionRequests(nonce, signal, directoryReader(assets))
+      const readAsset = directoryReader(assets)
+      const requestAsset = introductionRequests(nonce, signal, readAsset)
       let ready = false
       const channel = port
       const reply = (message: ImageReply): void => channel.postMessage(message)
@@ -194,8 +195,7 @@ export function PackageIntroductionFrame({
         const href = acceptOpen(data)?.href
         if (href && parsePackageNoteDestination(href)) open(href)
       }
-      // Dynamic reads share the selected entry scope and lifetime.
-      void introductionDocumentParts(content, resolve, signal, assets, (count) => {
+      void introductionDocumentParts(content, resolve, signal, readAsset, (count) => {
         window.clearTimeout(timeout)
         timeout = window.setTimeout(fail, introductionFrameTimeoutMs(count))
       })

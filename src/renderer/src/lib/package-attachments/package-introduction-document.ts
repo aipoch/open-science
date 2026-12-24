@@ -1,6 +1,6 @@
 import { parsePackageNoteDestination } from '../../../../shared/package-attachment'
 import { prepareIntroduction } from '../../../../shared/introduction-runtime'
-import { directoryReader, type IntroductionSources } from './package-introduction-assets'
+import type { IntroductionAssetReader } from './package-introduction-assets'
 import type {
   IntroductionImage,
   ResolvePackageIntroductionImage
@@ -14,12 +14,12 @@ export async function introductionDocumentParts(
   content: string,
   resolveImage: ResolvePackageIntroductionImage,
   signal: AbortSignal,
-  assets?: IntroductionSources,
+  readAsset?: IntroductionAssetReader,
   onCount?: (count: number) => void
 ): ReturnType<typeof prepareIntroduction<ImageReference & { id: string }>> {
   const parts = await prepareIntroduction<ImageReference>(content, {
     signal,
-    readAsset: directoryReader(assets),
+    readAsset,
     onCount,
     async businessImage(src) {
       const destination = src.trim()
