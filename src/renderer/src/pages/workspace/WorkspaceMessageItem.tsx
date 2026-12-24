@@ -1,6 +1,7 @@
 import type { WorkspaceMessageSendRecovery } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { providerDisplayName } from '@/lib/provider-display-name'
 import { Alert } from '@/components/ui/alert'
+import { RevealContext } from '@/components/streamdown/use-animated-presentation-height'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -225,9 +226,6 @@ type WorkspaceMessageItemProps = {
   onPresentationChange?: (messageId: string, presenting: boolean) => void
   presentationSourceOpen?: boolean
   presentationAnimateOnMount?: boolean
-  // A trailing buffered reply can reserve the loading-row geometry it replaces. When another
-  // live row remains below it, the message keeps only its natural text-line height.
-  reserveLoadingRowHeight?: boolean
   // Whole-window find owns scroll positioning while it is open.
   skipScrollAnchorOnMount?: boolean
   disableScrollAnchor?: boolean
@@ -1529,7 +1527,6 @@ const WorkspaceMessageItemImpl = ({
   onPresentationChange,
   presentationSourceOpen,
   presentationAnimateOnMount,
-  reserveLoadingRowHeight = true,
   skipScrollAnchorOnMount = false,
   disableScrollAnchor: suppressScrollAnchor = false,
   reviewerCorrectionState = 'failed'
@@ -2165,29 +2162,34 @@ const WorkspaceMessageItemImpl = ({
               </div>
             )
           ) : (
-            <WorkspaceAssistantMessageSurface
-              className={cn(
-                'select-text overflow-visible',
-                // Reserve the tallest loading-row geometry only when this reply replaces that row.
-                // If Thinking or a live tool remains below, the buffered message stays at line height.
-                isAssistantPresenting && (reserveLoadingRowHeight ? 'min-h-14' : 'min-h-5')
-              )}
-            >
-              {liveMessageContent ? (
-                annotationPort || bookmarks.scoped ? (
-                  <TextAnnotationSurface
-                    source={{
-                      kind: 'agent-message',
-                      sessionId: annotationPort?.sessionId ?? bookmarks.sessionId ?? '',
-                      messageId: message.id
-                    }}
-                    activeAnnotations={annotationPort?.activeAnnotations}
-                    onAdd={annotationPort?.onAdd}
-                    onUpdateNote={annotationPort?.onUpdateNote}
-                    onRemove={annotationPort?.onRemove}
-                    onError={annotationPort?.onError}
-                    isAnimating={isAssistantPresenting}
-                  >
+            <WorkspaceAssistantMessageSurface className="select-text overflow-visible">
+              <RevealContext value={assistantPresentation.reveal}>
+                {liveMessageContent ? (
+                  annotationPort || bookmarks.scoped ? (
+                    <TextAnnotationSurface
+                      source={{
+                        kind: 'agent-message',
+                        sessionId: annotationPort?.sessionId ?? bookmarks.sessionId ?? '',
+                        messageId: message.id
+                      }}
+                      activeAnnotations={annotationPort?.activeAnnotations}
+                      onAdd={annotationPort?.onAdd}
+                      onUpdateNote={annotationPort?.onUpdateNote}
+                      onRemove={annotationPort?.onRemove}
+                      onError={annotationPort?.onError}
+                      isAnimating={isAssistantPresenting}
+                    >
+                      <SessionMessageMarkdown
+                        content={assistantPresentation.content}
+                        isAnimating={isAssistantPresenting}
+                        artifacts={fileReferences}
+                        workspaceCwd={workspaceCwd}
+                        notebookReference={notebookReference}
+                        onPreviewArtifact={onPreviewArtifact}
+                        onPreviewArtifactModal={onPreviewArtifactModal}
+                      />
+                    </TextAnnotationSurface>
+                  ) : (
                     <SessionMessageMarkdown
                       content={assistantPresentation.content}
                       isAnimating={isAssistantPresenting}
@@ -2197,19 +2199,9 @@ const WorkspaceMessageItemImpl = ({
                       onPreviewArtifact={onPreviewArtifact}
                       onPreviewArtifactModal={onPreviewArtifactModal}
                     />
-                  </TextAnnotationSurface>
-                ) : (
-                  <SessionMessageMarkdown
-                    content={assistantPresentation.content}
-                    isAnimating={isAssistantPresenting}
-                    artifacts={fileReferences}
-                    workspaceCwd={workspaceCwd}
-                    notebookReference={notebookReference}
-                    onPreviewArtifact={onPreviewArtifact}
-                    onPreviewArtifactModal={onPreviewArtifactModal}
-                  />
-                )
-              ) : null}
+                  )
+                ) : null}
+              </RevealContext>
               <MessageImageList images={message.images ?? []} />
               <MessageArtifactList onPreviewArtifact={onPreviewArtifact} artifacts={artifacts} />
               {showAssistantFooter && !isAssistantPresenting ? (
@@ -2365,7 +2357,6 @@ const areWorkspaceMessageItemPropsEqual = (
   previous.onPresentationChange === next.onPresentationChange &&
   (previous.presentationSourceOpen ?? true) === (next.presentationSourceOpen ?? true) &&
   previous.presentationAnimateOnMount === next.presentationAnimateOnMount &&
-  (previous.reserveLoadingRowHeight ?? true) === (next.reserveLoadingRowHeight ?? true) &&
   (previous.disableScrollAnchor ?? false) === (next.disableScrollAnchor ?? false)
 
 const WorkspaceMessageItem = memo(WorkspaceMessageItemImpl, areWorkspaceMessageItemPropsEqual)

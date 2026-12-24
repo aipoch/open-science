@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,10 +70,24 @@ describe('useSmoothStreamingContent', () => {
     expect(partial.length).toBeGreaterThan(0)
     expect(('prefix' + target).startsWith(partial)).toBe(true)
     await renderProbe('prefix' + target, false)
-    expect(snapshots.at(-1)).toEqual({ content: 'prefix' + target, presenting: false })
-    expect(vi.getTimerCount()).toBe(0)
+    expect(snapshots.at(-1)?.content).toBe('prefix' + target)
     await advance(1_000)
     expect(snapshots.at(-1)).toEqual({ content: 'prefix' + target, presenting: false })
+  })
+
+  it('bounds the entire drain even if transitionend is missing and the final text changes', async () => {
+    const { result, rerender } = renderHook(
+      ({ text, open }) => useSmoothStreamingContent(text, open),
+      { initialProps: { text: 'First', open: true } }
+    )
+    act(() => result.current.reveal.onRevealChange(true))
+    rerender({ text: 'First', open: false })
+    await advance(1200)
+    expect(result.current.isPresenting).toBe(true)
+    rerender({ text: 'First and last', open: false })
+    await advance(700)
+    expect(result.current.content).toBe('First and last')
+    expect(result.current.isPresenting).toBe(false)
   })
 
   it('applies persisted updates to a closed row without starting presentation', async () => {
@@ -122,7 +137,25 @@ describe('useSmoothStreamingContent', () => {
       expect(content.endsWith('\n\n')).toBe(true)
     }
     await renderProbe(text, false)
-    expect(snapshots.at(-1)).toEqual({ content: text, presenting: false })
+    expect(snapshots.at(-1)).toEqual({ content: text, presenting: true })
+    await advance(300)
+    expect(snapshots.at(-1)?.presenting).toBe(false)
+  })
+
+  it('reveals a paused sentence before a tool call without splitting live text or code', async () => {
+    await renderProbe('Next step.')
+    await advance(500)
+    await renderProbe('Next step. 继续。')
+    await advance(500)
+    expect(snapshots.at(-1)?.content).toBe('')
+    await advance(400)
+    expect(snapshots.at(-1)).toEqual({ content: 'Next step. 继续。', presenting: true })
+
+    const code = 'Next step. 继续。\n\n```ts\nvalue.'
+    await renderProbe(code)
+    await advance(200)
+    await advance(1000)
+    expect(snapshots.at(-1)?.content.trim()).toBe('Next step. 继续。')
   })
 
   it('holds a short tail, then lets it expand before releasing the next row', async () => {

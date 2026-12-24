@@ -50,6 +50,7 @@ import {
 import { LinkSafetyModal } from './LinkSafetyModal'
 import { SessionMessageLink } from './SessionMessageLink'
 import { createStreamingBlockquote } from './streaming-blockquote'
+import { RevealContext } from './use-animated-presentation-height'
 import { AnimatedPresentationContainer } from './AnimatedPresentationContainer'
 import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
@@ -501,16 +502,18 @@ const AgentMarkdown = memo(
     const presentation = useSmoothStreamingContent(content, isAnimating)
 
     return (
-      <PresentedAgentMarkdown
-        content={presentation.content}
-        isAnimating={presentation.isPresenting}
-        allowMedia={allowMedia}
-        sessionLinks={sessionLinks}
-        components={components}
-        incrementalBlocks={false}
-        extension={extension}
-        fallback={fallback}
-      />
+      <RevealContext value={presentation.reveal}>
+        <PresentedAgentMarkdown
+          content={presentation.content}
+          isAnimating={presentation.isPresenting}
+          allowMedia={allowMedia}
+          sessionLinks={sessionLinks}
+          components={components}
+          incrementalBlocks={false}
+          extension={extension}
+          fallback={fallback}
+        />
+      </RevealContext>
     )
   }
 )

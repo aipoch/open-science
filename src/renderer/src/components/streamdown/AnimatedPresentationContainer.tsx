@@ -11,10 +11,8 @@ type AnimatedPresentationContainerProps = {
 
 const AnimatedPresentationContainer = memo(
   ({ active, contentLength, children }: AnimatedPresentationContainerProps): React.JSX.Element => {
-    const { attachNode, height, transition, maskHeight, settle } = useAnimatedPresentationHeight(
-      active,
-      contentLength
-    )
+    const { maskRef, attachNode, height, transition, maskHeight, settle } =
+      useAnimatedPresentationHeight(active, contentLength)
 
     return (
       <div
@@ -31,13 +29,13 @@ const AnimatedPresentationContainer = memo(
         </div>
         {height !== undefined && maskHeight > 0 ? (
           <div
+            ref={maskRef}
             aria-hidden="true"
             data-agent-markdown-presentation-mask=""
             className="agent-markdown-presentation-mask"
             style={
               {
-                '--reveal-start': `${height - maskHeight}px`,
-                '--reveal-end': `${height}px`
+                '--reveal-start': `${height - maskHeight}px`
               } as CSSProperties
             }
           />

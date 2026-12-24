@@ -7070,8 +7070,7 @@
         "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx",
         "src/renderer/src/pages/workspace/agent-authentication-error.ts",
         "src/renderer/src/pages/workspace/use-agent-authentication-recovery.ts",
-        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx",
-        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.ts"
+        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -7116,8 +7115,7 @@
         "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/agent-authentication-error.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/use-agent-authentication-recovery.ts": "presentation-adapter",
-        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx": "presentation-adapter",
-        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.ts": "presentation-adapter"
+        "src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -7158,8 +7156,7 @@
         "src/renderer/src/pages/workspace/handoff-lifecycle-projection.test.ts",
         "src/renderer/src/pages/workspace/handoff-lifecycle-source.test.ts",
         "src/renderer/src/stores/session-store.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts",
-        "src/renderer/src/pages/workspace/use-linear-message-scroller-follow.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts"
       ],
       "externalImports": [
         "@aipoch/specialists",

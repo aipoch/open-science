@@ -2,7 +2,6 @@ import { FENCE_LINE } from './code-fence'
 import { createIncrementalMarkdownBlocks } from './incremental-markdown-blocks'
 import { getUnclosedTrailingFence } from './unclosed-trailing-fence'
 
-export const REVEAL_DURATION_MS = 260
 const SOFT_LIMIT = 320
 const HARD_LIMIT = 640
 const MAX_LINES = 12

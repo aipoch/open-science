@@ -1090,9 +1090,8 @@
     position: absolute;
     inset: auto 0 0;
     z-index: 2;
-    /* 100% tracks the animated shell. Stay below the previous block, then shrink
-       to zero over the final 8px of travel, even when a transition is retargeted. */
-    height: clamp(0px, calc((var(--reveal-end) - 100%) * 4), 2rem);
+    /* Keep the gradient stable between adjacent reveals, then fade its opacity. */
+    height: 2rem;
     max-height: max(0px, 100% - var(--reveal-start));
     pointer-events: none;
     background: linear-gradient(
