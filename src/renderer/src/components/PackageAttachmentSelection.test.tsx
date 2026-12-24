@@ -10,6 +10,7 @@ import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex,
@@ -222,6 +223,21 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   expect(
     packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
   ).toHaveLength(1)
+})
+
+it('rejects an introduction folder that cannot fit alongside existing files before upload', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
+  stageLocalFile.mockRejectedValueOnce(new Error('Unexpected upload'))
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/introduction.html', 'Guide'),
+    ...Array.from({ length: PACKAGE_MAX_ATTACHMENT_ENTRIES - 1 }, (_, i) =>
+      folderFile(`intro/assets/${i}.png`, 'x')
+    )
+  )
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+  expect(ui.getByRole('alert').textContent).toContain('too many items')
 })
 
 it('stores assets from an introduction folder in the draft', async () => {

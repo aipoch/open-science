@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PACKAGE_NOTE_FILENAME,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   formatPackageNoteLink,
   getPackageIntroduction,
   getPackageIntroductionFormat,
@@ -295,7 +296,12 @@ it('isolates introduction paths from business aliases and file/directory collisi
   }
   expect(assets(['x/logo.png', 'X/LOGO.PNG'])).toBe(false)
   expect(assets(['x/a.png', 'x/a.png/icon.png'])).toBe(false)
-  expect(assets(Array.from({ length: 300 }, (_, i) => `assets/${i}/image.png`))).toBe(true)
+  const paths = Array.from(
+    { length: PACKAGE_MAX_ATTACHMENT_ENTRIES - 1 },
+    (_, i) => `assets/${i}.png`
+  )
+  expect(assets(paths)).toBe(true)
+  expect(assets([...paths, 'assets/extra.png'])).toBe(false)
   expect(
     assets([`assets/${Array.from({ length: 10 }, (_, i) => `level${i}`).join('/')}/font.woff2`])
   ).toBe(true)

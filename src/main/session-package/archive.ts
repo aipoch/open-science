@@ -10,8 +10,7 @@ import {
   hasNestedPackageAttachmentFolders,
   hasPackageConnectorArchives,
   hasPackageResources,
-  PACKAGE_ATTACHMENT_LIMIT,
-  PACKAGE_ATTACHMENT_FILE_LIMIT,
+  PACKAGE_MAX_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_HTML_INTRODUCTION_FILENAME,
   PACKAGE_NOTE_FILENAME,
@@ -75,8 +74,6 @@ export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const INTRODUCTION_ROOT = 'attachment/introduction/'
 const HTML_ENTRY = INTRODUCTION_ROOT + PACKAGE_HTML_INTRODUCTION_FILENAME
-// Allow older archives containing a second copy of the introduction.
-const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
 function entrySizeLimit(name: string, asset: boolean): number {
   if (name === HTML_ENTRY) return PACKAGE_INTRODUCTION_HTML_MAX_BYTES
   if (asset) return MAX_UPLOAD_FILE_BYTES
@@ -297,7 +294,8 @@ export const writePackageArchive = async (
       } else addEntry({ path, sizeBytes: file.size, checksum: file.sha256 })
     }
   }
-  if (entriesByPath.size > MAX_ENTRIES) throw new Error('Session package exceeds the entry limit.')
+  if (entriesByPath.size > PACKAGE_MAX_ENTRIES)
+    throw new Error('Session package exceeds the entry limit.')
   const entries = [...entriesByPath.values()]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .map((entry) => {
@@ -460,7 +458,7 @@ export const readPackageArchive = async (
         if (
           entries.has(name) ||
           (isDirectory && entry.size !== 0) ||
-          entries.size >= MAX_ENTRIES ||
+          entries.size >= PACKAGE_MAX_ENTRIES ||
           (!isDirectory && type !== 'File') ||
           name.length > 2048 ||
           !Number.isSafeInteger(entry.size) ||

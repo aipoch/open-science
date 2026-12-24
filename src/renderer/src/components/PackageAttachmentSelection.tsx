@@ -112,6 +112,7 @@ import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_FOLDER_LEVELS,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_INLINE_BYTES,
   getPackageIntroduction,
@@ -1857,6 +1858,13 @@ export function PackageAttachmentSelection({
     signal: AbortSignal,
     report: (message: string) => void
   ): Promise<boolean> => {
+    if (
+      files.length + ordinaryFiles(draftRef.current.files).length >
+      PACKAGE_MAX_ATTACHMENT_ENTRIES
+    ) {
+      report(t('This selection contains too many items. Choose a smaller folder or fewer files.'))
+      return false
+    }
     const folder = introductionFolder(files)
     if ('invalid' in folder) {
       report(

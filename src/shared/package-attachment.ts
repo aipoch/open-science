@@ -34,6 +34,12 @@ export const packageNotePageSchema = z
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FILE_LIMIT = 1000
+// Keep room for older archives containing a second copy of the introduction.
+export const PACKAGE_MAX_ENTRIES =
+  10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
+// Every new attachment export includes manifest, session, records, README, RO-Crate and
+// attachment.json. The writer checks the actual deduplicated inventory once it is known.
+export const PACKAGE_MAX_ATTACHMENT_ENTRIES = PACKAGE_MAX_ENTRIES - 6
 const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
@@ -310,7 +316,8 @@ export const packageAttachmentDraftSchema = z
   .refine(
     ({ folderUploads, introductionFormat }) =>
       !folderUploads ||
-      (validIntroductionAssets(folderUploads, introductionFormat ?? 'md') &&
+      (folderUploads.length < PACKAGE_MAX_ATTACHMENT_ENTRIES &&
+        validIntroductionAssets(folderUploads, introductionFormat ?? 'md') &&
         new Set(folderUploads.map((a) => a.pendingId)).size === folderUploads.length)
   )
   .refine(

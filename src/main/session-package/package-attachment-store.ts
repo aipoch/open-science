@@ -26,6 +26,7 @@ import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_HTML_INTRODUCTION_FILENAME,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
   PACKAGE_NOTE_FILENAME,
@@ -941,6 +942,17 @@ export class PackageAttachmentStore {
           old && getPackageIntroduction(old) && !conflict
             ? await readIntroductionDirectory(dir, old, signal)
             : undefined
+        const assets = uploads === undefined && !formatChanged ? previous?.files : uploads
+        if (entry && assets?.length) {
+          const selected = files.filter(
+            (file) =>
+              !isUnselectedIntroduction(file.name) &&
+              (!file.resource ||
+                !draft.excludedResourceKeys?.includes(packageResourceKey(file.resource)))
+          )
+          if (selected.length + assets.length > PACKAGE_MAX_ATTACHMENT_ENTRIES)
+            throw new Error('Session package exceeds the entry limit.')
+        }
         const flatten = uploads === null && !!previous?.layout
         if (flatten && entry && !stagedIds.has(entry.id)) {
           const source = await indexedFilePath(dir, entry.name, entry)
@@ -964,7 +976,7 @@ export class PackageAttachmentStore {
           if (stagedIds.delete(entry.id)) await rename(join(incoming, entry.id), target)
           else
             await linkOrCopyPackageAttachment(await indexedFilePath(dir, entry.name, entry), target)
-          for (const asset of uploads ?? previous?.files ?? []) {
+          for (const asset of assets ?? []) {
             signal?.throwIfAborted()
             const staged = join(folder, asset.path)
             await mkdir(dirname(staged), { recursive: true, mode: 0o700 })

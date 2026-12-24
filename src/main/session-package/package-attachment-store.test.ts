@@ -8,6 +8,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_FILE_LIMIT,
+  PACKAGE_MAX_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   getPackageAttachmentReservedFileCount,
   getPackageIntroduction,
@@ -1345,6 +1346,30 @@ it('deletes one reviewed subtree in one revision, preserving moved files, notes 
     ...hidden,
     categoryId: null
   })
+})
+
+it('checks the shared archive entry budget before staging introduction assets', async () => {
+  const { root, store, index } = await fixtureWithIntroduction('Before', 'html')
+  const op = randomUUID()
+  beginPackageAttachmentTransfers(op)
+  try {
+    const report = await stageAttachment(root, op, 'report.txt', 'Report')
+    // Six metadata files and the introduction entry leave space for these assets alone.
+    const folderUploads = Array.from({ length: PACKAGE_MAX_ENTRIES - 7 }, (_, i) => ({
+      pendingId: randomUUID(),
+      path: `assets/${i}.png`,
+      size: 1
+    }))
+    const draft = htmlDraft(index, 'After')
+    draft.files.push(report)
+    draft.folderUploads = folderUploads
+    await expect(store.commit(identity, op, draft, 'stage-format-change')).rejects.toThrow(
+      'Session package exceeds the entry limit.'
+    )
+    expect(await store.read(identity)).toEqual(index)
+  } finally {
+    await discardPackageAttachmentTransfers(op)
+  }
 })
 
 it('publishes an introduction directory atomically and pins asset reads to the selected generation', async () => {
