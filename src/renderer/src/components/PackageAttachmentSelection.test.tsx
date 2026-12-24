@@ -340,6 +340,63 @@ function folderFile(path: string, content: string | Uint8Array<ArrayBuffer>): Fi
 const pickFolder = (...files: File[]): Promise<void> =>
   pick('[role="tabpanel"] input[webkitdirectory]', ...files)
 
+it('keeps introduction assets out of business files when selecting a resource folder', async () => {
+  const { updates, ui } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/fig.png', 'business'),
+    folderFile('Study/introduction/assets/fig.png', 'mark'),
+    folderFile('Study/introduction/introduction.md', '![Mark](./assets/fig.png)')
+  )
+  const draft = updates.at(-1)!
+  expect(draft.folderUploads).toEqual([expect.objectContaining({ path: 'assets/fig.png' })])
+  expect(draft.categories.map((category) => category.name)).toEqual(['Study'])
+  expect(draft.files.map((file) => file.originalName).sort()).toEqual([
+    'fig.png',
+    'introduction.md'
+  ])
+  expect(ui.queryByRole('alert')).toBeNull()
+})
+
+it('recognizes a standalone introduction folder without adding a business category', async () => {
+  const { updates } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Introduction/introduction.html', '<p>Guide</p>'),
+    folderFile('Introduction/styles/main.css', 'body {}')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introduction: '<p>Guide</p>',
+    folderUploads: [{ path: 'styles/main.css' }],
+    files: [],
+    categories: []
+  })
+})
+
+it.each(['Study/introduction.md', 'Other/introduction/assets/other.png'])(
+  'does not mix an introduction folder with %s',
+  async (other) => {
+    const { updates, ui, stageLocalFile } = await render(savedIndex())
+    await pickFolder(
+      folderFile('Study/introduction/introduction.html', '<p>Guide</p>'),
+      folderFile(other, 'other')
+    )
+    expect(ui.getByRole('alert').textContent).toContain('exactly one nonempty')
+    expect(stageLocalFile).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+  }
+)
+
+it('rejects an invalid introduction before staging any business files', async () => {
+  const { updates, ui, stageLocalFile } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/data.csv', 'data'),
+    folderFile('Study/introduction/introduction.md', 'Study'),
+    folderFile('Study/introduction/styles/main.css', 'body {}')
+  )
+  expect(ui.getByRole('alert').textContent).toContain('styles/main.css')
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+})
+
 it('uses the selected HTML introduction and keeps the previous Markdown draft intact', async () => {
   const { ui, updates } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
@@ -924,14 +981,16 @@ it('separates introduction assets from business files across directory and forma
     folderFile('Private/data/图 #1.json', '{"secret":123}')
   )
   const html = await copy('html')
-  for (const prompt of [md, html]) {
-    expect(prompt.split('\n\n')[0]).toContain(
-      'Use the files and folders the user specifies for this task.'
-    )
+  for (const [format, prompt] of Object.entries({ md, html })) {
+    expect(prompt.split('\n\n')[0]).toContain('ask the user which files or folder to process')
+    expect(prompt).toContain('wait for their answer')
+    expect(prompt).toContain('one resource folder')
+    expect(prompt).toContain(`introduction/introduction.${format}`)
     expect(prompt).toContain('without asking which list to use')
   }
   expect(html).toMatch(/^[\x20-\x7e\n]+$/)
   expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
+  expect(html).toContain('introduction/styles/ for CSS')
   expect(html).toContain('introduction.getAssetText')
   expect(html).toContain('introduction.getAssetUrl')
   expect(html).not.toMatch(/"path":"\.\/assets\/logo.png"|Private|secret/)

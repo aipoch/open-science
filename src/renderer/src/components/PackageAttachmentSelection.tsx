@@ -174,19 +174,37 @@ type IntroductionFolder = {
   assets: (IntroductionAsset & { file: File })[]
 }
 
-function introductionFolder(files: File[]): IntroductionFolder | { invalid: string } {
-  const root = files[0]?.webkitRelativePath?.split('/')[0]
+type IntroductionFile = { file: File; path: string }
+
+// Support dropping either introduction/ itself or its parent resource folder.
+function splitIntroductionFiles(items: PackageAttachmentFileInput[]): {
+  business: PackageAttachmentFileInput[]
+  guide: IntroductionFile[]
+  multiple: boolean
+} {
+  const business: PackageAttachmentFileInput[] = []
+  const guide: IntroductionFile[] = []
+  const roots = new Set<string>()
+  for (const item of items) {
+    const { file, folders = [], rootIndex = 0 } = item
+    const index = folders
+      .slice(0, 2)
+      .findIndex((name) => packageAttachmentKey(name) === 'introduction')
+    if (index < 0) {
+      business.push(item)
+      continue
+    }
+    roots.add([rootIndex, ...folders.slice(0, index + 1)].join('/'))
+    guide.push({ file, path: [...folders.slice(index + 1), file.name].join('/') })
+  }
+  return { business, guide, multiple: roots.size > 1 }
+}
+
+function introductionFolder(files: IntroductionFile[]): IntroductionFolder | { invalid: string } {
   const entries: File[] = []
   const assets: IntroductionFolder['assets'] = []
-  for (const file of files) {
-    const relative = file.webkitRelativePath ?? ''
-    const path = relative.slice((root?.length ?? 0) + 1)
-    if (
-      !root ||
-      !relative.startsWith(root + '/') ||
-      path.split('/').at(-1) !== file.name.normalize('NFC')
-    )
-      return { invalid: file.name }
+  for (const { file, path } of files) {
+    if (path.split('/').at(-1) !== file.name.normalize('NFC')) return { invalid: file.name }
     if (isPackageIntroductionFilename(path) && !path.includes('/')) entries.push(file)
     else assets.push({ file, path, size: file.size })
   }
@@ -547,7 +565,19 @@ function formatIntroductionPrompt({
       destination: packageNoteFileDestination('growth-curve.png')
     })
   ]
-  const layout = `Deliver ${filename} alone or as the only file at the root of a folder. Put introduction assets in subfolders. Preserve existing asset paths, including case and URL encoding. Do not use local disk paths, attachment/ or .resources/ for assets.`
+  const layout = [
+    'Deliver exactly one resource folder for drag-and-drop. Copy the business files into it and create introduction/ directly inside it, never beside it. Leave the originals unchanged.',
+    'Required layout inside the delivery folder:',
+    '- Business files and their folders at the top level',
+    `- introduction/${filename} (the only file allowed directly in introduction/)`,
+    '- introduction/assets/ for presentation images, if needed',
+    ...(format === 'html'
+      ? [
+          '- introduction/styles/ for CSS, introduction/scripts/ for JS, and other subfolders for fonts and data, as needed'
+        ]
+      : []),
+    'Link assets relative to the introduction file. Preserve case and URL-encode each path segment once. Do not use local disk paths, attachment/ or .resources/ for assets.'
+  ].join('\n')
   const assetExample = formatAttachmentInsertion(format, {
     name: 'Logo',
     kind: 'image',
@@ -580,11 +610,12 @@ function formatIntroductionPrompt({
     })
   )
   return [
-    `Prepare ${filename} for readers of an Open-Science Session package. Use the files and folders the user specifies for this task. All snippets and both lists below are examples only. If the files differ, follow the user's selection without asking which list to use. Never search for, add, rename or omit files to match the examples.`,
-    'Start with a brief overview, then group attachments by purpose. Explain how to use them, link them in context and add descriptive alt text to images. Use only English filenames in examples.',
+    `Prepare ${filename} for readers of an Open-Science Session package. If the request and uploads leave the source unclear, ask the user which files or folder to process and wait for their answer. If a specified source is inaccessible, ask for access or an upload. In either case, stop before searching for alternatives or creating files.`,
+    "All snippets and both lists below are examples only. Use the user's actual selection without asking which list to use. Never search for, add, rename or omit files to match the examples.",
+    'Start with a brief overview, then group attachments by purpose. Explain how to use them, link them in context and add descriptive alt text to images. Use only English filenames in examples. Preserve actual filenames in any language.',
     layout + '\n' + assetGuide,
     [
-      'Keep business files, Skills, Connectors and Specialists outside the introduction folder. Use confirmed destinations from the target package verbatim, including ./.resources/ links. For ordinary files, link to ./ followed by the URL-encoded package filename. Never derive links from display labels.',
+      'Keep business files, Skills, Connectors and Specialists outside the introduction folder. Use confirmed destinations from the target package verbatim, including ./.resources/ links. Open-Science resolves ordinary file links as ./ followed by the URL-encoded package filename, even from introduction/. Do not use ../ or display labels for business links.',
       'Embed business images only when the target package marks them inlineImage=true. Images are loaded on demand. Link other attachments normally.',
       ...examples
     ].join('\n'),
@@ -592,7 +623,7 @@ function formatIntroductionPrompt({
     'Introduction assets (examples only)\n' + (assets.join('\n') || 'No examples'),
     'Business attachments and resources (examples only)\n' +
       (attachments.join('\n') || 'No examples'),
-    "Before reporting completion, verify links against the user's files and check offline preview behavior. List any new assets you created and include them in the folder. Report anything you could not verify."
+    "Before reporting completion, check that introduction/ contains only the entry file and subfolders. Move any loose assets into subfolders and update their references. Verify links against the user's files and check offline preview behavior. Report new assets and anything you could not verify."
   ].join('\n\n')
 }
 
@@ -1390,7 +1421,8 @@ export function PackageAttachmentSelection({
         report(t('This selection contains too many items. Choose a smaller folder or fewer files.'))
         return
       }
-      const candidates = items.map((item) => ({
+      const { business, guide, multiple } = splitIntroductionFiles(items)
+      const candidates = business.map((item) => ({
         ...item,
         name: packageAttachmentKey(safePackageAttachmentName(item.file.name))
       }))
@@ -1419,7 +1451,17 @@ export function PackageAttachmentSelection({
       const chosen = roots.find(({ name }) => name === noteFilename) ?? roots[0]
       const ignored = roots.find((item) => item !== chosen)
       const nested = introductions.filter(({ folders = [] }) => folders.length > 1)
-      if (chosen) {
+      if (guide.length) {
+        if (chosen || multiple) {
+          report(
+            t(
+              'Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.'
+            )
+          )
+          return
+        }
+        if (!(await uploadIntroductionFolder(guide, signal, report))) return
+      } else if (chosen) {
         const selected = chosen.name === packageIntroductionFilename('html') ? 'html' : 'md'
         if (!(await replaceIntroduction(chosen.file, selected, signal, report))) return
         setPreview(false)
@@ -1810,51 +1852,64 @@ export function PackageAttachmentSelection({
       throw error
     }
   }
-  const uploadIntroductionFolder = (folder: IntroductionFolder): Promise<void> =>
-    runIntake('note', async (signal, report) => {
-      const current = draftRef.current
-      const staged: UploadedAttachment[] = []
-      const assets: NonNullable<PackageAttachmentDraft['folderUploads']> = []
-      let applied = false
-      try {
-        for (const [index, { file, path, size }] of folder.assets.entries()) {
-          signal.throwIfAborted()
-          const pending = await stageAttachment(file, file.name, signal, (progress) =>
-            setProgress((index * 100 + progress) / folder.assets.length)
-          )
-          staged.push(pending)
-          assets.push({ path, size, pendingId: pending.id })
-          uploadedAssets.set(pending.id, file)
-        }
-        signal.throwIfAborted()
-        if (draftRef.current !== current) return
-        applied = await replaceIntroduction(folder.entry, folder.format, signal, report, assets)
-        if (applied) setPreview(false)
-      } finally {
-        if (!applied)
-          for (const { id, path } of staged) {
-            uploadedAssets.delete(id)
-            await window.api.uploads.deleteUpload({ path }).catch(() => undefined)
-          }
-      }
-    })
-  const selectIntroductionFolder = (files: File[]): void => {
-    if (!files.length || controller.current || selection.readOnly || deleting.current) return
+  const uploadIntroductionFolder = async (
+    files: IntroductionFile[],
+    signal: AbortSignal,
+    report: (message: string) => void
+  ): Promise<boolean> => {
     const folder = introductionFolder(files)
     if ('invalid' in folder) {
-      setNoteError({
-        level: 'warning',
-        message: folder.invalid
+      report(
+        folder.invalid
           ? t('Check the path, type and size of “{{path}}”. Keep assets in subfolders.', {
               path: folder.invalid
             })
           : t(
               'Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.'
             )
-      })
-      return
+      )
+      return false
     }
-    void uploadIntroductionFolder(folder)
+    const current = draftRef.current
+    const staged: UploadedAttachment[] = []
+    const assets: NonNullable<PackageAttachmentDraft['folderUploads']> = []
+    let applied = false
+    try {
+      for (const [index, { file, path, size }] of folder.assets.entries()) {
+        signal.throwIfAborted()
+        const pending = await stageAttachment(file, file.name, signal, (progress) =>
+          setProgress((index * 100 + progress) / folder.assets.length)
+        )
+        staged.push(pending)
+        assets.push({ path, size, pendingId: pending.id })
+        uploadedAssets.set(pending.id, file)
+      }
+      signal.throwIfAborted()
+      if (draftRef.current !== current) return false
+      applied = await replaceIntroduction(folder.entry, folder.format, signal, report, assets)
+      if (applied) setPreview(false)
+      return applied
+    } finally {
+      if (!applied)
+        for (const { id, path } of staged) {
+          uploadedAssets.delete(id)
+          await window.api.uploads.deleteUpload({ path }).catch(() => undefined)
+        }
+    }
+  }
+  const selectIntroductionFolder = (files: File[]): void => {
+    if (!files.length) return
+    const root = files[0].webkitRelativePath.split('/')[0]
+    const selected = files.map((file) => ({
+      file,
+      path:
+        root && file.webkitRelativePath.startsWith(root + '/')
+          ? file.webkitRelativePath.slice(root.length + 1)
+          : ''
+    }))
+    void runIntake('note', async (signal, report) => {
+      await uploadIntroductionFolder(selected, signal, report)
+    })
   }
   const excludedResources = new Set(draft.excludedResourceKeys)
   const removedResources = new Set(

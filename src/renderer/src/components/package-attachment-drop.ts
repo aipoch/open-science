@@ -5,7 +5,11 @@ import {
 } from '../../../shared/package-attachment'
 
 type DropInput = { roots: File[]; entries: (FileSystemEntry | null)[] }
-export type PackageAttachmentFileInput = { file: File; folders?: readonly string[] }
+export type PackageAttachmentFileInput = {
+  file: File
+  folders?: readonly string[]
+  rootIndex?: number
+}
 export type PackageAttachmentFileSelection = {
   items: PackageAttachmentFileInput[]
   skipped: number
@@ -98,7 +102,7 @@ export async function readPackageAttachmentDrop(
           file: await new Promise<File>((ok, fail) =>
             (entry as FileSystemFileEntry).file(ok, fail)
           ),
-          ...(folders.length ? { folders } : {})
+          ...(folders.length ? { folders, rootIndex: root } : {})
         })
     } else if (entry.isDirectory) {
       if (!allowedRoots || index?.directories.has(relative)) {

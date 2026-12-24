@@ -1566,6 +1566,56 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+async function dropAttachmentFolder(files: Locator, folder: string): Promise<void> {
+  const page = files.page()
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await files.hover()
+    const box = (await files.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const data = { items: [], files: [folder], dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const)
+      await cdp.send('Input.dispatchDragEvent', { type, ...point, data })
+  } finally {
+    await cdp.detach()
+  }
+}
+
+test('imports a dropped resource folder with a nested introduction and separate business files', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, archive } = await openIntroductionExport(app)
+  await page.setViewportSize({ width: 1200, height: 860 })
+  const folder = testInfo.outputPath('Study')
+  const entry = '<link rel="stylesheet" href="./styles/main.css"><a href="./data.csv">Data</a>'
+  const css = 'a { color: #12665e }'
+  await mkdir(join(folder, 'introduction/styles'), { recursive: true })
+  await writeFile(join(folder, 'introduction/introduction.html'), entry)
+  await writeFile(join(folder, 'introduction/styles/main.css'), css)
+  await writeFile(join(folder, 'data.csv'), 'sample,value')
+  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  await dropAttachmentFolder(files, folder)
+  await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  await expect
+    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
+    .toBe(entry)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  const guide = dialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(guide.locator('a')).toHaveCSS('color', 'rgb(18, 102, 94)')
+  await dialog.screenshot({ path: testInfo.outputPath('dropped-study.png') })
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('study-export')
+  await readPackageArchive(archive, unpacked)
+  const root = join(unpacked, 'attachment')
+  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction'])
+  expect(await readFile(join(root, 'introduction/introduction.html'), 'utf8')).toBe(entry)
+  expect(await readFile(join(root, 'introduction/styles/main.css'), 'utf8')).toBe(css)
+})
+
 test('imports introductions from dropped folders and exports only the chosen format', async ({
   app
 }, testInfo) => {
@@ -1576,40 +1626,30 @@ test('imports introductions from dropped folders and exports only the chosen for
   const md = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const html = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await fillSource(md, '# Previous draft')
-  const cdp = await page.context().newCDPSession(page)
   const dropFolder = async (name: string, contents: Record<string, string>): Promise<void> => {
     const folder = testInfo.outputPath(name)
     await mkdir(folder)
     for (const [file, text] of Object.entries(contents)) await writeFile(join(folder, file), text)
-    await files.hover()
-    const box = (await files.boundingBox())!
-    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    const data = { items: [], files: [folder], dragOperationsMask: 1 }
-    for (const type of ['dragEnter', 'dragOver', 'drop'] as const)
-      await cdp.send('Input.dispatchDragEvent', { type, ...point, data })
+    await dropAttachmentFolder(files, folder)
   }
-  try {
-    await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
-    await expect.poll(() => visibleSource(html)).toBe('<h1>Results</h1>')
-    await expect(format).toHaveText('html')
-    await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
-    await dropFolder('Notes', { 'introduction.md': '# Notes' })
-    await expect.poll(() => visibleSource(md)).toBe('# Notes')
-    await expect(format).toHaveText('md')
-    await dropFolder('Measurements', {
-      'introduction.html': '<h1>Skipped</h1>',
-      'introduction.md': '# Measurements',
-      'data.csv': 'sample,value\nA,12'
-    })
-    await expect.poll(() => visibleSource(md)).toBe('# Measurements')
-    await expect(files.getByRole('alert')).toHaveText(
-      'Used introduction.md and skipped introduction.html.'
-    )
-    await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
-    await dialog.screenshot({ path: testInfo.outputPath('folder-both.png') })
-  } finally {
-    await cdp.detach()
-  }
+  await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
+  await expect.poll(() => visibleSource(html)).toBe('<h1>Results</h1>')
+  await expect(format).toHaveText('html')
+  await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
+  await dropFolder('Notes', { 'introduction.md': '# Notes' })
+  await expect.poll(() => visibleSource(md)).toBe('# Notes')
+  await expect(format).toHaveText('md')
+  await dropFolder('Measurements', {
+    'introduction.html': '<h1>Skipped</h1>',
+    'introduction.md': '# Measurements',
+    'data.csv': 'sample,value\nA,12'
+  })
+  await expect.poll(() => visibleSource(md)).toBe('# Measurements')
+  await expect(files.getByRole('alert')).toHaveText(
+    'Used introduction.md and skipped introduction.html.'
+  )
+  await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('folder-both.png') })
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   const unpacked = testInfo.outputPath('folder-export')
@@ -1728,6 +1768,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(prompt).toBe(batch)
   expect(prompt).toContain('Prepare introduction.md for readers')
+  expect(prompt).toContain('introduction/introduction.md')
   expect(prompt).toContain('All snippets and both lists below are examples only.')
   expect(prompt).toContain('group attachments by purpose')
   expect(prompt).toContain('![Logo](./assets/logo.png)')
@@ -1777,6 +1818,7 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(htmlPrompt).toContain('Prepare introduction.html for readers')
+  expect(htmlPrompt).toContain('introduction/introduction.html')
   expect(htmlPrompt).toContain('All snippets and both lists below are examples only.')
   expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
   expect(htmlPrompt).toContain('<link rel="stylesheet" href="./styles/main.css">')
