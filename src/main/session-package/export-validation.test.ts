@@ -90,7 +90,7 @@ it('handles cancellation during export validation before reaching later sensitiv
         role: 'user',
         content:
           index === 31
-            ? 'Authorization: Bearer synthetic-private-value'
+            ? 'Authorization: Bearer Y6wV3qP9bR2sT8nD'
             : 'Research evidence. '.repeat(512),
         status: 'complete',
         eventIds: [],
@@ -151,18 +151,18 @@ it.each([
     [string, Buffer, boolean]
   >((prefix) => [
     `literal continuation after newline: ${prefix}`,
-    Buffer.from(JSON.stringify({ content: prefix + '\n + "actual-secret"' })),
+    Buffer.from(JSON.stringify({ content: prefix + '\n + "qV7nT9mR2kL4wP6s"' })),
     false
   ]),
   [
     'tuple containing an environment reference and a literal credential',
-    Buffer.from('password = os.environ["PASSWORD"], "actual-secret"'),
+    Buffer.from('password = os.environ["PASSWORD"], "qV7nT9mR2kL4wP6s"'),
     false
   ],
-  ['literal password comparison', Buffer.from('password == "actual-secret"'), false],
+  ['literal password comparison', Buffer.from('password == "qV7nT9mR2kL4wP6s"'), false],
   [
     'credential mutation after empty initialization',
-    Buffer.from('password = {}\npassword["value"] = "actual-secret"'),
+    Buffer.from('password = {}\npassword["value"] = "qV7nT9mR2kL4wP6s"'),
     false
   ],
   ...['os.environ["PASSWORD"]', '['].map<[string, Buffer, boolean]>((prefix) => [
@@ -171,7 +171,7 @@ it.each([
       ' '.repeat(65536 - `password = ${prefix}`.length) +
         `password = ${prefix}` +
         ' '.repeat(16384) +
-        ' + "actual-secret"'
+        ' + "qV7nT9mR2kL4wP6s"'
     ),
     false
   ]),
@@ -187,7 +187,7 @@ it.each([
   [
     'credential inside a Python loop snapshot',
     Buffer.from(
-      JSON.stringify({ content: 'for token in tokens:\n    password="synthetic-private-value"' })
+      JSON.stringify({ content: 'for token in tokens:\n    password="Y6wV3qP9bR2sT8nD"' })
     ),
     false
   ],
@@ -198,7 +198,7 @@ it.each([
   ],
   [
     'credential after a parser diagnostic',
-    Buffer.from("SyntaxError: Unexpected token ':' while parsing 'LDHA'\ntoken=actual-secret"),
+    Buffer.from("SyntaxError: Unexpected token ':' while parsing 'LDHA'\ntoken=qV7nT9mR2kL4wP6s"),
     false
   ],
   ['boolean research metadata in JSON', Buffer.from('{"noCredentials":true,"result":"ok"}'), true],
@@ -212,7 +212,7 @@ it.each([
     Buffer.from(' '.repeat(65536 - '{"noCredentials":tr'.length) + '{"noCredentials":true}'),
     true
   ],
-  ['quoted boolean credential', Buffer.from('{"credentials":"true"}'), false],
+  ['quoted boolean credential', Buffer.from('{"authorization":"true"}'), false],
   [
     'hyphenated boolean member names',
     Buffer.from('{"no-authorization":true,"has-cookie":false,"no-api-key":true}'),
@@ -220,36 +220,36 @@ it.each([
   ],
   ...Array.from({ length: 26 }, (_, split): [string, Buffer, boolean] => [
     `boolean member crossing a read at prefix ${split + 1}`,
-    Buffer.from(' '.repeat(65536 - split - 1) + '{"credentials":false,"result":"ok"}'),
+    Buffer.from(' '.repeat(65536 - split - 1) + '{"authorization":false,"result":"ok"}'),
     true
   ]),
   [
     'boolean-like credential suffix in the next read',
-    Buffer.from(' '.repeat(65515) + '{"credentials":trueSecret}'),
+    Buffer.from(' '.repeat(65515) + '{"authorization":trueSecret}'),
     false
   ],
   [
     'boolean-like credential beyond the retained overlap',
-    Buffer.from('{"credentials":true' + ' '.repeat(70000) + 'secret}'),
+    Buffer.from('{"authorization":true' + ' '.repeat(70000) + 'secret}'),
     false
   ],
   [
     'boolean field opening quote outside the retained overlap',
     Buffer.from(
-      ' '.repeat(65536 - 8192 - 2) + '{"credentials":true,"notes":"' + 'a'.repeat(8192) + '"}'
+      ' '.repeat(65536 - 8192 - 2) + '{"authorization":true,"notes":"' + 'a'.repeat(8192) + '"}'
     ),
     true
   ],
   [
-    'numeric credential beside a boolean',
-    Buffer.from('{"credentials":true,"token":123456}'),
+    'credential beside a boolean',
+    Buffer.from('{"authorization":true,"token":"Y6wV3qP9bR2sT8nD"}'),
     false
   ],
-  ['truncated boolean JSON', Buffer.from('{"credentials":true'), false],
-  ['malformed boolean JSON', Buffer.from('{"credentials":true,}'), false],
+  ['truncated boolean JSON', Buffer.from('{"authorization":true'), false],
+  ['malformed boolean JSON', Buffer.from('{"authorization":true,}'), false],
   [
     'malformed final NDJSON record after boolean metadata',
-    Buffer.from('{"credentials":true}\n' + ' '.repeat(70000) + '{"result":}'),
+    Buffer.from('{"authorization":true}\n' + ' '.repeat(70000) + '{"result":}'),
     false
   ],
   [
@@ -264,16 +264,14 @@ it.each([
   ],
   [
     'real credential after boolean research metadata in a later chunk',
-    Buffer.from(
-      '{"credentials":true}\n' + ' '.repeat(70000) + '{"apiKey":"synthetic-private-value"}\n'
-    ),
+    Buffer.from('{"credentials":true}\n' + ' '.repeat(70000) + '{"apiKey":"Y6wV3qP9bR2sT8nD"}\n'),
     false
   ],
   ['nested JSON redaction', Buffer.from(serializedRedaction), true],
   ['nested JSON closing escapes split across reads', Buffer.from(splitRedaction), true],
   [
     'real credential after nested JSON redaction',
-    Buffer.from(splitRedaction + '\npassword=synthetic-private-value'),
+    Buffer.from(splitRedaction + '\npassword=Y6wV3qP9bR2sT8nD'),
     false
   ],
   [
@@ -290,7 +288,7 @@ it.each([
   ],
   [
     'credential after a token count',
-    Buffer.from('{"estimatedTokens":71862,"password":"synthetic-private-value"}'),
+    Buffer.from('{"estimatedTokens":71862,"password":"Y6wV3qP9bR2sT8nD"}'),
     false
   ],
   [
@@ -298,7 +296,11 @@ it.each([
     Buffer.from(zipSync({ 'token=measurements.csv': Buffer.from('year,flights\n2026,300\n') })),
     true
   ],
-  ['long quoted CLI credential', Buffer.from('--password "' + 'a'.repeat(70000) + '"'), false],
+  [
+    'long quoted CLI credential',
+    Buffer.from('--password "' + 'Y6wV3qP9bR2sT8nD'.repeat(4375) + '"'),
+    false
+  ],
   [
     'escaped placeholder across chunks',
     Buffer.from('x'.repeat(65510) + '\npassword="\\u005bredacted]"'),
@@ -309,9 +311,17 @@ it.each([
     Buffer.from('x'.repeat(65495) + '\nhttps://example.org/?token=%5Bredacted%5D'),
     true
   ],
-  ['long credential', Buffer.from('password=' + 'a'.repeat(70000)), false],
-  ['long URL credential', Buffer.from('https://example.org/?token=' + 'a'.repeat(70000)), false],
-  ['long quoted credential', Buffer.from(JSON.stringify({ password: 'a'.repeat(70000) })), false],
+  ['long credential', Buffer.from('password=' + 'Y6wV3qP9bR2sT8nD'.repeat(4375)), false],
+  [
+    'long URL credential',
+    Buffer.from('https://example.org/?token=' + 'Y6wV3qP9bR2sT8nD'.repeat(4375)),
+    false
+  ],
+  [
+    'long quoted credential',
+    Buffer.from(JSON.stringify({ password: 'Y6wV3qP9bR2sT8nD'.repeat(4375) })),
+    false
+  ],
   ['gzip data', Buffer.from(gzipSync(Buffer.from('year,flights\n2026,300\n'))), true],
   [
     'Office ZIP container',
@@ -343,17 +353,14 @@ it.each([
   ],
   [
     'UTF-16LE text credentials',
-    Buffer.concat([
-      Buffer.from([255, 254]),
-      Buffer.from('password=synthetic-private-value', 'utf16le')
-    ]),
+    Buffer.concat([Buffer.from([255, 254]), Buffer.from('password=Y6wV3qP9bR2sT8nD', 'utf16le')]),
     false
   ],
   [
     'UTF-16BE text credentials',
     Buffer.concat([
       Buffer.from([254, 255]),
-      Buffer.from('password=synthetic-private-value', 'utf16le').swap16()
+      Buffer.from('password=Y6wV3qP9bR2sT8nD', 'utf16le').swap16()
     ]),
     false
   ],
@@ -384,38 +391,27 @@ it.each([
   [
     'binary content after a text-like prefix',
     Buffer.concat([
-      Buffer.from('Authorization: Bearer synthetic-private-value\n'),
+      Buffer.from('Authorization: Bearer Y6wV3qP9bR2sT8nD\n'),
       Buffer.alloc(70 * 1024, 65),
       Buffer.from([0xff])
     ]),
     true
   ],
-  [
-    'NUL-bearing binary data',
-    Buffer.from('binary\0Authorization: Bearer synthetic-private-value'),
-    true
-  ],
+  ['NUL-bearing binary data', Buffer.from('binary\0Authorization: Bearer Y6wV3qP9bR2sT8nD'), true],
   [
     'incomplete UTF-8 at EOF',
-    Buffer.concat([
-      Buffer.from('Authorization: Bearer synthetic-private-value'),
-      Buffer.from([0xe7])
-    ]),
+    Buffer.concat([Buffer.from('Authorization: Bearer Y6wV3qP9bR2sT8nD'), Buffer.from([0xe7])]),
     true
   ],
   [
     'credentials crossing a chunk boundary',
-    Buffer.from('a'.repeat(65530) + '\nAuthorization: Bearer synthetic-private-value'),
+    Buffer.from('a'.repeat(65530) + '\nAuthorization: Bearer Y6wV3qP9bR2sT8nD'),
     false
   ],
-  [
-    'extensionless UTF-8 credentials',
-    Buffer.from('Authorization: Bearer synthetic-private-value'),
-    false
-  ],
+  ['extensionless UTF-8 credentials', Buffer.from('Authorization: Bearer Y6wV3qP9bR2sT8nD'), false],
   [
     'text disguised with a ZIP extension',
-    Buffer.from('Authorization: Bearer synthetic-private-value'),
+    Buffer.from('Authorization: Bearer Y6wV3qP9bR2sT8nD'),
     false
   ],
   [
@@ -500,10 +496,7 @@ it('honors cancellation after a text match while classifying the remaining file'
     })
     const directory = join(fixture.storageRoot, 'notebooks', 'project-1', 'session-1', 'data')
     await mkdir(directory, { recursive: true })
-    await writeFile(
-      join(directory, 'content'),
-      'password=synthetic-private-value\n' + 'a'.repeat(150000)
-    )
+    await writeFile(join(directory, 'content'), 'password=Y6wV3qP9bR2sT8nD\n' + 'a'.repeat(150000))
     const destination = join(fixture.storageRoot, 'result.science')
     await writeFile(destination, 'previous export')
     await expect(
@@ -712,7 +705,7 @@ it.each(['message', 'file'] as const)(
     })
     try {
       await fixture.client.project.create({ data: { id: 'project-1', name: 'Research' } })
-      const secret = 'Authorization: Bearer synthetic-private-value'
+      const secret = 'Authorization: Bearer Y6wV3qP9bR2sT8nD'
       await sessions.saveSession({
         id: 'session-1',
         projectId: 'project-1',

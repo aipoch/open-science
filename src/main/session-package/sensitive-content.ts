@@ -15,8 +15,8 @@ export const isPrivatePackageValue = (value: string): boolean => {
   return text !== '' && text !== '[redacted]'
 }
 
-// Export blocks on a credential position. Diagnostic logs also redact business
-// names containing sensitive words, which is deliberately a broader policy.
+// Only credential positions qualify for the value-shape check. Log redaction
+// deliberately covers a broader set of names.
 const credentialKeyPatterns = [
   /^(?:apiSecret|api_secret|api-secret|API_SECRET)$/,
   /^(?:oauth|oidc)[_-]?signatures?$/i,
@@ -77,8 +77,40 @@ const isCredentialKey = (key: string): boolean => {
   )
 }
 
+const protocolHeader =
+  /^(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)$/i
+
+// Use the same bounded sample for fields, literals and streamed values. Entropy
+// is a heuristic for opaque strings, not a measure of password strength.
+const sampleSize = 256
+const resemblesCredential = (value: string): boolean => {
+  const sample = value.slice(0, sampleSize)
+  if (
+    sample.length < 12 ||
+    /\s|\|\||&&|\?\?|[()]/.test(sample) ||
+    /^[a-z_$][\w$]*(?:\.[a-z_$][\w$]*)+$/i.test(sample) ||
+    /^(?:\[redacted\]|example|placeholder|changeme)$/i.test(sample)
+  )
+    return false
+  const lower = /[a-z]/.test(sample)
+  const upper = /[A-Z]/.test(sample)
+  if ((!lower && !upper) || (!/\d/.test(sample) && !(lower && upper))) return false
+  const counts = new Map<string, number>()
+  for (let i = 0; i < sample.length; i++) {
+    const char = sample[i]
+    counts.set(char, (counts.get(char) ?? 0) + 1)
+  }
+  let entropy = 0
+  for (const count of counts.values()) {
+    const p = count / sample.length
+    entropy -= p * Math.log2(p)
+  }
+  return entropy >= 3.2
+}
+
 export const isPrivatePackageField = (key: string, value: string): boolean =>
-  isCredentialKey(key) && isPrivatePackageValue(value)
+  isCredentialKey(key) &&
+  (protocolHeader.test(key) ? isPrivatePackageValue(value) : resemblesCredential(value.trim()))
 
 const jsonStringMembers = /("(?:\\.|[^"\\])*")(?:\s*:\s*("(?:\\.|[^"\\])*"))?/g
 // A quote after a backslash cannot open a string in a JSON document. A scan
@@ -89,7 +121,7 @@ const structuredCredentialHint =
 const escapedAsciiHint = /\\u00(?:[2-7][0-9a-f])/i
 const credentialValueHint =
   /(?:\b(?:gh[pousr]_\w+|github_pat_\w+|AKIA[0-9A-Z]+|eyJ[0-9A-Za-z_-]+|sk-[0-9A-Za-z_-]+)|\bBearer\b)/i
-const credentialScanHint = /(?:[a-z][a-z0-9+.-]*:(?:\\?\/){2}|[?&#][^=&\s]+=[^&\s]+)/i
+const credentialScanHint = /(?:\b[a-z][a-z0-9+.-]*:(?:\\?\/){2}|[?&#][^=&\s]+=[^&\s]+)/i
 const structuredCredentialWords = [
   'api',
   'auth',
@@ -193,80 +225,88 @@ export const buildSensitiveContentEvidence = (
   }
 }
 
-// Map successive offsets in a decoded JSON string back to its source in one pass.
-const jsonSourceOffsetCursor = (raw: string): ((offset: number) => number) => {
-  let decoded = 0
-  let source = 0
-  return (offset) => {
-    while (decoded < offset) {
-      source += raw[source] === '\\' ? (raw[source + 1] === 'u' ? 6 : 2) : 1
-      decoded++
-    }
-    return source
+// Read a literal in the credential position, including a fallback in an
+// expression. Never classify the expression itself as an opaque string.
+const assignmentValue = (
+  rest: string,
+  complete: boolean
+): { offset: number; length: number } | undefined => {
+  const bare = /^[a-z0-9_+/-]+={0,2}(?=[\s,;)}\]&"'\\]|$)/i.exec(rest)?.[0]
+  if (
+    bare &&
+    (complete || bare.length < rest.length || bare.length >= sampleSize) &&
+    !/^\s*(?:\|\||&&|\?\?|[.(])/.test(rest.slice(bare.length)) &&
+    /\d/.test(bare) &&
+    resemblesCredential(bare)
+  )
+    return { offset: 0, length: bare.length }
+
+  // Bound the expression preview, carrying a continuation over long runs of
+  // whitespace without counting that whitespace against the lookahead.
+  const head = rest.slice(0, 512).trimEnd()
+  const tail = rest.slice(head.length).trimStart()
+  const gap = rest.length - head.length - tail.length
+  const preview = head + (gap ? ' ' : '') + tail.slice(0, 512)
+  const end = preview.search(/;|(?<!\{)}|\\+"/)
+  const expression = end < 0 ? preview : preview.slice(0, end)
+  for (const literal of expression.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\r\n])*)\1/g)) {
+    const prefix = expression.slice(0, literal.index).trimEnd()
+    if (/^\s*:/.test(expression.slice(literal.index + literal[0].length))) break
+    if (/[\w$]\s*=$/.test(prefix) && !/^\w+\s*=$/.test(prefix)) break
+    if (prefix && literal[1] !== '`' && !/(?:\|\||&&|\?\?|[+=,([?:]|\b(?:or|else))$/.test(prefix))
+      continue
+    if (resemblesCredential(decodeEscapes(literal[2])))
+      return {
+        offset: literal.index + 1 + (gap && literal.index > head.length ? gap - 1 : 0),
+        length: literal[2].length
+      }
+    if (!prefix) break
   }
+  // A long quoted credential can outlive the entire streaming overlap.
+  if (
+    /^["'`]/.test(rest) &&
+    rest.length > sampleSize &&
+    !/["'`\\]/.test(rest.slice(1, sampleSize + 1)) &&
+    resemblesCredential(rest.slice(1))
+  ) {
+    const close = rest.indexOf(rest[0], 1)
+    return { offset: 1, length: (close < 0 ? rest.length : close) - 1 }
+  }
+  return undefined
 }
 
-// Follow a serialized notebook inside one session string. Record only real JSON
-// line and tab escapes, in both source coordinates used by the raw and decoded scans.
-class NestedHelpEscapes {
-  private syntax?: PackageJsonSyntax
-  private ignored = false
-  private outerEscape = ''
-  private innerEscape = ''
-  decodedLength = 0
-  readonly decodedEnds = new Set<number>()
-
-  write(source: string, offset: number, pendingEscape: number, sourceEnds: Set<number>): void {
-    if (this.ignored) return
-    const raw = this.outerEscape + source
-    offset -= this.outerEscape.length
-    const safe = raw.slice(0, raw.length - pendingEscape)
-    this.outerEscape = raw.slice(safe.length)
-    if (!this.syntax) {
-      const first = safe.trimStart()[0]
-      if (!first) {
-        this.decodedLength += safe.length
-        return
+function findJsonMatch(
+  text: string,
+  jsonMetadata: boolean,
+  inspectEncodedValues: boolean
+): PackageTextMatch | undefined {
+  // Inspect decoded JSON strings in both object fields and array elements.
+  for (const match of text.matchAll(jsonMetadata ? structuredStringMembers : jsonStringMembers)) {
+    const literal = match[2] ?? match[1]
+    if (!match[2] && !literal.includes('\\')) continue
+    try {
+      const value: string = JSON.parse(literal)
+      const field = match[2] && isPrivatePackageField(JSON.parse(match[1]), value)
+      const base = match.index + match[0].lastIndexOf(literal) + 1
+      const raw = literal.slice(1, -1)
+      if (field)
+        return {
+          offset: match.index,
+          length: match[0].length,
+          valueOffset: base,
+          valueLength: raw.length,
+          rule: 'field',
+          label: match[1]
+        }
+      if (inspectEncodedValues && raw !== value) {
+        const inner = scanPackageText(value, true, false)
+        if (inner) return sourceMatch(raw, inner, base)
       }
-      if (first !== '{' && first !== '[') {
-        this.ignored = true
-        return
-      }
-      this.syntax = new PackageJsonSyntax()
+    } catch {
+      /* Incomplete or invalid JSON is still inspected as text below. */
     }
-    let value = safe
-    if (safe.includes('\\')) {
-      try {
-        value = JSON.parse('"' + safe + '"')
-      } catch {
-        // A malformed nested value must not abort an export. The raw scan still
-        // checks the source text for sensitive content.
-        this.ignored = true
-        return
-      }
-    }
-    const sourceOffset = jsonSourceOffsetCursor(safe)
-    this.syntax.write(value, (start, end, _closed, pending) => {
-      const member = this.innerEscape + value.slice(start, end)
-      const base = start - this.innerEscape.length
-      const ready = member.slice(0, member.length - pending)
-      this.innerEscape = member.slice(ready.length)
-      for (const escape of ready.matchAll(/\\(?:u[\da-fA-F]{4}|.)/g)) {
-        if (!/^\\[nrt]$/.test(escape[0])) continue
-        const position = base + escape.index + escape[0].length
-        this.decodedEnds.add(this.decodedLength + position)
-        sourceEnds.add(offset + sourceOffset(position))
-      }
-    })
-    this.decodedLength += value.length
   }
-}
-
-const discardBefore = (offsets: Set<number>, start: number): void => {
-  for (const offset of offsets) {
-    if (offset >= start) break
-    offsets.delete(offset)
-  }
+  return undefined
 }
 
 const findPackageTextMatch = (
@@ -274,8 +314,7 @@ const findPackageTextMatch = (
   complete: boolean,
   jsonMetadata: boolean,
   beforeText = '',
-  inspectEncodedValues = true,
-  knownEscapeEnd?: (end: number) => boolean
+  inspectEncodedValues = true
 ): PackageTextMatch | undefined => {
   const nonCredentialField = (index: number): boolean => {
     if (!jsonMetadata) return false
@@ -299,35 +338,6 @@ const findPackageTextMatch = (
       !complete &&
       (['true', 'false', 'null', '[]', '{}'].some((literal) => literal.startsWith(prefix)) ||
         /^[[{][ \t\r\n]*$/.test(rest))
-    )
-  }
-  // Recognize an option declaration by its position, angle-bracket metavar and
-  // description column. Both assignment and flag scans can see the same row.
-  const isHelpOption = (index: number): boolean => {
-    if (index < 0 || !text.startsWith('--', index)) return false
-    const prefix = (beforeText + text.slice(Math.max(0, index - 128), index)).slice(-128)
-    const preceding = jsonMetadata ? prefix.replace(/(?<=[^\\])(?:\\\\)*\\[rn]/g, '\n') : prefix
-    if (!/(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i.test(preceding)) {
-      const escaped = /\\[rn]([ \t]{0,64}(?:-[a-z\d],?[ \t]+)?)$/i.exec(prefix)
-      if (!escaped || !knownEscapeEnd?.(index - escaped[1].length)) return false
-    }
-    const declaration = /^--[\w.-]+(?:=|[ \t]+)/.exec(text.slice(index))
-    if (!declaration) return false
-    const start = index + declaration[0].length
-    const value = text.slice(start)
-    const metavar = /^<[a-z][\w-]{0,63}>/i.exec(value)
-    if (!metavar) return !complete && /^<(?:[a-z][\w-]{0,63})?$/i.test(value)
-    const columnStart = start + metavar[0].length
-    const column = text.slice(columnStart)
-    const tab = /^\\{1,2}t/.exec(column)?.[0]
-    return (
-      /^(?: {2}|\t)/.test(column) ||
-      (jsonMetadata && tab === '\\t') ||
-      (tab !== undefined && knownEscapeEnd?.(columnStart + tab.length) === true) ||
-      (!complete &&
-        (column === '' ||
-          column === ' ' ||
-          ((jsonMetadata || knownEscapeEnd !== undefined) && /^\\{1,2}$/.test(column))))
     )
   }
   const finished = (end: number): boolean =>
@@ -487,28 +497,8 @@ const findPackageTextMatch = (
       /* A malformed/template URL alone is not a credential. */
     }
   }
-  // Inspect decoded JSON strings in both object fields and array elements.
-  for (const match of text.matchAll(jsonMetadata ? structuredStringMembers : jsonStringMembers)) {
-    const literal = match[2] ?? match[1]
-    if (!match[2] && !literal.includes('\\')) continue
-    try {
-      const value: string = JSON.parse(literal)
-      if (
-        (match[2] && isPrivatePackageField(JSON.parse(match[1]), value)) ||
-        decodedCredential(literal.slice(1, -1), value, true)
-      )
-        return {
-          offset: match.index,
-          length: match[0].length,
-          valueOffset: match.index + match[0].lastIndexOf(literal) + 1,
-          valueLength: literal.length - 2,
-          rule: match[2] ? 'field' : 'token',
-          ...(match[2] ? { label: match[1] } : {})
-        }
-    } catch {
-      /* Incomplete or invalid JSON is still inspected as text below. */
-    }
-  }
+  const member = findJsonMatch(text, jsonMetadata, inspectEncodedValues)
+  if (member) return member
   for (const match of text.matchAll(
     /(?<![a-z0-9_.-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)\b\s*(?:["']\s*)?:\s*["']?([^"'\r\n}]*)/gi
   )) {
@@ -528,7 +518,7 @@ const findPackageTextMatch = (
     /(?:\\+[rn]|\b)([a-z][a-z0-9_.-]*(?:[ \t]+[a-z][a-z0-9_.-]*)*)(?:[ \t]*\[[ \t]*(?:\\*["'][a-z0-9_.-]+\\*["']|[a-z0-9_]+)[ \t]*\])*(\s*(?:["']\s*)?[:=]\s*)/gi
   )) {
     // A literal indexed write can identify a credential inside an ordinary object.
-    let key = match[1]
+    let key = match[1].replace(/^(?:const|let|var)[ \t]+/, '')
     if (!isCredentialKey(key)) {
       if (!match[0].includes('[')) continue
       for (const index of match[0].matchAll(/\[[ \t]*\\*["']([a-z0-9_.-]+)\\*["']/gi)) {
@@ -539,163 +529,30 @@ const findPackageTextMatch = (
       }
       if (!isCredentialKey(key)) continue
     }
-    if (nonCredentialField(match.index) || isHelpOption(match.index - 2)) continue
-    // A Python loop's iterable is not a credential assignment. Inspect only the
-    // header prefix; credentials in its body still pass through every recognizer.
-    // shortcut: headers longer than 512 characters remain conservative until needed.
-    const precedingCode = (beforeText + text.slice(Math.max(0, match.index - 512), match.index))
-      .slice(-512)
-      .replace(/\\+[rn]/g, '\n')
-    if (
-      /^[ \t]*:/.test(match[2]) &&
-      /\b(?:for[ \t]+(?:[a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*,[ \t]*[a-zA-Z_][a-zA-Z0-9_]*)*|\([ \t]*[a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*,[ \t]*[a-zA-Z_][a-zA-Z0-9_]*)*[ \t]*,?[ \t]*\))[ \t]+in|(?:if|elif|while)(?:[ \t]+not)?)[ \t]+$/.test(
-        precedingCode
-      )
-    )
-      continue
     const start = match.index + match[0].length
-    const rest = text.slice(start)
-    // Newlines alone cannot terminate JavaScript expressions; serialized code follows
-    // the same bounded check so a later operator cannot hide a literal credential.
-    const expression = rest.replace(/\\+"/g, '"').replace(/\\+[rn]/g, '\n')
-    const expressionEndsAt = (end: number): boolean => {
-      const tail = expression.slice(end)
-      if (/^[ \t\r\n]{0,512}(?:[;}]|$)|^"(?:[},]|$)/.test(tail)) return true
-      // A following assignment is a separate statement, including indexed writes.
-      const nextAssignment =
-        /^[ \t]*[\r\n][ \t\r\n]*[a-zA-Z_][a-zA-Z0-9_]*(?:[ \t]*\[[ \t]*(?:["'][a-zA-Z0-9_]+["']|[a-zA-Z0-9_]+)[ \t]*\])*[ \t]*=(?!=)/.exec(
-          tail
-        )
-      if (nextAssignment && nextAssignment[0].length <= 512) return true
-      // Named calls start another statement; word operators can still continue this one.
-      const nextCall =
-        /^[ \t]*[\r\n][ \t\r\n]*([a-zA-Z_$][a-zA-Z0-9_$]*)(?:[ \t]*\.[ \t]*[a-zA-Z_$][a-zA-Z0-9_$]*)*[ \t]*\(/.exec(
-          tail
-        )
-      if (
-        nextCall &&
-        nextCall[0].length <= 512 &&
-        !/^(?:and|or|not|is|in|instanceof|if|else|as|satisfies)$/.test(nextCall[1])
-      )
-        return true
-      // Keep an incomplete next statement provisional only within the overlap.
-      return !complete && tail.length <= 512 && /^[ \t]*(?:[\r\n]|\\+$)/.test(tail)
-    }
-    // Comparisons and arrow syntax do not assign a credential value.
-    const comparison = /^(?:={1,2}|>)[ \t]{0,512}[a-zA-Z_][a-zA-Z0-9_.]{0,127}/.exec(expression)
-    if (
-      match[2].trim() === '=' &&
-      ((comparison && expressionEndsAt(comparison[0].length)) ||
-        (!complete && /^(?:={1,2}|>)[ \t]{0,512}$/.test(rest)))
-    )
-      continue
-    // Empty collections contain no credential. Defer incomplete collection prefixes
-    // but still inspect any nonempty contents, including nested literal secrets.
-    const emptyCollection = /^(?:\[[ \t]*\]|\{[ \t]*\})/.exec(expression)
-    if (
-      match[2].trim() === '=' &&
-      ((emptyCollection && expressionEndsAt(emptyCollection[0].length)) ||
-        (!complete && rest.length <= 512 && /^[[{][ \t]*$/.test(rest)))
-    )
-      continue
-    // Prove a reference without evaluating code; defaults and compound expressions
-    // remain candidates. A bounded preview's end is not an expression terminator.
-    const reference =
-      /^(?:os\.environ\[["'][A-Z_][A-Z0-9_]*["']\]|os\.(?:getenv|environ\.get)\(["'][A-Z_][A-Z0-9_]*["']\)|process\.env\.[A-Z_][A-Z0-9_]*)/.exec(
-        expression
-      )
-    if (
-      match[2].trim() === '=' &&
-      reference &&
-      reference[0].length <= 512 &&
-      expressionEndsAt(reference[0].length)
-    )
-      continue
-    if (
-      !complete &&
-      rest.length <= 512 &&
-      match[2].trim() === '=' &&
-      (['os.environ[', 'os.getenv(', 'os.environ.get(', 'process.env.'].some((prefix) =>
-        prefix.startsWith(expression.replace(/\\+$/, ''))
-      ) ||
-        /^(?:os\.(?:environ\[|getenv\(|environ\.get\()["']?(?:[A-Z_][A-Z0-9_]*)?["']?|process\.env\.[A-Z_][A-Z0-9_]*)$/.test(
-          expression.replace(/\\+$/, '')
-        ))
-    )
-      continue
-    // A primitive annotation is safe only in a declaration and without a default.
-    if (
-      match[2].trim() === ':' &&
-      /\b(?:def[ \t]+[a-zA-Z_][a-zA-Z0-9_]*\([^()\r\n]*|(?:const|let|var)[ \t]+)$/.test(
-        precedingCode
-      ) &&
-      (/^(?:str|int|float|bool|bytes|string|number|boolean)(?=[ \t]*[,);\r\n]|$)/.test(rest) ||
-        (!complete &&
-          ['str', 'int', 'float', 'bool', 'bytes', 'string', 'number', 'boolean'].some((type) =>
-            type.startsWith(rest)
-          )))
-    )
-      continue
-    // In diagnostics such as `Unexpected token ':'`, the quotes enclose the
-    // separator, not a key/value pair. A genuinely quoted key has an opening
-    // quote before its name; retain that character across streaming overlaps.
-    const separatorQuote = /^\s*(["'])/.exec(match[2])?.[1]
-    const preceding = match.index === 0 ? beforeText.slice(-1) : text[match.index - 1]
-    const partialKey = match.index === 0 && /^[a-z0-9_-]$/i.test(preceding)
-    if (separatorQuote && rest[0] === separatorQuote && preceding !== separatorQuote && !partialKey)
-      continue
-    // A bare "tokens" member can also be a usage count. Accept that JSON
-    // spelling only with an unquoted nonnegative safe integer.
-    if (preceding === '"' && /^tokens"\s*:\s*$/.test(match[0])) {
-      const count = /^(0|[1-9]\d{0,15})\s*(?=[,}]|$)/.exec(rest)
-      if (
-        count &&
-        Number.isSafeInteger(Number(count[1])) &&
-        (count[0].length < rest.length || !complete)
-      )
-        continue
-    }
-    const quoted = /^(["'])(?:\\.|(?!\1)[^\\\r\n])*\1/.exec(rest)
-    const partialQuoted = !complete && !quoted ? /^(["'])([^\r\n]*)$/.exec(rest) : null
-    const value =
-      quoted ??
-      partialQuoted ??
-      /^(?:(?:Bearer|Basic|Digest|Negotiate)\s+)?[^"'&;}\r\n]+/i.exec(rest)
-    if (!value) continue
-    let content = quoted ? value[0].slice(1, -1) : partialQuoted ? value[0].slice(1) : value[0]
-    if (quoted?.[1] === '"') {
-      try {
-        content = JSON.parse(value[0])
-      } catch {
-        /* Inspect literal text. */
-      }
-    }
-    // Query values are percent-encoded; decode before recognizing the exact placeholder.
-    try {
-      content = decodeURIComponent(content)
-    } catch {
-      /* Inspect literal text. */
-    }
-    if (isPrivatePackageField(key, content) && privateValue(content, start + value[0].length)) {
-      const quotedValue = quoted || partialQuoted
+    const value = assignmentValue(text.slice(start), complete)
+    if (value)
       return {
         offset: match.index,
-        length: match[0].length + value[0].length,
-        valueOffset: start + (quotedValue ? 1 : 0),
-        valueLength: quotedValue
-          ? Math.max(0, value[0].length - (quoted ? 2 : 1))
-          : value[0].length,
+        length: match[0].length + value.offset + value.length,
+        valueOffset: start + value.offset,
+        valueLength: value.length,
         rule: 'assignment',
         label: key
       }
-    }
   }
   for (const match of text.matchAll(
     /(?<![\p{L}\p{N}\p{M}_-])--?([a-z][a-z0-9_.-]*)(?:\s+|=)(["'](?:\\.|[^"'\\\r\n])*["']|["'][^\r\n]*$|(?:(?:Bearer|Basic|Digest|Negotiate)\s+)?[^\s"'&;]+)/giu
   )) {
-    if (!isCredentialKey(match[1]) || isHelpOption(match.index)) continue
+    if (!isCredentialKey(match[1])) continue
     const value = match[2].replace(/^(["'])(.*)\1$/, '$2').replace(/^["']/, '')
-    if (privateValue(value, match.index + match[0].length)) {
+    if (
+      protocolHeader.test(match[1])
+        ? privateValue(value, match.index + match[0].length)
+        : (complete || match.index + match[0].length < text.length || value.length >= sampleSize) &&
+          resemblesCredential(value) &&
+          (/^['"]/.test(match[2]) || /^[a-z0-9_+/-]+={0,2}$/i.test(value))
+    ) {
       const quotedValue = /^['"]/.test(match[2])
       return {
         offset: match.index,
@@ -708,11 +565,17 @@ const findPackageTextMatch = (
     }
   }
   for (const match of text.matchAll(
-    /\bBearer\s+[^\s"']+|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
+    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer\s+[^\s"']+|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
   )) {
-    // Nested JSON adds matching escape runs to the surrounding quotes. Exclude only those
-    // delimiters from an exact placeholder, never literal backslashes in a credential value.
+    if (match[0].startsWith('-----BEGIN')) {
+      // The body may continue in a later chunk. Never show it in evidence.
+      const footer = match[0].replace('BEGIN', 'END')
+      const end = text.indexOf(footer, match.index + match[0].length)
+      const length = (end < 0 ? text.length : end + footer.length) - match.index
+      return { offset: match.index, length, rule: 'token', label: 'PEM private key' }
+    }
     const end = match.index + match[0].length
+    // Exclude matching nested JSON delimiters from an exact redaction marker.
     let openingEscapes = 0
     if (text[match.index - 1] === '"')
       while (text[match.index - 2 - openingEscapes] === '\\') openingEscapes++
@@ -742,25 +605,17 @@ const findPackageTextMatch = (
 const scanPackageText = (
   text: string,
   complete: boolean,
-  inspectEncodedValues: boolean,
-  knownEscapeEnd?: (end: number) => boolean
+  inspectEncodedValues: boolean
 ): PackageTextMatch | undefined => {
   if (!mayContainCredential(text)) return undefined
   const syntax = new PackageJsonSyntax()
-  const ends = new Set<number>()
-  if (inspectEncodedValues && text.includes('--') && text.includes('\\\\')) {
-    syntax.write(text, (start, end, _closed, pending) => {
-      new NestedHelpEscapes().write(text.slice(start, end), start, pending, ends)
-    })
-  } else if (complete) syntax.write(text)
-  const json = !complete || syntax.finish()
+  if (complete) syntax.write(text)
   return findPackageTextMatch(
     text,
     complete,
-    json,
+    !complete || syntax.finish(),
     '',
-    inspectEncodedValues,
-    knownEscapeEnd ?? (json ? (end) => ends.has(end) : undefined)
+    inspectEncodedValues
   )
 }
 
@@ -800,22 +655,40 @@ const jsonStringSourceOffset = (source: string, offset: number): number => {
   return offset
 }
 
+// Map the matched value back to the file, even when its key was retained
+// separately across a long whitespace gap.
+const sourceMatch = (
+  raw: string,
+  match: PackageTextMatch,
+  base: number,
+  prefix = 0
+): PackageTextMatch => {
+  const position = (i: number): number => base + jsonStringSourceOffset(raw, i - prefix)
+  const value = match.valueOffset ?? match.offset
+  const offset = position(match.offset < prefix ? value : match.offset)
+  const valueOffset = position(value)
+  return {
+    ...match,
+    offset,
+    length: position(match.offset + match.length) - offset,
+    valueOffset,
+    valueLength: position(value + (match.valueLength ?? match.length)) - valueOffset
+  }
+}
+
 // Keep validation, overlap and both candidate policies under one stream owner.
 // Typed metadata exemptions apply only after the entire file validates.
 export class PackageTextScanner {
   private readonly syntax = new PackageJsonSyntax()
   private tail = ''
   private beforeTail = ''
+  private continuation = ''
   private offset = 0
   private original?: TextFinding
   private structured?: TextFinding
   private stringTail = ''
   private pendingAssignment = ''
   private encoded?: TextFinding
-  private scanCredentialTail = false
-
-  private nestedHelp?: NestedHelpEscapes
-  private readonly helpEscapeEnds = new Set<number>()
 
   private inspectString(
     source: string,
@@ -823,8 +696,9 @@ export class PackageTextScanner {
     closed: boolean,
     pendingEscape: number
   ): void {
-    // Complete literals within one read are covered by the ordinary text scan.
-    if (this.encoded || (closed && !this.stringTail)) return
+    // The raw overlap can begin inside an earlier JSON string. Inspect escaped
+    // strings at their actual boundaries even if they fit in a single read.
+    if (this.encoded || (closed && !this.stringTail && !source.includes('\\'))) return
     const raw = this.stringTail + source
     offset -= this.stringTail.length
     const safe = raw.slice(0, raw.length - pendingEscape)
@@ -850,14 +724,7 @@ export class PackageTextScanner {
     const prefix = this.pendingAssignment
     const window = prefix + value
     if ((escaped || prefix) && cut > 0) {
-      const nested = this.nestedHelp
-      const base = (nested?.decodedLength ?? 0) - window.length
-      const match = scanPackageText(
-        window,
-        closed,
-        false,
-        nested && ((end) => nested.decodedEnds.has(base + end))
-      )
+      const match = scanPackageText(window, closed, false)
       const valueStart = match && (match.valueOffset ?? match.offset) - prefix.length
       if (
         match &&
@@ -865,27 +732,7 @@ export class PackageTextScanner {
         valueStart >= 0 &&
         match.offset < prefix.length + cut
       ) {
-        // If the key has left the source window, anchor evidence at its real
-        // value. Never hash synthetic whitespace or include it in a file offset.
-        const start = jsonStringSourceOffset(
-          safe,
-          match.offset < prefix.length ? valueStart : match.offset - prefix.length
-        )
-        const valueOffset = jsonStringSourceOffset(safe, valueStart)
-        this.encoded = {
-          text: safe,
-          offset,
-          match: {
-            ...match,
-            offset: start,
-            length:
-              jsonStringSourceOffset(safe, match.offset + match.length - prefix.length) - start,
-            valueOffset,
-            valueLength:
-              jsonStringSourceOffset(safe, valueStart + (match.valueLength ?? match.length)) -
-              valueOffset
-          }
-        }
+        this.encoded = { text: safe, offset, match: sourceMatch(safe, match, 0, prefix.length) }
       }
     }
     if (closed) this.pendingAssignment = ''
@@ -902,33 +749,56 @@ export class PackageTextScanner {
   write(decoded: string, complete = false): void {
     this.syntax.write(decoded, (start, end, closed, pendingEscape) => {
       const source = decoded.slice(start, end)
-      const nested = (this.nestedHelp ??= new NestedHelpEscapes())
-      nested.write(source, this.offset + start, pendingEscape, this.helpEscapeEnds)
       this.inspectString(source, this.offset + start, closed, pendingEscape)
-      if (closed) this.nestedHelp = undefined
-      else discardBefore(nested.decodedEnds, nested.decodedLength - this.stringTail.length - 128)
     })
     const text = this.tail + decoded
     const base = this.offset - this.tail.length
-    const inspect = (jsonMetadata: boolean): TextFinding | undefined => {
-      const match = findPackageTextMatch(
-        text,
-        complete,
-        jsonMetadata,
-        this.beforeTail,
-        true,
-        jsonMetadata ? (end) => this.helpEscapeEnds.has(base + end) : undefined
-      )
-      return match ? { text, match, offset: this.offset - this.tail.length } : undefined
-    }
-    this.scanCredentialTail ||= mayContainCredential(text)
-    if (!this.original && this.scanCredentialTail) this.original = inspect(false)
-    if (!this.structured && this.scanCredentialTail) this.structured = inspect(true)
-    this.offset += decoded.length
     const start = retainedWindowStart(text)
-    if (start > 0) this.beforeTail = (this.beforeTail + text.slice(0, start)).slice(-512)
+    const inspect = (jsonMetadata: boolean): TextFinding | undefined => {
+      const match = findPackageTextMatch(text, complete, jsonMetadata, this.beforeTail)
+      // A partial value can still become a member access or a low-entropy
+      // string. Recheck candidates inside the overlap on the next read.
+      if (match) return complete || match.offset < start ? { text, match, offset: base } : undefined
+      if (!this.continuation || !text.trimStart()) return
+      const rest = text.trimStart()
+      const prefix = this.continuation + ' '
+      const pending = findPackageTextMatch(prefix + rest, complete, jsonMetadata)
+      if (!pending?.valueOffset || pending.valueOffset < prefix.length) return
+      const offset = pending.valueOffset - prefix.length + text.length - rest.length
+      return {
+        text,
+        offset: base,
+        match: { ...pending, offset, valueOffset: offset, length: pending.valueLength! }
+      }
+    }
+    const inspectWindow =
+      (complete || start > 0) &&
+      (this.continuation ? Boolean(text.trimStart()) : mayContainCredential(text))
+    if (inspectWindow) {
+      if (!this.original) this.original = inspect(false)
+      if (!this.structured) {
+        if (this.original) this.structured = inspect(true)
+        else if (text.includes('\\"')) {
+          // Only escaped quotes can reveal a new member in a clean window.
+          // The syntax callback already inspected each decoded string.
+          const match = findJsonMatch(text, true, false)
+          if (match) this.structured = { text, match, offset: base }
+        }
+      }
+    }
+    this.offset += decoded.length
+    if (start > 0) {
+      const discarded = text.slice(0, start)
+      // Preserve a short RHS across arbitrarily wide whitespace gaps. Report
+      // only the real value span when the key is outside the retained text.
+      if (discarded.trim()) {
+        const last = (this.beforeTail + discarded).trimEnd().slice(-512)
+        this.continuation =
+          /\s/.test(text[start]) && mayContainStructuredCredential(last) ? last : ''
+      }
+      this.beforeTail = (this.beforeTail + discarded).slice(-512)
+    }
     this.tail = text.slice(start)
-    discardBefore(this.helpEscapeEnds, base + start - 128)
   }
 
   finish(): TextFinding | undefined {

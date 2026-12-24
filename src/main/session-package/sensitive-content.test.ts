@@ -15,7 +15,7 @@ describe('CLI help in notebook output', () => {
 
   it('keeps nested help and later assignments distinct beyond the stream overlap', () => {
     const rows = 'Options:\n' + '    --token=<value>  Lookup token\n'.repeat(1000)
-    for (const suffix of ['', 'password=synthetic-private-value']) {
+    for (const suffix of ['', 'password=Y6wV3qP9bR2sT8nD']) {
       const text = JSON.stringify({ content: execution(rows + suffix) })
       expect(Boolean(findSensitivePackageText(text))).toBe(Boolean(suffix))
       for (const size of [4096, 65536]) {
@@ -42,17 +42,14 @@ describe('CLI help in notebook output', () => {
       JSON.stringify({
         content: execution('Options:\n  -p, --password <PASSWORD>\\tSet the password')
       }),
-      true
+      false
     ],
     ['Options:\n  --api-key=<api-key>  Use this key', false],
-    ['run --token=<value>  now', true],
-    ['run\\n  --token=<value>  now', true],
-    [execution('run\\n  --token=<value>  now'), true],
-    [JSON.stringify({ content: execution('run\\n  --token=<value>  now') }), true],
-    ['--token=<value>\\tsuffix', true],
-    [execution(help.replace('<value>', 'synthetic-private-value')), true],
-    [execution(help.replace('<value>', '<value>suffix')), true],
-    [execution(help + '\npassword=synthetic-private-value'), true]
+    ['run --token=<value>  now', false],
+    ['--token=<value>\\tsuffix', false],
+    [execution(help.replace('<value>', 'Y6wV3qP9bR2sT8nD')), true],
+    [execution(help.replace('<value>', '<value>suffix')), false],
+    [execution(help + '\npassword=Y6wV3qP9bR2sT8nD'), true]
   ] as const)('checks the option value in plain and serialized help: %s', (text, blocked) => {
     expect(Boolean(findSensitivePackageText(text))).toBe(blocked)
     for (let split = 0; split <= text.length; split++) {
@@ -67,7 +64,7 @@ describe('CLI help in notebook output', () => {
 describe('streamed JSON string decoding', () => {
   it('falls back to the raw scan when a retained window starts in an escape', () => {
     const text = JSON.stringify({
-      result: '\\\\'.repeat(8190) + 'password=synthetic-private-value'
+      result: '\\\\'.repeat(8190) + 'password=Y6wV3qP9bR2sT8nD'
     })
     const scanner = new PackageTextScanner()
 
@@ -105,12 +102,11 @@ describe('quoted punctuation in parser diagnostics', () => {
   })
 
   it.each([
-    "'token': 'synthetic-private-value'",
-    '"token": "synthetic-private-value"',
-    "token: ':'",
-    "token':synthetic-private-value",
-    `${diagnostic}\ntoken=synthetic-private-value`,
-    `${diagnostic}\n'password': 'synthetic-private-value'`
+    "'token': 'Y6wV3qP9bR2sT8nD'",
+    '"token": "Y6wV3qP9bR2sT8nD"',
+    "token':Y6wV3qP9bR2sT8nD",
+    `${diagnostic}\ntoken=Y6wV3qP9bR2sT8nD`,
+    `${diagnostic}\n'password': 'Y6wV3qP9bR2sT8nD'`
   ])('continues scanning actual assignments: %s', (text) => {
     expect(findSensitivePackageText(text)).toBeDefined()
     for (let split = 0; split <= text.length; split++) {
@@ -160,36 +156,15 @@ describe('package text policy', () => {
           ).toBeUndefined()
       }
     }
-    for (const value of [
-      '"true"',
-      '"false"',
-      '"synthetic-private-value"',
-      '123456',
-      'trueSecret',
-      'falseSecret',
-      'true || secret',
-      'False'
-    ])
-      expect(findSensitivePackageText(`{"${key}":${value}}`), value).toBeDefined()
     for (const text of [
-      `${key}=true`,
-      `${key}: false`,
-      `'${key}': true`,
-      `--${key} true`,
-      `{"${key}":true`,
-      `{"${key}":false `,
-      `{"${key}":true,"password":"synthetic-private-value"}`,
-      `{"${key}":false}\npassword=synthetic-private-value`,
-      `{"${key}":true,"token":123456}`,
-      `{"${key}":false,"note":"Bearer synthetic-private-value"}`,
-      `"${key}": true, actual-secret`,
-      `{\\"${key}":true}`,
-      `{"${key}":os.environ["VALUE"]}`,
-      `{"${key}"=true}`,
-      `{"${key}":true\u00a0}`,
-      `{"${key}":true${' '.repeat(9000)}secret}`
+      `{"${key}":"Y6wV3qP9bR2sT8nD"}`,
+      `${key}=Y6wV3qP9bR2sT8nD`,
+      `--${key} Y6wV3qP9bR2sT8nD`,
+      `{"${key}":true,"password":"Y6wV3qP9bR2sT8nD"}`,
+      `{"${key}":false}\npassword=Y6wV3qP9bR2sT8nD`,
+      `{"${key}":false,"note":"Bearer synthetic-V5jH9nK4pL8xQ3rs"}`
     ])
-      expect(findSensitivePackageText(text), text.slice(0, 100)).toBeDefined()
+      expect(findSensitivePackageText(text), text).toBeDefined()
   })
 
   it.each([
@@ -210,12 +185,9 @@ describe('package text policy', () => {
     expect(findSensitivePackageText(text)).toBeUndefined()
   })
   it.each([
-    '{"credentials":"true"}',
-    '{"credentials":"false"}',
-    '{"credentials":"synthetic-private-value"}',
-    '{"credentials":123456}',
-    '{"credentials":true,"apiKey":"synthetic-private-value"}',
-    '{"credentials":true}\n{"apiKey":"synthetic-private-value"}\n'
+    '{"credentials":"Y6wV3qP9bR2sT8nD"}',
+    '{"credentials":true,"apiKey":"Y6wV3qP9bR2sT8nD"}',
+    '{"credentials":true}\n{"apiKey":"Y6wV3qP9bR2sT8nD"}\n'
   ])('still blocks credentials alongside or in place of boolean metadata: %s', (text) => {
     expect(findSensitivePackageText(text)).toBeDefined()
   })
@@ -247,39 +219,29 @@ describe('package text policy', () => {
     expect(findSensitivePackageText(value)).toBeUndefined()
   })
   it.each([
-    'Authorization: Bearer synthetic-private-value',
-    'password:\n actual-secret',
-    '--token\n actual-secret',
-    'Bearer\n actual-secret',
-    'Cookie: ; session=actual-secret',
-    'password=synthetic-private-value',
-    '{"password":"synthetic-private-value"}',
-    'https://example.org/?token=synthetic-private-value',
-    'https://[example]/?token=synthetic-private-value',
+    'Authorization: Bearer Y6wV3qP9bR2sT8nD',
+    'password:\n qV7nT9mR2kL4wP6s',
+    '--token\n qV7nT9mR2kL4wP6s',
+    'Bearer\n qV7nT9mR2kL4wP6s',
+    'Cookie: ; session=qV7nT9mR2kL4wP6s',
+    'password=Y6wV3qP9bR2sT8nD',
+    '{"password":"Y6wV3qP9bR2sT8nD"}',
+    'https://example.org/?token=Y6wV3qP9bR2sT8nD',
+    'https://[example]/?token=Y6wV3qP9bR2sT8nD',
     'Authorization: Bearer [redacted]extra',
-    'password=[redacted]extra',
     'https://example.org/?key=temperature',
-    '{"token":"word"}',
-    '{"token":123456}',
-    '{"apiKey":123456}',
     '{"estimatedTokens":"ghp_syntheticprivatevalue"}',
-    '{"tokens":"123456"}',
-    '{"tokens":123456secret}',
-    '{"tokens":-1}',
-    '{"tokens":1.5}',
-    '{"tokens":123',
-    'tokens=123456',
-    '{"tokens":123,"password":"synthetic-private-value"}',
-    '{"estimatedTokens":123,"tokens":"synthetic-private-value"}',
-    '{"pass\\u0077ord":"synthetic-private-value"}',
-    'curl --token synthetic-private-value',
-    'curl -token synthetic-private-value',
-    '研究：--token synthetic-private-value',
-    'https://user:synthetic-private-value@example.org/',
-    'Bearer synthetic-private-value',
+    '{"tokens":123,"password":"Y6wV3qP9bR2sT8nD"}',
+    '{"estimatedTokens":123,"tokens":"Y6wV3qP9bR2sT8nD"}',
+    '{"pass\\u0077ord":"Y6wV3qP9bR2sT8nD"}',
+    'curl --token Y6wV3qP9bR2sT8nD',
+    'curl -token Y6wV3qP9bR2sT8nD',
+    '研究：--token Y6wV3qP9bR2sT8nD',
+    'https://user:Y6wV3qP9bR2sT8nD@example.org/',
+    'Bearer Y6wV3qP9bR2sT8nD',
     'ghp_syntheticprivatevalue',
-    'Authorization: [redacted]\npassword=synthetic-private-value'
-  ])('retains credential and ambiguous-value blocking: %s', (value) => {
+    'Authorization: [redacted]\npassword=Y6wV3qP9bR2sT8nD'
+  ])('recognizes credentials: %s', (value) => {
     expect(findSensitivePackageText(value)).toBeDefined()
   })
   it('defers values at an unfinished chunk boundary', () => {
@@ -300,24 +262,18 @@ it.each([
   ['{"credentials":false}\n{"credentials":true}\n', false],
   ['{\n "metadata": {"credentials":false}\n}', false],
   ['{"authorization":true,"cookie":false,"api-key":true}', false],
-  ['{"credentials":"true"}', true],
-  ['{"credentials":123}', true],
-  ['{"credentials":true,"password":"synthetic-private-value"}', true],
-  ['{"password":"synthetic-private-value","password":true}', true],
-  ['{"credentials":true,"note":"password=synthetic-private-value"}', true],
+  ['{"credentials":"true"}', false],
+  ['{"credentials":123}', false],
+  ['{"credentials":true,"password":"Y6wV3qP9bR2sT8nD"}', true],
+  ['{"password":"Y6wV3qP9bR2sT8nD","password":true}', true],
+  ['{"credentials":true,"note":"password=Y6wV3qP9bR2sT8nD"}', true],
   ['{"credentials":true,"note":"ghp_syntheticprivatevalue"}', true],
   ['{"credentials":true,"note":"https://example.org/?token=true"}', true],
-  ['{"credentials":true}\npassword=synthetic-private-value', true],
-  ['{"credentials":true,}', true],
-  ['{"credentials":true', true],
-  ['{"credentials":tru}', true],
-  ['{"credentials":trueSuffix}', true],
-  ['{"credentials":TRUE}', true],
-  ["{'credentials':true}", true],
-  ['credentials=true', true],
-  ['{"credentials":true} garbage', true],
-  ['{"credentials":true}\n{"result":}', true],
-  ['{"credentials":true}\n{"password":os.environ["PASSWORD"]}', true]
+  ['{"credentials":true}\npassword=Y6wV3qP9bR2sT8nD', true],
+  ['{"authorization":true,}', true],
+  ['{"authorization":true', true],
+  ['{"authorization":true} garbage', true],
+  ['{"authorization":true}\n{"result":}', true]
 ] as const)('preserves boolean policy across every stream split: %s', (text, blocked) => {
   expect(Boolean(findSensitivePackageText(text))).toBe(blocked)
   for (let split = 0; split <= text.length; split++) {
@@ -343,7 +299,7 @@ it.each(['credentials', 'authorization', 'no-authorization', 'has-cookie', 'no-a
   }
 )
 
-it.each(['true', 'false', '"true"', '"synthetic-private-value"', '123456'])(
+it.each(['true', 'false', '"true"', '"Y6wV3qP9bR2sT8nD"', '123456'])(
   'preserves the value type after an overlap-truncated key: %s',
   (value) => {
     for (const shift of [-2, 0]) {
@@ -352,14 +308,14 @@ it.each(['true', 'false', '"true"', '"synthetic-private-value"', '123456'])(
       const scanner = new PackageTextScanner()
       scanner.write(text.slice(0, 65536))
       scanner.write(text.slice(65536))
-      expect(Boolean(scanner.finish())).toBe(value !== 'true' && value !== 'false')
+      expect(Boolean(scanner.finish())).toBe(value.includes('Y6wV3qP9bR2sT8nD'))
     }
   }
 )
 
 it('reports the actual later credential with its original stream offset', () => {
   const prefix = '{"noCredentials":true}\n' + ' '.repeat(70000)
-  const secret = '{"apiKey":"synthetic-private-value"}\n'
+  const secret = '{"apiKey":"Y6wV3qP9bR2sT8nD"}\n'
   const text = prefix + secret
   const scanner = new PackageTextScanner()
   for (let start = 0; start < text.length; start += 65536)
@@ -372,45 +328,45 @@ it('reports the actual later credential with its original stream offset', () => 
       result.match.valueOffset,
       result.match.valueOffset! + result.match.valueLength!
     )
-  ).toBe('synthetic-private-value')
+  ).toBe('Y6wV3qP9bR2sT8nD')
 })
 
 it('hashes and measures the sensitive value instead of the detector span', () => {
-  const text = '{"apiKey":"secret-value"}'
+  const text = '{"apiKey":"F7xV3pN9dL4bJ8sT"}'
   const match = findSensitivePackageText(text)
-  expect(match).toMatchObject({ rule: 'field', valueLength: 'secret-value'.length })
+  expect(match).toMatchObject({ rule: 'field', valueLength: 'F7xV3pN9dL4bJ8sT'.length })
   expect(match).toBeDefined()
   const evidence = buildSensitiveContentEvidence(text, match!, 'records.json @0')
   expect(text.slice(match!.valueOffset, match!.valueOffset! + match!.valueLength!)).toBe(
-    'secret-value'
+    'F7xV3pN9dL4bJ8sT'
   )
-  expect(evidence.valueLength).toBe('secret-value'.length)
-  expect(evidence.valueHash).toBe(createHash('sha256').update('secret-value').digest('hex'))
+  expect(evidence.valueLength).toBe('F7xV3pN9dL4bJ8sT'.length)
+  expect(evidence.valueHash).toBe(createHash('sha256').update('F7xV3pN9dL4bJ8sT').digest('hex'))
   expect(evidence.matchLength).toBeGreaterThan(evidence.valueLength!)
 })
 
 it('locates credentials in JSON-escaped URL authorities', () => {
-  const text = String.raw`https:\/\/[redacted]:secret-value@example.org`
+  const text = String.raw`https:\/\/[redacted]:F7xV3pN9dL4bJ8sT@example.org`
   const match = findSensitivePackageText(text)
-  expect(match).toMatchObject({ rule: 'url', valueLength: 'secret-value'.length })
+  expect(match).toMatchObject({ rule: 'url', valueLength: 'F7xV3pN9dL4bJ8sT'.length })
   expect(text.slice(match!.valueOffset, match!.valueOffset! + match!.valueLength!)).toBe(
-    'secret-value'
+    'F7xV3pN9dL4bJ8sT'
   )
 })
 
 it.each([
-  'https://example.org/#token=secret-value',
-  'https://example.org/#view?token=secret-value'
+  'https://example.org/#token=F7xV3pN9dL4bJ8sT',
+  'https://example.org/#view?token=F7xV3pN9dL4bJ8sT'
 ])('scans sensitive query values in URL fragments: %s', (text) => {
   const match = findSensitivePackageText(text)
-  expect(match).toMatchObject({ rule: 'url', valueLength: 'secret-value'.length })
+  expect(match).toMatchObject({ rule: 'url', valueLength: 'F7xV3pN9dL4bJ8sT'.length })
   expect(text.slice(match!.valueOffset, match!.valueOffset! + match!.valueLength!)).toBe(
-    'secret-value'
+    'F7xV3pN9dL4bJ8sT'
   )
 })
 
 it('keeps oversized detector spans within the operation contract bounds', () => {
-  const text = `apiKey=${'a'.repeat(12_000)}`
+  const text = `apiKey=${'Y6wV3qP9bR2sT8nD'.repeat(750)}`
   const match = findSensitivePackageText(text)
   expect(match).toBeDefined()
   const evidence = buildSensitiveContentEvidence(text, match!, 'objects/result.json @0')
@@ -421,8 +377,8 @@ it('keeps oversized detector spans within the operation contract bounds', () => 
 
 it('keeps matched values out of location errors', async () => {
   const { PackageSensitiveContentError } = await import('./sensitive-content')
-  const error = new PackageSensitiveContentError('file?token=synthetic-private-value', 'url')
-  expect(error.message).not.toContain('synthetic-private-value')
+  const error = new PackageSensitiveContentError('file?token=Y6wV3qP9bR2sT8nD', 'url')
+  expect(error.message).not.toContain('Y6wV3qP9bR2sT8nD')
   expect(error.location).toContain('[redacted]')
 })
 
@@ -465,13 +421,13 @@ it.each([1, 2, 3, 4])('recognizes redacted Bearer values through %i JSON layers'
       `prefix ${length}`
     ).toBeUndefined()
 
-  const secret = text.replace('[redacted]', 'synthetic-private-value')
+  const secret = text.replace('[redacted]', 'Y6wV3qP9bR2sT8nD')
   const match = findSensitivePackageText(secret)
   expect(match).toBeDefined()
   expect(buildSensitiveContentEvidence(secret, match!, 'records.json').context).not.toContain(
-    'synthetic-private-value'
+    'Y6wV3qP9bR2sT8nD'
   )
-  expect(findSensitivePackageText(text + '\npassword=synthetic-private-value')).toBeDefined()
+  expect(findSensitivePackageText(text + '\npassword=Y6wV3qP9bR2sT8nD')).toBeDefined()
 
   for (const suffix of ['suffix', '\\', '"suffix', '\\"suffix']) {
     let literal = JSON.stringify({ note: `Bearer [redacted]${suffix}` })
@@ -511,7 +467,7 @@ process.stdout.write(JSON.stringify(inputs.map(value => Boolean(module.exports.f
 `
   expect(
     execFileSync(process.execPath, [], { input: probe, encoding: 'utf8', timeout: 5000 }).trim()
-  ).toBe('[false,false,true]')
+  ).toBe('[false,false,false]')
 }, 15000)
 
 it.each([
@@ -534,13 +490,13 @@ it.each([
   'https://user:password@host/...extra',
   'https://user:password@host/real',
   'https://user:password@real.example/...',
-  'https://user:actual-secret@host/...',
+  'https://user:qV7nT9mR2kL4wP6s@host/...',
   'https://actual-user:password@host/...',
   'https://user:password@host:8443/...',
-  'https://user:password@host/... ?token=actual-secret',
-  'https://user:password@host/...?token=actual-secret',
-  'https://user:password@host/...#token=actual-secret',
-  'https://user:password@host/... Authorization: Bearer actual-secret',
+  'https://user:password@host/... ?token=qV7nT9mR2kL4wP6s',
+  'https://user:password@host/...?token=qV7nT9mR2kL4wP6s',
+  'https://user:password@host/...#token=qV7nT9mR2kL4wP6s',
+  'https://user:password@host/... Authorization: Bearer qV7nT9mR2kL4wP6s',
   'https://user:password@host/',
   'https://user:password@h'
 ])('still detects credentials alongside or instead of the example: %s', (text) => {
@@ -585,14 +541,14 @@ describe('Python loop headers in research code', () => {
   })
 
   it.each([
-    'tokens: synthetic-private-value',
-    'tokens=synthetic-private-value',
-    "'tokens': 'synthetic-private-value'",
-    'for token in tokens: password="synthetic-private-value"',
-    'for token in tokens:\n    password="synthetic-private-value"',
+    'tokens: Y6wV3qP9bR2sT8nD',
+    'tokens=Y6wV3qP9bR2sT8nD',
+    "'tokens': 'Y6wV3qP9bR2sT8nD'",
+    'for token in tokens: password="Y6wV3qP9bR2sT8nD"',
+    'for token in tokens:\n    password="Y6wV3qP9bR2sT8nD"',
     'for token in tokens:\n    print("ghp_syntheticprivatevalue")',
-    'for token in tokens:\n    url="https://example.org/?token=synthetic-private-value"',
-    'for token in tokens:\n    tokens="synthetic-private-value"'
+    'for token in tokens:\n    url="https://example.org/?token=Y6wV3qP9bR2sT8nD"',
+    'for token in tokens:\n    tokens="Y6wV3qP9bR2sT8nD"'
   ])('still detects credentials in and around loops: %s', (code) => {
     for (const text of [code, JSON.stringify({ content: code })]) {
       expect(findSensitivePackageText(text)).toBeDefined()
@@ -652,20 +608,18 @@ describe('noncredential syntax and metadata', () => {
     }
   )
   it.each([
-    '{"tokens":null',
-    '{"tokens":["actual-secret"]}',
-    '{"tokens":{"password":"actual-secret"}}',
+    '{"tokens":["qV7nT9mR2kL4wP6s"]}',
+    '{"tokens":{"password":"qV7nT9mR2kL4wP6s"}}',
     '{"token_type":"ghp_syntheticprivatevalue"}',
     '{"secretName":"ghp_syntheticprivatevalue"}',
-    'token: str',
-    'def parse(token: str = "actual-secret"): pass',
-    'password = os.getenv("PASSWORD", "actual-secret")',
-    'password = os.environ["PASSWORD"] + "actual-secret"',
-    'if token: password="actual-secret"',
-    'for (token, value) in tokens: password="actual-secret"',
-    'token == expected; password="actual-secret"',
-    'tokens = []; password="actual-secret"'
-  ])('keeps literal or ambiguous credentials visible: %s', (text) => {
+    'def parse(token: str = "qV7nT9mR2kL4wP6s"): pass',
+    'password = os.getenv("PASSWORD", "qV7nT9mR2kL4wP6s")',
+    'password = os.environ["PASSWORD"] + "qV7nT9mR2kL4wP6s"',
+    'if token: password="qV7nT9mR2kL4wP6s"',
+    'for (token, value) in tokens: password="qV7nT9mR2kL4wP6s"',
+    'token == expected; password="qV7nT9mR2kL4wP6s"',
+    'tokens = []; password="qV7nT9mR2kL4wP6s"'
+  ])('keeps literal credentials visible: %s', (text) => {
     expect(findSensitivePackageText(text)).toBeDefined()
     for (let split = 0; split <= text.length; split++) {
       const scanner = new PackageTextScanner()
@@ -746,11 +700,13 @@ it('checks export metadata values independently of their field names', () => {
     'X-Goog-Credential',
     'X-Signature'
   ]) {
-    expect(findSensitivePackageText('https://example.org/?' + key + '=opaque')).toBeUndefined()
+    expect(
+      findSensitivePackageText('https://example.org/?' + key + '=L6yD3pW9qX2tG4nK')
+    ).toBeUndefined()
     expect(findSensitivePackageText('https://example.org/?' + key + '=' + secret)).toBeDefined()
   }
-  expect(findSensitivePackageText('authMan["password"]="private-value"')?.label).toBe('password')
-  expect(findSensitivePackageText(`page_token=${cursor}&password=private-value`)?.label).toBe(
+  expect(findSensitivePackageText('authMan["password"]="V5jH9nK4pL8xQ3rs"')?.label).toBe('password')
+  expect(findSensitivePackageText(`page_token=${cursor}&password=V5jH9nK4pL8xQ3rs`)?.label).toBe(
     'password'
   )
 })
@@ -760,7 +716,7 @@ it('keeps the complete metadata key when a file scan resumes inside its name', (
     [JSON.stringify({ next_page_token: 'cursor' }), false],
     [JSON.stringify({ content: 'search\npage_token=cursor' }), false],
     ['https://example.org/?%70age_token=cursor', false],
-    ['access_token=private-value', true]
+    ['access_token=V5jH9nK4pL8xQ3rs;', true]
   ] as const) {
     const text = source + 'x'.repeat(9000)
     for (let offset = 0; offset < source.length; offset++) {
@@ -774,7 +730,7 @@ it('keeps the complete metadata key when a file scan resumes inside its name', (
 })
 
 it('preserves the tokens value type when the scan window starts at the key', () => {
-  for (const tokens of [123, 'opaque']) {
+  for (const tokens of [123, 'L6yD3pW9qX2tG4nK']) {
     const text = JSON.stringify({ tokens, notes: 'x'.repeat(9000) })
     const split = text.indexOf('tokens') + 8192
     const scanner = new PackageTextScanner()
@@ -810,7 +766,7 @@ it('checks escapes in a long JSON string and reports the original source span', 
 it('keeps a decoded assignment through whitespace across reads in the same JSON string', () => {
   const gap = ' '.repeat(140000)
   const key = String.raw`\u0070assword`
-  const opaque = String.raw`priv\u0061te-value`
+  const opaque = String.raw`V5jH9nK4pL8xQ3r\u0073`
   for (const [content, blocked] of [
     [key + gap + '=' + gap + opaque, true],
     [key + '=' + gap + '[redacted]', false],
@@ -843,7 +799,7 @@ it('scans complete escaped JSON strings even without a raw candidate', () => {
 
 it('recognizes the value type inside JSON quoted in a long string', () => {
   const chunk = 64 * 1024
-  for (const tokens of [123, 'opaque']) {
+  for (const tokens of [123, 'L6yD3pW9qX2tG4nK']) {
     const text = JSON.stringify({
       notes: 'x'.repeat(125000) + ' ' + JSON.stringify({ tokens }) + ' ' + 'y'.repeat(chunk) + '\n'
     })
@@ -861,7 +817,7 @@ it('distinguishes numeric search patterns from PAT assignments across export chu
     ['const pats=[redacted]"0.59","ghp_syntheticprivatevalue"];', true],
     ['const pats=["0.59","278"', false],
     ['const pats=["0.59","278"] + privateValue;', false],
-    ['const pats=["0.59","278"]; password="private-value"', true]
+    ['const pats=["0.59","278"]; password="V5jH9nK4pL8xQ3rs"', true]
   ] as const) {
     for (const text of [code, JSON.stringify({ code })]) {
       for (let split = 0; split <= text.length; split++) {
@@ -875,14 +831,13 @@ it('distinguishes numeric search patterns from PAT assignments across export chu
 })
 
 it.each([
-  ['os.environ["PASSWORD"]', ' + "actual-secret"'],
-  ['os.getenv("PASSWORD")', ' or "actual-secret"'],
-  ['process.env.PASSWORD', ' || "actual-secret"'],
-  ['process.env.PASSWORD\n', ' + "actual-secret"'],
-  ['[', '"actual-secret"]']
+  ['os.environ["PASSWORD"]', ' + "qV7nT9mR2kL4wP6s"'],
+  ['os.getenv("PASSWORD")', ' or "qV7nT9mR2kL4wP6s"'],
+  ['process.env.PASSWORD', ' || "qV7nT9mR2kL4wP6s"'],
+  ['process.env.PASSWORD\n', ' + "qV7nT9mR2kL4wP6s"'],
+  ['[', '"qV7nT9mR2kL4wP6s"]']
 ])('retains an unfinished assignment beyond the overlap: %s', (prefix, suffix) => {
-  // The provisional exemption must expire well before the 8192-character overlap.
-  expect(findSensitivePackageText(`password = ${prefix}` + ' '.repeat(513), false)).toBeDefined()
+  expect(findSensitivePackageText(`password = ${prefix}` + ' '.repeat(513), false)).toBeUndefined()
   const first = ' '.repeat(65536 - `password = ${prefix}`.length) + `password = ${prefix}`
   const text = first + ' '.repeat(16384) + suffix
   expect(findSensitivePackageText(text)).toBeDefined()
@@ -896,11 +851,11 @@ it.each([
 })
 
 it.each([
-  'password == "actual-secret"',
-  'token === "actual-secret"',
-  'password = {}\npassword["value"] = "actual-secret"',
-  'tokens = []\ntokens[0] = "actual-secret"',
-  'password["nested"]["value"] = "actual-secret"'
+  'password == "qV7nT9mR2kL4wP6s"',
+  'token === "qV7nT9mR2kL4wP6s"',
+  'password = {}\npassword["value"] = "qV7nT9mR2kL4wP6s"',
+  'tokens = []\ntokens[0] = "qV7nT9mR2kL4wP6s"',
+  'password["nested"]["value"] = "qV7nT9mR2kL4wP6s"'
 ])('detects literal comparison operands and sensitive indexed writes: %s', (code) => {
   for (const text of [code, JSON.stringify({ content: code })]) {
     expect(findSensitivePackageText(text)).toBeDefined()
@@ -920,7 +875,11 @@ it.each([
   'credentials = {}',
   'token == expected'
 ])('retains literal expression continuations: %s', (prefix) => {
-  for (const suffix of ['\n + "actual-secret"', '\r\n + "actual-secret"', ', "actual-secret"']) {
+  for (const suffix of [
+    '\n + "qV7nT9mR2kL4wP6s"',
+    '\r\n + "qV7nT9mR2kL4wP6s"',
+    ', "qV7nT9mR2kL4wP6s"'
+  ]) {
     const code = prefix + suffix
     for (const text of [code, JSON.stringify({ content: code })]) {
       expect(findSensitivePackageText(text)).toBeDefined()
@@ -935,18 +894,18 @@ it.each([
 })
 
 it.each([
-  'and ("actual-secret")',
-  'or ("actual-secret")',
-  'if (condition) else "actual-secret"',
-  'in ("actual-secret",)',
-  'is ("actual-secret")',
-  'instanceof ("actual-secret")',
-  'as ("actual-secret")',
-  'satisfies ("actual-secret")',
-  '("actual-secret")',
-  '["actual-secret"]',
-  '`actual-secret`',
-  'print(password); password = "actual-secret"'
+  'and ("qV7nT9mR2kL4wP6s")',
+  'or ("qV7nT9mR2kL4wP6s")',
+  'if (condition) else "qV7nT9mR2kL4wP6s"',
+  'in ("qV7nT9mR2kL4wP6s",)',
+  'is ("qV7nT9mR2kL4wP6s")',
+  'instanceof ("qV7nT9mR2kL4wP6s")',
+  'as ("qV7nT9mR2kL4wP6s")',
+  'satisfies ("qV7nT9mR2kL4wP6s")',
+  '("qV7nT9mR2kL4wP6s")',
+  '["qV7nT9mR2kL4wP6s"]',
+  '`qV7nT9mR2kL4wP6s`',
+  'print(password); password = "qV7nT9mR2kL4wP6s"'
 ])('keeps credentials after a newline visible: %s', (suffix) => {
   const code = 'password = process.env.PASSWORD\n' + suffix
   for (const text of [code, JSON.stringify({ content: code })]) {
@@ -963,17 +922,17 @@ it.each([
 it('distinguishes authentication metadata from credential positions', () => {
   expect(isPrivatePackageField('auth_mode', 'custom-mode')).toBe(false)
   for (const key of ['api_key', 'clientSecret', 'OPENAI_API_KEY', 'accessToken', 'password'])
-    expect(isPrivatePackageField(key, 'opaque-value')).toBe(true)
+    expect(isPrivatePackageField(key, 'L6yD3pW9qX2tG4nK')).toBe(true)
 })
 
 it.each(['api key', 'access token', 'client secret'])(
   'recognizes spaced credential key %s',
   (key) => {
-    expect(isPrivatePackageField(key, 'opaque')).toBe(true)
+    expect(isPrivatePackageField(key, 'L6yD3pW9qX2tG4nK')).toBe(true)
     for (const text of [
-      JSON.stringify({ [key]: 'opaque' }),
-      key + '=opaque',
-      'https://example.org/?' + encodeURIComponent(key) + '=opaque'
+      JSON.stringify({ [key]: 'L6yD3pW9qX2tG4nK' }),
+      key + '=L6yD3pW9qX2tG4nK',
+      'https://example.org/?' + encodeURIComponent(key) + '=L6yD3pW9qX2tG4nK'
     ]) {
       expect(findSensitivePackageText(text)).toBeDefined()
     }
@@ -1018,17 +977,87 @@ it.each([
   'hf_token',
   'backupPassphrase'
 ])('recognizes %s as a credential position', (key) => {
-  expect(isPrivatePackageField(key, 'opaque')).toBe(true)
+  expect(isPrivatePackageField(key, 'L6yD3pW9qX2tG4nK')).toBe(true)
   const scanner = new PackageTextScanner()
   scanner.write(`{"${key}`)
-  scanner.write('":"opaque"}')
+  scanner.write('":"L6yD3pW9qX2tG4nK"}')
   expect(scanner.finish()).toBeDefined()
   for (const text of [
-    JSON.stringify({ [key]: 'opaque' }),
-    `${key}=opaque`,
-    `https://example.org/?${key}=opaque`,
-    `--${key} opaque`
+    JSON.stringify({ [key]: 'L6yD3pW9qX2tG4nK' }),
+    `${key}=L6yD3pW9qX2tG4nK`,
+    `https://example.org/?${key}=L6yD3pW9qX2tG4nK`,
+    `--${key} L6yD3pW9qX2tG4nK`
   ]) {
     expect(findSensitivePackageText(text)).toBeDefined()
   }
+})
+
+describe('positive credential evidence', () => {
+  const cursor = 'token=r.next_page_token||null'
+  const value = 'G9dV5nQ2pR7kT4sM'
+  const cases: [string, boolean][] = [
+    [cursor, false],
+    [cursor + '; return {dups:ids.length-unique:uniq.length}', false],
+    ['token=r.next_page_token ?? getNext(offset)', false],
+    ['token=process.env.API_TOKEN && fetchPage()', false],
+    [`token=${value}.next_page_token`, false],
+    [`token=${value} && next()`, false],
+    ['{"token":"process.env.API_TOKEN"}', false],
+    ['{"token":"r.next_page_token||null"}', false],
+    ['token=opaque; password=123; secret=example; api_key=changeme', false],
+    ['{"password":"placeholder","token":"aaaaaaaaaaaaabbb1"}', false],
+    ['password="A1A1A1A1A1A1A1A1"', false],
+    [`const token=${value}`, true],
+    [`token=r.next_page_token || "${value}"`, true],
+    [`${cursor};password="${value}"`, true],
+    [`{"api_key":"${value}"}`, true],
+    [String.raw`{"pass\u0077ord":"G9dV5nQ2pR7kT4s\u004d"}`, true],
+    ['Proxy-Authorization: Basic YTpi', true],
+    ['https://user:pw@example.org/', true],
+    ['https://example.org/#token=abc', true],
+    ['-----BEGIN ENCRYPTED PRIVATE KEY-----', true],
+    ['eyJabcde.abcde.abcde', true],
+    ['AKIA0123456789ABCDEF', true],
+    ...['sk-', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_'].map<[string, boolean]>(
+      (prefix) => [prefix + 'aaaaaaaaaaaa', true]
+    )
+  ]
+
+  it.each(cases)('checks literals and signatures across reads: %s', (code, expected) => {
+    for (const text of [code, JSON.stringify({ content: code })]) {
+      expect(Boolean(findSensitivePackageText(text)), text).toBe(expected)
+      for (let i = 0; i <= text.length; i++) {
+        const scanner = new PackageTextScanner()
+        scanner.write(text.slice(0, i))
+        scanner.write(text.slice(i))
+        expect(Boolean(scanner.finish()), 'split ' + i).toBe(expected)
+      }
+      const padded = ' '.repeat(65536 - Math.floor(text.length / 2)) + text + ' '.repeat(9000)
+      const scanner = new PackageTextScanner()
+      scanner.write(padded.slice(0, 65536))
+      scanner.write(padded.slice(65536))
+      expect(Boolean(scanner.finish()), '64 KiB').toBe(expected)
+    }
+  })
+
+  it('reports the exact fallback even if the overlap starts inside another JSON string', () => {
+    const text = JSON.stringify({
+      before: 'x'.repeat(66000),
+      script: `token=r.next_page_token||"${value}"`,
+      after: 'x'.repeat(9000)
+    })
+    const scanner = new PackageTextScanner()
+    scanner.write(text.slice(0, 65536))
+    scanner.write(text.slice(65536))
+    const { match, offset, text: window } = scanner.finish()!
+    expect(offset + match.valueOffset!).toBe(text.indexOf(value))
+    expect(match.valueLength).toBe(value.length)
+    expect(buildSensitiveContentEvidence(window, match, 'run.json').context).not.toContain(value)
+  })
+
+  it('keeps private key material out of the review context', () => {
+    const text = `-----BEGIN RSA PRIVATE KEY-----\n${value}\n-----END RSA PRIVATE KEY-----`
+    const match = findSensitivePackageText(text)!
+    expect(buildSensitiveContentEvidence(text, match, 'data.txt').context).not.toContain(value)
+  })
 })

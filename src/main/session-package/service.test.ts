@@ -7270,7 +7270,7 @@ it('checks exported attachment content for sensitive data before publishing the 
     baseRevision: 0,
     categories: [],
     files: [],
-    introduction: 'password=synthetic-private-value'
+    introduction: 'password=Y6wV3qP9bR2sT8nD'
   })
   const destination = join(source.storageRoot, 'blocked.science')
   await expect(exporter.exportTo(identity, destination)).rejects.toThrow(
