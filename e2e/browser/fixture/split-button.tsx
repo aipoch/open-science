@@ -14,6 +14,8 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { PermissionScopeButton } from '@/pages/workspace/PermissionScopeButton'
 
 const params = new URLSearchParams(location.search)
+const variant = params.has('ghost') ? 'ghost' : 'default'
+const custom = params.has('custom')
 document.documentElement.classList.toggle('dark', params.has('dark'))
 export const Fixture = (): React.JSX.Element => {
   const [result, setResult] = useState('')
@@ -41,14 +43,20 @@ export const Fixture = (): React.JSX.Element => {
             busy={params.has('busy')}
             hideMenu={params.has('single')}
           >
-            <SplitButtonGroup>
+            <SplitButtonGroup className={custom ? 'border border-border' : undefined}>
               <SplitButtonPrimary
+                variant={variant}
                 disabled={params.has('main-off')}
                 onClick={() => setResult('send')}
               >
                 Send
               </SplitButtonPrimary>
-              <SplitButtonTrigger disabled={params.has('menu-off')} aria-label="Options">
+              <SplitButtonTrigger
+                variant={variant}
+                className={custom ? 'aria-expanded:bg-transparent' : undefined}
+                disabled={params.has('menu-off')}
+                aria-label="Options"
+              >
                 <ChevronDown />
               </SplitButtonTrigger>
             </SplitButtonGroup>

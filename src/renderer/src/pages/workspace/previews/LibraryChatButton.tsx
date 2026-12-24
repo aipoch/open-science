@@ -94,7 +94,7 @@ export function LibraryChatButton({
         setOpen(value)
       }}
     >
-      <SplitButtonGroup className="border border-border bg-background">
+      <SplitButtonGroup className="bg-background">
         <Tooltip>
           <TooltipTrigger asChild>
             <SplitButtonPrimary
