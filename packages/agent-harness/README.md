@@ -285,7 +285,13 @@ journal bytes by default (`maxCacheBytes`; zero disables caching). Accounting re
 sizes rather than serializing history again. This is a conservative serialized-data allowance,
 not a heap/RSS bound; active sessions and an individual cold restore can still be larger. Oversized
 entries bypass the cache without evicting useful smaller entries. Other evicted sessions restore
-from the same fully validated durable files. A working set exceeding the allowance can increase
+from the same fully validated durable files. By default (`warmReadVerification: 'hash'`), warm
+cache hits re-verify snapshot and journal SHA-256 digests in bounded buffers; callers managing an
+exclusive local directory can opt into `warmReadVerification: 'stat'` to validate
+`(dev, ino, size, mtimeNs, ctimeNs)` via `stat` in `O(1)` and fall back to full SHA-256
+verification when metadata changes (`'stat'` does not detect equal-size in-place tampering if OS
+stat metadata stays unchanged, while cold restores and metadata mismatches still perform full
+checksum and sequence validation). A working set exceeding the allowance can increase
 cold replay cost; tune the allowance at the store's resource owner, not through user-facing modes.
 
 Use the same adapter/directory after restart. It holds a local per-session lock while reading,

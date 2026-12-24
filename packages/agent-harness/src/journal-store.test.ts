@@ -225,6 +225,9 @@ describe('journal CAS and snapshots', () => {
   it('supports uncached durable reads and rejects invalid byte allowances', async () => {
     for (const maxCacheBytes of [-1, 0.5, Infinity, NaN])
       expect(() => createJournalAgentStore({ directory, maxCacheBytes })).toThrow('Invalid')
+    expect(() =>
+      createJournalAgentStore({ directory, warmReadVerification: 'bad' as 'stat' })
+    ).toThrow('Invalid')
     const store = createJournalAgentStore({ directory, maxCacheBytes: 0 })
     await store.commit('session', null, seed())
     const before = await store.load('session')
@@ -561,6 +564,133 @@ describe('journal CAS and snapshots', () => {
     await fs.writeFile(file('.journal.lock'), '')
     await expect(store.load('session')).rejects.toThrow('lock timeout')
     expect(await fs.readFile(file('.journal.lock'), 'utf8')).toBe('')
+  })
+
+  it('skips full-file reads on warm load and commit by validating bigint stat metadata', async () => {
+    const store = createJournalAgentStore({
+      directory,
+      snapshotMinRevisions: 2,
+      warmReadVerification: 'stat'
+    })
+    await store.commit('session', null, seed())
+    const large = append(seed(), 'large '.repeat(90_000))
+    await store.commit('session', 0, large)
+    const rotated = append(large, 'rotate')
+    await store.commit('session', 1, rotated)
+    const withDelta = append(rotated, 'delta')
+    await store.commit('session', 2, withDelta)
+
+    const actual = await vi.importActual<typeof fs>('node:fs/promises')
+    let readOpens = 0
+    let bytesRead = 0
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actual.open(...args)
+      if (args[1] === 'r' && /\.(jsonl|snapshot\.json)$/.test(String(args[0]))) {
+        readOpens++
+        const read = handle.read.bind(handle)
+        vi.spyOn(handle, 'read').mockImplementation(async (...values) => {
+          const out = await read(...values)
+          bytesRead += out.bytesRead
+          return out
+        })
+      }
+      return handle
+    })
+    vi.mocked(fs.readFile).mockClear()
+    vi.mocked(fs.stat).mockClear()
+
+    expect(await store.load('session')).toEqual(withDelta)
+    expect(await store.load('session')).toEqual(withDelta)
+    const next = append(withDelta, 'warm-append')
+    expect(await store.commit('session', 3, next)).toBe(true)
+    expect(await store.load('session')).toEqual(next)
+
+    expect(readOpens).toBe(0)
+    expect(bytesRead).toBe(0)
+    expect(
+      vi
+        .mocked(fs.readFile)
+        .mock.calls.some(([path]) => /\.(jsonl|snapshot\.json)$/.test(String(path)))
+    ).toBe(false)
+    expect(
+      vi
+        .mocked(fs.stat)
+        .mock.calls.some(([, opts]) => (opts as { bigint?: boolean } | undefined)?.bigint === true)
+    ).toBe(true)
+    expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
+  })
+
+  it('falls back to SHA-256 and refreshes stat stamp when file metadata changes without content changes', async () => {
+    const store = createJournalAgentStore({ directory, warmReadVerification: 'stat' })
+    await store.commit('session', null, seed())
+    await store.commit('session', 0, append(seed()))
+    const loaded = await store.load('session')
+
+    const info = await fs.stat(file('.jsonl'))
+    await fs.utimes(file('.jsonl'), info.atime, new Date(info.mtimeMs + 2000))
+
+    const actual = await vi.importActual<typeof fs>('node:fs/promises')
+    let readOpens = 0
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      const handle = await actual.open(...args)
+      if (args[1] === 'r' && String(args[0]).endsWith('.jsonl')) readOpens++
+      return handle
+    })
+
+    expect(await store.load('session')).toBe(loaded)
+    expect(readOpens).toBe(1)
+
+    readOpens = 0
+    expect(await store.load('session')).toBe(loaded)
+    expect(readOpens).toBe(0)
+  })
+
+  it.each(['partial', 'checksum', 'session', 'orphan'])(
+    'detects %s journal corruption in opt-in stat mode',
+    async (damage) => {
+      const store = createJournalAgentStore({ directory, warmReadVerification: 'stat' })
+      await store.commit('session', null, seed())
+      await store.commit('session', 0, append(seed()))
+      const lines = (await fs.readFile(file('.jsonl'), 'utf8')).trimEnd().split('\n')
+      const last = JSON.parse(lines[1])
+      if (damage === 'checksum') last.hash = 'bad'
+      else if (damage === 'session') last.record.sessionId = 'another-session'
+      else if (damage === 'orphan')
+        last.record.arrays.messages.items[0] = {
+          id: 'orphan',
+          role: 'tool',
+          invocationId: 'missing',
+          content: []
+        }
+      if (damage !== 'checksum')
+        last.hash = createHash('sha256').update(JSON.stringify(last.record)).digest('hex')
+      lines[1] = JSON.stringify(last)
+      await fs.writeFile(file('.jsonl'), lines.join('\n') + (damage === 'partial' ? '' : '\n'))
+      await expect(store.load('session')).rejects.toThrow()
+      await expect(store.commit('session', 1, append(append(seed())))).rejects.toThrow()
+    }
+  )
+
+  it('detects replaced snapshot damage in opt-in stat mode', async () => {
+    const store = createJournalAgentStore({
+      directory,
+      snapshotMinRevisions: 1,
+      warmReadVerification: 'stat'
+    })
+    await store.commit('session', null, seed())
+    const next = append(seed(), '证🧪'.repeat(1000))
+    await store.commit('session', 0, next)
+    expect(await store.load('session')).toEqual(next)
+
+    const original = await fs.readFile(file('.snapshot.json'), 'utf8')
+    const damaged = original.replace('证', '坏')
+    expect(Buffer.byteLength(damaged)).toBe(Buffer.byteLength(original))
+    const info = await fs.stat(file('.snapshot.json'))
+    await fs.writeFile(file('.snapshot.json'), damaged)
+    await fs.utimes(file('.snapshot.json'), info.atime, new Date(info.mtimeMs + 2000))
+
+    await expect(store.load('session')).rejects.toThrow('Invalid agent journal record')
+    await expect(store.commit('session', 1, append(next))).rejects.toThrow()
   })
 })
 

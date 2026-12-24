@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { checkState, immutableCheckpoint, seal } from './session-state'
 import type { AgentCheckpoint, AgentStore } from './session-types'
+
+export type JournalWarmReadVerification = 'stat' | 'hash'
 
 export type JournalAgentStoreOptions = {
   directory: string
@@ -12,6 +15,14 @@ export type JournalAgentStoreOptions = {
   snapshotMinRevisions?: number
   /** Retained snapshot + journal bytes, not heap size. Defaults to 128 MiB; zero disables cache. */
   maxCacheBytes?: number
+  /**
+   * How warm cache hits verify on-disk files before reusing cached state.
+   * `'hash'` (default) re-hashes both files on every warm read to preserve fail-closed
+   * integrity against equal-size in-place tampering; `'stat'` is an explicit opt-in for
+   * host-managed local directories that compares bigint stat metadata in O(1) and falls
+   * back to full SHA-256 verification when metadata changes.
+   */
+  warmReadVerification?: JournalWarmReadVerification
   /** Successful payload writes, not physical disk blocks. Observer errors cannot affect commits. */
   onWrite?: (event: { kind: 'journal' | 'snapshot'; bytes: number }) => void
   /** Observes contended locks without letting observer failures affect storage operations. */
@@ -34,6 +45,8 @@ type Cache = {
   signature: string
   snapshotHash: string
   journalHash: ReturnType<typeof createHash>
+  snapshotStat: string
+  statSignature: string
   state: AgentCheckpoint
   snapshotRevision: number
   snapshotBytes: number
@@ -149,13 +162,15 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
   const timeout = options.lockTimeoutMs ?? 30_000
   const minimum = options.snapshotMinRevisions ?? 64
   const maxCacheBytes = options.maxCacheBytes ?? 128 * 1024 * 1024
+  const warmReadVerification = options.warmReadVerification ?? 'hash'
   if (
     !Number.isSafeInteger(timeout) ||
     timeout < 100 ||
     !Number.isSafeInteger(minimum) ||
     minimum < 1 ||
     !Number.isSafeInteger(maxCacheBytes) ||
-    maxCacheBytes < 0
+    maxCacheBytes < 0 ||
+    (warmReadVerification !== 'stat' && warmReadVerification !== 'hash')
   )
     throw new Error('Invalid journal-store options')
   const cache = new Map<string, Cache>()
@@ -265,6 +280,17 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
       throw error
     }
   }
+  const formatStatStamp = (
+    info: Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs'>
+  ): string => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+  const fileStatStamp = async (file: string): Promise<string> => {
+    try {
+      return formatStatStamp(await stat(file, { bigint: true }))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '-'
+      throw error
+    }
+  }
   const fileHash = async (file: string): Promise<string> => {
     let handle: Awaited<ReturnType<typeof open>>
     try {
@@ -293,14 +319,37 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
     }
     const held = cache.get(id)
     if (held) {
-      // Verify all bytes without materializing full-history strings on every warm read.
-      const [snapshotHash, journalHash] = await Promise.all([
-        fileHash(files.snapshot),
-        fileHash(files.journal)
-      ])
-      if (held.signature === `${snapshotHash}/${journalHash}`) return remember(id, held)
-      cache.delete(id)
+      if (warmReadVerification === 'stat') {
+        const [snapshotStat, journalStat] = await Promise.all([
+          fileStatStamp(files.snapshot),
+          fileStatStamp(files.journal)
+        ])
+        const statSignature = `${snapshotStat}/${journalStat}`
+        if (held.statSignature === statSignature) return remember(id, held)
+        const [snapshotHash, journalHash] = await Promise.all([
+          fileHash(files.snapshot),
+          fileHash(files.journal)
+        ])
+        if (held.signature === `${snapshotHash}/${journalHash}`) {
+          held.snapshotStat = snapshotStat
+          held.statSignature = statSignature
+          return remember(id, held)
+        }
+        cache.delete(id)
+      } else {
+        // Verify all bytes without materializing full-history strings on every warm read.
+        const [snapshotHash, journalHash] = await Promise.all([
+          fileHash(files.snapshot),
+          fileHash(files.journal)
+        ])
+        if (held.signature === `${snapshotHash}/${journalHash}`) return remember(id, held)
+        cache.delete(id)
+      }
     }
+    const [snapshotStat, journalStat] =
+      warmReadVerification === 'stat'
+        ? await Promise.all([fileStatStamp(files.snapshot), fileStatStamp(files.journal)])
+        : ['', '']
     const snapshot = await optionalRead(files.snapshot)
     const snapshotHash = snapshot === undefined ? '-' : digest(snapshot)
     let state: AgentCheckpoint | undefined
@@ -348,6 +397,8 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
       signature: fingerprint(snapshotHash, journal.hash),
       snapshotHash,
       journalHash: journal.hash,
+      snapshotStat,
+      statSignature: warmReadVerification === 'stat' ? `${snapshotStat}/${journalStat}` : '',
       state,
       snapshotRevision,
       snapshotBytes,
@@ -424,15 +475,19 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
             signature: '',
             snapshotHash: before?.snapshotHash ?? '-',
             journalHash: (before?.journalHash.copy() ?? createHash('sha256')).update(text),
+            snapshotStat: before?.snapshotStat ?? '-',
+            statSignature: '',
             state: next,
             snapshotRevision: before?.snapshotRevision ?? next.revision,
             snapshotBytes: before?.snapshotBytes ?? Buffer.byteLength(text),
             journalBytes: (before?.journalBytes ?? 0) + Buffer.byteLength(text)
           }
+          let rotated = false
           if (
             next.revision - current.snapshotRevision >= minimum &&
             current.journalBytes >= current.snapshotBytes
           ) {
+            rotated = true
             const snapshot = encode({ kind: 'snapshot', state: next })
             await replace(files.snapshot, snapshot)
             notify('snapshot', snapshot)
@@ -442,6 +497,19 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
             current.journalBytes = 0
             current.snapshotHash = digest(snapshot)
             current.journalHash = createHash('sha256')
+          }
+          if (warmReadVerification === 'stat') {
+            if (rotated) {
+              const [snapshotStat, journalStat] = await Promise.all([
+                fileStatStamp(files.snapshot),
+                fileStatStamp(files.journal)
+              ])
+              current.snapshotStat = snapshotStat
+              current.statSignature = `${snapshotStat}/${journalStat}`
+            } else {
+              const journalStat = await fileStatStamp(files.journal)
+              current.statSignature = `${current.snapshotStat}/${journalStat}`
+            }
           }
           // The bytes just written are known; verify disk contents on the next restore, not twice per commit.
           current.signature = fingerprint(current.snapshotHash, current.journalHash)
