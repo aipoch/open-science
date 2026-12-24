@@ -6350,6 +6350,7 @@
     "PDF analysis is blocked": "PDF の解析がブロックされています",
     "PDF analysis could not continue. Check the local model installation and try again.": "PDF の解析を続行できませんでした。ローカルモデルのインストール状況を確認して、再試行してください。",
     "Extraction progress": "抽出の進行状況",
+    "{{count}} pages left_other": "残り {{count}} ページ",
     "Remaining pages": "残りのページ",
     "Pages not yet attempted: {{remaining}}": "未試行のページ数：{{remaining}}",
     "A previous PDF task could not finish cleanup. Analyze again to retry cleanup safely. If cleanup still fails, report the issue.": "前の PDF タスクのクリーンアップを完了できませんでした。再解析するとクリーンアップを安全に再試行します。それでも失敗する場合は、問題を報告してください。",

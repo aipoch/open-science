@@ -40,20 +40,15 @@ describe('createManagedPreviewRequest', () => {
   })
 })
 
-it('keeps the selected root separate from a local filename and passes a pinned manifest to managed acquisition only', () => {
-  const browserFiles = {
-    entry: 'pages/a.html',
-    versionId: 'v1',
-    files: [{ path: 'style.css', fileId: 'style', versionId: 'v4' }]
-  }
+it('passes the chosen ZIP alongside the local or versioned entry', () => {
+  const browserZip = 'YXJjaGl2ZQ=='
   expect(
     createManagedPreviewRequest({
       source: 'local',
       path: '/course/a.html',
-      browserRootId: 'root',
-      browserFiles
+      browserZip
     })
-  ).toEqual({ source: 'local', path: '/course/a.html', browserRootId: 'root' })
+  ).toEqual({ source: 'local', path: '/course/a.html', browserZip })
   expect(
     createManagedPreviewRequest({
       source: 'upload',
@@ -61,8 +56,7 @@ it('keeps the selected root separate from a local filename and passes a pinned m
       path: 'stale',
       managedFileId: 'file',
       selectedVersionId: 'v1',
-      browserFiles,
-      browserRootId: 'root'
+      browserZip
     })
-  ).toEqual({ source: 'upload', projectId: 'p', fileId: 'file', versionId: 'v1', browserFiles })
+  ).toEqual({ source: 'upload', projectId: 'p', fileId: 'file', versionId: 'v1', browserZip })
 })

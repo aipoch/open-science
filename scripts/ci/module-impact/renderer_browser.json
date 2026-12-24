@@ -6,7 +6,11 @@
     "src/renderer/src/pages/workspace/previews/HostedBrowser.tsx",
     "src/renderer/src/pages/workspace/previews/SourceWebview.tsx",
     "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
-    "src/renderer/src/pages/workspace/previews/browser-maintenance.ts"
+    "src/renderer/src/pages/workspace/previews/browser-maintenance.ts",
+    "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx",
+    "src/renderer/src/pages/workspace/previews/hosted-downloads.ts",
+    "src/renderer/src/pages/workspace/previews/use-browser-visits.ts",
+    "src/renderer/src/pages/workspace/previews/use-browser-branches.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
@@ -21,7 +25,10 @@
     "workspace_preview_composition"
   ],
   "testFiles": {
-    "owner": ["src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx"],
+    "owner": [
+      "src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx",
+      "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx"
+    ],
     "contract": [
       "src/main/host-layer-dependencies.architecture.test.ts",
       "src/main/source-preview-webview.test.ts",

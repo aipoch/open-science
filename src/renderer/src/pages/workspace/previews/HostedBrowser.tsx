@@ -1,7 +1,10 @@
+import { browserEvent, type BrowserEvent } from '../../../../../shared/browser-event'
+import { HostedDownloads, type PendingDownload } from './hosted-downloads'
 import { copyText } from '@/lib/clipboard'
 import { textLimit, findLimit, type BrowserCommand } from '../../../../../shared/browser-command'
 import {
   useRef,
+  useCallback,
   useLayoutEffect,
   useImperativeHandle,
   useState,
@@ -79,7 +82,9 @@ export function HostedBrowser({
       )
   }, [zoom])
   const audio = useRef<AudioContext | null>(null)
-  const [pendingFile, setPendingFile] = useState<{ blob: Blob; name: string }>()
+  const [downloads] = useState(() => new HostedDownloads())
+  const [pendingFile, setPendingFile] = useState<PendingDownload>()
+  const pendingNavigation = useRef<BrowserCommand | undefined>(undefined)
   const save = (blob: Blob, name: string): void => {
     const link = document.createElement('a')
     link.download = name
@@ -97,9 +102,21 @@ export function HostedBrowser({
   useLayoutEffect(() => {
     handlers.current = { onState, onBrowserEvent }
   })
+  const endDownload = useCallback((): void => {
+    if (downloads.empty) handlers.current.onBrowserEvent?.({ type: 'download-ended', guestId: 0 })
+  }, [downloads])
+  const dismissDownload = (): void => {
+    downloads.dismiss()
+    setPendingFile(downloads.first)
+    endDownload()
+  }
   const send = (message: BrowserCommand): void => {
     if (transport.current?.readyState === WebSocket.OPEN)
       transport.current.send(JSON.stringify(message))
+    else if (message.type === 'reload' || message.type === 'navigate' || message.type === 'chapter')
+      pendingNavigation.current = message
+    else if (message.type === 'stop') pendingNavigation.current = undefined
+    else if (message.type === 'clear-site') setTransferError('clear')
   }
   const hidden = useRef(concealed)
   useLayoutEffect(() => {
@@ -134,7 +151,7 @@ export function HostedBrowser({
     const isVisible = (): boolean =>
       !hidden.current && target.clientWidth > 0 && target.clientHeight > 0
     let stopped = false
-    let failed = false
+    let terminal = false
     let retry = 0
     let frame = 0,
       painted = 0,
@@ -142,10 +159,8 @@ export function HostedBrowser({
     let navigationId = 0
     let currentUrl = sourceUrl
     let timer: number | undefined
-    const downloads = new Map<string, { name: string; parts: BlobPart[] }>()
-    let buffered = 0
     const report = (reason?: string): void => {
-      failed = true
+      terminal = reason !== 'navigation'
       handlers.current.onState({
         phase: 'failed',
         sourceUrl,
@@ -178,6 +193,10 @@ export function HostedBrowser({
               ? { resourceId, chapter: file.pathname + file.search + file.hash }
               : { url: sourceUrl })
         })
+        if (pendingNavigation.current) {
+          send(pendingNavigation.current)
+          pendingNavigation.current = undefined
+        }
       }
       socket.onmessage = ({ data }) => {
         if (stopped || transport.current !== socket) return
@@ -197,7 +216,14 @@ export function HostedBrowser({
             .catch(() => {})
           return
         }
-        const event = JSON.parse(data)
+        let event: BrowserEvent
+        try {
+          event = browserEvent.parse(JSON.parse(data))
+        } catch {
+          report()
+          socket.close()
+          return
+        }
         switch (event.type) {
           case 'loading':
             handlers.current.onState({ phase: 'loading', sourceUrl, currentUrl, navigationId })
@@ -210,7 +236,6 @@ export function HostedBrowser({
               report('navigation')
               break
             }
-            failed = false
             handlers.current.onState({
               phase: 'loaded',
               currentUrl,
@@ -227,6 +252,7 @@ export function HostedBrowser({
               y: (event.y * scale.current) / 100
             })
             break
+          case 'file-drag':
           case 'branch':
           case 'chapter':
           case 'new-tab':
@@ -274,50 +300,32 @@ export function HostedBrowser({
             break
           }
           case 'download':
-            downloads.set(event.id, { name: event.name, parts: [] })
+            if (!downloads.start(event.id, event.name)) setTransferError('download')
             break
-          case 'chunk': {
-            const download = downloads.get(event.id)
-            if (!download) break
-            const chunk = bytes(event.data)
-            if (buffered + chunk.length > 512 * 1024 * 1024) {
-              downloads.delete(event.id)
-              buffered -= new Blob(download.parts).size
-              setTransferError('download')
-              break
-            }
-            buffered += chunk.length
-            download.parts.push(chunk)
+          case 'chunk':
+            if (!downloads.append(event.id, bytes(event.data))) setTransferError('download')
             break
-          }
           case 'download-failed':
+            downloads.fail(event.id)
+            setTransferError('download')
+            break
           case 'complete': {
-            const download = downloads.get(event.id)
-            downloads.delete(event.id)
-            const blob = new Blob(download?.parts)
-            buffered -= blob.size
-            if (event.type === 'download-failed') {
-              setTransferError('download')
-              break
-            }
-            if (!download) break
-            if (readBrowserLibrary().download === 'ask')
-              setPendingFile({ blob, name: download.name })
+            const ask = readBrowserLibrary().download === 'ask'
+            const file = downloads.finish(event.id, ask)
+            if (!file) break
+            if (ask) setPendingFile(downloads.first)
             else {
-              save(blob, download.name)
-              handlers.current.onBrowserEvent?.({ type: 'download-ended', guestId: 0 })
+              save(file.blob, file.name)
+              endDownload()
             }
             break
           }
         }
       }
       socket.onclose = (event) => {
-        if (stopped || failed || transport.current !== socket) return
-        if (downloads.size) {
-          setTransferError('download')
-          downloads.clear()
-          buffered = 0
-        }
+        if (stopped || transport.current !== socket) return
+        if (downloads.interrupt()) setTransferError('download')
+        if (terminal) return
         if (event.code === 1008 || retry >= 5) {
           report()
           return
@@ -334,6 +342,8 @@ export function HostedBrowser({
     connect()
     return () => {
       stopped = true
+      pendingNavigation.current = undefined
+      downloads.interrupt()
       void audio.current?.close()
       audio.current = null
       resize.disconnect()
@@ -343,7 +353,7 @@ export function HostedBrowser({
       if (socket?.readyState === WebSocket.OPEN) socket.close()
       transport.current = null
     }
-  }, [child, id, resourceId, sourceUrl])
+  }, [child, id, resourceId, sourceUrl, downloads, endDownload])
   const pointer = (
     e: MouseEvent,
     event: Extract<BrowserCommand, { type: 'pointer' }>['event'],
@@ -471,19 +481,16 @@ export function HostedBrowser({
       />
       {pendingFile && (
         <ConfirmActionDialog
+          key={pendingFile.id}
           open
           title={t('Download')}
           description={pendingFile.name}
           cancelLabel={t('Cancel')}
           confirmLabel={t('Download')}
-          onCancel={() => {
-            setPendingFile(undefined)
-            handlers.current.onBrowserEvent?.({ type: 'download-ended', guestId: 0 })
-          }}
+          onCancel={dismissDownload}
           onConfirm={() => {
             save(pendingFile.blob, pendingFile.name)
-            setPendingFile(undefined)
-            handlers.current.onBrowserEvent?.({ type: 'download-ended', guestId: 0 })
+            dismissDownload()
           }}
         />
       )}

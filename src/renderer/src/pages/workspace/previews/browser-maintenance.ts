@@ -1,4 +1,9 @@
-import type { BrowserDataRequest, BrowserDataResult } from '../../../../../shared/browser-data'
+import {
+  cacheBatchSize,
+  dataResult,
+  type BrowserDataRequest,
+  type BrowserDataResult
+} from '../../../../../shared/browser-data'
 
 export async function browserData(input: BrowserDataRequest): Promise<BrowserDataResult> {
   const client = document.documentElement.dataset.browserClient
@@ -18,7 +23,7 @@ export async function browserData(input: BrowserDataRequest): Promise<BrowserDat
     socket.onopen = () => socket.send(JSON.stringify(input))
     socket.onmessage = ({ data }) => {
       try {
-        resolve(JSON.parse(data))
+        resolve(dataResult.parse(JSON.parse(data)))
       } catch {
         reject(Error())
       } finally {
@@ -57,4 +62,20 @@ export function subscribeMaintenance(handler: (target: string) => void): () => v
       channel = undefined
     }
   }
+}
+
+export async function clearBrowserCache(ids: string[]): Promise<void> {
+  // Hosted Chromium clears its two profiles directly. Desktop also has a
+  // persistent partition for each application, even when no tabs are open.
+  const apps = document.documentElement.dataset.browserClient ? [] : ids
+  let start = 0
+  do {
+    const result = await browserData({
+      type: 'data',
+      action: 'cache',
+      apps: apps.slice(start, start + cacheBatchSize)
+    })
+    if (result.error) throw Error()
+    start += cacheBatchSize
+  } while (start < apps.length)
 }

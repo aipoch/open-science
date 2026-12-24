@@ -1,19 +1,22 @@
 // @vitest-environment jsdom
-import { maintenanceEvent, notifyMaintenance, subscribeMaintenance } from './browser-maintenance'
-import { beforeEach, expect, it } from 'vitest'
-import { createBrowserTab } from '../../../../../shared/browser-navigation'
+import { checkApplicationLinks } from './browser-links'
 import {
-  browserLocation,
+  clearBrowserCache,
+  maintenanceEvent,
+  notifyMaintenance,
+  subscribeMaintenance
+} from './browser-maintenance'
+import { vi, beforeEach, expect, it } from 'vitest'
+import { createBrowserTab } from '../../../../../shared/browser-navigation'
+import { browserLocation, onlinePlace, filePlace, openPlace } from './browser-places'
+import { readBrowserSession, saveBrowserSession } from './browser-session'
+import {
   recordVisit,
   subscribeBrowserLibrary,
-  onlinePlace,
   readBrowserLibrary,
   updateBrowserLibrary,
   rememberClosed,
-  readBrowserSession,
-  saveBrowserSession,
-  filePlace,
-  openPlace
+  removeBrowserPlace
 } from './browser-library'
 
 const url = 'https://research.example/paper'
@@ -41,6 +44,17 @@ const tab = (
   }
 }
 beforeEach(() => localStorage.clear())
+it('preserves an older active tab within the restart limit', () => {
+  const items = Array.from({ length: 31 }, (_, i) => ({
+    ...tab('GET', url + '/' + i),
+    id: 'tab-' + i
+  }))
+  saveBrowserSession('p', items, items[0].id)
+  const restored = readBrowserSession('p')
+  expect(restored.items).toHaveLength(30)
+  expect(restored.activeItemId).toBe(items[0].id)
+  expect(restored.items.at(-1)?.id).toBe(items[30].id)
+})
 it('stores only committed and verified GET pages, in this project and device', () => {
   expect(onlinePlace(url, 'Study', 'p', 'POST')).toBeUndefined()
   expect(onlinePlace(url, 'Study', 'p', 'unknown')).toBeUndefined()
@@ -189,5 +203,71 @@ it('delivers one maintenance update per window and detaches subscribers', async 
     expect(received).toEqual(['app'])
   } finally {
     other.close()
+  }
+})
+
+it('removes only the selected key after another window updates bookmarks', () => {
+  const first = onlinePlace(url, 'First', 'p', 'GET')!
+  const second = onlinePlace(url + '/new', 'Second', 'p', 'GET')!
+  updateBrowserLibrary((lib) => ({ ...lib, bookmarks: [first] }))
+  const visible = readBrowserLibrary()
+  localStorage.setItem(
+    'open-science-browser-library-v1',
+    JSON.stringify({ ...visible, bookmarks: [second, first] })
+  )
+  expect(removeBrowserPlace('bookmarks', visible.bookmarks[0].key)).toBe(true)
+  expect(readBrowserLibrary().bookmarks).toEqual([second])
+})
+
+it('only selects confirmed missing apps and releases successful verification leases', async () => {
+  const acquire = vi
+    .fn()
+    .mockRejectedValueOnce(Error('timeout'))
+    .mockRejectedValueOnce(Error('ENOENT: missing file'))
+    .mockResolvedValueOnce({ id: 'lease', application: { id: 'valid' } })
+  const release = vi.fn()
+  vi.stubGlobal('api', { previewResources: { acquire, release } })
+  try {
+    const groups = ['temporary', 'gone', 'valid'].map((id) => ({
+      id,
+      pages: [
+        filePlace({
+          type: 'file',
+          id,
+          path: '/course.html',
+          title: 'Course',
+          name: 'course.html',
+          source: 'local',
+          sessionId: 's',
+          projectId: 'p',
+          format: 'html'
+        })!
+      ]
+    }))
+    expect(await checkApplicationLinks(groups)).toEqual({ missing: ['gone'], incomplete: true })
+    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'lease' })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('batches cache maintenance without exceeding the IPC limit or skipping the online partition', async () => {
+  const { dataRequest } = await import('../../../../../shared/browser-data')
+  const data = vi.fn(async (request: unknown) => {
+    dataRequest.parse(request)
+    return { tabs: [] }
+  })
+  vi.stubGlobal('api', { sourcePreview: { data } })
+  try {
+    const ids = Array.from({ length: 2049 }, (_, i) => i.toString(16).padStart(64, '0'))
+    await clearBrowserCache(ids)
+    await clearBrowserCache([])
+    expect(data.mock.calls.map(([input]) => (input as { apps: string[] }).apps)).toEqual([
+      ids.slice(0, 2048),
+      ids.slice(2048),
+      []
+    ])
+  } finally {
+    vi.unstubAllGlobals()
   }
 })

@@ -29,14 +29,7 @@ type ManagedPreviewPresentation = {
   imagePreview?: boolean | 'thumbnail'
 }
 
-export type BrowserFiles = {
-  entry: string
-  versionId: string
-  files: { path: string; fileId: string; versionId: string }[]
-}
-
 type AcquireManagedVersionPreviewRequest = ManagedPreviewPresentation & {
-  browserFiles?: BrowserFiles
   projectId: string
   fileId: string
   versionId?: string
@@ -57,7 +50,7 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'compute-output' }
     | { source: 'notebook-input' }
     | { source: 'literature' }
-    | { source: 'local'; browserRootId?: string }
+    | { source: 'local' }
     | ({ source: 'packageAttachment'; introductionFrame?: true } & IntroductionInput)
     | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }

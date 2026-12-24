@@ -1,7 +1,10 @@
-import { Fragment, useState, useEffect, useMemo, useRef } from 'react'
+import { checkApplicationLinks } from '../workspace/previews/browser-links'
+import { useCallback, useState, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
   Globe2,
   History,
   SlidersHorizontal,
@@ -20,13 +23,13 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator
+  DropdownMenuItem
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -46,21 +49,23 @@ import { useSettingsStore } from '@/stores/settings-store'
 import { useProjectStore } from '@/stores/project-store'
 import { SettingsRow, SettingsSection, SettingsToggle } from './SettingsLayout'
 import type { BrowserDataResult, BrowserDataRequest } from '../../../../shared/browser-data'
+import { openPlace, type BrowserPlace } from '../workspace/previews/browser-places'
 import {
   useDownloadSyncFailed,
   subscribeBrowserLibrary,
   readBrowserLibrary,
   updateBrowserLibrary,
-  openPlace,
-  type BrowserPlace,
-  type BrowserLibrary
+  type BrowserLibrary,
+  removeBrowserPlace
 } from '../workspace/previews/browser-library'
 import {
   browserData,
+  clearBrowserCache,
   notifyMaintenance,
   subscribeMaintenance
 } from '../workspace/previews/browser-maintenance'
-import { createManagedPreviewRequest } from '../workspace/previews/preview-file-reader'
+
+const PAGE_SIZE = 20
 
 type Tab = 'preferences' | 'history' | 'bookmarks' | 'sites' | 'applications'
 type Target = { id: string; app: boolean; pages: BrowserPlace[] }
@@ -90,7 +95,6 @@ type MenuAction = {
   label: string
   run: () => void
   destructive?: boolean
-  disabled?: boolean
 }
 
 function Hint({
@@ -115,12 +119,12 @@ function Hint({
   )
 }
 
-function Actions({
-  items,
+function SectionMenu({
+  action: { label, icon: Icon, run, destructive },
   disabled
 }: {
-  items: MenuAction[]
-  disabled?: boolean
+  action: MenuAction
+  disabled: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
@@ -141,30 +145,24 @@ function Actions({
         </span>
       </Hint>
       <DropdownMenuContent align="end" className="min-w-44">
-        {items.map(({ label, icon: Icon, run, destructive, disabled }, index) => (
-          <Fragment key={label}>
-            {destructive && index > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuItem
-              className={cn(
-                'gap-2',
-                destructive &&
-                  'text-danger-000 data-[highlighted]:bg-danger-000/10 data-[highlighted]:text-danger-000'
-              )}
-              onSelect={run}
-              disabled={disabled}
-            >
-              <Icon className="size-4 shrink-0" aria-hidden="true" />
-              {label}
-            </DropdownMenuItem>
-          </Fragment>
-        ))}
+        <DropdownMenuItem
+          className={cn(
+            'gap-2',
+            destructive &&
+              'text-danger-000 data-[highlighted]:bg-danger-000/10 data-[highlighted]:text-danger-000'
+          )}
+          onSelect={run}
+        >
+          <Icon className="size-4 shrink-0" aria-hidden="true" />
+          {label}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
 const rowClass =
-  'group/entry relative flex min-w-0 items-center gap-2 px-2 py-1.5 first:rounded-t-md last:rounded-b-md bg-[color:light-dark(var(--bg-10),transparent)] even:bg-bg-200/65 hover:bg-primary/10 has-[:focus-visible]:bg-primary/10'
+  'group/entry relative flex min-w-0 items-center gap-2 px-2 py-1.5 first:rounded-t-md last:rounded-b-md bg-[color:light-dark(color-mix(in_srgb,var(--muted)_15%,transparent),transparent)] even:bg-muted/45 data-[selected=true]:bg-primary/10 hover:bg-primary/10 has-[:focus-visible]:bg-primary/10'
 
 function Choice({
   label,
@@ -203,7 +201,7 @@ function RowActions({ children }: { children: React.ReactNode }): React.JSX.Elem
   return (
     <div
       data-browser-row-actions=""
-      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-card p-0.5 shadow-sm [@media(hover:hover)]:absolute end-2 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
+      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-card p-0.5 shadow-sm [@media(hover:hover)]:absolute end-2 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-data-[selected=true]/entry:pointer-events-auto group-data-[selected=true]/entry:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
     >
       {children}
     </div>
@@ -255,6 +253,7 @@ export default function BrowserPanel(): React.JSX.Element {
   const downloadFailed = useDownloadSyncFailed()
   const [lib, setLib] = useState(readBrowserLibrary)
   const [query, search] = useState('')
+  const [page, setPage] = useState(0)
   const [selected, select] = useState<string[]>([])
   const [action, ask] = useState<Action>()
   const [busy, setBusy] = useState(false)
@@ -268,21 +267,49 @@ export default function BrowserPanel(): React.JSX.Element {
   const sites = useMemo(() => groups(lib.sites), [lib.sites])
   const targets = tab === 'applications' ? apps : tab === 'sites' ? sites : undefined
   const failed = t('Could not update browser data. Try again.')
-  const change = (patch: Partial<BrowserLibrary>): boolean => {
-    const saved = updateBrowserLibrary((l) => ({ ...l, ...patch }))
+  const reportSave = (saved: boolean): boolean => {
     if (!saved) {
       setNotice('')
       setError(failed)
     }
     return saved
   }
-  const project = (p: BrowserPlace): string =>
-    projects.find((item) => item.id === p.projectId)?.name ?? p.projectId ?? ''
-  const matches = (p: BrowserPlace): boolean =>
-    [p.title, p.url, p.file?.path, project(p)]
-      .join(' ')
-      .toLowerCase()
-      .includes(query.trim().toLowerCase())
+  const change = (patch: Partial<BrowserLibrary>): boolean =>
+    reportSave(updateBrowserLibrary((l) => ({ ...l, ...patch })))
+  const project = useCallback(
+    (p: BrowserPlace): string =>
+      projects.find((item) => item.id === p.projectId)?.name ?? p.projectId ?? '',
+    [projects]
+  )
+  const matches = useMemo(() => {
+    const term = query.trim().toLowerCase()
+    return (p: BrowserPlace): boolean =>
+      !term || [p.title, p.url, p.file?.path, project(p)].join(' ').toLowerCase().includes(term)
+  }, [project, query])
+  const entries = tab === 'history' || tab === 'bookmarks' ? lib[tab].filter(matches) : []
+  const closed = tab === 'history' ? lib.closed.filter(matches) : []
+  const filteredTargets = useMemo(
+    () =>
+      targets
+        ?.filter((item) => item.pages.some(matches))
+        .sort((a, b) => Number(b.id === target) - Number(a.id === target)),
+    [matches, target, targets]
+  )
+  const total = filteredTargets?.length ?? entries.length + closed.length
+  const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
+  const currentPage = Math.min(page, lastPage)
+  if (page !== currentPage) setPage(currentPage)
+  const start = currentPage * PAGE_SIZE
+  const end = start + PAGE_SIZE
+  const visibleTargets = useMemo(
+    () => filteredTargets?.slice(start, end),
+    [filteredTargets, start, end]
+  )
+  // Recently closed continues the same page after the last history entry.
+  const visibleClosed = closed.slice(
+    Math.max(0, start - entries.length),
+    Math.max(0, end - entries.length)
+  )
   useEffect(() => {
     sessionStorage.removeItem('browser-settings-target')
     const stop = subscribeBrowserLibrary(setLib)
@@ -301,10 +328,10 @@ export default function BrowserPanel(): React.JSX.Element {
     inspected.current.clear()
   }, [tab, revision])
   useEffect(() => {
-    if (!targets || busy) return
+    if (!visibleTargets || busy) return
     let stopped = false
     void (async () => {
-      for (const item of targets) {
+      for (const item of visibleTargets) {
         if (stopped) return
         if (inspected.current.has(item.id)) continue
         try {
@@ -321,7 +348,7 @@ export default function BrowserPanel(): React.JSX.Element {
     return () => {
       stopped = true
     }
-  }, [targets, revision, busy])
+  }, [visibleTargets, revision, busy])
   const run = async (work: () => Promise<void>): Promise<void> => {
     setError('')
     setNotice('')
@@ -335,38 +362,17 @@ export default function BrowserPanel(): React.JSX.Element {
     }
   }
   const verifyLinks = async (): Promise<void> => {
-    const missing = []
-    for (const group of apps) {
-      if (!group.pages.some((p) => p.file)) continue
-      let linked = false
-      for (const page of group.pages) {
-        if (!page.file) continue
-        try {
-          const request = createManagedPreviewRequest({ ...page.file, mimeType: 'text/html' })
-          const resource = await window.api.previewResources.acquire(request)
-          linked = resource.application?.id === group.id
-          await window.api.previewResources.release({ resourceId: resource.id })
-          if (linked) break
-        } catch {
-          /* Unavailable or permission lost. Removal always requires explicit confirmation. */
-        }
-      }
-      if (!linked) missing.push(group.id)
-    }
+    const { missing, incomplete } = await checkApplicationLinks(apps)
     setUnlinked(missing)
     select(missing)
-    if (!missing.length) setNotice(t('No results'))
+    if (incomplete) setError(failed)
+    else if (!missing.length) setNotice(t('No results'))
   }
   const confirm = async (a: Action): Promise<void> => {
     if (a.kind === 'history') {
       if (!change({ history: [], closed: [] })) return
     } else if (a.kind === 'cache') {
-      const result = await browserData({
-        type: 'data',
-        action: 'cache',
-        apps: apps.map((x) => x.id)
-      })
-      if (result.error) throw Error()
+      await clearBrowserCache(apps.map((x) => x.id))
     } else {
       const failures: string[] = []
       for (const item of a.targets) {
@@ -421,7 +427,7 @@ export default function BrowserPanel(): React.JSX.Element {
     ['applications', t('HTML app data'), HardDrive]
   ] as const
   const remove = (group: 'history' | 'closed' | 'bookmarks', place: BrowserPlace): void => {
-    change({ [group]: lib[group].filter((p) => p !== place) })
+    reportSave(removeBrowserPlace(group, place.key))
   }
   const title =
     action?.kind === 'cache'
@@ -481,41 +487,45 @@ export default function BrowserPanel(): React.JSX.Element {
       </div>
     </div>
   )
-  const clearCache: MenuAction = {
-    icon: Eraser,
-    label: t('Clear cache'),
-    run: () => ask({ kind: 'cache', targets: [] })
-  }
-  const sectionActions =
+  const sectionAction: MenuAction | undefined =
     tab === 'applications'
-      ? [
-          {
-            icon: FileSearch,
-            label: t('Find unavailable files'),
-            run: () => void run(verifyLinks)
-          },
-          {
-            icon: Trash2,
-            label: t('Clear selected'),
-            disabled: !selected.length,
-            destructive: true,
-            run: () => ask({ kind: 'clear', targets: apps.filter((x) => selected.includes(x.id)) })
-          }
-        ]
+      ? {
+          icon: FileSearch,
+          label: t('Find unavailable files'),
+          run: () => void run(verifyLinks)
+        }
       : tab === 'history'
-        ? [
-            {
-              icon: Trash2,
-              label: t('Clear browsing history'),
-              destructive: true,
-              run: () => ask({ kind: 'history', targets: [] })
-            }
-          ]
+        ? {
+            icon: Trash2,
+            label: t('Clear browsing history'),
+            destructive: true,
+            run: () => ask({ kind: 'history', targets: [] })
+          }
         : tab === 'bookmarks'
-          ? []
-          : [clearCache]
-  const actions = sectionActions.length > 0 && (
+          ? undefined
+          : {
+              icon: Eraser,
+              label: t('Clear cache'),
+              run: () => ask({ kind: 'cache', targets: [] })
+            }
+  const selectedApps =
+    tab === 'applications' ? apps.filter((item) => selected.includes(item.id)) : []
+  const actions = sectionAction && (
     <div data-browser-section-actions="" className="flex items-center gap-1">
+      {selectedApps.length > 0 && (
+        <Hint label={t('Clear selected')}>
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={busy}
+            aria-label={t('Clear selected')}
+            className="text-danger-000 hover:bg-danger-000/10 hover:text-danger-000"
+            onClick={() => ask({ kind: 'clear', targets: selectedApps })}
+          >
+            <Trash2 />
+          </Button>
+        </Hint>
+      )}
       {targets && (
         <Hint label={t('Refresh')}>
           <Button
@@ -530,11 +540,11 @@ export default function BrowserPanel(): React.JSX.Element {
           </Button>
         </Hint>
       )}
-      <Actions items={sectionActions} disabled={busy} />
+      <SectionMenu action={sectionAction} disabled={busy} />
     </div>
   )
   const filter = (
-    <div className="relative">
+    <div className="relative shrink-0">
       <Search
         aria-hidden="true"
         className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
@@ -545,16 +555,13 @@ export default function BrowserPanel(): React.JSX.Element {
         placeholder={t('Search')}
         aria-label={t('Search')}
         value={query}
-        onChange={(e) => search(e.target.value)}
+        onChange={(e) => {
+          search(e.target.value)
+          setPage(0)
+        }}
       />
     </div>
   )
-  const entries = tab === 'history' || tab === 'bookmarks' ? lib[tab].filter(matches) : []
-  const closed = tab === 'history' ? lib.closed.filter(matches) : []
-  const visibleTargets =
-    targets
-      ?.filter((item) => item.pages.some(matches))
-      .sort((a, b) => Number(b.id === target) - Number(a.id === target)) ?? []
   const empty = (
     <div className="flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground">
       <Search className="size-5 opacity-60" aria-hidden="true" />
@@ -586,10 +593,10 @@ export default function BrowserPanel(): React.JSX.Element {
     <TooltipProvider disableHoverableContent>
       <div
         data-settings-anchor="browser.preferences"
-        className="@container flex min-w-0 flex-col gap-5 p-4 sm:p-6"
+        className="@container flex h-full min-w-0 flex-col gap-5 p-4 sm:p-6"
         aria-busy={busy}
       >
-        <div className="flex min-w-0 items-stretch gap-0.5 rounded-xl bg-bg-200 p-1">
+        <div className="flex min-w-0 shrink-0 items-stretch gap-0.5 rounded-xl bg-muted/65 p-1">
           {tabs.map(([id, label, Icon]) => (
             <Button
               key={id}
@@ -600,12 +607,13 @@ export default function BrowserPanel(): React.JSX.Element {
               className={cn(
                 'h-auto min-h-8 min-w-0 gap-1.5 whitespace-normal rounded-lg px-1.5 text-xs leading-4 text-muted-foreground @min-[650px]:flex-auto @min-[650px]:px-2',
                 id === tab
-                  ? 'flex-auto bg-bg-000 text-foreground shadow-sm hover:bg-bg-000'
-                  : 'flex-1 hover:bg-bg-300'
+                  ? 'flex-auto bg-background text-foreground shadow-sm hover:bg-background'
+                  : 'flex-1 hover:bg-muted'
               )}
               aria-pressed={id === tab}
               onClick={() => {
                 setTab(id)
+                setPage(0)
                 search('')
                 select([])
                 setError('')
@@ -641,69 +649,14 @@ export default function BrowserPanel(): React.JSX.Element {
             {notice}
           </div>
         )}
-        {tab === 'preferences' ? (
-          <SettingsSection title={t('Preferences')} action={actions} headerClassName="items-center">
-            <Choice
-              label={t('Open chat and terminal links in')}
-              value={lib.linkTarget}
-              options={[
-                ['tab', t('Built-in browser')],
-                ['external', t('System browser')]
-              ]}
-              onChange={(v) => change({ linkTarget: v === 'external' ? 'external' : 'tab' })}
-            />
-            <Choice
-              label={t('Default zoom')}
-              value={String(lib.zoom)}
-              options={[80, 90, 100, 110, 125, 150].map((value) => [String(value), value + '%'])}
-              onChange={(v) => change({ zoom: Number(v) })}
-            />
-            <Choice
-              label={t('Downloads')}
-              value={lib.download}
-              options={[
-                ['ask', t('Always ask')],
-                ['save', hosted ? t('Use browser settings') : t('Downloads folder')]
-              ]}
-              onChange={(v) => change({ download: v === 'ask' ? 'ask' : 'save' })}
-            />
-            <SettingsRow label={t('Restore tabs on startup')}>
-              {/* Give the tooltip its own data-state so the switch retains its checked style. */}
-              <Hint label={t('Restore tabs on startup')}>
-                <span className="inline-flex">
-                  <SettingsToggle
-                    aria-label={t('Restore tabs on startup')}
-                    enabled={lib.restore}
-                    onToggle={() => change({ restore: !lib.restore })}
-                  />
-                </span>
-              </Hint>
-            </SettingsRow>
-          </SettingsSection>
-        ) : tab === 'history' || tab === 'bookmarks' ? (
-          <>
-            <SettingsSection
-              title={tab === 'history' ? t('Browsing history') : t('Bookmarks')}
-              headerClassName="items-center"
-              action={actions}
-              contentClassName="space-y-3"
-            >
-              {filter}
-              {entries.length ? records(tab, entries) : !closed.length && empty}
-            </SettingsSection>
-            {closed.length > 0 && (
-              <SettingsSection title={t('Recently closed')}>
-                {records('closed', closed)}
-              </SettingsSection>
-            )}
-          </>
-        ) : (
-          <SettingsSection
-            title={tab === 'sites' ? t('Website data') : t('HTML app data')}
-            action={actions}
-            headerClassName="items-center"
-            contentClassName="space-y-3"
-            titleAccessory={
+        <SettingsSection
+          className="flex min-h-0 flex-1 flex-col"
+          title={tabs.find(([id]) => id === tab)?.[1]}
+          action={actions}
+          headerClassName="min-h-8 shrink-0 items-center"
+          contentClassName="flex min-h-0 flex-1 flex-col gap-3"
+          titleAccessory={
+            targets && (
               <Hint
                 label={
                   hosted
@@ -722,78 +675,170 @@ export default function BrowserPanel(): React.JSX.Element {
                   <Info />
                 </Button>
               </Hint>
-            }
-          >
-            {filter}
-            {!visibleTargets.length && empty}
-            <div>
-              {visibleTargets.map((item) => {
-                const info = status[item.id]
-                const active = selected.includes(item.id)
-                const metadata = [
-                  info?.bytes === undefined
-                    ? t('Unknown')
-                    : '≈ ' + info.bytes.toLocaleString() + ' B',
-                  info?.cookies !== undefined
-                    ? t('Cookies: {{total}}', { total: info.cookies })
-                    : undefined,
-                  info?.tabs.length ? t('Open') : undefined,
-                  info?.tabs.join(', '),
-                  unlinked.includes(item.id) ? t('File unavailable') : undefined,
-                  active ? t('Selected') : undefined
-                ]
-                return (
-                  <div
-                    key={item.id}
-                    data-current-browser-page={target === item.id}
-                    className={rowClass}
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      {item.pages.map((p, index) =>
-                        placeSummary(
-                          p,
-                          index === item.pages.length - 1 ? metadata : undefined,
-                          item.app ? undefined : item.id
-                        )
-                      )}
-                      {info?.error && <div className="text-xs text-danger-000">{failed}</div>}
-                    </div>
-                    <RowActions>
-                      {item.app ? (
-                        <RowAction
-                          label={active ? t('Selected') : t('Select')}
-                          icon={active ? SquareCheck : Square}
-                          pressed={active}
-                          disabled={busy}
-                          onClick={() =>
-                            select((old) =>
-                              active ? old.filter((k) => k !== item.id) : [...old, item.id]
-                            )
-                          }
+            )
+          }
+        >
+          {tab !== 'preferences' && filter}
+          <ScrollArea key={tab + currentPage} className="-mx-3 min-h-0 flex-1">
+            <div className="px-3">
+              {tab === 'preferences' ? (
+                <>
+                  <Choice
+                    label={t('Open chat and terminal links in')}
+                    value={lib.linkTarget}
+                    options={[
+                      ['tab', t('Built-in browser')],
+                      ['external', t('System browser')]
+                    ]}
+                    onChange={(v) => change({ linkTarget: v === 'external' ? 'external' : 'tab' })}
+                  />
+                  <Choice
+                    label={t('Default zoom')}
+                    value={String(lib.zoom)}
+                    options={[80, 90, 100, 110, 125, 150].map((value) => [
+                      String(value),
+                      value + '%'
+                    ])}
+                    onChange={(v) => change({ zoom: Number(v) })}
+                  />
+                  <Choice
+                    label={t('Downloads')}
+                    value={lib.download}
+                    options={[
+                      ['ask', t('Always ask')],
+                      ['save', hosted ? t('Use browser settings') : t('Downloads folder')]
+                    ]}
+                    onChange={(v) => change({ download: v === 'ask' ? 'ask' : 'save' })}
+                  />
+                  <SettingsRow label={t('Restore tabs on startup')}>
+                    {/* Give the tooltip its own data-state so the switch retains its checked style. */}
+                    <Hint label={t('Restore tabs on startup')}>
+                      <span className="inline-flex">
+                        <SettingsToggle
+                          aria-label={t('Restore tabs on startup')}
+                          enabled={lib.restore}
+                          onToggle={() => change({ restore: !lib.restore })}
                         />
-                      ) : (
-                        <RowAction
-                          label={t('Clear cookies')}
-                          icon={Cookie}
-                          destructive
-                          disabled={busy}
-                          onClick={() => ask({ kind: 'cookies', targets: [item] })}
-                        />
-                      )}
-                      <RowAction
-                        destructive
-                        label={item.app ? t('Delete') : t('Clear site data')}
-                        icon={Trash2}
-                        disabled={busy}
-                        onClick={() => ask({ kind: 'clear', targets: [item] })}
-                      />
-                    </RowActions>
+                      </span>
+                    </Hint>
+                  </SettingsRow>
+                </>
+              ) : tab === 'history' || tab === 'bookmarks' ? (
+                <div className="space-y-5">
+                  {!total && empty}
+                  {start < entries.length && records(tab, entries.slice(start, end))}
+                  {visibleClosed.length > 0 && (
+                    <SettingsSection title={t('Recently closed')}>
+                      {records('closed', visibleClosed)}
+                    </SettingsSection>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {!total && empty}
+                  <div>
+                    {visibleTargets?.map((item) => {
+                      const info = status[item.id]
+                      const active = selected.includes(item.id)
+                      const metadata = [
+                        info?.bytes === undefined
+                          ? t('Unknown')
+                          : '≈ ' + info.bytes.toLocaleString() + ' B',
+                        info?.cookies !== undefined
+                          ? t('Cookies: {{total}}', { total: info.cookies })
+                          : undefined,
+                        info?.tabs.length ? t('Open') : undefined,
+                        info?.tabs.join(', '),
+                        unlinked.includes(item.id) ? t('File unavailable') : undefined
+                      ]
+                      return (
+                        <div
+                          key={item.id}
+                          data-current-browser-page={target === item.id}
+                          data-selected={active}
+                          className={rowClass}
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {item.pages.map((p, index) =>
+                              placeSummary(
+                                p,
+                                index === item.pages.length - 1 ? metadata : undefined,
+                                item.app ? undefined : item.id
+                              )
+                            )}
+                            {info?.error && <div className="text-xs text-danger-000">{failed}</div>}
+                          </div>
+                          <RowActions>
+                            {item.app ? (
+                              <RowAction
+                                label={active ? t('Selected') : t('Select')}
+                                icon={active ? SquareCheck : Square}
+                                pressed={active}
+                                disabled={busy}
+                                onClick={() =>
+                                  select((old) =>
+                                    active ? old.filter((k) => k !== item.id) : [...old, item.id]
+                                  )
+                                }
+                              />
+                            ) : (
+                              <RowAction
+                                label={t('Clear cookies')}
+                                icon={Cookie}
+                                destructive
+                                disabled={busy}
+                                onClick={() => ask({ kind: 'cookies', targets: [item] })}
+                              />
+                            )}
+                            <RowAction
+                              destructive
+                              label={item.app ? t('Delete') : t('Clear site data')}
+                              icon={Trash2}
+                              disabled={busy}
+                              onClick={() => ask({ kind: 'clear', targets: [item] })}
+                            />
+                          </RowActions>
+                        </div>
+                      )
+                    })}
                   </div>
-                )
-              })}
+                </>
+              )}
             </div>
-          </SettingsSection>
-        )}
+          </ScrollArea>
+          {lastPage > 0 && (
+            <div className="flex shrink-0 items-center gap-1 self-end rounded-lg bg-muted/65 p-0.5 text-xs text-muted-foreground">
+              <Hint label={t('Previous page')}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('Previous page')}
+                  disabled={currentPage === 0}
+                  onClick={() => setPage(currentPage - 1)}
+                >
+                  <ChevronLeft />
+                </Button>
+              </Hint>
+              <span aria-live="polite" className="px-1 tabular-nums">
+                {t('{{count}} pages left', {
+                  count: lastPage - currentPage,
+                  defaultValue_one: '{{count}} page left'
+                })}
+              </span>
+              <Hint label={t('Next page')}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('Next page')}
+                  disabled={currentPage === lastPage}
+                  onClick={() => setPage(currentPage + 1)}
+                >
+                  <ChevronRight />
+                </Button>
+              </Hint>
+            </div>
+          )}
+        </SettingsSection>
         {action && (
           <ConfirmActionDialog
             open

@@ -239,8 +239,6 @@ export function composeManagedFiles({
         conflicts.has(path) ? [] : [{ path, fileId: row.artifactId, versionId: row.id }]
       )
     },
-    resolveGrantedRoot: async (id) =>
-      (await localFsService.listGrantedRoots()).find((root) => root.id === id)?.path,
     isSceneVideoFile,
     openCaseAttachment,
     openPackageAttachment: async ({ projectId, sessionId, path }) => {

@@ -14,7 +14,6 @@ export type ManagedPreviewResourcesOptions = {
     versionId: string
   ) => Promise<{ path: string; fileId: string; versionId: string }[]>
   browserIdentityRoot?: string
-  resolveGrantedRoot?: (id: string) => Promise<string | undefined>
   isSceneVideoFile?: (file: LocalPreviewFile) => Promise<boolean>
   resolvePath: (
     source: 'literature' | 'local' | 'packageAttachment',

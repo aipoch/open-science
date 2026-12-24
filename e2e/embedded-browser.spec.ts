@@ -13,7 +13,7 @@ import { dragIntoTemporaryTabStrip } from './fixtures/conversation'
 import { createProjectViaUi } from './fixtures/project'
 import { join, resolve } from 'node:path'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { test, launchEnvironment } from './fixtures/electron-app'
+import { test, launchEnvironment, type ElectronApp } from './fixtures/electron-app'
 import { createProject, sendPrompt, openProjectSession } from './certification/helpers'
 
 test.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
@@ -33,22 +33,73 @@ async function listenLocal(server: import('node:http').Server): Promise<string> 
   return 'http://127.0.0.1:' + addr.port
 }
 
+async function enterWeb(
+  app: ElectronApp,
+  web: Page,
+  project: string,
+  prompt: string
+): Promise<void> {
+  await web.goto(await app.authenticatedWebUrl())
+  await openProjectSession(web, project, prompt)
+}
+async function restartSession(
+  app: ElectronApp,
+  web: Page | undefined,
+  project: string,
+  prompt: string,
+  existingHost?: Page
+): Promise<{ desktop: Page; page: Page }> {
+  if (web) await web.goto('about:blank')
+  const desktop = web && existingHost ? existingHost : await app.restart()
+  if (web) await enterWeb(app, web, project, prompt)
+  else await openProjectSession(desktop, project, prompt)
+  return { desktop, page: web ?? desktop }
+}
+async function startProject(app: ElectronApp, project: string): Promise<Page> {
+  const desktop = await readyAgent(app)
+  await createProject(desktop, project)
+  return desktop
+}
+async function attachHtml(page: Page, name: string, buffer: Buffer): Promise<void> {
+  await page
+    .locator('input[type=file][multiple]')
+    .setInputFiles({ name, mimeType: 'text/html', buffer })
+  await expect(page.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+}
+async function useDownloadFallback(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined })
+  })
+}
+async function saveWebDownload(
+  page: Page,
+  path: string,
+  trigger: () => Promise<void>,
+  timeout: number
+): Promise<string> {
+  const pending = page.waitForEvent('download', { timeout })
+  await trigger()
+  const result = await pending
+  await result.saveAs(path)
+  return result.suggestedFilename()
+}
+
 async function pairedSession(
-  app: import('./fixtures/electron-app').ElectronApp,
+  app: ElectronApp,
   desktop: Page,
   web: Page,
   project: string,
   prompt: string
 ): Promise<['Desktop' | 'Web', Page][]> {
-  await web.goto(await app.authenticatedWebUrl())
-  await openProjectSession(web, project, prompt)
+  await enterWeb(app, web, project, prompt)
   return [
     ['Desktop', desktop],
     ['Web', web]
   ]
 }
 
-async function readyAgent(app: import('./fixtures/electron-app').ElectronApp): Promise<Page> {
+async function readyAgent(app: ElectronApp): Promise<Page> {
+  await app.completeOnboarding()
   const page = await app.configureFakeAgent()
   await expect
     .poll(() => page.evaluate(() => window.api.settings.getPreflight()))
@@ -114,13 +165,11 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
   const web = await browser.newPage({ viewport: { width: 1380, height: 900 } })
   try {
     console.log({ origin, chromium: browser.version() })
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, project)
-    await desktop.locator('input[type="file"][multiple]').setInputFiles({
+    const desktop = await startProject(app, project)
+    await attachHtml(
+      desktop,
       name,
-      mimeType: 'text/html',
-      buffer: Buffer.from(
+      Buffer.from(
         lesson(origin)
           .replace(
             '<script src=',
@@ -135,8 +184,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
             "note:byId('note').value,results:[...document.querySelectorAll('output')].map(o=>o.textContent)"
           )
       )
-    })
-    await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+    )
     await sendPrompt(desktop, prompt, 'Deterministic reply:')
     const url = await app.authenticatedWebUrl()
     console.log('Service', new URL(url).origin)
@@ -178,11 +226,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
         await app.captureGuestDownload(guest()!.url(), destination)
         await click(125)
       } else {
-        const download = page.waitForEvent('download', { timeout: 8000 })
-        await click(125)
-        const result = await download
-        expect(result.suggestedFilename()).toBe('笔记.json')
-        await result.saveAs(path)
+        expect(await saveWebDownload(page, path, () => click(125), 8000)).toBe('笔记.json')
       }
       await expect
         .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 7000 })
@@ -243,13 +287,8 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
   const origin = await listenLocal(site)
   const name = 'course.html'
   try {
-    await app.completeOnboarding()
-    const page = await readyAgent(app)
-    await createProject(page, 'Browser navigation')
-    await page
-      .locator('input[type="file"][multiple]')
-      .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(lesson(origin)) })
-    await expect(page.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+    const page = await startProject(app, 'Browser navigation')
+    await attachHtml(page, name, Buffer.from(lesson(origin)))
     await sendPrompt(page, 'Check navigation', 'Deterministic reply:')
     await page.getByRole('button', { name: 'Files', exact: true }).click()
     await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
@@ -487,16 +526,10 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         ignoreHTTPSErrors: route === 'remoteit',
         viewport: { width: 1340, height: 880 }
       })
-      await app.completeOnboarding()
       let desktop = await readyAgent(app)
       try {
         await createProject(desktop, 'Web Course')
-        await desktop
-          .locator('input[type="file"][multiple]')
-          .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
-        await expect(
-          desktop.getByRole('button', { name: 'Remove attachment ' + name })
-        ).toBeVisible()
+        await attachHtml(desktop, name, Buffer.from(html))
         await sendPrompt(desktop, 'Study statistics', 'Deterministic reply:')
         let found = false,
           audio = false,
@@ -589,26 +622,22 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         expect(file.suggestedFilename()).toBe('笔记.json')
         const path = join(root, 'notes.json')
         await file.saveAs(path)
-        expect(JSON.parse(await (await import('node:fs/promises')).readFile(path, 'utf8'))).toEqual(
-          {
-            text: '统计笔记',
-            progress: '第一章'
-          }
-        )
+        expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
+          text: '统计笔记',
+          progress: '第一章'
+        })
         await expect(web.getByRole('alert')).toHaveCount(0)
         await web.screenshot({ path: join(root, 'Web-course.png') })
         // Capture the actual browser download even on hosts with a native picker.
-        await web.evaluate(() => {
-          Object.defineProperty(window, 'showSaveFilePicker', {
-            configurable: true,
-            value: undefined
-          })
-        })
-        const original = web.waitForEvent('download', { timeout: 15000 })
-        await web.getByRole('button', { name: 'Download original', exact: true }).click()
-        const output = await original
-        expect(output.suggestedFilename()).toBe(name)
-        await output.saveAs(join(root, name))
+        await useDownloadFallback(web)
+        expect(
+          await saveWebDownload(
+            web,
+            join(root, name),
+            () => web.getByRole('button', { name: 'Download original', exact: true }).click(),
+            15000
+          )
+        ).toBe(name)
         expect(await readFile(join(root, name), 'utf8')).toBe(html)
         console.log(route, name, Buffer.byteLength(html), 'original bytes match')
         await surface.click({ position: { x: 64, y: 160 } })
@@ -620,8 +649,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         if (route !== 'lan') {
           const other = await browser.newPage({ viewport: { width: 1260, height: 840 } })
           try {
-            await other.goto(await app.authenticatedWebUrl())
-            await openProjectSession(other, 'Web Course', 'Study statistics')
+            await enterWeb(app, other, 'Web Course', 'Study statistics')
             const otherHome = other.url()
             await other.getByRole('button', { name: 'Files', exact: true }).click()
             await other.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
@@ -733,9 +761,9 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         const again = web.waitForEvent('download', { timeout: 10000 })
         await surface.click({ position: { x: 85, y: 100 } })
         await (await again).saveAs(join(root, 'notes-return.json'))
-        expect(
-          await (await import('node:fs/promises')).readFile(join(root, 'notes-return.json'), 'utf8')
-        ).toBe(await (await import('node:fs/promises')).readFile(path, 'utf8'))
+        expect(await readFile(join(root, 'notes-return.json'), 'utf8')).toBe(
+          await readFile(path, 'utf8')
+        )
         expect(requests).toEqual(expect.arrayContaining(['/journal.html', '/second.html']))
         expect(web.url()).toBe(home)
         await web.screenshot({ path: join(root, 'Web-return.png') })
@@ -870,9 +898,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
   const name = 'study.html'
   const web = await browser.newPage({ viewport: { width: 1240, height: 840 } })
   try {
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, 'Browser tools')
+    const desktop = await startProject(app, 'Browser tools')
     const studySource =
       '<h1>Study</h1><textarea>Draft</textarea>\n' +
       Array.from({ length: 250 }, (_, i) => '<p>Lesson ' + i + '</p>').join('\n')
@@ -961,11 +987,18 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await url.press('Enter')
       const again = page.getByRole('button', { name: 'Try again', exact: true })
       await expect(again).toBeVisible({ timeout: 8000 })
+      const failure = page.getByText('Could not load this source', { exact: true })
+      await page.screenshot({ path: join(root, label + '-navigation-error.png') })
+      await expect(failure).toHaveCount(1)
+      const card = page.locator('[data-source-preview-error]')
+      await expect(card).toContainText('Could not load this source')
+      if (label === 'Desktop') await expect(card).toContainText('Diagnostics')
       await expect(toolbar).toHaveCount(0)
       retry = true
       await again.click()
       await expect(again).toBeHidden()
       await expect(url).toHaveValue(origin + '/offline')
+      await expect(failure).toHaveCount(0)
       const back = bar.getByRole('button', { name: 'Back', exact: true })
       await back.press('ArrowDown')
       await expect(page.getByRole('menuitem').first()).toBeVisible()
@@ -994,9 +1027,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
   const root = process.env.EB_EVIDENCE || info.outputDir
   const web = await browser.newPage({ viewport: { width: 900, height: 720 } })
   try {
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, 'Browser editions')
+    const desktop = await startProject(app, 'Browser editions')
     const prompt = 'Create a provenance artifact. HTML browser course Without execution evidence'
     for (const i of [1, 2]) {
       await sendPrompt(desktop, prompt + ' ' + i, 'Artifact provenance verified for session', 60000)
@@ -1063,18 +1094,10 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
         await expect(page.locator('body')).toHaveAttribute('data-picker-cancelled', 'true')
         await expect(download).toBeEnabled()
         await expect(page.getByRole('alert')).toHaveCount(0)
-        await page.evaluate(
-          () =>
-            Object.defineProperty(window, 'showSaveFilePicker', {
-              configurable: true,
-              value: undefined
-            }) && true
+        await useDownloadFallback(page)
+        expect(await saveWebDownload(page, path, () => download.click(), 15000)).toMatch(
+          /course.*\.html$/
         )
-        const file = page.waitForEvent('download', { timeout: 15000 })
-        await download.click()
-        const result = await file
-        expect(result.suggestedFilename()).toMatch(/course.*\.html$/)
-        await result.saveAs(path)
       }
       await expect
         .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 8000 })
@@ -1136,9 +1159,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
   })
   const origin = await listenLocal(site)
   try {
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, 'Windows')
+    const desktop = await startProject(app, 'Windows')
     const prompt = 'Review these pages: ' + origin + '/start'
     await sendPrompt(desktop, prompt, 'Reading list:')
     for (const [label, page] of await pairedSession(app, desktop, web, 'Windows', prompt)) {
@@ -1220,11 +1241,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
         await app.captureGuestDownload(origin + '/start', dir)
         await click(228)
       } else {
-        const file = page.waitForEvent('download', { timeout: 10000 })
-        await click(228)
-        const result = await file
-        expect(result.suggestedFilename()).toBe('统计.csv')
-        await result.saveAs(path)
+        expect(await saveWebDownload(page, path, () => click(228), 10000)).toBe('统计.csv')
       }
       await expect.poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 8000 }).toBe(csv)
       await ready()
@@ -1282,13 +1299,8 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
   const name = 'practice.html'
   const html = `<!doctype html><meta charset=utf-8><style>body{font:16px system-ui;margin:10px}input,button,a{display:block;box-sizing:border-box;width:200px;height:50px;margin:0;font:inherit;line-height:45px}</style><input id=note><button onclick="history.pushState({},'','#unit2')">Chapter 2</button><a href="${origin}/article">Read the article</a><a href="${origin}/other">Another article</a><button id=save>Download</button><p id=marker></p><script>marker.textContent=crypto.randomUUID();save.onclick=()=>{const a=document.createElement('a');a.download='practice.txt';a.href=URL.createObjectURL(new Blob([note.value+' '+marker.textContent]));a.click()}</script>`
   try {
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, 'Browser continuity')
-    await desktop
-      .locator('input[type="file"][multiple]')
-      .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
-    await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+    const desktop = await startProject(app, 'Browser continuity')
+    await attachHtml(desktop, name, Buffer.from(html))
     await sendPrompt(desktop, 'Course notes', 'Deterministic reply:')
     for (const [label, page] of await pairedSession(
       app,
@@ -1312,9 +1324,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
           await app.captureGuestDownload(guest.url(), dir)
           await click(235)
         } else {
-          const file = page.waitForEvent('download', { timeout: 10000 })
-          await click(235)
-          await (await file).saveAs(path)
+          await saveWebDownload(page, path, () => click(235), 10000)
         }
         await expect
           .poll(() => readFile(path, 'utf8').catch(() => ''))
@@ -1478,13 +1488,8 @@ for (const platform of ['Desktop', 'Web'] as const) {
  }
  snapshot()
  </script>`
-      await app.completeOnboarding()
-      let desktop = await readyAgent(app)
-      await createProject(desktop, project)
-      await desktop
-        .locator('input[type="file"][multiple]')
-        .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(lesson) })
-      await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+      let desktop = await startProject(app, project)
+      await attachHtml(desktop, name, Buffer.from(lesson))
       await sendPrompt(desktop, prompt, 'Deterministic reply:')
       const web =
         platform === 'Web'
@@ -1505,9 +1510,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         const path = join(dir, 'state.json')
         const button = async (): Promise<void> => frame().click({ position: { x: 75, y: 88 } })
         if (web) {
-          const download = web.waitForEvent('download', { timeout: 12000 })
-          await button()
-          await (await download).saveAs(path)
+          await saveWebDownload(web, path, button, 12000)
         } else {
           // The storage probe shares the app origin and can still be detaching.
           // Bind the assertion and download to the actual visible document.
@@ -1543,8 +1546,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
       const durable = { note: '第十二章', answer: { score: 97, text: '置信区间' } }
       try {
         if (web) {
-          await web.goto(await app.authenticatedWebUrl())
-          await openProjectSession(web, project, prompt)
+          await enterWeb(app, web, project, prompt)
         }
         await openFile()
         expect(await read('clean')).toMatchObject({ note: null, answer: null })
@@ -1574,11 +1576,9 @@ for (const platform of ['Desktop', 'Web'] as const) {
           'aria-pressed',
           'true'
         )
-        if (web) await web.goto('about:blank')
-        desktop = await app.restart()
-        page = web ?? desktop
-        if (web) await web.goto(await app.authenticatedWebUrl())
-        await openProjectSession(page, project, prompt)
+        const session = await restartSession(app, web, project, prompt)
+        desktop = session.desktop
+        page = session.page
         await openFile()
         await expect(page.getByRole('tab', { name, exact: true })).toHaveCount(1)
         const restarted = await read('restarted')
@@ -1625,6 +1625,13 @@ for (const platform of ['Desktop', 'Web'] as const) {
           animations: 'disabled',
           path: join(root, platform + '-app-hover.png')
         })
+        const clearSelected = settings.getByRole('button', { name: 'Clear selected' })
+        await expect(clearSelected).toHaveCount(0)
+        await rowActions.getByRole('button', { name: 'Select', exact: true }).click()
+        await clearSelected.hover()
+        await expect(rowActions).toHaveCSS('opacity', '1')
+        await rowActions.getByRole('button', { pressed: true }).click()
+        await expect(clearSelected).toHaveCount(0)
         await settings.getByRole('button', { name: 'Preferences', exact: true }).click()
         await settings.getByRole('combobox', { name: 'Default zoom' }).click()
         await page.getByRole('option', { name: '110%' }).click()
@@ -1657,14 +1664,21 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await closeData()
         await resume()
         expect(await read('erased')).toMatchObject({ note: null, answer: null })
+        await frame().click({ position: { x: 75, y: 35 } })
+        expect(await read('rewritten')).toMatchObject(durable)
+        await showData()
+        await current.hover()
+        await rowActions.getByRole('button', { name: 'Select', exact: true }).click()
+        await clearSelected.click()
+        await dialog.getByRole('button', { name: 'Clear HTML app data', exact: true }).click()
+        await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 16000 })
+        await expect(current).toHaveCount(0)
+        await closeData()
+        await resume()
+        expect(await read('erased-again')).toMatchObject({ note: null, answer: null })
         await page.getByRole('button', { name: 'All projects', exact: true }).click()
         await createProject(desktop, 'Separate course')
-        await desktop
-          .locator('input[type="file"][multiple]')
-          .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(lesson) })
-        await expect(
-          desktop.getByRole('button', { name: 'Remove attachment ' + name })
-        ).toBeVisible()
+        await attachHtml(desktop, name, Buffer.from(lesson))
         await sendPrompt(desktop, prompt, 'Deterministic reply:')
         if (web) {
           await web.reload()
@@ -1710,7 +1724,9 @@ for (const platform of ['Desktop', 'Web'] as const) {
             '<title>Exercise form</title><form method=post action="/result"><input type=hidden name=answer value=42><button style="width:150px;height:60px">Submit</button></form>'
           )
         else if (req.url === '/result')
-          res.end('<title>Submitted once</title><h1>Answer received</h1>')
+          res.end(
+            '<title>Submitted once</title><a style="display:block;width:160px;height:58px" href="/export-data">Save result</a><a href="#details" style="display:block;width:160px;height:58px">Details</a>'
+          )
         else
           res.end(
             '<title>Review study</title><a href="/export-data" style="display:block;width:160px;height:58px">Save study</a><h1>Study results</h1>'
@@ -1724,14 +1740,11 @@ for (const platform of ['Desktop', 'Web'] as const) {
           ? await browser.newPage({ viewport: { width: 1390, height: 900 } })
           : undefined
       try {
-        await app.completeOnboarding()
-        const desktop = await readyAgent(app)
-        await createProject(desktop, project)
+        const desktop = await startProject(app, project)
         await sendPrompt(desktop, prompt, 'Reading list:')
         let page = web ?? desktop
         if (web) {
-          await web.goto(await app.authenticatedWebUrl())
-          await openProjectSession(page, project, prompt)
+          await enterWeb(app, web, project, prompt)
         }
         const bar = (): Locator => page.locator('[data-browser-navigation]:visible')
         const open = async (path: string): Promise<void> => {
@@ -1746,16 +1759,19 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await browserSurface(page).click({ position: { x: 65, y: 32 } })
         await expect(bar().getByRole('textbox')).toHaveValue(base + '/result')
         await expect(bar().getByRole('button', { name: 'Bookmark', exact: true })).toBeDisabled()
-        await open('/review')
         const dir = await app.createTestDirectory('replay-download')
         const download = web?.waitForEvent('download', { timeout: 12000 })
-        if (!web) await app.captureGuestDownload(base + '/review', dir)
+        if (!web) await app.captureGuestDownload(base + '/result', dir)
         await browserSurface(page).click({ position: { x: 55, y: 20 } })
         if (download) await (await download).saveAs(join(dir, 'study.csv'))
         await expect
           .poll(() => readFile(join(dir, 'study.csv'), 'utf8').catch(() => ''))
           .toBe('x,y')
+        await browserSurface(page).click({ position: { x: 55, y: 85 } })
+        await expect(bar().getByRole('textbox')).toHaveValue(base + '/result#details')
+        await expect(bar().getByRole('button', { name: 'Bookmark', exact: true })).toBeDisabled()
         await expect.poll(() => calls.filter((v) => v === 'POST /result').length).toBe(1)
+        await open('/review')
         const state = await page.evaluate(() =>
           Object.keys(localStorage)
             .filter((k) => k.startsWith('open-science-browser-library-v1'))
@@ -1769,10 +1785,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
           animations: 'disabled',
           path: join(root, platform + '-before-replay.png')
         })
-        if (web) await web.goto('about:blank')
-        else page = await app.restart()
-        if (web) await web.goto(await app.authenticatedWebUrl())
-        await openProjectSession(page, project, prompt)
+        page = (await restartSession(app, web, project, prompt, desktop)).page
         await expect(page.getByRole('tab', { name: 'Review study', exact: true })).toBeVisible({
           timeout: 10000
         })
@@ -1870,18 +1883,12 @@ test.describe('Film', () => {
           const dir = await app.createTestDirectory('films')
           const { playerPath, duration } = await makeFilm(dir)
           const original = await readFile(playerPath)
-          await app.completeOnboarding()
           const desktop = await readyAgent(app)
           const project = 'Water'
           const prompt = 'Check the flow'
           const name = 'river.html'
           await createProject(desktop, project)
-          await desktop
-            .locator('input[type=file][multiple]')
-            .setInputFiles({ name, mimeType: 'text/html', buffer: original })
-          await expect(
-            desktop.getByRole('button', { name: 'Remove attachment ' + name })
-          ).toBeVisible()
+          await attachHtml(desktop, name, original)
           await sendPrompt(desktop, prompt, 'Deterministic reply:')
           const web =
             platform === 'Web'
@@ -1898,14 +1905,8 @@ test.describe('Film', () => {
                   if (bytes.some((x) => x !== 0)) audio++
                 })
               )
-              await web.goto(await app.authenticatedWebUrl())
-              await openProjectSession(web, project, prompt)
-              await web.evaluate(() =>
-                Object.defineProperty(window, 'showSaveFilePicker', {
-                  configurable: true,
-                  value: undefined
-                })
-              )
+              await enterWeb(app, web, project, prompt)
+              await useDownloadFallback(web)
             }
             await page.getByRole('button', { name: 'Files', exact: true }).click()
             const open = page.getByRole('button', { name: 'Preview uploaded file ' + name })
@@ -1961,9 +1962,7 @@ test.describe('Film', () => {
               })
               const saved = join(dir, 'shared.html')
               if (web) {
-                const transfer = web.waitForEvent('download', { timeout: 12000 })
-                await share.click()
-                await (await transfer).saveAs(saved)
+                await saveWebDownload(web, saved, () => share.click(), 12000)
               } else {
                 await app.captureSaveAs(saved)
                 await share.click({ timeout: 6000 })
@@ -2105,13 +2104,8 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
     await mkdir(join(dir, name, '..'), { recursive: true })
     await writeFile(join(dir, name), content)
   }
-  await app.completeOnboarding()
-  const desktop = await readyAgent(app)
-  await createProject(desktop, project)
-  await desktop
-    .locator('input[type=file][multiple]')
-    .setInputFiles({ name, mimeType: 'text/html', buffer: Buffer.from(html) })
-  await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+  const desktop = await startProject(app, project)
+  await attachHtml(desktop, name, Buffer.from(html))
   await sendPrompt(desktop, prompt, 'Deterministic reply:')
   const web = await browser.newPage({ viewport: { width: 1380, height: 900 } })
   try {
@@ -2275,14 +2269,11 @@ for (const platform of ['Desktop', 'Web'] as const)
           ? await browser.newPage({ viewport: { width: 1380, height: 920 } })
           : undefined
       try {
-        await app.completeOnboarding()
-        const desktop = await readyAgent(app)
-        await createProject(desktop, project)
+        const desktop = await startProject(app, project)
         await sendPrompt(desktop, prompt, 'Reading list:')
         const page = web ?? desktop
         if (web) {
-          await web.goto(await app.authenticatedWebUrl())
-          await openProjectSession(web, project, prompt)
+          await enterWeb(app, web, project, prompt)
         }
         await page.getByRole('link', { name: 'Read /start' }).click()
         const bar = page.locator('[data-browser-navigation]:visible')
@@ -2441,6 +2432,34 @@ test('S14 settings search synchronizes browser preferences between windows on th
         animations: 'disabled',
         path: join(root, platform + '-preferences.png')
       })
+      await first.evaluate(() => {
+        const key = 'open-science-browser-library-v1'
+        const library = JSON.parse(localStorage.getItem(key)!)
+        library.history = Array.from({ length: 40 }, (_, i) => ({
+          key: String(i),
+          title: `Article ${i}`,
+          url: `https://journal.example/${i}`,
+          time: Date.now() - i * 1000
+        }))
+        localStorage.setItem(key, JSON.stringify(library))
+      })
+      const history = b.getByRole('button', { name: 'Browsing history', exact: true })
+      await history.click()
+      const search = b.getByRole('searchbox', { name: 'Search', exact: true })
+      const initial = await search.boundingBox()
+      await b.getByText('Article 0', { exact: true }).hover()
+      await second.mouse.wheel(0, 4000)
+      await expect(b.getByText('Article 19', { exact: true })).toBeInViewport()
+      await expect(history).toBeInViewport()
+      expect(await search.boundingBox()).toEqual(initial)
+      const next = b.getByRole('button', { name: 'Next page', exact: true })
+      await expect(b.getByText('Article 20', { exact: true })).toHaveCount(0)
+      await next.click()
+      await expect(b.getByText('Article 20', { exact: true })).toBeInViewport()
+      await expect(next).toBeDisabled()
+      await search.fill('Article 39')
+      await expect(next).toHaveCount(0)
+      await expect(b.getByText('Article 39', { exact: true })).toBeInViewport()
     }
   } finally {
     await context.close()
@@ -2492,9 +2511,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
   const article = origin + '/journal.html'
   const prompt = 'Cite the journal at ' + article
   try {
-    await app.completeOnboarding()
-    const desktop = await readyAgent(app)
-    await createProject(desktop, 'Peer review')
+    const desktop = await startProject(app, 'Peer review')
     await sendPrompt(desktop, prompt, 'Review the evidence')
     for (const [label, page] of await pairedSession(app, desktop, web, 'Peer review', prompt)) {
       log.length = 0
@@ -2662,14 +2679,10 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
     socket.on('close', () => sockets--)
   })
   try {
-    await app.completeOnboarding()
     const desktop = await readyAgent(app)
     await app.setMainWindowSize(1150, 810)
     await createProject(desktop, 'Statistics')
-    await desktop
-      .locator('input[type=file][multiple]')
-      .setInputFiles({ name, mimeType: 'text/html', buffer: content })
-    await expect(desktop.getByRole('button', { name: 'Remove attachment ' + name })).toBeVisible()
+    await attachHtml(desktop, name, content)
     const prompt = `Review these pages: ${origin}/read/0 ${origin}/read/1`
     await sendPrompt(desktop, prompt, 'Reading list:')
     for (const [label, page] of await pairedSession(app, desktop, web, 'Statistics', prompt)) {

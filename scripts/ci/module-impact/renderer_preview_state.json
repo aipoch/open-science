@@ -8,14 +8,18 @@
     "src/renderer/src/stores/preview-leave-guard.ts",
     "src/renderer/src/stores/preview-workbench-store.test.ts",
     "src/renderer/src/stores/preview-workbench-store.ts",
-    "src/renderer/src/stores/preview-workbench-contract.ts"
+    "src/renderer/src/stores/preview-workbench-contract.ts",
+    "src/renderer/src/pages/workspace/previews/browser-places.ts",
+    "src/renderer/src/pages/workspace/previews/browser-session.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/browser-library.ts",
     "src/renderer/src/stores/preview-close-guard.ts",
     "src/renderer/src/stores/preview-leave-guard.ts",
     "src/renderer/src/stores/preview-workbench-store.ts",
-    "src/renderer/src/stores/preview-workbench-contract.ts"
+    "src/renderer/src/stores/preview-workbench-contract.ts",
+    "src/renderer/src/pages/workspace/previews/browser-places.ts",
+    "src/renderer/src/pages/workspace/previews/browser-session.ts"
   ],
   "consumerModules": [],
   "testFiles": {

@@ -23,12 +23,11 @@ import {
   DropdownMenuItem
 } from '@/components/ui/dropdown-menu'
 import { Alert } from '@/components/ui/alert'
+import { browserLocation, type BrowserPlace } from './browser-places'
 import {
-  browserLocation,
   subscribeBrowserLibrary,
   readBrowserLibrary,
-  updateBrowserLibrary,
-  type BrowserPlace
+  updateBrowserLibrary
 } from './browser-library'
 
 export type BrowserStep = { label: string; engine: 'web' | 'file'; index: number }

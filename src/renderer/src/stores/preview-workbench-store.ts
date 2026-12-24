@@ -1,4 +1,5 @@
-import { browserFileIdentity, rememberClosed } from '../pages/workspace/previews/browser-library'
+import { browserFileIdentity } from '../pages/workspace/previews/browser-places'
+import { rememberClosed } from '../pages/workspace/previews/browser-library'
 import {
   createBrowserTab,
   type BrowserDocument,
@@ -230,7 +231,8 @@ const withProjectScope = (item: PreviewItem, projectId: string | undefined): Pre
     : item
 
 export const browserDocumentForItem = (item: PreviewItem): BrowserDocument | undefined => {
-  if (item.type === 'source') return { kind: 'web', url: item.url, method: 'GET' }
+  if (item.type === 'source')
+    return { kind: 'web', url: item.url, method: item.child ? 'unknown' : 'GET' }
   if (item.type !== 'file' || item.format !== 'html') return
   return {
     kind: 'file',
@@ -243,7 +245,11 @@ export const browserDocumentForItem = (item: PreviewItem): BrowserDocument | und
 const sameBrowserTarget = (a: BrowserDocument, b: BrowserDocument): boolean =>
   a.kind === 'file' && b.kind === 'file'
     ? a.key === b.key && a.version === b.version
-    : a.kind === 'web' && b.kind === 'web' && a.url === b.url
+    : a.kind === 'web' &&
+      b.kind === 'web' &&
+      a.method === 'GET' &&
+      b.method === 'GET' &&
+      a.url === b.url
 
 const browserForItem = (item: PreviewItem, previous?: BrowserTab): BrowserTab | undefined => {
   const entry = browserDocumentForItem(item)

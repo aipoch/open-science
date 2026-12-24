@@ -762,8 +762,6 @@ class ManagedPreviewResources {
     let member: IntroductionAsset | undefined
     if (resource.files && pathname !== undefined) {
       const path = applicationPath(pathname)
-      await resource.files.check?.()
-      if (this.resources.get(resourceId) !== resource) throw new Error('Expired resource.')
       member = resource.browserMembers?.get(path)
       if (!member && path !== resource.files.application.path) {
         if (!resource.files.open) throw new Error('No such member.')

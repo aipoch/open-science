@@ -1,8 +1,10 @@
-import { applicationData, parseDataRequest, siteBytes } from '../browser-data'
-import type { BrowserDataRequest, BrowserDataResult } from '../../shared/browser-data'
-import { createHash, randomUUID } from 'node:crypto'
-import { join } from 'node:path'
-import type { BrowserContext, CDPSession, Cookie, FileChooser, Page } from 'playwright-core'
+import type { BrowserEvent } from '../../shared/browser-event'
+import { HostedProfiles } from './hosted-profiles'
+import { HostedMaintenance, clearSiteStorage, hostedOrigin } from './hosted-maintenance'
+import { HostedNavigation } from './hosted-navigation'
+import { parseDataRequest } from '../browser-data'
+import { randomUUID } from 'node:crypto'
+import type { CDPSession, FileChooser, Page } from 'playwright-core'
 import { WebSocket } from 'ws'
 import {
   browserCommand as command,
@@ -10,31 +12,12 @@ import {
 } from '../../shared/browser-command'
 import { browserAddress } from '../../shared/browser-navigation'
 import type { ManagedPreviewResource } from '../../shared/preview-resources'
-import { applicationOrigin, compactBrowserId } from '../../shared/source-preview'
+import { applicationOrigin } from '../../shared/source-preview'
 import {
   observeApplication,
   applicationMessage,
   serveBrowserApplication
 } from '../managed-preview-policy'
-
-async function clearSiteStorage(
-  cdp: CDPSession,
-  origin: string,
-  scope: 'page' | 'settings'
-): Promise<void> {
-  const storageTypes =
-    scope === 'page'
-      ? 'local_storage,indexeddb'
-      : 'local_storage,indexeddb,file_systems,service_workers,cache_storage'
-  await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes })
-  const { entries } = await cdp.send('DOMStorage.getDOMStorageItems', {
-    storageId: { securityOrigin: origin, isLocalStorage: true }
-  })
-  const { databaseNames } = await cdp.send('IndexedDB.requestDatabaseNames', {
-    securityOrigin: origin
-  })
-  if (entries.length || databaseNames.length) throw Error('Site storage remains')
-}
 
 type FetchPreview = (request: Request, remote?: boolean) => Promise<Response>
 type DocumentLease = ManagedPreviewResource & { application: { id: string; path: string } }
@@ -52,62 +35,21 @@ type Tab = {
   cdp?: CDPSession
   chooser?: FileChooser
   timer?: NodeJS.Timeout
-  method?: string
+  navigation?: HostedNavigation
   casting?: boolean
   visible: boolean
-  revision: number
   origin?: string
   stopped: boolean
   child?: boolean
   background?: boolean
 }
-const hostedOrigin = (id: string): string =>
-  'https://' +
-  (process.platform === 'win32' ? compactBrowserId(id) : id.slice(0, 32) + '.' + id.slice(32)) +
-  '.invalid'
-const profilePath = (root: string, principal: string): string => {
-  const id = createHash('sha256').update(principal).digest('hex')
-  return process.platform === 'win32' && principal.startsWith('application:')
-    ? join(root, 'bp', compactBrowserId(id))
-    : join(root, 'browser-profiles', id)
-}
-async function launch(root: string, principal: string): Promise<BrowserContext> {
-  const { chromium } = await import('playwright-core')
-  for (const channel of ['chrome', 'msedge', undefined]) {
-    try {
-      const profile = await chromium.launchPersistentContext(profilePath(root, principal), {
-        channel,
-        headless: true,
-        chromiumSandbox: true,
-        acceptDownloads: true,
-        serviceWorkers: principal.startsWith('application:') ? 'block' : 'allow',
-        permissions: [],
-        timeout: 15000,
-        ignoreHTTPSErrors: false,
-        args: ['--disable-extensions', '--disable-background-networking', '--no-first-run']
-      })
-      // Edge clears session cookies when its last page closes. Keep one blank
-      // page until idle shutdown captures the cookies and closes the profile.
-      const startup = profile.pages()
-      const keepAlive =
-        channel === 'msedge' && !principal.startsWith('application:')
-          ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
-          : undefined
-      // Do not restore pages left behind by an unclean process exit.
-      for (const page of startup) if (page !== keepAlive) await page.close()
-      return profile
-    } catch {
-      /* Try the next already installed engine. Never install a browser on demand. */
-    }
-  }
-  throw new Error('Browser unavailable')
-}
 const connected = (link?: Link): link is Link =>
   Boolean(link && link.socket.readyState === WebSocket.OPEN && link.current())
-const emit = (tab: Tab, payload: unknown): void => {
+const emit = (tab: Tab, payload: BrowserEvent): void => {
   if (!tab.stopped && connected(tab.link)) tab.link.socket.send(JSON.stringify(payload))
 }
-const fail = (tab: Tab, reason = 'navigation'): void => emit(tab, { type: 'error', reason })
+const fail = (tab: Tab, reason: 'navigation' | 'unavailable' = 'navigation'): void =>
+  emit(tab, { type: 'error', reason })
 
 // The media tap lives in an isolated Chromium world. It can only send one
 // fixed-size signed PCM block. It has no access to the host or its clipboard.
@@ -195,21 +137,20 @@ async function captureMedia(cdp: CDPSession, tab: Tab): Promise<void> {
 // Sessions are owned by the authenticated principal. A random per-window client and
 // per-tab id allow reconnect, never cross-window control or general CDP access.
 export class HostedBrowsers {
-  private readonly profiles = new Map<string, Promise<BrowserContext>>()
+  private readonly profiles: HostedProfiles
+  private readonly maintenance: HostedMaintenance
   private readonly tabs = new Map<string, Tab>()
   private readonly leases = new Map<string, Map<string, DocumentLease>>()
-  // A paused site can outlive the idle Chromium process. Keep only session
-  // cookies in memory, per online principal. Chromium owns persistent cookies.
-  private readonly sessionCookies = new Map<string, Cookie[]>()
-  private readonly idle = new Map<string, NodeJS.Timeout>()
-  private readonly closing = new Map<string, Promise<void>>()
   private closed = false
-  private readonly maintaining = new Set<string>()
-  private readonly maintenanceQueue = new Map<string, Promise<void>>()
   constructor(
-    private root: string,
+    root: string,
     private preview?: FetchPreview
-  ) {}
+  ) {
+    this.profiles = new HostedProfiles(root)
+    this.maintenance = new HostedMaintenance(this.profiles, (profile) =>
+      this.scheduleClose(profile)
+    )
+  }
   retain(client: string, resource: ManagedPreviewResource): void {
     if (!resource?.application || !resource.id) return
     const owned = this.leases.get(client) ?? new Map<string, DocumentLease>()
@@ -223,9 +164,7 @@ export class HostedBrowsers {
       if (tab.client === client && (!id || tab.resource?.id === id)) this.dispose(tab)
   }
   revoke(principalId?: string): void {
-    for (const principal of this.sessionCookies.keys())
-      if (principal !== 'local' && (!principalId || principal === 'remote:' + principalId))
-        this.sessionCookies.delete(principal)
+    this.profiles.revoke(principalId)
     for (const tab of this.tabs.values())
       if (tab.principal !== 'local' && (!principalId || tab.principal === 'remote:' + principalId))
         this.dispose(tab)
@@ -241,45 +180,17 @@ export class HostedBrowsers {
   }
   private scheduleClose(principal: string): void {
     if (
-      !this.maintaining.has(principal) &&
+      !this.maintenance.busy(principal) &&
       ![...this.tabs.values()].some((t) => t.profile === principal)
     ) {
-      clearTimeout(this.idle.get(principal))
-      if (this.closed) return
-      // A layout remount can acquire the same profile before Chromium has released
-      // its exclusive lock. Coalesce the remount, then serialize close and launch.
-      this.idle.set(
-        principal,
-        setTimeout(() => {
-          this.idle.delete(principal)
-          const profile = this.profiles.get(principal)
-          if (!profile) return
-          this.profiles.delete(principal)
-          const closing = profile
-            .then(async (ctx) => {
-              const session = this.sessionCookies.get(principal)
-              try {
-                if (session) session.push(...(await ctx.cookies()).filter((c) => c.expires === -1))
-              } finally {
-                await ctx.close()
-              }
-            })
-            .catch(() => {})
-            .finally(() => this.closing.delete(principal))
-          this.closing.set(principal, closing)
-        }, 1000)
-      )
+      this.profiles.scheduleClose(principal)
     }
   }
   async close(): Promise<void> {
     this.closed = true
-    this.sessionCookies.clear()
-    for (const timer of this.idle.values()) clearTimeout(timer)
-    await Promise.allSettled(this.closing.values())
-    const profiles = [...this.profiles.values()]
     for (const tab of this.tabs.values()) this.dispose(tab)
     this.leases.clear()
-    await Promise.allSettled(profiles.map(async (p) => (await p).close()))
+    await this.profiles.close()
   }
   connect(
     socket: WebSocket,
@@ -313,7 +224,8 @@ export class HostedBrowsers {
           const request = parseDataRequest(value)
           management = true
           clearTimeout(opening)
-          void this.manage(principal, request, () => connected(link))
+          void this.maintenance
+            .manage(principal, request, () => !this.closed && connected(link))
             .then(
               (result) => {
                 if (connected(link)) socket.send(JSON.stringify(result))
@@ -373,7 +285,6 @@ export class HostedBrowsers {
           resource,
           link,
           visible: input.visible ?? true,
-          revision: 0,
           stopped: false,
           ready: Promise.resolve()
         }
@@ -407,14 +318,9 @@ export class HostedBrowsers {
     })
   }
   private async history(tab: Tab): Promise<void> {
-    const revision = ++tab.revision
-    // Chromium commits an error page on network failure. Its load event must
-    // not turn that failure into a successful document on the client.
-    const [snapshot, tree] = await Promise.all([
-      tab.cdp?.send('Page.getNavigationHistory'),
-      tab.cdp?.send('Page.getFrameTree')
-    ])
-    if (!snapshot || revision !== tab.revision) return
+    const state = await tab.navigation?.snapshot()
+    if (!state) return
+    const { snapshot, method, failed } = state
     const skip =
       snapshot.entries[0]?.url === 'about:blank' && !(tab.child && snapshot.entries.length === 1)
         ? 1
@@ -422,9 +328,7 @@ export class HostedBrowsers {
     const index = snapshot.currentIndex - skip
     if (index < 0) return
     const entries = snapshot.entries.slice(skip).map(({ id, url, title }, position) => ({
-      ...(position === index && !tree?.frameTree.frame.unreachableUrl
-        ? { method: tab.method }
-        : {}),
+      ...(position === index && method ? { method } : {}),
       id: String(id),
       url:
         tab.origin && url.startsWith(tab.origin + '/')
@@ -437,7 +341,7 @@ export class HostedBrowsers {
       type: 'history',
       entries,
       index,
-      failed: Boolean(tree?.frameTree.frame.unreachableUrl)
+      failed
     })
   }
   private async cast(tab: Tab, visible: boolean): Promise<void> {
@@ -461,180 +365,8 @@ export class HostedBrowsers {
     if (shot && connected(tab.link) && tab.visible)
       tab.link.socket.send(Buffer.from(shot.data, 'base64'))
   }
-  // Inventory refreshes, other windows and destructive operations share a
-  // Chromium profile. Never publish a transient busy response as fresh usage.
-  private manage(
-    principal: string,
-    input: BrowserDataRequest,
-    current: () => boolean
-  ): Promise<BrowserDataResult> {
-    const prior = this.maintenanceQueue.get(principal) ?? Promise.resolve()
-    const result = prior.then(() => {
-      if (!current() || this.closed) throw Error()
-      return this.performMaintenance(principal, input, current)
-    })
-    const done = result
-      .then(
-        () => {},
-        () => {}
-      )
-      .finally(() => {
-        if (this.maintenanceQueue.get(principal) === done) this.maintenanceQueue.delete(principal)
-      })
-    this.maintenanceQueue.set(principal, done)
-    return result
-  }
-  private async performMaintenance(
-    principal: string,
-    input: BrowserDataRequest,
-    current: () => boolean
-  ): Promise<BrowserDataResult> {
-    if (input.action === 'downloads') throw Error()
-    const profile = 'app' in input ? 'application:' + principal : principal
-    if (this.maintaining.has(profile)) return { tabs: [], error: 'busy' }
-    this.maintaining.add(profile)
-    try {
-      const context = await this.context(profile)
-      if (!current()) throw Error()
-      const page = await context.newPage()
-      try {
-        const cdp = await context.newCDPSession(page)
-        if (input.action === 'cache') {
-          await cdp.send('Network.clearBrowserCache')
-          const apps = 'application:' + principal
-          if (this.maintaining.has(apps)) throw Error()
-          this.maintaining.add(apps)
-          try {
-            const app = await this.context(apps)
-            const probe = await app.newPage()
-            try {
-              await (await app.newCDPSession(probe)).send('Network.clearBrowserCache')
-            } finally {
-              await probe.close()
-            }
-          } finally {
-            this.maintaining.delete(apps)
-            this.scheduleClose(apps)
-          }
-          return { tabs: [] }
-        }
-        const origin = 'app' in input ? hostedOrigin(input.app) : input.site
-        const owners = context
-          .pages()
-          .filter(
-            (p) => p !== page && p.frames().some((f) => browserAddress(f.url())?.origin === origin)
-          )
-        if (owners.length && input.action !== 'inspect') {
-          await Promise.all(
-            owners.map((p) =>
-              p.isClosed()
-                ? undefined
-                : p.waitForEvent('close', { timeout: 3000 }).catch(() => undefined)
-            )
-          )
-          if (owners.some((p) => !p.isClosed())) return { tabs: [], error: 'busy' }
-        }
-        const tabs = await Promise.all(
-          owners.filter((p) => !p.isClosed()).map((p) => p.title().catch(() => ''))
-        )
-        if (!current()) throw Error()
-        const openProbe = async (): Promise<void> => {
-          await cdp.send('Network.setBypassServiceWorker', { bypass: true })
-          const url = origin + '/' + randomUUID()
-          await page.route('**/*', (r) =>
-            r.request().url() === url
-              ? r.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
-              : r.abort()
-          )
-          await page.goto(url)
-          if (!current() || page.url() !== url) throw Error()
-        }
-        if ('site' in input) {
-          const domain = new URL(origin).hostname
-          const cookies = async (): ReturnType<BrowserContext['cookies']> =>
-            (await context.cookies()).filter((c) => c.domain.replace(/^\./, '') === domain)
-          if (input.action === 'cookies') {
-            for (const cookie of await cookies())
-              await context.clearCookies({
-                domain: cookie.domain,
-                name: cookie.name,
-                path: cookie.path
-              })
-          }
-          if (input.action === 'clear') {
-            await openProbe()
-            await clearSiteStorage(cdp, origin, 'settings')
-          }
-          const count = (await cookies()).length
-          const { usage } = await cdp.send('Storage.getUsageAndQuota', { origin })
-          if ((input.action === 'clear' && usage) || (input.action === 'cookies' && count))
-            throw Error()
-          if (input.action === 'clear') {
-            return { tabs, cookies: count, bytes: 0 }
-          }
-          const bytes = await siteBytes(usage, async () => {
-            const owner = owners.find(
-              (p) => !p.isClosed() && browserAddress(p.url())?.origin === origin
-            )
-            if (!owner) throw Error('Unavailable')
-            const session = await context.newCDPSession(owner)
-            try {
-              const { entries } = await session.send('DOMStorage.getDOMStorageItems', {
-                storageId: { securityOrigin: origin, isLocalStorage: true }
-              })
-              return entries
-            } finally {
-              await session.detach()
-            }
-          })
-          return { tabs, cookies: count, bytes }
-        }
-        await openProbe()
-        if (input.action === 'clear')
-          await cdp.send('Storage.clearDataForOrigin', {
-            origin,
-            storageTypes: 'file_systems,service_workers,cache_storage'
-          })
-        const result = await applicationData(input, (code) => page.evaluate(code))
-        return { ...result, tabs }
-      } finally {
-        await page.close()
-      }
-    } finally {
-      this.maintaining.delete(profile)
-      this.scheduleClose(profile)
-    }
-  }
-  private context(principal: string): Promise<BrowserContext> {
-    clearTimeout(this.idle.get(principal))
-    this.idle.delete(principal)
-    let profile = this.profiles.get(principal)
-    if (!profile) {
-      profile = Promise.resolve(this.closing.get(principal)).then(async () => {
-        const ctx = await launch(this.root, principal)
-        if (!principal.startsWith('application:')) {
-          const session = this.sessionCookies.get(principal)
-          if (session?.length) {
-            try {
-              await ctx.addCookies(session)
-            } catch (error) {
-              await ctx.close()
-              throw error
-            }
-          }
-          this.sessionCookies.set(principal, [])
-        }
-        return ctx
-      })
-      void profile.catch(() => {
-        if (this.profiles.get(principal) === profile) this.profiles.delete(principal)
-      })
-      this.profiles.set(principal, profile)
-    }
-    return profile
-  }
   private async open(tab: Tab, input: Attach): Promise<void> {
-    const context = await this.context(tab.profile)
+    const context = await this.profiles.context(tab.profile)
     if (tab.stopped) return
     await this.bindPage(tab, input, await context.newPage())
   }
@@ -672,7 +404,6 @@ export class HostedBrowsers {
         client: tab.client,
         child: true,
         ready: Promise.resolve(),
-        revision: 0,
         visible: false,
         stopped: false
       }
@@ -692,6 +423,8 @@ export class HostedBrowsers {
     })
     await page.setViewportSize({ width: input.width, height: input.height })
     const cdp = (tab.cdp = await context.newCDPSession(page))
+    tab.navigation = new HostedNavigation(cdp)
+    await tab.navigation.start()
     await cdp.send('Page.enable')
     await captureMedia(cdp, tab)
     cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
@@ -710,11 +443,6 @@ export class HostedBrowsers {
         request.failure()?.errorText.includes('ERR_ABORTED')
       )
         void this.history(tab).catch(() => {})
-    })
-    page.on('response', (response) => {
-      const request = response.request()
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame())
-        tab.method = request.method()
     })
     page.on('crash', () => fail(tab, 'unavailable'))
     page.on('framenavigated', (frame) => {
@@ -755,19 +483,7 @@ export class HostedBrowsers {
         .finally(() => download.delete().catch(() => {}))
     })
     if (tab.child) {
-      // Chromium can commit the initial popup response before the popup
-      // event. Keep unknown requests non-replayable, including blank writes.
-      if (!tab.method) {
-        const requests = await page.requests()
-        tab.method ??= requests
-          .findLast(
-            (r) =>
-              r.isNavigationRequest() &&
-              r.url() === page.url().split('#')[0] &&
-              r.frame() === page.mainFrame()
-          )
-          ?.method()
-      }
+      await tab.navigation.adopt(page)
       return
     }
     const document = tab.resource
@@ -990,7 +706,7 @@ export class HostedBrowsers {
         if (
           busy ||
           tab.resource ||
-          tab.method !== 'GET' ||
+          !(await tab.navigation?.canReload()) ||
           browserAddress(page.url())?.origin !== origin
         ) {
           emit(tab, { type: 'clear-failed' })
@@ -1004,7 +720,7 @@ export class HostedBrowsers {
           } finally {
             await cdp.send('Page.setWebLifecycleState', { state: 'active' })
           }
-          if (browserAddress(page.url())?.origin === origin && tab.method === 'GET')
+          if (browserAddress(page.url())?.origin === origin && (await tab.navigation?.canReload()))
             await page.reload({ waitUntil: 'commit' })
         } catch {
           emit(tab, { type: 'clear-failed' })

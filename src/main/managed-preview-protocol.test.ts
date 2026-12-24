@@ -950,44 +950,36 @@ describe('managed preview protocol', () => {
 })
 
 describe('HTML application resource boundaries', () => {
-  it('serves only the chosen course root at a stable origin and revokes relative requests with the grant', async () => {
+  it('isolates the selected ZIP from adjacent files and revokes it with its lease', async () => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'html-course-')))
-    const root = join(dir, 'course')
-    let granted = true
+    const { zipSync } = await import('fflate')
+    const browserZip = Buffer.from(
+      zipSync({
+        'pages/首页.html': Buffer.from('ignored'),
+        'pages/chapter.htm': Buffer.from('<b>next</b>'),
+        '素材/data 1.json': Buffer.from('0123456789'),
+        'theme.css': Buffer.from('body {color:green}'),
+        'chart.mjs': Buffer.from('export default 42')
+      })
+    ).toString('base64')
     const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
       resolvePath: async (_, req) => req.path,
-      resolveGrantedRoot: async (id) => (id === 'course' && granted ? root : undefined)
+      extractBrowserZip: (await import('@aipoch/skills/sources')).extractZipLenient
     })
     try {
-      await mkdir(join(root, 'pages'), { recursive: true })
-      await mkdir(join(root, '素材'))
-      await writeFile(join(root, 'pages', '首页.html'), '<a href="chapter.htm">chapter</a>')
-      await writeFile(join(root, 'pages', 'chapter.htm'), '<b>next</b>')
-      await writeFile(join(root, '素材', 'data 1.json'), '0123456789')
-      await writeFile(join(root, 'theme.css'), 'body {color:green}')
-      await writeFile(join(root, 'chart.mjs'), 'export default 42')
+      const path = join(dir, '首页.html')
+      await writeFile(path, '<a href="chapter.htm">chapter</a>')
       await writeFile(join(dir, 'private.json'), 'outside')
-      await symlink(join(dir, 'private.json'), join(root, 'escape.json'))
-      const openPage = (
-        name: string,
-        projectId = 'p',
-        browserRootId: string | undefined = 'course'
-      ): ReturnType<typeof resources.acquire> =>
-        resources.acquire(9, {
-          source: 'local',
-          projectId,
-          path: join(root, 'pages', name),
-          browserRootId
-        })
-      const a = await openPage('首页.html'),
-        b = await openPage('chapter.htm'),
-        again = await openPage('首页.html')
+      await writeFile(join(dir, 'chapter.htm'), 'sibling')
+      const openPage = (projectId = 'p'): ReturnType<typeof resources.acquire> =>
+        resources.acquire(9, { source: 'local', projectId, path, browserZip })
+      const a = await openPage(),
+        again = await openPage()
       expect(a.application?.id).toMatch(/^[a-f0-9]{64}$/)
-      expect(a.application?.id).toBe(b.application?.id)
       expect(a.application).toEqual(again.application)
       expect(a.id).not.toBe(again.id)
       expect(a.application?.path).toBe('pages/首页.html')
-      expect((await openPage('首页.html', 'other')).application?.id).not.toBe(a.application?.id)
+      expect((await openPage('other')).application?.id).not.toBe(a.application?.id)
       const handle = createManagedPreviewProtocolHandler(resources)
       const read = (path: string, headers?: HeadersInit): Promise<Response> =>
         handle(new Request(new URL(path, a.url), { headers }))
@@ -1013,15 +1005,12 @@ describe('HTML application resource boundaries', () => {
       const independent = await resources.acquire(9, {
         source: 'local',
         projectId: 'p',
-        path: join(root, 'pages', '首页.html')
+        path
       })
-      expect(independent.application?.id).not.toBe(a.application?.id)
+      expect(independent.application?.id).toBe(a.application?.id)
       expect((await handle(new Request(new URL('chapter.htm', independent.url)))).status).toBe(404)
-      granted = false
-      expect((await read('chapter.htm')).status).toBe(404)
-      expect((await read(a.url)).status).toBe(404)
       resources.release(9, { resourceId: a.id })
-      granted = true
+      expect((await read('chapter.htm')).status).toBe(404)
       expect((await read(a.url)).status).toBe(404)
     } finally {
       resources.releaseOwner(9)
@@ -1143,25 +1132,14 @@ describe('HTML application resource boundaries', () => {
     expect(await (await published(new Request(new URL('chart.js', report.url)))).text()).toBe(
       'as-published'
     )
-    const augmented = await resources.acquire(2, {
-      ...input,
-      browserFiles: {
-        entry: 'pages/lesson.html',
-        versionId: 'now',
-        files: [{ path: 'data.json', fileId: 'data', versionId: 'v1' }]
-      }
-    })
-    expect(await (await handle(new Request(new URL('../data.json', augmented.url)))).text()).toBe(
-      'v1'
-    )
     expect(latest).not.toHaveBeenCalled()
-    await expect(
-      resources.acquire(2, {
-        ...input,
-        versionId: 'old',
-        browserFiles: { entry: 'pages/lesson.html', versionId: 'now', files: [] }
-      })
-    ).rejects.toThrow()
+    const conflict = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath: vi.fn(),
+      openManagedFileVersion: version as never,
+      generatedFiles: async () => [{ path: 'lesson.html', fileId: 'other', versionId: 'v1' }]
+    })
+    await expect(conflict.acquire(2, { ...input, source: 'artifact' })).rejects.toThrow()
+    generated.releaseOwner(2)
     resources.releaseOwner(2)
   })
 })
@@ -1226,6 +1204,16 @@ it('keeps local app storage across rename and atomic saves without merging copie
     await writeFile(join(dir, 'a.html'), 'changed')
     expect(await identity('a.html')).not.toBe(first)
     expect(await identity('b.html', 'other')).not.toBe(first)
+    await writeFile(join(dir, 'original.html'), 'one')
+    const original = await identity('original.html')
+    await rename(join(dir, 'original.html'), join(dir, 'moved.html'))
+    await writeFile(join(dir, 'original.html'), 'two')
+    const replacement = await identity('original.html')
+    const moved = await identity('moved.html')
+    expect(moved).not.toBe(replacement)
+    expect([moved, replacement]).toContain(original)
+    expect(await identity('original.html')).toBe(replacement)
+    expect(await identity('moved.html')).toBe(moved)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

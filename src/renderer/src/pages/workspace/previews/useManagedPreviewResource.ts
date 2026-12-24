@@ -33,15 +33,7 @@ export function pinPreviewResource(resource: ManagedPreviewResource): () => void
 const useManagedPreviewResource = (
   item: Pick<PreviewFileItem, 'path' | 'source' | 'mimeType' | 'size' | 'mtimeMs'> &
     Partial<
-      Pick<
-        PreviewFileItem,
-        | 'projectId'
-        | 'sessionId'
-        | 'managedFileId'
-        | 'selectedVersionId'
-        | 'browserRootId'
-        | 'browserFiles'
-      >
+      Pick<PreviewFileItem, 'projectId' | 'sessionId' | 'managedFileId' | 'selectedVersionId'>
     > & { maxBytes?: number },
   enabled = true,
   browserZip?: string
@@ -54,8 +46,6 @@ const useManagedPreviewResource = (
     path,
     projectId,
     sessionId,
-    browserRootId,
-    browserFiles,
     managedFileId,
     selectedVersionId,
     mimeType,
@@ -77,8 +67,6 @@ const useManagedPreviewResource = (
           path,
           projectId,
           sessionId,
-          browserRootId,
-          browserFiles,
           browserZip,
           managedFileId,
           selectedVersionId,
@@ -136,8 +124,6 @@ const useManagedPreviewResource = (
     mimeType,
     maxBytes,
     mtimeMs,
-    browserRootId,
-    browserFiles,
     managedFileId,
     path,
     projectId,

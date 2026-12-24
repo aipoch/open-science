@@ -1426,6 +1426,24 @@ describe('browser tab ownership', () => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     previewLeaveGuards.clear()
   })
+  it.each(['POST', 'unknown'] as const)('does not reuse a %s result as a GET', (method) => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const item = {
+      type: 'source',
+      sessionId: 's',
+      title: 'Paper',
+      url: 'https://a.org/',
+      id: 'result'
+    } as const
+    store.upsertAndActivateItem(item)
+    const tab = usePreviewWorkbenchStore.getState().items[0].browser!
+    store.commitBrowserDocument(item.id, tab.generation, {
+      document: { kind: 'web', url: item.url, method }
+    })
+    store.upsertAndActivateItem(item)
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+  })
   it('reuses the committed page only, and explicitly duplicates a URL without sharing navigation', () => {
     const store = usePreviewWorkbenchStore.getState()
     store.activateProject('research')

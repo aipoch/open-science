@@ -295,6 +295,8 @@
         "packages/notebook-code-risk/src/index.ts",
         "src/main/notebook/runtime-service.ts",
         "src/main/web-service/hosted-browser.ts",
+        "src/main/web-service/hosted-maintenance.ts",
+        "src/main/web-service/hosted-profiles.ts",
         "src/main/web-service/task-notebook-readiness.ts",
         "src/main/web-service/task-api.ts",
         "src/main/web-service/project-file-upload.ts",

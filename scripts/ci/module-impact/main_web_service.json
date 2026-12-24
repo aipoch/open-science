@@ -37,7 +37,10 @@
     "src/main/web-service/task-api.test.ts",
     "src/main/web-service/task-api.ts",
     "src/main/web-service/task-notebook-readiness.test.ts",
-    "src/main/web-service/task-notebook-readiness.ts"
+    "src/main/web-service/task-notebook-readiness.ts",
+    "src/main/web-service/hosted-profiles.ts",
+    "src/main/web-service/hosted-navigation.ts",
+    "src/main/web-service/hosted-maintenance.ts"
   ],
   "interfacePaths": [
     "src/main/web-service/application-event-projections.ts",

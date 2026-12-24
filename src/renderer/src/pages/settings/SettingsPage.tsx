@@ -1914,6 +1914,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         modelView.kind === 'speech-service-edit' ||
                         modelView.kind === 'image-service-create' ||
                         modelView.kind === 'image-service-edit')) ||
+                      activePanel === 'browser' ||
                       activePanel === 'memory' ||
                       activePanel === 'tags'
                       ? 'h-full'

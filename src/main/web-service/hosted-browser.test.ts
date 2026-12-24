@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { expect, it, vi } from 'vitest'
+import { HostedNavigation } from './hosted-navigation'
 import { HostedBrowsers } from './hosted-browser'
 
 const launch = vi.hoisted(() => vi.fn())
@@ -141,3 +142,26 @@ it.each([
     }
   }
 )
+
+it('allows site reload only for the committed GET, including back and failed navigation', async () => {
+  const frame = { loaderId: 'paper', unreachableUrl: '' }
+  const cdp = Object.assign(new EventEmitter(), { send: async () => ({ frameTree: { frame } }) })
+  const navigation = new HostedNavigation(cdp as unknown as import('playwright-core').CDPSession)
+  await navigation.start()
+  for (const [loaderId, method] of [
+    ['paper', 'GET'],
+    ['answer', 'POST'],
+    ['export', 'GET']
+  ]) {
+    cdp.emit('Network.requestWillBeSent', { type: 'Document', loaderId, request: { method } })
+  }
+  expect(await navigation.canReload()).toBe(true)
+  frame.loaderId = 'answer'
+  expect(await navigation.canReload()).toBe(false)
+  expect((await navigation.snapshot())?.method).toBe('POST')
+  frame.loaderId = 'paper'
+  expect(await navigation.canReload()).toBe(true)
+  frame.unreachableUrl = 'https://paper.test/'
+  expect(await navigation.canReload()).toBe(false)
+  expect((await navigation.snapshot())?.method).toBeUndefined()
+})

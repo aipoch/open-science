@@ -1,8 +1,7 @@
 import { isSensitiveLocalPath } from '../shared/local-fs'
-import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { open, realpath, stat, readFile, rename, writeFile, mkdir } from 'node:fs/promises'
-import { join, basename, relative, resolve, sep, extname } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { stat, readFile, rename, writeFile, mkdir } from 'node:fs/promises'
+import { join, basename, extname } from 'node:path'
 import type {
   AcquireManagedPreviewRequest,
   ManagedPreviewResource
@@ -22,7 +21,6 @@ type Application = NonNullable<ManagedPreviewResource['application']>
 type Resource = Extract<PreviewProtocolResource, { fileHandle: unknown }>
 export type ApplicationFiles = {
   application: Application
-  check?: () => Promise<void>
   open?: (path: string) => Promise<Resource>
 }
 const contentTypes: Record<string, string> = {
@@ -94,56 +92,6 @@ function fromLease(lease: ManagedPreviewTrustedLease, path: string): Resource {
   }
 }
 
-async function openMember(
-  root: string,
-  path: string,
-  check: () => Promise<void>
-): Promise<Resource> {
-  // Only a user-selected, still granted root can supply adjacent files. Resolve every
-  // component again after open and match the directory entry against the pinned handle.
-  const mimeType = contentTypes[extname(path).toLowerCase()]
-  if (
-    !mimeType ||
-    path.split('/').some((p) => p.startsWith('.') || isSensitiveLocalPath(p, process.platform))
-  )
-    invalid()
-  const target = resolve(root, path)
-  if (relative(root, target).split(sep).join('/') !== path || (await realpath(target)) !== target)
-    invalid()
-  const handle = await open(
-    target,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
-  )
-  try {
-    const before = await handle.stat({ bigint: true })
-    const verifyUnchanged = async (): Promise<void> => {
-      await check()
-      const current = await stat(target, { bigint: true })
-      if (
-        (await realpath(target)) !== target ||
-        !current.isFile() ||
-        current.dev !== before.dev ||
-        current.ino !== before.ino ||
-        current.size !== before.size ||
-        current.mtimeNs !== before.mtimeNs ||
-        current.ctimeNs !== before.ctimeNs
-      )
-        invalid()
-    }
-    await verifyUnchanged()
-    return {
-      size: Number(before.size),
-      fileHandle: handle,
-      mimeType,
-      verifyUnchanged,
-      sandboxedAttachment: true
-    }
-  } catch (error) {
-    await handle.close()
-    throw error
-  }
-}
-
 // A local editor can rename a file or atomically replace its inode. Match the
 // physical file first, then its last path. Keep only hashes in the device index.
 // Neither lookup grants access to the old or the new path.
@@ -172,8 +120,12 @@ async function localIdentity(filePath: string, root?: string): Promise<string> {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     const previous = rows.find((r) => r.file === file) ?? rows.find((r) => r.path === path)
-    if (previous?.path === path && previous.file === file) return previous.id
-    const id = previous?.id ?? file
+    // An atomic replacement may already have inherited this inode's old ID
+    // by path. A later discovery of the moved inode must not alias that owner.
+    const candidate = previous?.id ?? file
+    const owner = rows.find((row) => row.id === candidate)
+    const id = owner && owner !== previous ? randomBytes(32).toString('hex') : candidate
+    if (previous?.path === path && previous.file === file && previous.id === id) return id
     rows = rows.filter((r) => r.file !== file && r.path !== path)
     rows.push({ path, file, id })
     await mkdir(root, { recursive: true })
@@ -275,23 +227,8 @@ async function resolveApplication(
   if (request.source === 'local') {
     // The active conversation is not part of a local file's identity.
     scope[2] = undefined
-    const rootId = request.browserRootId
-    if (!rootId)
-      return {
-        application: application(await localIdentity(filePath, options.browserIdentityRoot), name)
-      }
-    const root = await options.resolveGrantedRoot?.(rootId)
-    if (!root || (await realpath(root)) !== root) return invalid()
-    if ((await realpath(filePath)) !== filePath) return invalid()
-    const entry = member(relative(root, filePath).split(sep).join('/'))
-    const check = async (): Promise<void> => {
-      if ((await options.resolveGrantedRoot?.(rootId)) !== root || (await realpath(root)) !== root)
-        invalid()
-    }
     return {
-      application: application(['root', rootId], entry),
-      check,
-      open: (path) => openMember(root, path, check)
+      application: application(await localIdentity(filePath, options.browserIdentityRoot), name)
     }
   }
   if (request.source === 'artifact' || request.source === 'upload') {
@@ -300,29 +237,20 @@ async function resolveApplication(
     const historical =
       version && version !== lease?.logicalFile?.currentVersionId ? version : undefined
     const generated =
-      !request.browserFiles && request.source === 'artifact' && version
+      request.source === 'artifact' && version
         ? await options.generatedFiles?.(request.projectId, request.fileId, version)
         : undefined
-    const bundle =
-      request.browserFiles ??
-      (generated?.length ? { entry: name, versionId: version, files: generated } : undefined)
-    if (!bundle) return { application: application([request.fileId, historical], name) }
-    if (
-      !version ||
-      bundle.versionId !== version ||
-      !Array.isArray(bundle.files) ||
-      bundle.files.length > 2048
-    )
-      invalid()
+    if (!generated?.length) return { application: application([request.fileId, historical], name) }
+    if (generated.length > 2048) invalid()
     const members = new Map(
-      bundle.files.map((file) => [
+      generated.map((file) => [
         member(file.path),
         { fileId: file.fileId, versionId: file.versionId }
       ])
     )
-    if (members.size !== bundle.files.length || members.has(bundle.entry)) invalid()
+    if (members.size !== generated.length || members.has(name)) invalid()
     return {
-      application: application([request.fileId, historical], bundle.entry),
+      application: application([request.fileId, historical], name),
       open: async (path) => {
         const file = members.get(path)
         if (!file?.fileId || !file.versionId || !options.openManagedFileVersion) return invalid()

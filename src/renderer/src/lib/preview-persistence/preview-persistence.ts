@@ -1,7 +1,7 @@
 import {
   saveBrowserSession,
   readBrowserSession
-} from '../../pages/workspace/previews/browser-library'
+} from '../../pages/workspace/previews/browser-session'
 import {
   addMissingPreviewTabs,
   panes,
