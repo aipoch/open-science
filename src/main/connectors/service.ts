@@ -6,6 +6,7 @@ import type { ConnectorRegistry } from '@aipoch/connector-core'
 import {
   classifyCustomMcpFailure,
   hasUsableCustomMcpCredentials,
+  isJsonRpcProtocolError,
   isCustomMcpServerRouteSafe,
   toCustomMcpConfig,
   type CustomMcpFailureAvailability
@@ -679,6 +680,18 @@ export class ConnectorService {
       return result
     } catch (error) {
       if (signal?.aborted) throw error
+      // A JSON-RPC protocol error (-32700..-32600) is a response, not a transport failure:
+      // the server received and answered the request, so the failure belongs to the call's
+      // arguments (e.g. -32602 invalid params), not the Connector's availability. Surface the
+      // server's own message like a tool failure and never arm the breaker — otherwise one bad
+      // argument hides the real cause behind connector_unavailable and blocks every later,
+      // correct call behind the backoff window.
+      if (isJsonRpcProtocolError(error)) {
+        throw new ConnectorGateError(
+          'connector_tool_error',
+          `connector_tool_error: The Connector rejected the call. ${this.redactCustomDiagnostic(config, error.message)}`
+        )
+      }
       const availability = classifyCustomMcpFailure(error)
       // A tool response proves transport authentication worked; its own business login must not
       // invalidate the host-managed OAuth account or disable other tools on the same Connector.
@@ -686,42 +699,47 @@ export class ConnectorService {
         this.recordCustomServerFailure(custom.id, failureEpoch, availability)
       }
       if (error instanceof McpToolCallError) {
-        // Tool-level text is an intentional server response, unlike arbitrary transport errors.
-        // Remove configured credentials before making the bounded diagnosis visible to the Agent.
-        let diagnostic = error.message
-        const secrets = [
-          ...Object.entries(config.env ?? {})
-            .filter(([key]) => isSensitiveDiagnosticKey(key))
-            .map(([, value]) => value),
-          ...Object.entries(config.headers ?? {})
-            .filter(([key]) => isSensitiveDiagnosticKey(key))
-            .flatMap(([, value]) => [value, value.replace(/^(?:Bearer|Basic)\s+/i, '')]),
-          config.oauth?.clientSecret ?? '',
-          config.oauth?.state?.clientInformation?.client_secret ?? '',
-          config.oauth?.state?.tokens?.access_token ?? '',
-          config.oauth?.state?.tokens?.refresh_token ?? ''
-        ]
-        for (const secret of secrets.filter(Boolean).sort((a, b) => b.length - a.length)) {
-          diagnostic = diagnostic.replaceAll(secret, '[REDACTED]')
-        }
-        diagnostic = redactSensitiveText(diagnostic)
-        if (diagnostic.length > 2000) {
-          diagnostic = `${diagnostic.slice(0, 650)}\n[diagnostic truncated]\n${diagnostic.slice(-1300)}`
-        }
-        if (
-          /(?:not (?:logged|signed) in|sign[ -]?in (?:is )?required|authentication (?:is )?required|invalid_token)/i.test(
-            diagnostic
-          )
-        ) {
-          diagnostic = `Follow the authentication instructions and login tool, if listed, in this Connector’s loaded Skill. Retry the original call after authentication completes. ${diagnostic}`
-        }
         throw new ConnectorGateError(
           'connector_tool_error',
-          `connector_tool_error: The Connector returned a tool failure. ${diagnostic}`
+          `connector_tool_error: The Connector returned a tool failure. ${this.redactCustomDiagnostic(config, error.message)}`
         )
       }
       throw new ConnectorGateError(customMcpFailureCategory(availability))
     }
+  }
+
+  // Tool-level and protocol-level error text are intentional server responses, unlike arbitrary
+  // transport errors. Remove configured credentials and bound the text before making the
+  // diagnosis visible to the Agent.
+  private redactCustomDiagnostic(config: CustomMcpServerConfig, message: string): string {
+    let diagnostic = message
+    const secrets = [
+      ...Object.entries(config.env ?? {})
+        .filter(([key]) => isSensitiveDiagnosticKey(key))
+        .map(([, value]) => value),
+      ...Object.entries(config.headers ?? {})
+        .filter(([key]) => isSensitiveDiagnosticKey(key))
+        .flatMap(([, value]) => [value, value.replace(/^(?:Bearer|Basic)\s+/i, '')]),
+      config.oauth?.clientSecret ?? '',
+      config.oauth?.state?.clientInformation?.client_secret ?? '',
+      config.oauth?.state?.tokens?.access_token ?? '',
+      config.oauth?.state?.tokens?.refresh_token ?? ''
+    ]
+    for (const secret of secrets.filter(Boolean).sort((a, b) => b.length - a.length)) {
+      diagnostic = diagnostic.replaceAll(secret, '[REDACTED]')
+    }
+    diagnostic = redactSensitiveText(diagnostic)
+    if (diagnostic.length > 2000) {
+      diagnostic = `${diagnostic.slice(0, 650)}\n[diagnostic truncated]\n${diagnostic.slice(-1300)}`
+    }
+    if (
+      /(?:not (?:logged|signed) in|sign[ -]?in (?:is )?required|authentication (?:is )?required|invalid_token)/i.test(
+        diagnostic
+      )
+    ) {
+      diagnostic = `Follow the authentication instructions and login tool, if listed, in this Connector’s loaded Skill. Retry the original call after authentication completes. ${diagnostic}`
+    }
+    return diagnostic
   }
 
   private recordCustomServerFailure(
