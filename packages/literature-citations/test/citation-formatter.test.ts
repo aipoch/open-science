@@ -117,6 +117,39 @@ describe('LiteratureCitationFormatter', () => {
     expect(parsed.items[1]?.typeFields).not.toHaveProperty('journalAbbreviation')
   })
 
+  it('keeps the RIS access date separate from the publication date', async () => {
+    const formatter = new LiteratureCitationFormatter()
+    const { items, errors } = await formatter.parseReferences(
+      'TY  - JOUR\nTI  - Useful paper\nAU  - Doe, Jane\nT2  - Nature\nDA  - 2020/05/06/\nPY  - 2020\n' +
+        'UR  - https://example.test/paper\nY2  - 2024/01/15/10:20:30\nER  - \n'
+    )
+    expect(errors).toEqual([])
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({
+      issuedText: '2020-5-6',
+      issuedYear: 2020,
+      accessedAt: Date.UTC(2024, 0, 15)
+    })
+    const [formatted] = await formatter.formatReferences(
+      [{ id: 'paper', item: items[0]! }],
+      'apa',
+      'en-US'
+    )
+    expect(formatted?.inText).toBe('(Doe, 2020)')
+  })
+
+  it.each(['2024/02/31', '2024', 'yesterday'])(
+    'imports a RIS record with the unusable access date %s',
+    async (accessed) => {
+      const { items, errors } = await new LiteratureCitationFormatter().parseReferences(
+        `TY  - JOUR\nTI  - Useful paper\nPY  - 2020\nY2  - ${accessed}\nER  - \n`
+      )
+      expect(errors).toEqual([])
+      expect(items[0]).toMatchObject({ issuedText: '2020', issuedYear: 2020 })
+      expect(items[0]?.accessedAt).toBeUndefined()
+    }
+  )
+
   it('renders the journal abbreviation without replacing the article title in a short-title style', async () => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-pubmed-csl-'))
     try {

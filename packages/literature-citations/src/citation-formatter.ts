@@ -23,7 +23,8 @@ import {
   exportRisFields,
   importRisFields,
   normalizeBibtexEntry,
-  pubmedPublicationItemType
+  pubmedPublicationItemType,
+  withoutRisAccessDate
 } from './citation-exchange.js'
 import {
   citationResourceDirectory,
@@ -416,7 +417,9 @@ class LiteratureCitationFormatter {
       const entries: Record<string, unknown>[] = []
       const recordErrors: CitationImportError[] = []
       for (const record of records.slice(0, LITERATURE_RECORD_IMPORT_MAX_RECORDS)) {
-        const result = parseResultSchema.parse(JSON.parse(engine.parseAuto(record, 1)))
+        const result = parseResultSchema.parse(
+          JSON.parse(engine.parseAuto(withoutRisAccessDate(record), 1))
+        )
         recordErrors.push(...result.errors)
         for (const entry of result.entries) entries.push(importRisFields(record, entry))
       }
