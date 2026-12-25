@@ -133,7 +133,7 @@ const writeArtifactFileToolSchema = {
     .min(1)
     .optional()
     .describe(
-      'Required when a Notebook cell/REPL/bash execution produced this file: pass the exact runId returned by that execution. Omit only when no Notebook execution produced it.'
+      'Required when a Notebook cell/REPL/bash execution produced this file: pass the exact runId returned by that execution. This is a producer execution identity, not the Artifact run or published Version ID. Omit only when no Notebook execution produced it.'
     ),
   literature: z
     .preprocess(parseJsonString, artifactLiteratureRequestSchema)
@@ -160,7 +160,7 @@ const writeArtifactFileInputSchema = z
 const writeArtifactFileToolDefinition = {
   title: 'Write artifact file',
   description:
-    'Save a generated or existing file as a downloadable Artifact (chart, image, report, CSV, archive, …). After a Notebook run saved "plot.png", pass just filename:"plot.png" plus that run\'s producerRunId; the app resolves it against the kernel cwd and copies it. Otherwise pass source: {kind:"localPath", path} for a file already on disk (a relative name, the Notebook workingFiles `data/…` path, or an absolute path on this host in the workspace, Notebook, or a user-authorized folder; read-only access suffices; use list_authorized_directories to discover grants), or {kind:"inline", content} for small generated text such as Markdown or plain text, so no intermediate file is needed. Binary output must already exist on disk. Literature formatting tools attach their prepared DOCX and LaTeX outputs themselves; do not write those again. The app assigns session and message ownership.',
+    'Save a generated or existing file as a downloadable Artifact (chart, image, report, CSV, archive, …). After a Notebook run saved "plot.png", pass just filename:"plot.png" plus that run\'s producerRunId; the app resolves it against the kernel cwd and copies it. Otherwise pass source: {kind:"localPath", path} for a file already on disk (a relative name, the Notebook workingFiles `data/…` path, or an absolute path on this host in the workspace, Notebook, or a user-authorized folder; read-only access suffices; use list_authorized_directories to discover grants), or {kind:"inline", content} for small generated text such as Markdown or plain text, so no intermediate file is needed. Binary output must already exist on disk. Literature formatting tools attach their prepared DOCX and LaTeX outputs themselves; do not write those again. The active Artifact run context assigns session and message ownership. If publication fails or authorization expires, publish the existing file again in a later active turn with the same producerRunId instead of regenerating it or claiming delivery.',
   inputSchema: writeArtifactFileToolSchema
 }
 
