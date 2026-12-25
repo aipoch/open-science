@@ -894,9 +894,11 @@ class LiteratureCatalog {
                 }
               ]
             }
-          : {}),
+          : {})
       }
-      const findCollections = (paginate: boolean) =>
+      const findCollections = (
+        paginate: boolean
+      ): ReturnType<LiteratureCatalogClient['literatureCollection']['findMany']> =>
         client.literatureCollection.findMany({
           where,
           include: {
@@ -1256,28 +1258,28 @@ class LiteratureCatalog {
         WHEN lower(a.note) = ${needle} OR lower(${quote}) = ${needle} THEN 3
         WHEN instr(lower(a.note), ${needle}) = 1 OR instr(lower(${quote}), ${needle}) = 1 THEN 2 ELSE 1 END`
       const [paperCount, papers, noteCount, notes] = await Promise.all([
-          includePapers
-            ? client.$queryRaw<{ total: bigint }[]>(
-                Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureItem" i WHERE ${where}`
-              )
-            : [],
-          includePapers && !request.countOnly
-            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+        includePapers
+          ? client.$queryRaw<{ total: bigint }[]>(
+              Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureItem" i WHERE ${where}`
+            )
+          : [],
+        includePapers && !request.countOnly
+          ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
                 SELECT i.id, i."updatedAt", ${titleRank(paperTitle)} AS score
                 FROM "LiteratureItem" i WHERE ${where}
                 ORDER BY score DESC, i."updatedAt" DESC, i.id ASC LIMIT ${candidateLimit}`)
-            : [],
-          includeNotes
-            ? client.$queryRaw<{ total: bigint }[]>(
-                Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
-              )
-            : [],
-          includeNotes && !request.countOnly
-            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+          : [],
+        includeNotes
+          ? client.$queryRaw<{ total: bigint }[]>(
+              Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
+            )
+          : [],
+        includeNotes && !request.countOnly
+          ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
                 SELECT a.id, a."updatedAt", ${noteScore} AS score FROM "PdfAnnotation" a WHERE ${noteWhere}
                 ORDER BY score DESC, a."updatedAt" DESC, a.id ASC LIMIT ${candidateLimit}`)
-            : []
-        ])
+          : []
+      ])
       const totalCount =
         Number(paperCount[0]?.total ?? 0) +
         Number(collectionCount[0]?.total ?? 0) +
