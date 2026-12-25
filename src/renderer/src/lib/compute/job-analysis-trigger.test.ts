@@ -131,6 +131,7 @@ describe('createJobAnalysisTrigger — immediate send', () => {
     callback('succeeded')
     await flushMicrotasks()
 
+    expect(deps.flushPersistence).toHaveBeenCalledExactlyOnceWith('sess-1')
     expect(deps.transitionAnalysis).toHaveBeenLastCalledWith({
       sessionId: 'sess-1',
       jobIds: ['job-1'],

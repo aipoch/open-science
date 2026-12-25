@@ -226,7 +226,7 @@ const useHistoricalArtifactDescriptors = (
         })
       )
       if (shouldRetry) {
-        await flushSessionPersistence()
+        await flushSessionPersistence(`session:${sessionId}`)
         if (
           mountedRef.current &&
           resolvedRef.current.sessionId === sessionId &&

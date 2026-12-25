@@ -237,7 +237,7 @@ export const useJobAnalysisEffect = ({
           }
         })
       },
-      flushPersistence: () => flushSessionPersistence(),
+      flushPersistence: (sessionId) => flushSessionPersistence(`session:${sessionId}`),
       createMessageId: () => `analysis-${globalThis.crypto.randomUUID()}`,
       transitionAnalysis: async (request) => {
         if (!isActive || typeof window.api?.compute?.jobsTransitionAnalysis !== 'function') {

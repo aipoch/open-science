@@ -63,7 +63,7 @@ it('flushes before copying an unopened Session and opens the published child', a
   const fork = vi.fn(async () => ({ projectId: 'project', sessionId: 'child' }))
   vi.stubGlobal('api', { sessions: { fork, loadOne } })
   const pending = forkSession({ projectId: 'project', id: 'source' })
-  await vi.waitFor(() => expect(flushSessionPersistence).toHaveBeenCalled())
+  await vi.waitFor(() => expect(flushSessionPersistence).toHaveBeenCalledWith('session:source'))
   expect(fork).not.toHaveBeenCalled()
   release()
   await pending
