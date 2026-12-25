@@ -97,8 +97,10 @@ import type {
 import { projectRendererFailure, sessionWriteFailureCode } from '../../renderer-diagnostics'
 import {
   acknowledgeSessionConversationCommands,
+  confirmedSessionMetadata,
   discardSessionConversationIntents,
   pendingSessionConversationCommands,
+  recordSessionMetadataProjection,
   retainActivePreparationCommands
 } from '../../stores/session-conversation-intents'
 import { loadSessionHistoryPage, sessionReadErrorMessage } from './session-history'
@@ -197,16 +199,6 @@ const loadPersistedSession = async (
   return session
 }
 
-// A metadata receipt acknowledges only the requested display fields. It never proves that a
-// loaded transcript has caught up to the receipt's revision, and never hydrates a history body.
-const metadataReceiptProjections = new WeakMap<
-  ChatSession,
-  {
-    source: ChatSession
-    receipt: SessionMetadataReceipt
-    fields: readonly ('title' | 'pinned')[]
-  }
->()
 const applySessionMetadataReceipt = (
   source: ChatSession,
   receipt: SessionMetadataReceipt,
@@ -233,7 +225,10 @@ const applySessionMetadataReceipt = (
       }
       projected.updatedAt = Math.max(current.updatedAt, receipt.updatedAt)
       if (current.contentLoaded === false) projected.revision = receipt.revision
-      metadataReceiptProjections.set(projected, { source: current, receipt, fields })
+      recordSessionMetadataProjection(current, projected, {
+        ...(fields.includes('title') ? { title: receipt.title } : {}),
+        ...(fields.includes('pinned') ? { pinned: receipt.pinned } : {})
+      })
       return projected
     })
   }))
@@ -2804,20 +2799,13 @@ const createStoreSaver = (
       const target = `session:${session.id}`
       const isForced = options?.forceTargets?.has(target) === true
       const previousSession = previousById.get(session.id)
-      const metadataProjection = metadataReceiptProjections.get(session)
-      if (previousSession && metadataProjection?.source === previousSession && !isForced) {
+      const confirmed = previousSession && confirmedSessionMetadata(previousSession, session)
+      if (previousSession && confirmed && !isForced) {
         const baseline = acknowledgedMetadata.get(session.id) ?? {
           title: previousSession.title,
           pinned: previousSession.pinned === true
         }
-        acknowledgedMetadata.set(session.id, {
-          title: metadataProjection.fields.includes('title')
-            ? metadataProjection.receipt.title
-            : baseline.title,
-          pinned: metadataProjection.fields.includes('pinned')
-            ? metadataProjection.receipt.pinned
-            : baseline.pinned
-        })
+        acknowledgedMetadata.set(session.id, { ...baseline, ...confirmed })
         continue
       }
       const authority = getExternallyHydratedSessionAuthority(session)
@@ -2832,10 +2820,15 @@ const createStoreSaver = (
         const conflictRebaseFields: ('title' | 'pinned')[] = []
         for (const field of ['title', 'pinned'] as const) {
           const changed =
-            previousSession && conflictRebaseFieldChanged(previousSession, session, field)
+            previousSession &&
+            !sessionPreferenceValuesEqual(field, previousSession[field], session[field])
           // A lifecycle update can reach a summary before the command receipt. Acknowledge
           // fields already saved by Main without sending them back as local edits.
-          if (changed && authority && session[field] === authority[field]) {
+          if (
+            changed &&
+            authority &&
+            sessionPreferenceValuesEqual(field, session[field], authority[field])
+          ) {
             acknowledgedMetadata.set(session.id, {
               ...initialMetadata(),
               [field]: field === 'title' ? authority.title : authority.pinned === true

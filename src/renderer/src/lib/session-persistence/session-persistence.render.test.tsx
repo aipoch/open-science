@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   SESSION_MANIFEST_VERSION,
+  sessionMetadataReceipt,
   materializeSessionConversationGraph,
   setTurnOutcome,
   resolveTurnOutcome,
@@ -217,8 +218,8 @@ describe('session persistence startup', () => {
         title: session.title,
         status: session.status,
         presentedStatus: session.status,
-        pinned: false,
-        revision: 0,
+        pinned: session.pinned === true,
+        revision: session.revision ?? 0,
         activeMessageCount: session.messages.length,
         artifactCount: 0,
         filesRevision: 0,
@@ -571,6 +572,63 @@ describe('session persistence startup', () => {
       'changes saved'
     )
   })
+
+  it.each(['idle', 'running'] as const)(
+    'accepts refreshed %s summary metadata without saving it back',
+    async (status) => {
+      const selected = createPersistedSession({ id: 'selected', number: 1 })
+      const initial = createPersistedSession({ number: 2, status })
+      const refreshed = { ...initial, revision: 1, title: 'From catalog', pinned: true }
+      installHistory([selected, initial])
+      let refresh!: () => void
+      window.api.sessions.onCatalogChanged = (listener) => {
+        refresh = listener
+        return vi.fn()
+      }
+      const rename = vi.fn(async () =>
+        sessionMetadataReceipt({ ...refreshed, title: 'Local', revision: 2 })
+      )
+      const setPinned = vi.fn(async () =>
+        sessionMetadataReceipt({ ...refreshed, title: 'Local', pinned: false, revision: 3 })
+      )
+      window.api.sessions.rename = rename
+      window.api.sessions.setPinned = setPinned
+      await act(async () => root.render(<Probe />))
+      const loadOne = installHistory([selected, refreshed])
+      await act(async () => {
+        refresh()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(useSessionStore.getState().sessions[1]).toMatchObject({
+        title: refreshed.title,
+        pinned: true,
+        contentLoaded: false,
+        status
+      })
+      expect(rename).not.toHaveBeenCalled()
+      expect(setPinned).not.toHaveBeenCalled()
+      expect(saveSession).not.toHaveBeenCalled()
+      await act(async () => {
+        useSessionStore.getState().renameSession(initial.id, 'Local')
+        await flushSessionPersistence()
+        useSessionStore.getState().togglePinned(initial.id)
+        await flushSessionPersistence()
+      })
+      expect(rename).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          expectedTitle: refreshed.title,
+          title: 'Local'
+        })
+      )
+      expect(setPinned).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          expectedPinned: true,
+          pinned: false
+        })
+      )
+      expect(loadOne).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: initial.id }))
+    }
+  )
 
   it('keeps the app ready while catalog hydration is pending and refreshes on completion', async () => {
     const first = createPersistedSession({ number: 1 })

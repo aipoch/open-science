@@ -46,7 +46,8 @@ import type { ActivePlanProjection } from '../../../shared/session-plan/contract
 import {
   acknowledgeSessionConversationCommands,
   pendingSessionConversationCommands,
-  recordSessionConversationAuthority
+  recordSessionConversationAuthority,
+  recordSessionMetadataProjection
 } from './session-conversation-intents'
 import {
   inferSessionInteractionState,
@@ -519,10 +520,20 @@ const replaceIdleSessionWithNewerSummary = (
   summary: ChatSession,
   current: ChatSession
 ): ChatSession => {
-  if (hasLocalSessionWork(current) || (summary.revision ?? 0) <= (current.revision ?? 0))
+  if ((summary.revision ?? 0) <= (current.revision ?? 0))
     return mergeSessionSummaryWithLiveState(summary, current)
 
-  if (current.contentLoaded === false) return summary
+  const preserveLiveState = hasLocalSessionWork(current)
+  if (preserveLiveState || current.contentLoaded === false) {
+    const projected = preserveLiveState
+      ? mergeSessionSummaryWithLiveState(summary, current)
+      : summary
+    recordSessionMetadataProjection(current, projected, {
+      ...(!current.unsavedTitle ? { title: summary.title } : {}),
+      pinned: summary.pinned === true
+    })
+    return projected
+  }
 
   const authority = {
     ...toPersistedSession(current),

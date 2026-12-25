@@ -1082,7 +1082,7 @@ describe('renderer session persistence bridge', () => {
     const authority = createPersistedSession({
       id: 'session-2',
       projectId: 'project-1',
-      pinned: false
+      pinned: true
     })
     useSessionStore.getState().hydrateSessionSummaries(
       [
@@ -1093,7 +1093,7 @@ describe('renderer session persistence bridge', () => {
           title: authority.title,
           status: 'idle',
           presentedStatus: 'idle',
-          pinned: false,
+          pinned: true,
           revision: 0,
           activeMessageCount: 1000,
           artifactCount: 0,
@@ -1106,16 +1106,24 @@ describe('renderer session persistence bridge', () => {
       undefined
     )
     const rename = vi.fn(async () =>
-      sessionMetadataReceipt({ ...authority, title: 'Renamed', revision: 2 })
+      sessionMetadataReceipt({ ...authority, title: 'Renamed', pinned: false, revision: 2 })
     )
     const setPinned = vi.fn(async () =>
       sessionMetadataReceipt({ ...authority, title: 'Renamed', pinned: true, revision: 3 })
     )
     const api = createApi({ rename, setPinned })
     const save = createStoreSaver(api, useSessionStore.getState())
+    // The incoming snapshot already reflects the unpin, omitting the optional false value.
+    useSessionStore.getState().togglePinned(authority.id)
     useSessionStore.getState().applyDurableSessionProjection({
       source: useSessionStore.getState().sessions[0],
-      session: { ...authority, title: 'Generated', revision: 1, sessionDetailsSource: 'generated' },
+      session: {
+        ...authority,
+        title: 'Generated',
+        pinned: undefined,
+        revision: 1,
+        sessionDetailsSource: 'generated'
+      },
       mode: 'session-details-authority'
     })
     await save(useSessionStore.getState())
@@ -6204,7 +6212,7 @@ describe('passive summary hydration', () => {
     expect(api.loadOne).not.toHaveBeenCalled()
   })
 
-  it('preserves live session state while applying refreshed summary metadata', () => {
+  it('preserves live session state while applying refreshed summary metadata', async () => {
     const base = createPersistedSession({
       revision: 4,
       status: 'running',
@@ -6231,6 +6239,8 @@ describe('passive summary hydration', () => {
       }))
     }))
 
+    const api = createApi()
+    const save = createStoreSaver(api, useSessionStore.getState())
     useSessionStore.getState().hydrateSessionSummaries(
       [
         {
@@ -6256,6 +6266,8 @@ describe('passive summary hydration', () => {
       true
     )
 
+    await save(useSessionStore.getState())
+    expect(api.saveSession).not.toHaveBeenCalled()
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       title: 'Unsaved title',
       unsavedTitle: true,
