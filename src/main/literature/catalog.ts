@@ -115,6 +115,15 @@ type LiteratureCatalogClient = Pick<
   | 'pdfAnnotation'
 >
 
+type LiteratureCollectionSearchRow = Prisma.LiteratureCollectionGetPayload<{
+  include: {
+    smart: true
+    _count: {
+      select: { items: { where: { item: { deletedAt: null; mergedIntoItemId: null } } } }
+    }
+  }
+}>
+
 // Kept in the main-process preview snapshot, never accepted from the renderer.
 export type CollectedReferenceInspection = CollectedIdentity & { reviewedTargets: string[] }
 
@@ -896,9 +905,7 @@ class LiteratureCatalog {
             }
           : {})
       }
-      const findCollections = (
-        paginate: boolean
-      ): ReturnType<LiteratureCatalogClient['literatureCollection']['findMany']> =>
+      const findCollections = (paginate: boolean): Promise<LiteratureCollectionSearchRow[]> =>
         client.literatureCollection.findMany({
           where,
           include: {
