@@ -1122,6 +1122,12 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
 
       const destinationPath = join(root, 'attachments.science')
       await callCorePackageTool(sdk, 'export_session', { ...source, destinationPath })
+      const extracted = join(root, 'md-source')
+      const manifest = await readPackageArchive(destinationPath, extracted)
+      expect(manifest.requiredFeatures).not.toContain('attachment-introduction-html-v1')
+      expect(await readFile(join(extracted, 'attachment/introduction.md'), 'utf8')).toBe(
+        'Study notes'
+      )
       const sessions = await roundTripAttachments(
         sdk,
         destinationPath,
@@ -1167,7 +1173,7 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
     async ({ root, sdk, callCli, service }) => {
       const pngName = '研究 图.png'
       const pdfName = 'research report.pdf'
-      const html = `<!doctype html><html lang="en"><body><h1>Study notes</h1><img alt="Study figure" src="${packageNoteFileDestination(pngName)}"><p><a href="${packageNoteFileDestination(pdfName)}">Read the report</a></p></body></html>`
+      const html = `<!doctype html><html lang="en"><body><h1>Study notes</h1><img alt="" src="./assets/logo.png"><img alt="Study figure" src="${packageNoteFileDestination(pngName)}"><p><a href="${packageNoteFileDestination(pdfName)}">Read the report</a></p></body></html>`
       const png = Buffer.from(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
         'base64'
@@ -1187,6 +1193,9 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
         writeIndexedAttachment(dir, 'att_png', pngName, png, 'image/png'),
         writeIndexedAttachment(dir, 'att_pdf', pdfName, await report.save(), 'application/pdf')
       ])
+      const asset = 'assets/logo.png'
+      await mkdir(join(dir, 'introduction/assets'), { recursive: true })
+      await writeFile(join(dir, 'introduction', asset), png)
       await writeFile(
         join(dir, 'attachment.json'),
         JSON.stringify({
@@ -1204,18 +1213,46 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       )
       expect(cli.result).toMatchObject({ completionStatus: 'completed' })
       await expect(service.inspect(destinationPath)).resolves.toMatchObject({
-        packageAttachments: { hasReadme: true, introductionFormat: 'html', count: 3 }
+        packageAttachments: {
+          hasReadme: true,
+          introductionFormat: 'html',
+          count: 3,
+          size: files.reduce((n, file) => n + file.size, png.length)
+        }
       })
       const extracted = join(root, 'html-source')
       const { inventory, requiredFeatures } = await readPackageArchive(destinationPath, extracted)
       const htmlFeature = 'attachment-introduction-html-v1'
-      expect(requiredFeatures).toContain(htmlFeature)
+      const directoryFeature = 'attachment-introduction-directory-v1'
+      expect(requiredFeatures).toEqual(expect.arrayContaining([htmlFeature, directoryFeature]))
       const attachmentDir = join(extracted, 'attachment')
       const index = await readArchivePackageAttachments(extracted)
       const note = getPackageIntroduction(index)!
       expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
-      const htmlPath = join(attachmentDir, note.name)
+      expect(await readdir(attachmentDir)).not.toContain(note.name)
+      const htmlPath = join(attachmentDir, 'introduction', note.name)
       expect(await readFile(htmlPath, 'utf8')).toBe(html)
+      expect(await readFile(join(attachmentDir, 'introduction', asset))).toEqual(png)
+      const directoryForwarded = join(root, 'directory-forwarded.science')
+      const [, forkIdentity] = await roundTripAttachments(sdk, destinationPath, directoryForwarded)
+      const forked = join(root, 'directory-fork.science')
+      await callCorePackageTool(sdk, 'export_session', { ...forkIdentity, destinationPath: forked })
+      for (const path of [directoryForwarded, forked]) {
+        const unpacked = path + '.extracted'
+        const manifest = await readPackageArchive(path, unpacked)
+        expect(manifest.requiredFeatures).toEqual(
+          expect.arrayContaining([htmlFeature, directoryFeature])
+        )
+        const decoded = await readArchivePackageAttachments(unpacked)
+        expect(decoded.files.map((f) => f.name)).toEqual(index.files.map((f) => f.name))
+        expect(await readFile(join(unpacked, 'attachment/introduction', asset))).toEqual(png)
+        expect(await readdir(join(unpacked, 'attachment'))).not.toContain(note.name)
+        expect(await readFile(join(unpacked, 'attachment/introduction', note.name), 'utf8')).toBe(
+          html
+        )
+      }
+
+      await writeFile(join(attachmentDir, note.name), html)
       const writeLegacyPackage = async (
         file: string,
         attachments: PackageAttachmentIndex
@@ -1230,11 +1267,16 @@ it('preserves HTML introductions and attached resources through real CLI and Cor
       }
       const manifestPath = join(extracted, 'manifest.json')
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      manifest.requiredFeatures = requiredFeatures?.filter(
+        (feature) => feature !== directoryFeature
+      )
       await writeFile(
         manifestPath,
         JSON.stringify({
           ...manifest,
-          requiredFeatures: requiredFeatures?.filter((feature) => feature !== htmlFeature)
+          requiredFeatures: requiredFeatures?.filter(
+            (feature) => feature !== htmlFeature && feature !== directoryFeature
+          )
         })
       )
       const unselected = join(root, 'legacy-html-only.science')

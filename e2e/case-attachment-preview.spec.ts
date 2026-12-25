@@ -460,7 +460,9 @@ for (const source of ['official', 'team'] as const) {
         await frame.getByRole('link', { name: 'Jump to measurement summary' }).click()
         await expect(table).toBeFocused()
         expect(externalRequests).toEqual([])
-        expect(blocked).toEqual(new Set(['external.js', 'style.css', 'stylesheet', 'external.png']))
+        // The preprocessor removes unverified image sources before the browser can request them.
+        expect(await frame.locator('img[alt="External image"]').getAttribute('src')).toBeNull()
+        expect(blocked).toEqual(new Set(['external.js', 'style.css', 'stylesheet']))
         await dataRow.click()
         await expect(dataPreview).toBeVisible()
         await expect(dataTab).toHaveAttribute('aria-selected', 'true')

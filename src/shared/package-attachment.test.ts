@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   PACKAGE_NOTE_FILENAME,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   formatPackageNoteLink,
   getPackageIntroduction,
   getPackageIntroductionFormat,
@@ -15,6 +18,17 @@ import {
   resolvePackageNoteLink,
   safePackageAttachmentName
 } from './package-attachment'
+
+const web = process.env.AIPOCH_WEB
+it.skipIf(!web).each(['assets', 'bootstrap', 'runtime'])(
+  'keeps introduction-%s byte-identical to the Web runtime',
+  (module) => {
+    const name = `introduction-${module}.ts`
+    const desktop = readFileSync(join(__dirname, name))
+    const mirror = readFileSync(join(web!, 'lib/science-package', name))
+    expect(desktop.equals(mirror)).toBe(true)
+  }
+)
 
 const file = {
   id: 'att_1',
@@ -262,4 +276,46 @@ describe('portable package attachments', () => {
     expect(isPackageAttachmentName('INTRODUCTION.MD')).toBe(false)
     expect(resolvePackageNoteLink(index, './introduction.md')).toBeUndefined()
   })
+})
+
+it('isolates introduction paths from business aliases and file/directory collisions', () => {
+  const assets = (paths: string[], format = 'html'): boolean =>
+    packageAttachmentDraftSchema.safeParse({
+      baseRevision: 0,
+      files: [],
+      categories: [],
+      introductionFormat: format,
+      folderUploads: paths.map((path, i) => ({
+        path,
+        size: 5,
+        pendingId: `a77906a0-9385-4e06-ae50-${i.toString(16).padStart(12, '0')}`
+      }))
+    }).success
+  expect(assets(['icons/图标.svg', 'styles/a.css', 'data/values.json'])).toBe(true)
+  expect(assets(['icons/a.png'], 'md')).toBe(true)
+  expect(assets(['styles/a.css'], 'md')).toBe(false)
+  for (const path of [
+    'logo.png',
+    '../file.jpg',
+    'x/.env.txt',
+    'x/../a.svg',
+    'attachment/a.css',
+    '.resources/a.png',
+    'a/b.html',
+    'x/%2f/x.png',
+    'x/CON.js'
+  ]) {
+    expect(assets([path]), path).toBe(false)
+  }
+  expect(assets(['x/logo.png', 'X/LOGO.PNG'])).toBe(false)
+  expect(assets(['x/a.png', 'x/a.png/icon.png'])).toBe(false)
+  const paths = Array.from(
+    { length: PACKAGE_MAX_ATTACHMENT_ENTRIES - 1 },
+    (_, i) => `assets/${i}.png`
+  )
+  expect(assets(paths)).toBe(true)
+  expect(assets([...paths, 'assets/extra.png'])).toBe(false)
+  expect(
+    assets([`assets/${Array.from({ length: 10 }, (_, i) => `level${i}`).join('/')}/font.woff2`])
+  ).toBe(true)
 })

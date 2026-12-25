@@ -66,6 +66,7 @@ function IntroductionFile({
           attachment={attachment}
           content={content}
           attachmentsKey={introduction.revision ?? 0}
+          assets={introduction.assets}
           resolveImage={introduction.resolveImage}
           onOpenLink={(destination) => setMissingLink(!introduction.onOpenLink(destination))}
         />

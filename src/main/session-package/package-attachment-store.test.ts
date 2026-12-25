@@ -8,6 +8,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_FILE_LIMIT,
+  PACKAGE_MAX_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   getPackageAttachmentReservedFileCount,
   getPackageIntroduction,
@@ -355,6 +356,7 @@ it('prepares a changed format privately and publishes it only after successful d
   expect((await store.read(identity))?.revision).toBe(previous.revision + 1)
   await expect(readFile(join(dir, 'introduction.md'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('<p>New HTML</p>')
+  expect(await readdir(dir)).not.toContain('introduction')
 })
 
 it.each(['file', 'index'])(
@@ -1344,4 +1346,246 @@ it('deletes one reviewed subtree in one revision, preserving moved files, notes 
     ...hidden,
     categoryId: null
   })
+})
+
+it('checks the shared archive entry budget before staging introduction assets', async () => {
+  const { root, store, index } = await fixtureWithIntroduction('Before', 'html')
+  const op = randomUUID()
+  beginPackageAttachmentTransfers(op)
+  try {
+    const report = await stageAttachment(root, op, 'report.txt', 'Report')
+    // Six metadata files and the introduction entry leave space for these assets alone.
+    const folderUploads = Array.from({ length: PACKAGE_MAX_ENTRIES - 7 }, (_, i) => ({
+      pendingId: randomUUID(),
+      path: `assets/${i}.png`,
+      size: 1
+    }))
+    const draft = htmlDraft(index, 'After')
+    draft.files.push(report)
+    draft.folderUploads = folderUploads
+    await expect(store.commit(identity, op, draft, 'stage-format-change')).rejects.toThrow(
+      'Session package exceeds the entry limit.'
+    )
+    expect(await store.read(identity)).toEqual(index)
+  } finally {
+    await discardPackageAttachmentTransfers(op)
+  }
+})
+
+it('publishes an introduction directory atomically and pins asset reads to the selected generation', async () => {
+  const { root, store, index } = await fixtureWithIntroduction('<p>Before</p>', 'html')
+  const op = randomUUID()
+  beginPackageAttachmentTransfers(op)
+  try {
+    const asset = await stageAttachment(root, op, 'data.json', '{"value":7}')
+    const draft = {
+      ...htmlDraft(index, '<p>After</p>'),
+      folderUploads: [{ path: 'assets/data.json', pendingId: asset.pendingId!, size: asset.size }]
+    }
+    const prepared = await store.commit(identity, op, draft, 'stage-format-change')
+    expect(prepared).toBeDefined()
+    expect(await store.read(identity)).toEqual(index)
+    const dest = join(root, 'out')
+    await snapshotPackageAttachments(root, identity, dest, [], identity, prepared)
+    const archive = await readArchivePackageAttachments(dest)
+    expect(archive).toEqual(prepared!.index)
+    expect(JSON.parse(await readFile(join(dest, 'attachment/attachment.json'), 'utf8'))).toEqual(
+      archive
+    )
+    expect(archive.schemaVersion).toBe(1)
+    expect(await readdir(join(dest, 'attachment'))).not.toContain('introduction.html')
+    expect(await readFile(join(dest, 'attachment/introduction/assets/data.json'), 'utf8')).toBe(
+      '{"value":7}'
+    )
+    await prepared!.discard()
+    expect(await store.read(identity)).toEqual(index)
+    const replacement = await store.commit(identity, op, draft, 'stage-format-change')
+    await replacement!.publish()
+    const reopened = new PackageAttachmentStore(root)
+    const saved = (await reopened.read(identity))!
+    const file = saved.files[0]
+    const dir = join(root, 'uploads/attachment', identity.projectId, identity.sessionId)
+    expect((await readdir(dir)).sort()).toEqual(['attachment.json', 'introduction'])
+    for (const relativePath of [
+      '../data.json',
+      'assets/%252e%252e/x.json',
+      'assets/.env.json',
+      'assets/missing.json'
+    ])
+      await expect(
+        reopened.readPreview(identity, file.id, file.sha256, {
+          relativePath,
+          expectedRevision: saved.revision
+        })
+      ).rejects.toThrow()
+    expect(saved.files.map((f) => f.name)).toEqual(['introduction.html'])
+    expect(
+      await reopened.readPreview(identity, file.id, file.sha256, {
+        expectedRevision: saved.revision,
+        relativePath: 'assets/data.json'
+      })
+    ).toMatchObject({ content: Buffer.from('{"value":7}').toString('base64') })
+    await expect(reopened.readPreview(identity, file.id, '0'.repeat(64), {})).rejects.toThrow()
+    const next = await stageAttachment(root, op, 'data.json', '{"value":9}')
+    await reopened.commit(identity, op, {
+      ...htmlDraft(saved, '<p>After</p>'),
+      folderUploads: [{ path: 'assets/data.json', pendingId: next.pendingId!, size: next.size }]
+    })
+    const changed = (await reopened.read(identity))!
+    await expect(
+      reopened.readPreview(identity, file.id, file.sha256, {
+        expectedRevision: saved.revision,
+        relativePath: 'assets/data.json'
+      })
+    ).rejects.toThrow(/changed/)
+    expect(
+      (
+        await reopened.readPreview(identity, file.id, file.sha256, {
+          expectedRevision: changed.revision,
+          relativePath: 'assets/data.json',
+          offset: 2,
+          maxBytes: 3
+        })
+      ).content
+    ).toBe(Buffer.from('val').toString('base64'))
+    await reopened.commit(identity, op, {
+      ...htmlDraft(changed, '<p>Empty</p>'),
+      folderUploads: []
+    })
+    await expect(reopened.readPreview(identity, file.id, file.sha256, {})).rejects.toThrow()
+  } finally {
+    await discardPackageAttachmentTransfers(op)
+  }
+})
+
+it('keeps a legacy introduction filename conflict readable but requires resolution before editing', async () => {
+  const { root, dir, index, note } = await fixtureWithIntroduction('Before')
+  const name = 'introduction'
+  const conflict = { ...note, id: 'att_old', name, originalName: name }
+  await writeFile(join(dir, name), 'Before')
+  const legacy = { ...index, files: [note, conflict] }
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(legacy))
+  const store = new PackageAttachmentStore(root)
+  const draft = packageAttachmentDraftFromIndex(legacy)
+  await store.commit(identity, 'keep', draft)
+  const dest = join(root, 'share')
+  await snapshotPackageAttachments(root, identity, dest)
+  expect(await readStoredIndex(join(dest, 'attachment'))).toMatchObject({ schemaVersion: 1 })
+  const saved = (await store.read(identity))!
+  await expect(
+    store.commit(identity, 'edit', {
+      ...packageAttachmentDraftFromIndex(saved),
+      introduction: 'After'
+    })
+  ).rejects.toThrow(/reserved/)
+  expect(await readFile(join(dir, note.name), 'utf8')).toBe('Before')
+  const resolved = await store.remove(identity, conflict.id, saved.revision, conflict.sha256)
+  await store.commit(identity, 'edit', {
+    ...packageAttachmentDraftFromIndex(resolved),
+    introduction: 'After'
+  })
+  await snapshotPackageAttachments(root, identity, join(root, 'resolved'))
+  expect(await readFile(join(root, 'resolved/attachment/introduction.md'), 'utf8')).toBe('After')
+})
+
+it('keeps an entry-only folder across edits, upgrades legacy copies and switches back to flat files', async () => {
+  const { dir, root, store, index } = await fixtureWithIntroduction('Flat')
+  const name = 'introduction.md'
+  const folder = join(dir, 'introduction')
+  await store.commit(identity, 'folder', {
+    ...packageAttachmentDraftFromIndex(index),
+    folderUploads: []
+  })
+  expect(await readdir(dir)).not.toContain(name)
+  expect(await readdir(folder)).toEqual([name])
+  const selection = await store.selection(identity, false)
+  expect(selection.introductionPaths).toEqual([])
+  await store.commit(identity, 'edit', {
+    ...packageAttachmentDraftFromIndex(selection.index),
+    introduction: 'Edited'
+  })
+  expect(await readFile(join(folder, name), 'utf8')).toBe('Edited')
+  await writeFile(join(dir, name), 'Edited')
+  await store.commit(
+    identity,
+    'upgrade',
+    packageAttachmentDraftFromIndex(await store.read(identity))
+  )
+  expect(await readdir(dir)).not.toContain(name)
+  const changed = (await store.read(identity))!
+  await store.commit(identity, 'switch', { ...htmlDraft(changed, 'HTML'), folderUploads: [] })
+  expect(await readdir(folder)).toEqual(['introduction.html'])
+  const html = (await store.read(identity))!
+  const flat = await store.commit(
+    identity,
+    'flat',
+    { ...htmlDraft(html, 'New'), folderUploads: null },
+    'stage-format-change'
+  )
+  const out = join(root, 'flat')
+  await snapshotPackageAttachments(root, identity, out, [], identity, flat)
+  expect(await readFile(join(out, 'attachment/introduction.html'), 'utf8')).toBe('New')
+  expect(await readFile(join(folder, 'introduction.html'), 'utf8')).toBe('HTML')
+  await flat!.publish()
+  expect(await readdir(dir)).not.toContain('introduction')
+  expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe('New')
+})
+
+it('omits cleared introductions even when a folder was selected', async () => {
+  const { root, store, index } = await fixtureWithIntroduction('Before', 'html')
+  await store.commit(identity, randomUUID(), { ...htmlDraft(index, ''), folderUploads: [] })
+  expect(getPackageIntroduction(await store.read(identity))).toBeUndefined()
+  expect(await snapshotPackageAttachments(root, identity, join(root, 'empty'))).toBeNull()
+})
+
+it('preserves legacy HTML rendering on forwarding until the author edits the entry', async () => {
+  const html = '<p>Visible content</p><script src="https://example.invalid/missing.js"></script>'
+  const { root, dir, index } = await fixtureWithIntroduction(html, 'html')
+  const legacy = index
+  await writeFile(join(dir, 'attachment.json'), JSON.stringify(legacy))
+  const dest = join(root, 'forwarded')
+  await snapshotPackageAttachments(root, identity, dest)
+  expect(await readStoredIndex(join(dest, 'attachment'))).toMatchObject({ schemaVersion: 1 })
+  expect(await readFile(join(dest, 'attachment/introduction.html'), 'utf8')).toBe(html)
+  const reopened = new PackageAttachmentStore(root)
+  await reopened.commit(identity, 'edit', htmlDraft(legacy, '<p>Edited</p>'))
+  const edited = join(root, 'edited')
+  await snapshotPackageAttachments(root, identity, edited)
+  expect(await readStoredIndex(join(edited, 'attachment'))).toMatchObject({ schemaVersion: 1 })
+  expect(await readFile(join(edited, 'attachment/introduction.html'), 'utf8')).toBe('<p>Edited</p>')
+})
+
+it('reads a nested-only Markdown entry without changing v1 and rejects divergent copies', async () => {
+  const { root, dir, note, index } = await fixtureWithIntroduction('Before')
+  const folder = join(dir, 'introduction')
+  await mkdir(join(folder, 'assets/图标'), { recursive: true })
+  await rename(join(dir, note.name), join(folder, note.name))
+  await writeFile(join(folder, 'assets/图标/logo.png'), 'image')
+  const store = new PackageAttachmentStore(root)
+  expect((await store.selection(identity, false)).introduction).toBe('Before')
+  expect((await store.locate(identity, note.id)).path).toBe(join(folder, note.name))
+  expect((await store.readPreview(identity, note.id, note.sha256, {})).content).toBe('Before')
+  expect(
+    (
+      await store.readPreview(identity, note.id, note.sha256, {
+        expectedRevision: index.revision,
+        relativePath: 'assets/图标/logo.png'
+      })
+    ).content
+  ).toBe(Buffer.from('image').toString('base64'))
+  expect(await readStoredIndex(dir)).toEqual(index)
+  const destination = join(root, 'nested')
+  await snapshotPackageAttachments(root, identity, destination)
+  expect(
+    await readFile(join(destination, 'attachment/introduction/assets/图标/logo.png'), 'utf8')
+  ).toBe('image')
+  expect(await readdir(join(destination, 'attachment'))).not.toContain(note.name)
+  await writeFile(join(dir, note.name), 'Before')
+  const upgraded = join(root, 'upgraded')
+  await snapshotPackageAttachments(root, identity, upgraded)
+  expect(await readdir(join(upgraded, 'attachment'))).not.toContain(note.name)
+  await writeFile(join(folder, note.name), 'After!')
+  await expect(snapshotPackageAttachments(root, identity, join(root, 'mismatch'))).rejects.toThrow(
+    /mismatch/
+  )
 })

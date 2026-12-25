@@ -30,6 +30,7 @@ type Props = {
   operationId: string
   command: TemplateCommand
   source: string
+  assetPaths?: readonly string[]
   resources: { name: string; destination: string; detail: string; image?: boolean }[]
   frame: Omit<React.ComponentProps<typeof PackageIntroductionFrame>, 'content'>
   preview: boolean
@@ -211,6 +212,7 @@ export function IntroductionDesigner({
   command,
   source,
   resources,
+  assetPaths,
   frame,
   preview,
   renderPreview,
@@ -301,11 +303,6 @@ export function IntroductionDesigner({
     setCandidate(undefined)
     setProgress('')
   }
-  useEffect(() => {
-    if (!candidate) return
-    const timer = setTimeout(() => fail('invalid'), 15000)
-    return () => clearTimeout(timer)
-  }, [candidate])
 
   async function generate(item: IntroductionTemplate, round: Round): Promise<void> {
     if (current.current || disabled) return
@@ -344,7 +341,8 @@ export function IntroductionDesigner({
         html = result.html
         const issues = matchReferences(
           parseReferences('html', html),
-          resources.map(({ detail, image }) => ({ detail, image: !!image }))
+          resources.map(({ detail, image }) => ({ detail, image: !!image })),
+          assetPaths
         )
         if (!issues.length) {
           setProgress(t('Preview'))

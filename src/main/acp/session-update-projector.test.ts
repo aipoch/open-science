@@ -1421,6 +1421,49 @@ describe('AcpSessionUpdateProjector', () => {
     expect(JSON.stringify(effects[2])).not.toContain('do-not-log')
   })
 
+  it.each([
+    ['HTTP status client error (407 Proxy Authentication Required)', { httpStatus: 407 }],
+    ['connection refused (os error 10061)', { errorCode: 10061 }]
+  ] as const)(
+    'keeps the MCP startup failure beyond the log limit without the payload (%s)',
+    (cause, expected) => {
+      const effects = createProjector().route(
+        {
+          sessionId: 'session-1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp_startup.open-science-skills.123',
+            status: 'failed',
+            content: [
+              {
+                type: 'content',
+                content: {
+                  type: 'text',
+                  text:
+                    '[codex-acp forwarded startup error] MCP startup failed: handshaking with MCP server failed: ' +
+                    'Transport'.repeat(40) +
+                    ' ' +
+                    cause +
+                    ' for url (http://localhost/?token=private)'
+                }
+              }
+            ]
+          }
+        },
+        {
+          framework: 'codex',
+          eventId: 'event',
+          visible: true,
+          reconnectPending: false,
+          mcpServerNames: []
+        }
+      )
+      expect(effects[2]).toMatchObject({ reason: 'MCP handshake failed.', ...expected })
+      expect(JSON.stringify(effects[2])).not.toContain('Transport')
+      expect(JSON.stringify(effects[2])).not.toContain('private')
+    }
+  )
+
   it('uses a safe Codex MCP validation diagnostic when content is absent', () => {
     const sensitiveResult = 'artifact contents: api_key=do-not-log'
     const projector = createProjector()

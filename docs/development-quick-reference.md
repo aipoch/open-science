@@ -200,6 +200,18 @@ The desktop host, standalone Node host, and shared modules live under `src/`:
 - `src/shared/` — types and helpers shared across processes.
 - `packages/` — independently tested domain packages, native helpers and the standalone CLI/client.
 
+Maintain the portable introduction runtime in `src/shared/`. Keep IPC, CDN access and navigation
+in the platform adapters. Desktop can defer business images through the optional `bindImages`
+hook and return image references where Web supplies blobs. With `AIPOCH_WEB` set to the Web
+checkout, `src/shared/package-attachment.test.ts` compares the three files byte for byte.
+To check them directly before changing the package contract, run the following command.
+
+```sh
+for file in src/shared/introduction-{assets,bootstrap,runtime}.ts; do
+  cmp "$file" "$AIPOCH_WEB/lib/science-package/${file##*/}" || exit 1
+done
+```
+
 Keep the repository root focused on discovery and default tool entry points:
 
 - Keep `README.md`, `LICENSE`, `AGENTS.md`, contribution/security policies, package metadata,
