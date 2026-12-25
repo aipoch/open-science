@@ -83,6 +83,7 @@ import {
 } from '../../../shared/session-package'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
+import { isImportedSession } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
@@ -146,7 +147,13 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
         }
       })
     }
-    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, open } })
+    // A profile can have imported Sessions from before the first-import layout was introduced.
+    const hasPriorImports = useSessionStore
+      .getState()
+      .sessions.some((session) => session.id !== sessionId && isImportedSession(session))
+    usePackageOperationStore.setState({
+      pendingGuide: { projectId, sessionId, hasPriorImports, open }
+    })
   })
 }
 

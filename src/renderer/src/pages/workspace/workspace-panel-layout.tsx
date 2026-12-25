@@ -10,10 +10,14 @@ import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview
 import {
   useWorkspaceTabs,
   panePreviewId,
+  previewTab,
+  sessionTab,
   otherPane,
   type WorkspaceTabs,
   type WorkspacePane
 } from '@/stores/workspace-tabs-store'
+import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
+import { usePackageOperationStore } from '@/stores/package-operation-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -49,6 +53,27 @@ const SIDEBAR_TOGGLE_RIGHT_INSET = 38
 const PREVIEW_PANEL_DEFAULT_SIZE = 40
 const PREVIEW_PANEL_DEFAULT_SIZE_CSS = `${PREVIEW_PANEL_DEFAULT_SIZE}%`
 const PREVIEW_PANEL_MIN_OPEN_SIZE = 30
+const IMPORT_LAYOUT_KEY = 'open-science:first-session-package-layout'
+
+function claimFirstImport(hasPriorImports: boolean): boolean {
+  try {
+    if (localStorage.getItem(IMPORT_LAYOUT_KEY)) return false
+    localStorage.setItem(IMPORT_LAYOUT_KEY, 'true')
+  } catch {
+    // Leave the user's split alone if we can't remember the one-time adjustment.
+    return false
+  }
+  return !hasPriorImports
+}
+
+function availablePanelWidth(group: HTMLElement): number {
+  // Dividers occupy space outside the percentage-based panel allocation.
+  return Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
+    (sum, child) => sum + child.getBoundingClientRect().width,
+    0
+  )
+}
+
 const useNotebookOutputDragWidth = (
   separatorRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean
@@ -127,6 +152,7 @@ type AnimatedResizablePanelOptions = {
 }
 
 type AnimatedResizablePanel = {
+  animatePanelSize: (percentage: number, direction: PanelAnimationDirection) => void
   animationTarget: number | null
   panelRef: React.RefObject<PanelImperativeHandle | null>
   separatorRef: React.RefObject<HTMLDivElement | null>
@@ -354,6 +380,7 @@ const useAnimatedResizablePanel = ({
   )
 
   return {
+    animatePanelSize,
     panelRef,
     separatorRef,
     animationTarget,
@@ -399,6 +426,8 @@ type PreviewPanelLayoutPort = {
 const useWorkspacePanelLayout = (
   previewPort: PreviewPanelLayoutPort,
   mobileSidebarDialogRef: React.RefObject<HTMLDivElement | null>,
+  projectId: string,
+  tabs: WorkspaceTabs,
   sidebarOpenRequest?: number
 ): WorkspacePanelLayout => {
   const { t } = useTranslation()
@@ -512,16 +541,42 @@ const useWorkspacePanelLayout = (
     collapseFocusTargetRef: previewToggleRef
   })
 
+  const pendingGuide = usePackageOperationStore((state) => state.pendingGuide)
+  const firstGuide = useRef<string | undefined>(undefined)
+  const syncImportLayout = useEffectEvent(() => {
+    if (pendingGuide) {
+      if (
+        !isMobile &&
+        pendingGuide.projectId === projectId &&
+        tabs.conversation.active === sessionTab(pendingGuide.sessionId) &&
+        claimFirstImport(pendingGuide.hasPriorImports)
+      ) {
+        firstGuide.current = previewTab(packageGuideId(projectId, pendingGuide.sessionId))
+        sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
+      }
+      return
+    }
+
+    // The attachment query can finish without a guide. Consume the request even then,
+    // so opening an unrelated preview later preserves its usual width.
+    const guide = firstGuide.current
+    firstGuide.current = undefined
+    if (!guide || isMobile || previewPort.state !== 'open' || tabs.preview.active !== guide) return
+    const group = preview.separatorRef.current?.parentElement
+    const available = group && availablePanelWidth(group)
+    if (available)
+      preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
+  })
+  useLayoutEffect(() => {
+    syncImportLayout()
+  }, [pendingGuide, projectId, tabs.conversation.active, isMobile])
+
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return
     const group = preview.separatorRef.current?.parentElement
     const panel = group?.querySelector<HTMLElement>(':scope > #right-panel-resizable')
     if (!group || !panel) return
-    // Separators take space outside the percentage-based panel allocation.
-    const available = Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
-      (sum, child) => sum + child.getBoundingClientRect().width,
-      0
-    )
+    const available = availablePanelWidth(group)
     const width = (available * preview.animationTarget) / 100
     if (!width) return
     panel.style.setProperty('--notebook-opening-extra-width', `calc(${width}px - 100cqw)`)
@@ -776,6 +831,8 @@ const WorkspacePanelLayout = ({
   const { groupRef, isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
     previewPort,
     mobileSidebarDialogRef,
+    projectId,
+    tabs,
     sidebarOpenRequest
   )
   useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)

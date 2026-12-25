@@ -767,6 +767,7 @@ test('exports a Session package and opens the imported Session with inline actio
       .getByText(`Deterministic reply: ${prompt}`, { exact: true })
   ).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
   const sessionRow = page
     .getByRole('navigation', { name: 'Sessions', includeHidden: true })
     .locator('[data-session-id]')
@@ -2412,6 +2413,51 @@ async function guideFixture(
   return { page, main, right, importStudy }
 }
 
+test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
+  const { page, importStudy } = await guideFixture(app, testInfo)
+  await app.setMainWindowSize(1440, 900)
+  const widths = (): Promise<number[]> =>
+    page.evaluate(() =>
+      ['left-panel', 'main-content', 'right-panel-resizable'].map(
+        (id) => document.getElementById(id)!.getBoundingClientRect().width
+      )
+    )
+  await expect(page.locator('#left-panel')).toBeVisible()
+  await importStudy('Station measurements', 'files')
+  const available = (await widths()).reduce((sum, width) => sum + width, 0)
+  const preview = available * 0.3 + 1
+  await expect
+    .poll(widths, { timeout: 5000 })
+    .toEqual([0, expect.closeTo(available - preview, 1), expect.closeTo(preview, 1)])
+
+  await page.screenshot({ path: testInfo.outputPath('first-import.png'), scale: 'css' })
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
+  await expect.poll(async () => (await widths())[0]).toBeCloseTo(available * 0.16, 1)
+  await page.getByRole('separator', { name: 'Resize right panel' }).press('ArrowLeft')
+  await expect.poll(async () => (await widths())[2]).toBeGreaterThan(preview + 1)
+  const adjusted = await widths()
+  await importStudy('Follow-up study', 'files')
+  // Preview activation rounds the remembered width to a CSS pixel.
+  await expect.poll(async () => (await widths()).map(Math.round)).toEqual(adjusted.map(Math.round))
+  await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
+})
+
+test('first import without attachments gives the whole workspace to the conversation', async ({
+  app
+}, testInfo) => {
+  const { page, importStudy } = await guideFixture(app, testInfo)
+  const actions = await importStudy('Field observations', 'empty')
+  await expect(actions).toBeVisible()
+  await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+  const right = page.locator('#right-panel-resizable')
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  const available = await page.locator('#main-content').evaluate((el) => el.clientWidth)
+  await actions.getByRole('button', { name: 'View replay', exact: true }).click()
+  await expect(right).toHaveJSProperty('clientWidth', Math.round(available * 0.4), {
+    timeout: 5000
+  })
+})
+
 test('package guide: first reading and inline actions without an attachment index', async ({
   app
 }, testInfo) => {
@@ -2708,6 +2754,8 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('first-import-html.png'), scale: 'css' })
   const millimeters = frame.getByRole('button', { name: 'Millimeters', exact: true })
   // Frame layout can precede Chromium's hit-test data for the nested document.
   await expect

@@ -173,7 +173,12 @@ export class PackageIntroductionEditor {
 
 export const usePackageOperationStore = create<{
   operation: PackageOperationSnapshot | null
-  pendingGuide?: { projectId: string; sessionId: string; open: () => void }
+  pendingGuide?: {
+    projectId: string
+    sessionId: string
+    hasPriorImports: boolean
+    open: () => void
+  }
   browserReceipt?: BrowserPackageTransfer
   errorKind?: 'fork'
   useCaseFailure?: string
