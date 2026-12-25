@@ -21,7 +21,12 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { usePackageOperationStore } from '../stores/package-operation-store'
+import type { PreviewFileItem } from '../stores/preview-workbench-contract'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+
+const TestPreview = vi.fn(({ item, onClose }: { item?: PreviewFileItem; onClose: () => void }) =>
+  item ? <button onClick={onClose}>Close preview</button> : null
+)
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
 vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
@@ -147,6 +152,7 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
+        attachmentPreviewDialog={TestPreview}
         selection={{
           index,
           readOnly: false,
@@ -223,6 +229,99 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   expect(
     packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
   ).toHaveLength(1)
+})
+
+it('mounts a restricted dialog only when previewing a stored attachment', async () => {
+  const { ui } = await render(savedIndex(1))
+  expect(TestPreview).not.toHaveBeenCalled()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.calls[0][0]).toMatchObject({
+    allowAddToChat: false,
+    allowReadingContext: false,
+    item: { source: 'packageAttachment', name: 'original-0.txt', mimeType: 'text/plain', size: 1 }
+  })
+  await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  expect(ui.queryByRole('button', { name: 'Close preview' })).toBeNull()
+  expect(ui.getByTitle('original-0.txt')).toBeDefined()
+})
+
+it('uses the renderer format and MIME fallback for files inside categories', async () => {
+  const index = savedIndex(3, 1)
+  const metadata = [
+    ['report.PDF', 'application/octet-stream'],
+    ['data', 'text/csv'],
+    ['binary.unknown', 'application/octet-stream']
+  ]
+  index.files.forEach((file, i) => {
+    const [name, mimeType] = metadata[i]
+    Object.assign(file, { name, originalName: name, mimeType, categoryId: index.categories[0].id })
+  })
+  const { ui } = await render(index)
+  const buttons = ui.getAllByRole('button', { name: 'Preview' })
+  expect(buttons).toHaveLength(2)
+  for (const [i, format] of ['pdf', 'csv'].entries()) {
+    await act(async () => buttons[i].click())
+    expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({ name: metadata[i][0], format })
+    await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  }
+})
+
+it('retries an unavailable ZIP check without adding a keyboard stop or extracting the archive', async () => {
+  const index = savedIndex(1)
+  Object.assign(index.files[0], {
+    name: 'method.zip',
+    originalName: 'method.zip',
+    mimeType: 'application/zip'
+  })
+  let showRow!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element): void {
+        if (!target.hasAttribute('data-package-note-row')) return
+        showRow = () => this.callback([{ isIntersecting: true }])
+      }
+      disconnect = vi.fn()
+    }
+  )
+  const { ui } = await render(index)
+  const preparePreview = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValue({ status: 'file', archiveSupported: true })
+  window.api.packageAttachments.preparePreview = preparePreview
+  const row = ui.getByTitle('method.zip').closest('[data-package-note-row]')!
+  expect(row.tabIndex).toBe(-1)
+  showRow()
+  await vi.waitFor(() => expect(preparePreview).toHaveBeenCalledOnce())
+  expect(ui.queryByRole('button', { name: 'Preview' })).toBeNull()
+  await act(async () => {
+    fireEvent.pointerEnter(row)
+  })
+  expect(ui.getByRole('button', { name: 'Preview' })).toBeDefined()
+  expect(preparePreview.mock.calls.map(([request]) => request.inspectOnly)).toEqual([true, true])
+})
+
+it('does not preview old bytes when a saved file has a pending replacement', async () => {
+  const index = savedIndex(1, 1)
+  const draft = packageAttachmentDraftFromIndex(index)
+  const pendingId = crypto.randomUUID()
+  const sha256 = 'b'.repeat(64)
+  Object.assign(draft.files[0], {
+    pendingId,
+    size: 10,
+    pendingPreview: { sha256, mimeType: 'text/csv' }
+  })
+  const { ui } = await render(index, undefined, draft)
+  expect(ui.getByText('10 B')).toBeDefined()
+  expect(ui.getByRole('combobox', { name: 'Move to category' })).toBeDefined()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({
+    path: `pending_${operationId}_${pendingId}:${sha256}`,
+    size: 10,
+    mimeType: 'text/csv'
+  })
 })
 
 it('rejects an introduction folder that cannot fit alongside existing files before upload', async () => {
@@ -1524,7 +1623,7 @@ it.each([PACKAGE_ATTACHMENT_FILE_LIMIT - 1, PACKAGE_ATTACHMENT_FILE_LIMIT])(
 )
 
 it('keeps progress and cancellation in Files and stops the remaining selection', async () => {
-  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
   const gate = Promise.withResolvers<void>()
   const stage = stageLocalFile.getMockImplementation()!
   stageLocalFile.mockImplementationOnce(async (file: File) => {
@@ -1532,6 +1631,7 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
     return stage(file)
   })
   const panel = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  const preview = panel.getByRole('button', { name: 'Preview' })
   const input = panel
     .getByRole('button', { name: 'Upload files' })
     .closest('[role="tabpanel"]')!
@@ -1541,10 +1641,12 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
       target: { files: [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')] }
     })
   )
+  expect(preview.matches(':disabled')).toBe(true)
   expect(panel.getByRole('status').textContent).toBe('Processing selected files…')
   expect(panel.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
   await act(async () => panel.getByRole('button', { name: 'Cancel' }).click())
   await act(async () => gate.resolve())
+  expect(preview.matches(':disabled')).toBe(false)
   expect(panel.queryByRole('progressbar')).toBeNull()
   expect(stageLocalFile).toHaveBeenCalledTimes(1)
   expect(updates).toEqual([])

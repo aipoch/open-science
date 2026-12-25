@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ChatSession } from '@/stores/session-store'
+import { pendingAttachmentPreviewId } from '../../../../shared/package-attachment'
 import type { MessagePart } from '../../../../shared/session-persistence'
 
 import {
+  createPackageAttachmentPreview,
   createPreviewFileItem,
   createPreviewFileItemFromArtifact,
   createPreviewFileItemFromMention,
@@ -451,6 +453,23 @@ describe('preview file item helpers', () => {
       name: 'rendered-report',
       format: 'html'
     })
+  })
+
+  it('previews a pending package attachment by extension when MIME metadata is absent', () => {
+    const item = createPackageAttachmentPreview(
+      { projectId: 'project-1', sessionId: 'session-1' },
+      {
+        id: pendingAttachmentPreviewId(crypto.randomUUID(), crypto.randomUUID()),
+        name: 'measurements.csv',
+        originalName: 'measurements.csv',
+        sha256: 'a'.repeat(64),
+        size: 16
+      },
+      false
+    )
+
+    expect(item.format).toBe('csv')
+    expect(item.mimeType).toBeUndefined()
   })
 
   it('uses the same preview format list for generated files and uploads', () => {

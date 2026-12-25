@@ -132,6 +132,7 @@ import { useManagedVersionWorkflow, type ManagedVersionMode } from './useManaged
 
 type PreviewFileSurfaceProps = PreviewInteractionPort & {
   item: PreviewFileItem
+  allowAddToChat?: boolean
   allowReadingContext?: boolean
   onReadWithAgent?: (item: PreviewFileItem) => void
   onPdfPageCountChange?: (pageCount: number | undefined) => void
@@ -794,6 +795,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
   (
     {
       item,
+      allowAddToChat = true,
       allowReadingContext = true,
       onReadWithAgent,
       onPdfPageCountChange,
@@ -1107,7 +1109,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           : resolvedPreviewItem,
       [managedNavigationInspect, contentVersion, previewItem.selectedVersionId, resolvedPreviewItem]
     )
-    const attachmentPreview = usePackageAttachmentPreview(contentItem, Boolean(workbenchConnected))
+    const attachmentPreview = usePackageAttachmentPreview(
+      contentItem,
+      workbenchConnected || contentItem.attachmentIsZip === true
+    )
     // An editor owns a draft of its confirmed baseline, even when a newer head arrives.
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
@@ -1862,21 +1867,23 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const previewActionBindings: PreviewActionBindings =
       resolvedPreviewItem.source === 'packageAttachment'
         ? {
-            'add-to-chat': {
-              execute: async () => {
-                setAttachmentActionFailed(false)
-                if (
-                  !(await addPackageAttachmentToChat({
-                    projectId: resolvedPreviewItem.projectId!,
-                    sessionId: resolvedPreviewItem.sessionId,
-                    attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
-                      .attachmentId
-                  }))
-                )
-                  throw new Error(t('Could not attach the file. Try again.'))
-                contextMenuComposerFocusRequestedRef.current = true
-              }
-            },
+            'add-to-chat': allowAddToChat
+              ? {
+                  execute: async () => {
+                    setAttachmentActionFailed(false)
+                    if (
+                      !(await addPackageAttachmentToChat({
+                        projectId: resolvedPreviewItem.projectId!,
+                        sessionId: resolvedPreviewItem.sessionId,
+                        attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
+                          .attachmentId
+                      }))
+                    )
+                      throw new Error(t('Could not attach the file. Try again.'))
+                    contextMenuComposerFocusRequestedRef.current = true
+                  }
+                }
+              : undefined,
             close: { execute: closePreview }
           }
         : resolvedPreviewItem.source === 'local'
