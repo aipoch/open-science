@@ -24,7 +24,7 @@ export const browserCommand = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('image-chunk'),
-    id: z.string().regex(/^image-[0-9]{1,6}$/),
+    id: z.string().regex(/^(?:image|asset)-[0-9]{1,6}$/),
     requestId: z.number().int().positive(),
     data: z.string().max(textLimit),
     mime: z.string().max(64),

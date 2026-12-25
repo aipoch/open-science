@@ -1164,6 +1164,22 @@ it('does not relock the source Session while retrying temporary cleanup', () => 
   ).toBe(false)
 })
 
+it.each(['import', 'export', 'fork'] as const)(
+  'uses the Science package icon only for cancelled package transfers (%s)',
+  async (kind) => {
+    const operation: PackageOperationSnapshot = {
+      id: 'cancelled-operation',
+      kind,
+      state: 'cancelled',
+      progress: { phase: 'cleaning' }
+    }
+    usePackageOperationStore.setState({ operation, open: true })
+    await act(async () => root.render(<SessionPackageOperation />))
+    const dialog = getByRole(document.body, 'dialog')
+    expect(dialog.querySelector('.lucide-science-package') !== null).toBe(kind !== 'fork')
+  }
+)
+
 it.each(['succeeded', 'failed', 'cancelled'] as const)(
   'retries only cleanup for a %s import',
   async (state) => {

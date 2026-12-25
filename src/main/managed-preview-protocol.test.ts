@@ -38,7 +38,12 @@ describe('managed preview protocol', () => {
     expect(response.headers.get('content-security-policy')).toContain("frame-src 'none'")
     expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
     expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin')
-    expect(await response.text()).toContain('MessageChannel')
+    expect(response.headers.get('content-security-policy')).toContain(
+      "style-src 'unsafe-inline' blob:"
+    )
+    expect(response.headers.get('content-security-policy')).toContain('font-src data: blob:')
+    expect(response.headers.get('content-security-policy')).toContain("worker-src 'none'")
+    expect(await response.text()).toContain('getAssetText')
     expect(resolvePath).not.toHaveBeenCalled()
     expect((await handle(new Request(frame.url), true)).status).toBe(404)
     resources.releaseOwner(3)

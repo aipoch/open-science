@@ -32,6 +32,7 @@
     "src/main/composition/artifact-reproducibility.ts",
     "src/main/file-save.ts",
     "src/main/find-overlay-registry.ts",
+    "src/main/interface-scale-shortcut-readiness.ts",
     "src/main/github-ipc.ts",
     "src/main/logs-ipc.ts",
     "src/main/navigation-policy.ts",

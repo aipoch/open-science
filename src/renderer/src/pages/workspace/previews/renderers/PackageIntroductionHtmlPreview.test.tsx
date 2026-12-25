@@ -12,6 +12,9 @@ import {
 } from '../../../../../../shared/package-attachment'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import { directoryReader } from '@/lib/package-attachments/package-introduction-assets'
+import { prepareIntroduction } from '../../../../../../shared/introduction-runtime'
+import { introductionBootstrap } from '../../../../../../shared/introduction-bootstrap'
 import type { FrameImageMessage } from '../../../../../../shared/source-preview'
 import { PackageIntroductionHtmlPreview } from './PackageIntroductionHtmlPreview'
 
@@ -294,6 +297,330 @@ describe('HTML package introduction preview', () => {
     )
     expect(executeJavaScript).not.toHaveBeenCalledWith(expect.stringContaining('"requestId":1'))
     rendered.unmount()
+  })
+
+  it('shares concurrent guest reads by normalized path and kind and retries failures', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const guest = iframe.contentWindow as Window & {
+      eval: (src: string) => (port: unknown, parts: unknown[], web: boolean, nonce: string) => void
+      introduction: {
+        getAssetText: (path: string) => Promise<string>
+        getAssetUrl: (path: string) => Promise<string>
+      }
+    }
+    const port = {
+      postMessage: vi.fn(),
+      close: vi.fn(),
+      onmessage: null as null | ((event: { data: unknown }) => void)
+    }
+    Object.defineProperty(guest, 'URL', {
+      value: { createObjectURL: () => 'blob:picture', revokeObjectURL: vi.fn() }
+    })
+    try {
+      guest.eval(`(${introductionBootstrap})`)(port, [], true, 'nonce')
+      const { getAssetText, getAssetUrl } = guest.introduction
+      const reply = (serial: number, value?: unknown): void =>
+        port.onmessage?.({ data: { type: 'asset', nonce: 'nonce', serial, value } })
+      port.postMessage.mockClear()
+      const texts = Array.from({ length: 17 }, (_, i) =>
+        getAssetText(i % 2 ? './data/a.txt' : 'data/%61.txt')
+      )
+      const urls = [getAssetUrl('img/a.png'), getAssetUrl('./img/a.png')]
+      expect(port.postMessage).toHaveBeenCalledTimes(2)
+      reply(1, 'hello')
+      reply(2, new Blob(['image']))
+      expect(await Promise.all(texts)).toEqual(Array(17).fill('hello'))
+      expect(await Promise.all(urls)).toEqual(['blob:picture', 'blob:picture'])
+      expect(await getAssetText('data/a.txt')).toBe('hello')
+      const failed = getAssetText('data/b.txt')
+      reply(3)
+      await expect(failed).rejects.toThrow('INTRODUCTION_ASSET_UNAVAILABLE')
+      const retry = getAssetText('data/b.txt')
+      reply(4, 'ok')
+      expect(await retry).toBe('ok')
+    } finally {
+      iframe.remove()
+    }
+  })
+
+  it('materializes font URLs before stylesheet CSS in a real iframe bootstrap', async () => {
+    const iframe = document.createElement('iframe')
+    document.body.append(iframe)
+    const created = new Map<string, Blob>()
+    let sequence = 0
+    const createObjectURL = (blob: Blob): string => {
+      const url = `blob:introduction-${++sequence}`
+      created.set(url, blob)
+      return url
+    }
+    const urlApi = { createObjectURL, revokeObjectURL: vi.fn() }
+    const port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null }
+    const font = new Blob(['font'], { type: 'font/woff2' })
+    const stylesheet = new Blob(['@font-face{}'], { type: 'text/css' })
+    const parts = [
+      '<link rel="stylesheet" ',
+      {
+        asset: 'styles/main.css',
+        blob: stylesheet,
+        as: 'href',
+        css: ['@font-face{font-family:demo;src:', { path: 'styles/font.woff2' }, '}']
+      },
+      '">',
+      { asset: 'styles/font.woff2', blob: font, as: 'font' }
+    ]
+    const window = iframe.contentWindow as Window & {
+      __introductionParts?: typeof parts
+      __introductionPort?: typeof port
+    }
+    Object.defineProperty(window, 'URL', { value: urlApi, configurable: true })
+    window.__introductionParts = parts
+    window.__introductionPort = port
+    ;(window as Window & { eval: (code: string) => unknown }).eval(
+      `(${introductionBootstrap})(window.__introductionPort, window.__introductionParts, true, 'nonce')`
+    )
+
+    const stylesheetEntry = [...created.entries()].find(([, blob]) => blob.type === 'text/css')
+    const fontUrl = [...created.entries()].find(([, blob]) => blob === font)?.[0]
+    expect(fontUrl).toMatch(/^blob:introduction-/)
+    expect(stylesheetEntry).toBeDefined()
+    expect(await stylesheetEntry![1].text()).toContain(`url(${fontUrl})`)
+    expect(await stylesheetEntry![1].text()).not.toContain('undefined')
+    expect(iframe.contentDocument?.querySelector('link')?.getAttribute('href')).toBe(
+      stylesheetEntry![0]
+    )
+    expect(port.postMessage).toHaveBeenCalledWith({ introductionReady: 1, nonce: 'nonce' })
+    iframe.remove()
+  })
+
+  it('stops paging oversized Markdown images at the first response', async () => {
+    const { PackageIntroductionImages } =
+      await import('@/lib/package-attachments/package-introduction-images')
+    read.mockResolvedValueOnce({
+      ...encoded('a'),
+      size: 9 * 1024 ** 2,
+      truncated: true,
+      nextOffset: 1
+    })
+    const lease = new PackageIntroductionImages().retain({
+      asset: {
+        path: 'img/a.png',
+        mimeType: 'image/png',
+        scope: { requestId: 'req' },
+        attachmentId: file.id,
+        expectedSha256: file.sha256
+      }
+    })!
+    expect(await lease.blob).toBeUndefined()
+    lease.release()
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([{ requestId: 'request-1' }, { projectId: 'project-1', sessionId: 'session-1' }])(
+    'rejects oversized HTML assets before decoding or paging for %o',
+    async (scope) => {
+      const reader = directoryReader({ scope, attachmentId: file.id, expectedSha256: file.sha256 })!
+      read.mockResolvedValueOnce({
+        ...encoded('x'),
+        size: 10 * 1024 ** 2 + 1,
+        truncated: true,
+        nextOffset: 1
+      })
+      const decode = vi.spyOn(window, 'atob')
+      await expect(reader('scripts/main.js', new AbortController().signal)).rejects.toThrow(
+        'too large'
+      )
+      expect(read).toHaveBeenCalledOnce()
+      expect(decode).not.toHaveBeenCalled()
+    }
+  )
+
+  it('checks draft file size before slicing an HTML asset', async () => {
+    const path = 'styles/main.css'
+    const size = 10 * 1024 ** 2 + 1
+    const file = new File(['body {}'], 'main.css')
+    Object.defineProperty(file, 'size', { value: size })
+    const slice = vi.spyOn(file, 'slice')
+    const reader = directoryReader([{ path, size, file, mimeType: 'text/css' }])!
+    await expect(reader(path, new AbortController().signal)).rejects.toThrow('too large')
+    expect(slice).not.toHaveBeenCalled()
+  })
+
+  it('bounds the combined draft assets before slicing and starts fresh for a new preview', async () => {
+    // Simulate the file metadata without allocating 128 MiB in the test runner.
+    const file = new File(['png'], 'image.png')
+    const size = 8 * 1024 ** 2
+    Object.defineProperty(file, 'size', { value: size })
+    const slice = vi.spyOn(file, 'slice')
+    const assets = Array.from({ length: 17 }, (_, i) => ({
+      file,
+      size,
+      path: 'images/' + i + '.png',
+      mimeType: 'image/png'
+    }))
+    const signal = new AbortController().signal
+    const reader = directoryReader(assets)!
+    const markup = assets.map(({ path }) => '<img src="./' + path + '">').join('')
+    await expect(
+      prepareIntroduction(markup, {
+        readAsset: reader,
+        signal,
+        businessImage: async () => undefined
+      })
+    ).rejects.toThrow('budget')
+    expect(slice).toHaveBeenCalledTimes(16)
+    await expect(directoryReader(assets)!(assets[0].path, signal)).resolves.toBeDefined()
+  })
+
+  it('reserves the reported size while pages are pending and releases failed reads', async () => {
+    const reader = directoryReader({
+      scope: { requestId: 'request-1' },
+      attachmentId: file.id,
+      expectedSha256: file.sha256
+    })!
+    const gate = Promise.withResolvers<ArtifactPreviewResult>()
+    read.mockImplementation(({ offset }) =>
+      offset
+        ? gate.promise
+        : {
+            ...encoded('x'),
+            size: 8 * 1024 ** 2,
+            truncated: true,
+            nextOffset: 1
+          }
+    )
+    const signal = new AbortController().signal
+    const pending = Promise.allSettled(
+      Array.from({ length: 16 }, (_, i) => reader('data/' + i + '.txt', signal))
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(32))
+    read.mockResolvedValue(encoded('ok'))
+    try {
+      await expect(reader('data/extra.txt', signal)).rejects.toThrow('budget')
+      expect(read).toHaveBeenCalledTimes(32)
+    } finally {
+      gate.reject(new Error('disconnected'))
+      await pending
+    }
+    await expect(reader('data/extra.txt', signal)).resolves.toBeDefined()
+  })
+
+  it('joins bounded case reads and sends offsets until the asset is complete', async () => {
+    const reader = directoryReader({
+      scope: { requestId: 'request-1' },
+      attachmentId: file.id,
+      expectedSha256: file.sha256
+    })!
+    read
+      .mockResolvedValueOnce({ ...encoded('abc'), size: 5, truncated: true, nextOffset: 3 })
+      .mockResolvedValueOnce({ ...encoded('de'), size: 5, offset: 3 })
+    const blob = await reader('data/large.txt', new AbortController().signal)
+    expect(await blob.text()).toBe('abcde')
+    expect(read.mock.calls.map(([request]) => request.offset)).toEqual([0, 3])
+  })
+
+  it('stops starting asset reads after cancellation', async () => {
+    const controller = new AbortController()
+    const pending: Array<() => void> = []
+    read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          pending.push(() => resolve(encoded('{}')))
+        })
+    )
+    const task = prepareIntroduction(
+      Array.from({ length: 16 }, (_, i) => '<img src="assets/' + i + '.png">').join(''),
+      {
+        signal: controller.signal,
+        businessImage: async () => undefined,
+        readAsset: directoryReader({
+          scope: { requestId: 'request-1' },
+          attachmentId: file.id,
+          expectedSha256: file.sha256
+        })
+      }
+    )
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(8))
+    controller.abort()
+    pending.forEach((resolve) => resolve())
+    await expect(task).rejects.toThrow()
+    expect(read).toHaveBeenCalledTimes(8)
+  })
+
+  it('binds directory requests to the indexed entry and ignores a stale guest', async () => {
+    list.mockResolvedValue([{ ...group, hasIntroductionDirectory: true }])
+    const { unmount } = renderIntroduction()
+    const { send, executeJavaScript } = await connectFrame()
+    read.mockResolvedValue(encoded('{}'))
+    const lookup = {
+      type: 'package-asset-request',
+      id: 'asset-1',
+      requestId: 1,
+      path: 'data/chart.json'
+    } as const
+    act(() => send({ ...lookup, requestId: 3, path: '../data/chart.json' }))
+    await vi.waitFor(() =>
+      expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('"data":""'))
+    )
+    expect(read).toHaveBeenCalledOnce()
+    act(() => send(lookup))
+    await vi.waitFor(() =>
+      expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining('e30='))
+    )
+    expect(read).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachmentId: file.id,
+        expectedSha256: file.sha256,
+        expectedRevision: group.index.revision,
+        relativePath: 'data/chart.json'
+      })
+    )
+    unmount()
+    act(() => send({ ...lookup, requestId: 2, path: 'data/other.json' }))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects an incomplete case asset before author scripts can run', async () => {
+    const asset = {
+      path: 'scripts/main.js',
+      size: 10,
+      mimeType: 'text/javascript',
+      attachmentId: file.id,
+      expectedSha256: file.sha256,
+      scope: { requestId: '3ffb2d10-6582-41cb-9ba2-8f13de3bd50c' }
+    }
+    read.mockResolvedValue({ ...encoded('x'), truncated: true })
+    await expect(directoryReader(asset)!(asset.path, new AbortController().signal)).rejects.toThrow(
+      'Incomplete'
+    )
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      requestId: asset.scope.requestId,
+      offset: 0,
+      attachmentId: file.id,
+      expectedSha256: file.sha256,
+      relativePath: asset.path,
+      maxBytes: 8 * 1024 ** 2,
+      encoding: 'base64'
+    })
+  })
+
+  it('restricts external SVGs to inert icons', async () => {
+    const { prepareIntroductionImage } =
+      await import('../../../../../../shared/introduction-runtime')
+    const icon = (body: string): Promise<Blob> =>
+      prepareIntroductionImage({
+        path: 'assets/icon.svg',
+        mimeType: 'image/svg+xml',
+        blob: new Blob(['<svg xmlns="http://www.w3.org/2000/svg">' + body + '</svg>'])
+      })
+    expect((await icon('<circle cx="8" cy="8" r="2" fill="#fff"/>')).type).toBe('image/svg+xml')
+    for (const body of [
+      '<script>alert(0)</script>',
+      '<image href="https://invalid.test"/>',
+      '<path onclick="alert(0)"/>',
+      '<path fill="url(https://invalid.test)"/>'
+    ])
+      await expect(icon(body)).rejects.toThrow('Unavailable')
   })
 
   it('rejects invalid UTF-8 before it reaches the sandbox', async () => {

@@ -34,6 +34,10 @@ import * as pdfTranslations from '@aipoch/pdf-translation/reader'
 import { PdfGenerationError } from '@aipoch/pdf-translation/contracts'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import { type PdfTranslationCheckpoint } from '../../../../../../shared/pdf-translation'
+import {
+  INTERFACE_SCALE_SHORTCUT_EVENT,
+  type InterfaceScaleShortcut
+} from '../../../../../../shared/interface-scale'
 
 import { renderPdfNativeLinks } from './pdf-native-links'
 import * as translationJobs from './use-pdf-translation-job'
@@ -327,6 +331,35 @@ describe('PdfPreviewContent', () => {
         expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
       }
     )
+
+    it('lets the focused single-page PDF body consume keyboard zoom intents', async () => {
+      vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+        promise: Promise.resolve(singleDocument()),
+        destroy: vi.fn()
+      } as never)
+      await act(async () => root.render(<PdfPreviewContent path="plot.pdf" name="plot.pdf" />))
+      await waitFor(() =>
+        expect(container.querySelector('[data-pdf-keyboard-zoom-surface]')).not.toBeNull()
+      )
+
+      const surface = container.querySelector<HTMLElement>('[data-pdf-keyboard-zoom-surface]')!
+      dispatchPointer(surface, 'pointerdown', { button: 0 })
+      expect(document.activeElement).toBe(surface)
+      const shortcut = new CustomEvent<InterfaceScaleShortcut>(INTERFACE_SCALE_SHORTCUT_EVENT, {
+        bubbles: true,
+        cancelable: true,
+        detail: 'increase'
+      })
+      surface.dispatchEvent(shortcut)
+
+      await waitFor(() => {
+        const transform = container.querySelector<HTMLElement>(
+          '[data-pdf-keyboard-zoom-surface] .react-transform-component'
+        )?.style.transform
+        expect(transform).toMatch(/scale\(1\.2[0-9]\)/)
+      })
+      expect(shortcut.defaultPrevented).toBe(true)
+    })
 
     it('shows a low-resolution poster before refining a dense single-page PDF', async () => {
       vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
@@ -7112,6 +7145,40 @@ describe('PdfPreviewContent', () => {
     expect(container.querySelector<HTMLCanvasElement>('canvas')?.height).toBe(700)
 
     clientWidthSpy.mockRestore()
+  })
+
+  it('keeps keyboard zoom in the reader when PDF.js replaces the focused text layer', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+    await act(async () => root.render(<PdfPreviewContent path="paper.pdf" name="paper.pdf" />))
+    const scroll = screen.getByRole('region', { name: 'paper.pdf scrollable preview' })
+    const layer = await waitFor(() => {
+      const element = scroll.querySelector<HTMLElement>('[data-pdf-text-layer]')
+      expect(element).not.toBeNull()
+      return element!
+    })
+    layer.tabIndex = 0
+    layer.focus()
+    expect(document.activeElement).toBe(layer)
+
+    const zoom = async (detail: InterfaceScaleShortcut, percentage: number): Promise<void> => {
+      const event = new CustomEvent(INTERFACE_SCALE_SHORTCUT_EVENT, {
+        bubbles: true,
+        cancelable: true,
+        detail
+      })
+      await act(async () => {
+        document.activeElement?.dispatchEvent(event)
+      })
+      expect(event.defaultPrevented).toBe(true)
+      expect(screen.getByRole('button', { name: `Zoom percentage: ${percentage}%` })).toBeTruthy()
+    }
+
+    await zoom('increase', 125)
+    await waitFor(() => expect(layer.isConnected).toBe(false))
+    expect(document.activeElement).toBe(scroll)
+    await zoom('increase', 150)
+    await zoom('decrease', 125)
+    await zoom('reset', 100)
   })
 
   it('keeps the PDF text layer on the same scale as the zoomed page', async () => {

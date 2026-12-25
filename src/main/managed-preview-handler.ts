@@ -8,20 +8,21 @@ import { MANAGED_PREVIEW_LOAD_ERROR } from '../shared/preview-resources'
 import type { ManagedPreviewResources } from './managed-preview-resources'
 
 // Render self-contained HTML while denying network access, navigation, forms, and embedded objects.
-const HTML_PREVIEW_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline' blob: data:",
-  "style-src 'unsafe-inline'",
-  'img-src data: blob:',
-  'font-src data:',
-  'media-src data: blob:',
-  'worker-src blob:',
-  "connect-src 'none'",
-  "frame-src 'none'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'"
-].join('; ')
+const htmlPreviewPolicy = (introduction: boolean): string =>
+  [
+    "default-src 'none'",
+    "script-src 'unsafe-inline' blob: data:",
+    introduction ? "style-src 'unsafe-inline' blob:" : "style-src 'unsafe-inline'",
+    'img-src data: blob:',
+    introduction ? 'font-src data: blob:' : 'font-src data:',
+    'media-src data: blob:',
+    introduction ? "worker-src 'none'" : 'worker-src blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'"
+  ].join('; ')
 
 type FetchManagedFile = (filePath: string, request: Request) => Promise<Response>
 type ManagedPreviewProtocolOptions = {
@@ -217,7 +218,15 @@ const createManagedPreviewProtocolHandler = (
         ('sandboxedAttachment' in resource && resource.sandboxedAttachment)
       const html = resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'
       if (html) {
-        const policy = resource.sceneFilmPlayer ? scenePlayerPolicy : HTML_PREVIEW_CSP
+        const introduction = 'draftFrame' in resource && !!resource.draftFrame
+        const policy = resource.sceneFilmPlayer
+          ? scenePlayerPolicy
+          : htmlPreviewPolicy(introduction)
+        if (introduction) {
+          headers.set('referrer-policy', 'no-referrer')
+          headers.set('x-dns-prefetch-control', 'off')
+          headers.set('connection-allowlist', '()')
+        }
         headers.set(
           'content-security-policy',
           sandbox ? policy + '; sandbox allow-scripts' : policy

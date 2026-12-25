@@ -180,7 +180,10 @@ it('opens only the chosen HTML introduction and reuses the second tab for the cu
       { ...caseAttachmentFile('introduction.html', 'application/x-ipynb+json'), id: 'att_html' }
     ]
   }
-  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({
+    index,
+    hasIntroductionDirectory: true
+  }))
   const read = vi.fn<CaseAttachmentApi['read']>(async ({ attachmentId }) => {
     const html = attachmentId === 'att_html'
     const text = html ? '<h1>Field report</h1>' : 'Verified observations'

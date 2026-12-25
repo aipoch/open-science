@@ -13,6 +13,7 @@ export type FileIconKind =
   | 'python'
   | 'presentation'
   | 'r'
+  | 'science'
   | 'sequence'
   | 'spreadsheet'
   | 'text'
@@ -103,6 +104,7 @@ const normalizeMimeType = (mimeType?: string): string =>
 
 export const getFileIconKind = (name: string, mimeType?: string): FileIconKind => {
   const extension = getFileExtension(name)
+  if (extension === 'science') return 'science'
   const normalizedMimeType = normalizeMimeType(mimeType)
   const previewFormat = getPreviewFormatForFile({ name, mimeType })
 

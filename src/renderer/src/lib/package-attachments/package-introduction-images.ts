@@ -1,8 +1,10 @@
+import { prepareIntroductionImage } from '../../../../shared/introduction-runtime'
+import { readIntroductionAsset, type IntroductionAssetSource } from './package-introduction-assets'
 import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
 import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import {
-  INTRODUCTION_IMAGE_ACTIVE_BYTES,
+  INTRODUCTION_PREVIEW_ACTIVE_BYTES,
   INTRODUCTION_IMAGE_MAX_CONCURRENT_READS,
   canPreviewIntroductionImage,
   readIntroductionRasterBlob
@@ -36,7 +38,9 @@ type IndexedImage = PackageIntroductionAttachment & {
   mimeType: string
 }
 type DraftImage = { file: File; mimeType: string }
-export type IntroductionImage = IndexedImage | DraftImage
+// Presentation images are read directly from the directory, without a managed raster preview.
+const MAX_DIRECTORY_IMAGE_BYTES = 8 * 1024 ** 2
+export type IntroductionImage = IndexedImage | DraftImage | { asset: IntroductionAssetSource }
 
 export type ResolvePackageIntroductionImage = (destination: string) => IntroductionImage | undefined
 
@@ -48,6 +52,18 @@ type ReadImage = (
 ) => Promise<Blob | 'wait'>
 
 export function introductionImageIdentity(image: IntroductionImage): ImageIdentity {
+  if ('asset' in image) {
+    const { asset } = image
+    return 'file' in asset
+      ? asset.file
+      : JSON.stringify([
+          asset.scope,
+          asset.attachmentId,
+          asset.expectedSha256,
+          asset.expectedRevision,
+          asset.path
+        ])
+  }
   if ('file' in image) return image.file
   return JSON.stringify(
     image.source === 'packageAttachment'
@@ -57,6 +73,12 @@ export function introductionImageIdentity(image: IntroductionImage): ImageIdenti
 }
 
 const readImage: ReadImage = async (image, signal, reserve) => {
+  if ('asset' in image) {
+    const asset = await readIntroductionAsset(image.asset, signal, MAX_DIRECTORY_IMAGE_BYTES)
+    const blob = await prepareIntroductionImage(asset)
+    signal.throwIfAborted()
+    return reserve(blob.size) ? blob : 'wait'
+  }
   if ('file' in image) {
     if (reserve(image.file.size)) return image.file.slice(0, image.file.size, image.mimeType)
     return 'wait'
@@ -98,7 +120,7 @@ export class PackageIntroductionImages {
   private readonly waiting = new Set<() => void>()
 
   private wakeReaders(): void {
-    if (this.activeBytes === INTRODUCTION_IMAGE_ACTIVE_BYTES) return
+    if (this.activeBytes === INTRODUCTION_PREVIEW_ACTIVE_BYTES) return
     for (const start of this.waiting) {
       if (this.activeReads >= INTRODUCTION_IMAGE_MAX_CONCURRENT_READS) break
       start()
@@ -115,7 +137,7 @@ export class PackageIntroductionImages {
       const start = (): void => {
         if (
           this.activeReads >= INTRODUCTION_IMAGE_MAX_CONCURRENT_READS ||
-          this.activeBytes + needed > INTRODUCTION_IMAGE_ACTIVE_BYTES
+          this.activeBytes + needed > INTRODUCTION_PREVIEW_ACTIVE_BYTES
         )
           return
         this.waiting.delete(start)
@@ -142,7 +164,7 @@ export class PackageIntroductionImages {
     // when full, then retry the same shared promise once enough bytes are free.
     let needed = 1
     const reserve = (bytes: number): boolean => {
-      if (this.activeBytes + bytes > INTRODUCTION_IMAGE_ACTIVE_BYTES) {
+      if (this.activeBytes + bytes > INTRODUCTION_PREVIEW_ACTIVE_BYTES) {
         needed = bytes
         return false
       }
@@ -169,8 +191,13 @@ export class PackageIntroductionImages {
   }
 
   retain(image: IntroductionImage): ImageUse | undefined {
-    const size = 'file' in image ? image.file.size : image.size
-    if (!canPreviewIntroductionImage(image.mimeType, size)) return undefined
+    if ('asset' in image) {
+      const { size } = image.asset
+      if (size !== undefined && (size <= 0 || size > MAX_DIRECTORY_IMAGE_BYTES)) return
+    } else if (
+      !canPreviewIntroductionImage(image.mimeType, 'file' in image ? image.file.size : image.size)
+    )
+      return
 
     const key = introductionImageIdentity(image)
     let entry = this.entries.get(key)

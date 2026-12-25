@@ -259,6 +259,8 @@ export function HostedBrowser({
           case 'child-closed':
           case 'missing-resource':
           case 'film-ready':
+          case 'directory-failed':
+          case 'package-asset-request':
           case 'package-image-request':
           case 'package-image-release':
           case 'attachment':

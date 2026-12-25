@@ -20,6 +20,16 @@ import type {
   ManagedPreviewResource
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
+import {
+  directoryReader,
+  type IntroductionSources
+} from '@/lib/package-attachments/package-introduction-assets'
+import {
+  introductionAssetMime,
+  validIntroductionAsset,
+  introductionQueue
+} from '../../../../../shared/introduction-assets'
+import { prepareIntroductionImage } from '../../../../../shared/introduction-runtime'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
@@ -42,8 +52,11 @@ type HandleImage = (message: FrameImageMessage, reply: (chunk: ImageChunk) => Pr
 // or a late read cannot interfere with the next request for the same image.
 function imageHandler(
   imagesById: Map<string, IntroductionImage>,
+  assets: Map<string, Blob>,
+  reader: ReturnType<typeof directoryReader>,
   signal: AbortSignal
 ): HandleImage {
+  const queue = introductionQueue()
   const images = new PackageIntroductionImages()
   const leases = new Map<string, { requestId: number; release: () => void }>()
   signal.addEventListener(
@@ -54,7 +67,25 @@ function imageHandler(
     },
     { once: true }
   )
-  return ({ id, requestId, type }, reply) => {
+  // Only prevalidated dependencies and image/text lookups inside this revision
+  // can be requested. Never pass a guest path to the filesystem.
+  const readAsset = async (path: string): Promise<Blob> => {
+    const prepared = assets.get(path)
+    if (prepared) return prepared
+    const mimeType = introductionAssetMime(path)
+    if (!reader || !mimeType || !validIntroductionAsset(path)) throw Error()
+    const image = mimeType.startsWith('image/')
+    if (!image && mimeType !== 'application/json' && mimeType !== 'text/plain') throw Error()
+    return queue(signal, () =>
+      reader.prepare(path, signal, async (blob) => {
+        const value = image ? await prepareIntroductionImage({ path, mimeType, blob }) : blob
+        assets.set(path, value)
+        return value
+      })
+    )
+  }
+  return (message, reply) => {
+    const { id, requestId, type } = message
     if (signal.aborted || !Number.isSafeInteger(requestId) || requestId <= 0) return
     const previous = leases.get(id)
     if (type === 'package-image-release') {
@@ -64,16 +95,19 @@ function imageHandler(
       }
       return
     }
+    if (previous?.requestId === requestId) return
     const image = imagesById.get(id)
-    if (!image || previous?.requestId === requestId) return
-    previous?.release()
-    const lease = images.retain(image)
+    const lease =
+      message.type === 'package-asset-request'
+        ? { blob: readAsset(message.path), release: () => {} }
+        : image && images.retain(image)
     if (!lease) return
+    previous?.release()
     const active = { requestId, release: lease.release }
     leases.set(id, active)
     const deliver = async (): Promise<void> => {
       const blob = await lease.blob
-      if (!blob) throw Error()
+      if (!blob?.size) throw Error()
       // Bound both IPC and WebSocket frames, including previews larger than 8 MiB.
       const size = 768 * 1024
       for (let i = 0; i < blob.size; i += size) {
@@ -90,20 +124,25 @@ function imageHandler(
         })
       }
     }
-    void deliver().catch(() => {
-      if (leases.get(id) !== active) return
-      lease.release()
-      leases.delete(id)
-      void reply({ type: 'image-chunk', id, requestId, data: '', mime: '', last: true }).catch(
-        () => {}
-      )
-    })
+    void deliver()
+      .then(() => {
+        if (type === 'package-asset-request' && leases.get(id) === active) leases.delete(id)
+      })
+      .catch(() => {
+        if (leases.get(id) !== active) return
+        lease.release()
+        leases.delete(id)
+        void reply({ type: 'image-chunk', id, requestId, data: '', mime: '', last: true }).catch(
+          () => {}
+        )
+      })
   }
 }
 
 export function PackageIntroductionFrame({
   content,
   attachmentsKey,
+  assets,
   attachment,
   onOpenLink,
   resolveImage,
@@ -112,6 +151,7 @@ export function PackageIntroductionFrame({
 }: {
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
+  assets?: IntroductionSources
   attachment?: PackageIntroductionAttachment
   onOpenLink: (destination: string) => void
   resolveImage?: ResolvePackageIntroductionImage
@@ -129,8 +169,8 @@ export function PackageIntroductionFrame({
       ? attachment
       : { projectId: undefined, sessionId: undefined }
   const frameInput = useMemo(
-    () => ({ content, attachmentsKey, path, projectId, sessionId, draftId: draftId ?? id }),
-    [content, attachmentsKey, path, projectId, sessionId, draftId, id]
+    () => ({ content, attachmentsKey, assets, path, projectId, sessionId, draftId: draftId ?? id }),
+    [content, attachmentsKey, assets, path, projectId, sessionId, draftId, id]
   )
   const [result, setResult] = useState<{
     frameInput: typeof frameInput
@@ -155,22 +195,35 @@ export function PackageIntroductionFrame({
           }
     async function prepare(): Promise<void> {
       const images = new Map<string, IntroductionImage>()
-      const html = introductionDocumentParts(content, resolve)
-        .map((part) => {
-          if (typeof part === 'string') return part
-          images.set(part.id, part.image)
-          const escaped = part.destination
-            .replaceAll('&', '&amp;')
-            .replaceAll('"', '&quot;')
-            .replaceAll('<', '&lt;')
-          return 'data-open-science-image-id="' + part.id + '" data-package-link="' + escaped + '"'
-        })
-        .join('')
+      const reader = directoryReader(frameInput.assets)
+      const prepared = new Map<string, Blob>()
+      const parts = await introductionDocumentParts(content, resolve, signal, reader)
+      const markup = parts.map((part) => {
+        if (typeof part === 'string') return part
+        if ('asset' in part) {
+          const { blob, ...reference } = part
+          prepared.set(part.asset, blob)
+          return reference
+        }
+        images.set(part.id, part.image)
+        const escaped = part.destination
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll('<', '&lt;')
+        return 'data-open-science-image-id="' + part.id + '" data-package-link="' + escaped + '"'
+      })
+      // The guest owns its blob URLs. Transfer the manifest through the same
+      // bounded channel as the assets so large notes do not grow the IPC request.
+      if (reader) prepared.set('', new Blob([JSON.stringify(markup)], { type: 'application/json' }))
+      const html = reader
+        ? '<!doctype html><meta name="open-science-introduction-directory" content="1">'
+        : markup.join('')
       const resource = await acquireIntroductionResource(
         { ...request, browserDocument: { html, assets: [] } },
         signal
       )
-      if (!signal.aborted) setResult({ frameInput, resource, image: imageHandler(images, signal) })
+      if (!signal.aborted)
+        setResult({ frameInput, resource, image: imageHandler(images, prepared, reader, signal) })
     }
     void prepare().catch(() => {
       if (!signal.aborted) {

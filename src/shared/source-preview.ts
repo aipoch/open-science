@@ -48,11 +48,18 @@ export type SourceLinkMetadata = { title?: string; description?: string; imageUr
 
 export const BROWSER_DATA_CHANNEL = 'source-preview:data'
 export const BROWSER_EVENT_CHANNEL = 'source-preview:browser'
-export type FrameImageMessage = {
-  type: 'package-image-request' | 'package-image-release'
-  id: string
-  requestId: number
-}
+export type FrameImageMessage =
+  | {
+      type: 'package-asset-request'
+      id: string
+      requestId: number
+      path: string
+    }
+  | {
+      type: 'package-image-request' | 'package-image-release'
+      id: string
+      requestId: number
+    }
 export type BrowserGuestEvent = { guestId: number } & (
   | {
       type: 'history'
@@ -63,6 +70,7 @@ export type BrowserGuestEvent = { guestId: number } & (
   | { type: 'exit-fullscreen' }
   | { type: 'missing-resource'; path: string }
   | { type: 'film-ready'; duration?: number }
+  | { type: 'directory-failed' }
   | { type: 'file-drag' }
   | { type: 'branch' }
   | { type: 'chapter'; path: string; background: boolean }

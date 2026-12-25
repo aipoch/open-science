@@ -10,6 +10,7 @@ import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex,
@@ -94,11 +95,13 @@ async function render(
   {
     reservedFileCount,
     legacyHtmlSource,
+    introductionPaths,
     expand = true,
     read = vi.fn()
   }: {
     reservedFileCount?: number
     legacyHtmlSource?: { id: string; sha256: string }
+    introductionPaths?: string[]
     expand?: boolean
     read?: Mock
   } = {}
@@ -148,7 +151,14 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
+        selection={{
+          index,
+          readOnly: false,
+          introduction,
+          reservedFileCount,
+          legacyHtmlSource,
+          introductionPaths
+        }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -217,6 +227,60 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   expect(
     packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
   ).toHaveLength(1)
+})
+
+it('rejects an introduction folder that cannot fit alongside existing files before upload', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
+  stageLocalFile.mockRejectedValueOnce(new Error('Unexpected upload'))
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/introduction.html', 'Guide'),
+    ...Array.from({ length: PACKAGE_MAX_ATTACHMENT_ENTRIES - 1 }, (_, i) =>
+      folderFile(`intro/assets/${i}.png`, 'x')
+    )
+  )
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+  expect(ui.getByRole('alert').textContent).toContain('too many items')
+})
+
+it('stores assets from an introduction folder in the draft', async () => {
+  const entry = new File(['<img src="./assets/logo.png">'], 'introduction.html', {
+    type: 'text/html'
+  })
+  const asset = new File(['png'], 'logo.png', { type: 'image/png' })
+  Object.defineProperty(entry, 'webkitRelativePath', { value: 'intro/introduction.html' })
+  Object.defineProperty(asset, 'webkitRelativePath', { value: 'intro/assets/logo.png' })
+  const { updates, ui, flush } = await render(savedIndex(), undefined, undefined, undefined, {
+    expand: true
+  })
+
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/.DS_Store', ''),
+    entry,
+    asset,
+    folderFile('intro/assets/Thumbs.db', 'x'),
+    folderFile('intro/.git/file', 'x')
+  )
+
+  const draft = updates.at(-1)
+  expect(draft?.folderUploads).toEqual([
+    expect.objectContaining({ path: 'assets/logo.png', size: asset.size })
+  ])
+  const editor = ui.getByRole('textbox', { name: 'introduction.html' })
+  await act(async () => changeNote(editor, ''))
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe('')
+  await act(async () => {
+    undo(noteView(editor))
+  })
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe(draft?.introduction)
+  await act(async () => changeNote(editor, '<p>Edited</p>'))
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.folderUploads).toEqual(draft?.folderUploads)
+  expect(updates.at(-1)?.introduction).toBe('<p>Edited</p>')
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {
@@ -302,6 +366,63 @@ function folderFile(path: string, content: string | Uint8Array<ArrayBuffer>): Fi
 
 const pickFolder = (...files: File[]): Promise<void> =>
   pick('[role="tabpanel"] input[webkitdirectory]', ...files)
+
+it('keeps introduction assets out of business files when selecting a resource folder', async () => {
+  const { updates, ui } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/fig.png', 'business'),
+    folderFile('Study/introduction/assets/fig.png', 'mark'),
+    folderFile('Study/introduction/introduction.md', '![Mark](./assets/fig.png)')
+  )
+  const draft = updates.at(-1)!
+  expect(draft.folderUploads).toEqual([expect.objectContaining({ path: 'assets/fig.png' })])
+  expect(draft.categories.map((category) => category.name)).toEqual(['Study'])
+  expect(draft.files.map((file) => file.originalName).sort()).toEqual([
+    'fig.png',
+    'introduction.md'
+  ])
+  expect(ui.queryByRole('alert')).toBeNull()
+})
+
+it('recognizes a standalone introduction folder without adding a business category', async () => {
+  const { updates } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Introduction/introduction.html', '<p>Guide</p>'),
+    folderFile('Introduction/styles/main.css', 'body {}')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introduction: '<p>Guide</p>',
+    folderUploads: [{ path: 'styles/main.css' }],
+    files: [],
+    categories: []
+  })
+})
+
+it.each(['Study/introduction.md', 'Other/introduction/assets/other.png'])(
+  'does not mix an introduction folder with %s',
+  async (other) => {
+    const { updates, ui, stageLocalFile } = await render(savedIndex())
+    await pickFolder(
+      folderFile('Study/introduction/introduction.html', '<p>Guide</p>'),
+      folderFile(other, 'other')
+    )
+    expect(ui.getByRole('alert').textContent).toContain('exactly one nonempty')
+    expect(stageLocalFile).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+  }
+)
+
+it('rejects an invalid introduction before staging any business files', async () => {
+  const { updates, ui, stageLocalFile } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/data.csv', 'data'),
+    folderFile('Study/introduction/introduction.md', 'Study'),
+    folderFile('Study/introduction/styles/main.css', 'body {}')
+  )
+  expect(ui.getByRole('alert').textContent).toContain('styles/main.css')
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+})
 
 it('uses the selected HTML introduction and keeps the previous Markdown draft intact', async () => {
   const { ui, updates } = await render(savedIndex())
@@ -859,6 +980,72 @@ it('uses English labels for non-ASCII file and resource names without changing l
   expect(updates).toEqual([])
 })
 
+it('separates introduction assets from business files across directory and format changes', async () => {
+  const write = mockPromptClipboard()
+  const index = introIndex('md', 1, 2)
+  index.files[1].name = index.files[1].originalName = 'logo.png'
+  const { ui } = await render(index, undefined, undefined, 'M', {
+    introductionPaths: ['assets/logo.png']
+  })
+  const copy = async (format: 'md' | 'html'): Promise<string> => {
+    const help = ui.getByRole('button', { name: 'Help for introduction.' + format })
+    const button = await openIntroductionHelp(help)
+    await act(async () => button.click())
+    await act(async () => help.click())
+    return write.mock.calls.at(-1)![0]
+  }
+  const md = await copy('md')
+  expect(md).toContain(
+    'Introduction assets (examples only)\n{"path":"./assets/logo.png","type":"image/png"}'
+  )
+  expect(md).toContain(
+    'Business attachments and resources (examples only)\n{"name":"logo.png","destination":"./logo.png"'
+  )
+  expect(md).toContain('![Logo](./assets/logo.png)')
+  expect(md).toContain('group attachments by purpose')
+  expect(md).toContain('[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)')
+  expect(md).toContain('Images are loaded on demand.')
+  expect(md).not.toMatch(/getAssetText|Base64|10,000/)
+
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('Private/introduction.html', '<p>Private draft</p>'),
+    folderFile('Private/data/图 #1.json', '{"secret":123}')
+  )
+  const html = await copy('html')
+  for (const [format, prompt] of Object.entries({ md, html })) {
+    expect(prompt.split('\n\n')[0]).toContain('ask the user which files or folder to process')
+    expect(prompt).toContain('without asking for confirmation, even for a single file')
+    expect(prompt).toContain('wait for their answer')
+    expect(prompt).toContain('one resource folder')
+    expect(prompt).toContain(`introduction/introduction.${format}`)
+    expect(prompt).toContain('without asking which list to use')
+    expect(prompt).toContain('package attachment index')
+    expect(prompt).toContain('All snippets and both lists below are examples only.')
+    expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+    expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
+  }
+  expect(html).toContain('<link rel="stylesheet" href="./styles/main.css">')
+  expect(html).toContain(
+    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
+  )
+  expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
+  expect(html).toContain('introduction/styles/ for CSS')
+  expect(html).toContain('A simple text introduction can use just the entry file.')
+  expect(html).toContain('For rich or interactive pages')
+  expect(html).toContain('Avoid @import, image-set()')
+  expect(html).toContain('Base64')
+  expect(html).toContain('10,000')
+  expect(html).toContain('8 MiB')
+  expect(html).toContain('paginate')
+  expect(html).toContain('Preserve source values, units and field meanings')
+  expect(html).toContain('introduction.getAssetText')
+  expect(html).toContain('introduction.getAssetUrl')
+  expect(html).not.toMatch(/"path":"\.\/assets\/logo.png"|Private|secret/)
+  await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'md')
+  expect(await copy('md')).toBe(md)
+})
+
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
   const index = savedIndex(2, 1)
   Object.assign(index.files[0], {
@@ -883,7 +1070,9 @@ it('copies the introduction prompt with the same destinations as the attachment 
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
+  expect(clipboard).toContain(
+    'Business attachments and resources (examples only)\n{"name":"results.csv"'
+  )
   expect(clipboard).toContain('./results%20%282%29.csv')
   expect(clipboard).not.toContain('Category 0/')
   expect(clipboard).not.toContain('original-1.txt')
@@ -911,7 +1100,9 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.html')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).not.toContain('Actual attachments')
+  expect(clipboard).toContain('Introduction assets (examples only)\nNo examples')
+  expect(clipboard).toContain('Business attachments and resources (examples only)\nNo examples')
+  expect(clipboard).not.toContain('./logo.png')
   expect(clipboard).toContain('<a href=')
   expect(clipboard).toContain('<img src=')
   expect(clipboard).not.toContain('Private draft')

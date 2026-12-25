@@ -269,6 +269,11 @@ function BrowserContent({
         void document.exitFullscreen().catch(reportFailure)
       return
     }
+    if (event.type === 'directory-failed') {
+      if (engine === 'file' && application?.introduction)
+        setOperationError(t("HTML couldn't be read for preview"))
+      return
+    }
     if (event.type === 'missing-resource') {
       if (engine === 'file' && event.path && event.path !== 'favicon.ico') {
         let path = event.path
@@ -300,7 +305,11 @@ function BrowserContent({
       }
       return
     }
-    if (event.type === 'package-image-request' || event.type === 'package-image-release') {
+    if (
+      event.type === 'package-asset-request' ||
+      event.type === 'package-image-request' ||
+      event.type === 'package-image-release'
+    ) {
       if (engine === 'file' && application?.introduction) {
         const guest = fileRef.current
         introduction?.image?.(event, async (chunk) => {

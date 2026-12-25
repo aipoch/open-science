@@ -529,7 +529,7 @@ test('marketplace hides unavailable official and team attachments without downlo
     await app.restoreTeamFixtureSession(team.origin)
     const page = app.page
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
-    await app.setMainWindowSizeAndViewport(1440, 960)
+    await app.setMainWindowSizeAndViewport(1440, 720)
     await page.route('**/usecases/**/cover.png', (route) =>
       route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
     )

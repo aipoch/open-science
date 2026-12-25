@@ -76,6 +76,7 @@ export type PreviewProtocolResource = Pick<
         size: number
         signal?: AbortSignal
         introductionDownload?: boolean
+        draftFrame?: true
         sandboxedAttachment?: boolean
         verifyUnchanged: () => Promise<void>
       }

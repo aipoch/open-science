@@ -22,6 +22,7 @@ export const browserEvent = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('branch') }),
   z.strictObject({ type: z.literal('child-closed') }),
   z.strictObject({ type: z.literal('clear-failed') }),
+  z.strictObject({ type: z.literal('directory-failed') }),
   z.strictObject({ type: z.literal('file-drag') }),
   z.strictObject({ type: z.literal('error'), reason: z.enum(['navigation', 'unavailable']) }),
   z.strictObject({ type: z.literal('link-menu'), url: z.string(), ...point }),
@@ -48,6 +49,12 @@ export const browserEvent = z.discriminatedUnion('type', [
     type: z.enum(['package-image-request', 'package-image-release']),
     id: z.string().regex(/^image-[0-9]{1,6}$/),
     requestId: z.int().nonnegative()
+  }),
+  z.strictObject({
+    type: z.literal('package-asset-request'),
+    id: z.string().regex(/^asset-[0-9]{1,6}$/),
+    requestId: z.int().positive(),
+    path: z.string().max(512)
   }),
   z.strictObject({ type: z.literal('found'), found: z.boolean() }),
   z.strictObject({ type: z.literal('selection'), text: z.string().max(textLimit) }),

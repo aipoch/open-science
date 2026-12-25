@@ -94,6 +94,7 @@ type Input = {
   edits?: PackageNotePage[]
   offset: number
   readPage: ReadPage
+  paths?: string[]
   files: NoteFile[]
 }
 type Result = Pick<Input, 'documentId' | 'text' | 'edits'> & {
@@ -112,6 +113,7 @@ export function usePackageNoteCheck({
   edits,
   offset,
   readPage,
+  paths,
   files
 }: Input): ReturnType<typeof pageDiagnostics> & {
   issues: NoteIssue[]
@@ -205,8 +207,8 @@ export function usePackageNoteCheck({
     active && (oversized ? 'limit' : pages === null ? 'transient' : current && previous.failure)
   const isChecking = active && !failure && !current && checking
   const issues = useMemo(
-    () => (previous && current && !failure ? matchReferences(previous.refs, files) : []),
-    [previous, current, files, failure]
+    () => (previous && current && !failure ? matchReferences(previous.refs, files, paths) : []),
+    [previous, current, files, failure, paths]
   )
   const diagnostics = useMemo(
     () => pageDiagnostics(isChecking ? [] : issues, previous?.pages ?? [], offset),

@@ -1,3 +1,5 @@
+import { useMemo } from 'react'
+import type { IntroductionSources } from './package-introduction-assets'
 import {
   getPackageIntroduction,
   isPackageIntroductionFilename,
@@ -44,6 +46,7 @@ export function resolveIntroductionImage(
 
 export type PackageIntroductionReader = {
   revision?: number
+  assets?: IntroductionSources
   size?: number
   onOpenLink: (destination: string) => boolean
   resolveImage?: ResolvePackageIntroductionImage
@@ -57,6 +60,27 @@ export function isPackageIntroductionCandidate(item: PreviewFileItem): boolean {
   )
 }
 
+function useDirectorySource(index?: PackageAttachmentIndex): IntroductionSources | undefined {
+  // Attachment list refreshes recreate the same rows on focus. Keep the running page until
+  // the session or indexed entry changes.
+  const { projectId, sessionId, revision } = index ?? {}
+  const entry = getPackageIntroduction(index)
+  const attachmentId = entry?.id
+  const expectedSha256 = entry?.sha256
+  return useMemo<IntroductionSources | undefined>(
+    () =>
+      attachmentId && expectedSha256 && projectId && sessionId
+        ? {
+            attachmentId,
+            expectedSha256,
+            expectedRevision: revision,
+            scope: { projectId, sessionId }
+          }
+        : undefined,
+    [attachmentId, expectedSha256, projectId, sessionId, revision]
+  )
+}
+
 export function usePackageIntroduction(
   item: PreviewFileItem,
   caseReader?: PackageIntroductionReader
@@ -65,12 +89,13 @@ export function usePackageIntroduction(
   const { groups, error, pending } = usePackageAttachments(
     candidate && item.source === 'packageAttachment' ? item.projectId : undefined
   )
-  if (!candidate) return
-  if (item.source === 'caseAttachment') return caseReader ?? 'unavailable'
-  if (pending) return 'loading'
   const group = groups.find(
     ({ index }) => index.projectId === item.projectId && index.sessionId === item.sessionId
   )
+  const assets = useDirectorySource(group?.hasIntroductionDirectory ? group.index : undefined)
+  if (!candidate) return
+  if (item.source === 'caseAttachment') return caseReader ?? 'unavailable'
+  if (pending) return 'loading'
   const file = group?.index.files.find(
     (file) => packageAttachmentPreviewPath(file.id, file.sha256) === item.path
   )
@@ -81,6 +106,7 @@ export function usePackageIntroduction(
 
   return {
     revision: group.index.revision,
+    assets,
     size: file.size,
     onOpenLink(destination) {
       const target = resolvePackageNoteLink(group.index, destination)

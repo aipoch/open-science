@@ -1102,6 +1102,17 @@ class AgentMcpHttpHost {
       return
     }
     const isInitializationRequest = isJSONRPCRequest(body) && body.method === 'initialize'
+    if (isInitializationRequest) {
+      // Record only the validated route kind. The URL and headers contain credentials.
+      response.once('close', () => {
+        log.info('MCP HTTP initialize', {
+          operation: kind,
+          initializeReceived: true,
+          httpStatus: response.headersSent ? response.statusCode : undefined,
+          outcome: response.writableFinished ? 'finished' : 'aborted'
+        })
+      })
+    }
     const cancellationRequest = CancelledNotificationSchema.safeParse(body).success
     const revoked =
       this.sessions.get(routingId) !== registered ||

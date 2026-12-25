@@ -978,8 +978,11 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
     form: '页面表单保留'
   })
   expect(sourceDocumentRequestCount).toBe(1)
+  const pixelRatio = (): Promise<number> => page.evaluate(() => window.devicePixelRatio)
+  const baseline = await pixelRatio()
   await app.setMainWindowSize(1400, 950)
   await app.setMainWindowZoomFactor(1.25)
+  await expect.poll(pixelRatio).toBeCloseTo(baseline * 1.25, 2)
   await expect(sourceFrame).toBeVisible()
   const rightClickTarget = nativePage.getByRole('heading', { name: 'Fixture source' })
   // Capture the real guest click: resize/zoom can invalidate bounds read before input dispatch.

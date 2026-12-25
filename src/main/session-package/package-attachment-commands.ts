@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
+  getPackageIntroduction,
   packageAttachmentDeleteSchema,
   packageAttachmentVersionSchema,
   packageAttachmentProjectSchema,
@@ -21,6 +22,7 @@ import { isImportedResearchSession } from '../storage/session-package-state'
 import type { UploadCommandOwner } from '../uploads/command-owner'
 import type { ApplicationInvocation } from '../application-command-router'
 import { fileChecksum } from './archive'
+import { hasIntroductionDirectory } from './attachment-archive-index'
 import type { SessionPackageService } from './service'
 
 export function createPackageAttachmentCommands(
@@ -82,7 +84,15 @@ export function createPackageAttachmentCommands(
           })
           if (index && (index.files.length || index.resourceReferences?.length)) {
             const readOnly = await isImportedResearchSession(root, projectId, source.id)
-            groups.push({ index, title: source.title, readOnly })
+            const hasDirectory =
+              getPackageIntroduction(index) &&
+              (await hasIntroductionDirectory(join(root, key, child.name)))
+            groups.push({
+              index,
+              title: source.title,
+              readOnly,
+              ...(hasDirectory && { hasIntroductionDirectory: true })
+            })
           }
         } catch (error) {
           createLogger('session-package').warn('Could not list Session attachments', {
@@ -167,7 +177,8 @@ export function createPackageAttachmentCommands(
       await session(projectId, sessionId)
       const attachments = surfaces.sessionPackageService.packageAttachments
       if (memberPath !== undefined) {
-        if (!expectedSha256) throw new Error('Missing archive identity.')
+        if (!expectedSha256 || options.relativePath !== undefined)
+          throw new Error('Missing archive identity.')
         const lease = await attachments.openPreview(
           { projectId, sessionId },
           attachmentId,
