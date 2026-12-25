@@ -112,6 +112,8 @@
     "src/main/database/image-generation-usage.test.ts",
     "src/main/database/migrations/0060-image-models.ts",
     "src/main/database/migrations/0061-team-literature-links.ts",
+    "src/main/database/migrations/0062-literature-collection-search.ts",
+    "src/main/database/literature-collection-search-migration.test.ts",
     "src/main/database/image-task-provenance.test.ts",
     "src/main/database/storage-maintenance.ts",
     "src/main/database/storage-maintenance.test.ts"
