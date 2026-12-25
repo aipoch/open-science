@@ -2029,6 +2029,32 @@ describe('LiteratureCatalog', () => {
     )
   })
 
+  it('matches legacy collections whose stored name uses full-width characters', async () => {
+    const catalog = await setup()
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Legacy' })
+    await client!.literatureCollection.update({
+      where: { id: collection.id },
+      data: { name: 'ＡＢＣ', nameKey: 'ａｂｃ', description: 'ＦｏｏＢａｒ' }
+    })
+
+    for (const query of ['ABC', 'ＡＢＣ']) {
+      expect(
+        await catalog.search({ scope: 'global-search', entryKind: 'collection', query })
+      ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+      expect(await catalog.search({ scope: 'collections', query })).toMatchObject({
+        totalCount: 1,
+        entries: [{ id: collection.id, name: 'ＡＢＣ' }]
+      })
+    }
+    expect(
+      await catalog.search({ scope: 'global-search', entryKind: 'collection', query: 'foo' })
+    ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+    expect(await catalog.search({ scope: 'collections', query: 'foo' })).toMatchObject({
+      totalCount: 0,
+      entries: []
+    })
+  })
+
   it('excludes deleted project membership from item views and counts', async () => {
     const catalog = await setup()
     const projects = new ProjectRepository(async () => client!)
