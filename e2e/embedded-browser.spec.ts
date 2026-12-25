@@ -2649,8 +2649,14 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
   }
   const web = await browser.newPage({ viewport: { width: 1150, height: 810 } })
   const requests: string[] = []
+  let hoveredPath = ''
   const server = createServer((req, res) => {
     const path = req.url || '/'
+    if (path.startsWith('/hover/read/')) {
+      hoveredPath = path.slice('/hover'.length)
+      res.writeHead(204).end()
+      return
+    }
     if (path === '/chart.js') {
       res
         .writeHead(200, { 'Content-Type': 'text/javascript' })
@@ -2664,7 +2670,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
       .end(
         '<title>Paper ' +
           path +
-          '</title><a style="display:block;padding:50px" href="/read/' +
+          `</title><a style="display:block;padding:50px" onpointerenter="fetch('/hover'+location.pathname)" href="/read/` +
           next +
           '">Read next</a>'
       )
@@ -2738,6 +2744,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
           else await page.screenshot({ path, animations: 'disabled' })
         }
         requests.length = 0
+        hoveredPath = ''
         for (const index of [0, 1]) {
           await page.getByRole('link', { name: 'Read /read/' + index }).click()
           await expect(
@@ -2749,8 +2756,16 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
         await expect.poll(connections).toBe(3)
         const multiple = sample()
         const begin = Date.now()
+        const position = { x: 50, y: 50 }
         for (let i = 2; i <= 16; i++) {
-          await surface.click({ position: { x: 50, y: 50 } })
+          // A committed URL can precede the guest's first interactive frame.
+          await expect
+            .poll(async () => {
+              await surface.hover({ position })
+              return hoveredPath
+            })
+            .toBe('/read/' + (i - 1))
+          await surface.click({ position })
           await expect(field).toHaveValue(origin + '/read/' + i)
         }
         const chainMs = Date.now() - begin

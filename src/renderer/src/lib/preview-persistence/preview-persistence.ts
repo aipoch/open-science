@@ -743,12 +743,14 @@ export const usePreviewPersistence = (
     const unsubscribe = usePreviewWorkbenchStore.subscribe((state, previous) => {
       if (!state.activeProjectId) return
       if (suppressedConflictRestoreSaves.has(state.activeProjectId)) return
-      if (
+      const tabsChanged =
         state.items !== previous.items ||
         state.activeItemId !== previous.activeItemId ||
         state.activeProjectId !== previous.activeProjectId
-      )
-        saveBrowserSession(state.activeProjectId, state.items, state.activeItemId)
+      // Composer hydration also updates this store. Saving its placeholder panel
+      // before the project loads can overwrite the last open state on restart.
+      if (!tabsChanged && state.panelState === previous.panelState) return
+      if (tabsChanged) saveBrowserSession(state.activeProjectId, state.items, state.activeItemId)
       schedulePreviewSave({
         projectId: state.activeProjectId,
         state: toPersistedPreviewState(state)
