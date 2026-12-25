@@ -17,7 +17,7 @@ import {
 } from './migration-service'
 
 const migrationId = '0052_literature_personal_note_search'
-const currentMigrationId = '0061_team_literature_links'
+const currentMigrationId = '0062_literature_collection_search'
 const historicalManifest = MIGRATION_MANIFEST.filter(({ id }) => id < migrationId)
 let root: string
 let client: PrismaClient
@@ -41,14 +41,10 @@ async function seedHistoricalDatabase(): Promise<void> {
       CASE WHEN n = 501 THEN '' ELSE ${note} END,
       7, 'read', 1700000000000, 1700000001000, CASE WHEN n = 0 THEN 1700000002000 ELSE NULL END
     FROM rows`
-  await client.literatureCollection.create({
-    data: {
-      id: 'collection',
-      name: 'Methods',
-      nameKey: 'methods',
-      items: { create: { itemId: 'paper-001' } }
-    }
-  })
+  await client.$executeRaw`INSERT INTO "LiteratureCollection" (id, name, "nameKey", "createdAt", "updatedAt")
+    VALUES ('collection', 'Methods', 'methods', 1700000000000, 1700000000000)`
+  await client.$executeRaw`INSERT INTO "LiteratureCollectionItem" ("collectionId", "itemId")
+    VALUES ('collection', 'paper-001')`
 }
 
 it('backfills existing personal notes in bounded batches without changing source data or history', async () => {
@@ -56,7 +52,7 @@ it('backfills existing personal notes in bounded batches without changing source
   const items = await client.$queryRaw<
     Array<Record<string, unknown>>
   >`SELECT * FROM "LiteratureItem" ORDER BY id`
-  const collections = await client.literatureCollection.findMany({ include: { items: true } })
+  const collections = await client.$queryRaw`SELECT * FROM "LiteratureCollection" ORDER BY id`
   const ledger = await client.$queryRaw`SELECT * FROM "_open_science_migrations" ORDER BY id`
 
   expect(await migrateApplicationDatabase(client)).toMatchObject({
@@ -72,6 +68,7 @@ it('backfills existing personal notes in bounded batches without changing source
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
+      '0061_team_literature_links',
       currentMigrationId
     ]
   })
@@ -81,9 +78,10 @@ it('backfills existing personal notes in bounded batches without changing source
       normalizedPersonalNote: item.personalNote ? 'rna étude биология 这个方法适合我的数据' : ''
     }))
   )
-  expect(await client.literatureCollection.findMany({ include: { items: true } })).toEqual(
-    collections
-  )
+  expect(
+    await client.$queryRaw`SELECT "id", "name", "nameKey", "description", "parentId", "sortOrder",
+      "createdAt", "updatedAt", "revision" FROM "LiteratureCollection" ORDER BY id`
+  ).toEqual(collections)
   expect(
     await client.$queryRaw`SELECT * FROM "_open_science_migrations" WHERE id < ${migrationId} ORDER BY id`
   ).toEqual(ledger)
@@ -173,6 +171,7 @@ it('rolls back the column and ledger when verification fails', async () => {
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
+      '0061_team_literature_links',
       currentMigrationId
     ]
   })
@@ -192,6 +191,7 @@ it('backfills an existing target column when its migration has not been recorded
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
+      '0061_team_literature_links',
       currentMigrationId
     ]
   })

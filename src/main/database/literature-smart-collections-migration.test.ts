@@ -13,16 +13,11 @@ it('adds empty smart storage while preserving ordinary collections, membership a
     await createDatabaseAtReleasedManifest(client)
     await client.$executeRaw`INSERT INTO "LiteratureItem" (id, "itemType", title, "updatedAt")
       VALUES ('paper', 'journalArticle', 'Existing paper', CURRENT_TIMESTAMP)`
-    await client.literatureCollection.create({
-      data: {
-        id: 'ordinary',
-        name: 'Existing',
-        nameKey: 'existing',
-        description: 'Never interpret this as an AI rule',
-        items: { create: { itemId: 'paper', sortOrder: 3 } }
-      }
-    })
-    const before = await client.literatureCollection.findMany({ include: { items: true } })
+    await client.$executeRaw`INSERT INTO "LiteratureCollection" (id, name, "nameKey", description, "createdAt", "updatedAt")
+      VALUES ('ordinary', 'Existing', 'existing', 'Never interpret this as an AI rule', 1700000000000, 1700000000000)`
+    await client.$executeRaw`INSERT INTO "LiteratureCollectionItem" ("collectionId", "itemId", "sortOrder")
+      VALUES ('ordinary', 'paper', 3)`
+    const before = await client.$queryRaw`SELECT * FROM "LiteratureCollection" ORDER BY id`
     for (const table of [
       'ClassificationUsage',
       'LiteratureSmartRunItem',
@@ -69,10 +64,14 @@ it('adds empty smart storage while preserving ordinary collections, membership a
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
-    expect(await client.literatureCollection.findMany({ include: { items: true } })).toEqual(before)
+    expect(
+      await client.$queryRaw`SELECT "id", "name", "nameKey", "description", "parentId", "sortOrder",
+        "createdAt", "updatedAt", "revision" FROM "LiteratureCollection" ORDER BY id`
+    ).toEqual(before)
     expect(await client.literatureSmartCollection.count()).toBe(0)
     expect(await client.classificationUsage.findMany()).toMatchObject([
       {
@@ -191,20 +190,12 @@ it('leaves pre-0045 automatic pause ownership unknown', async () => {
   const client = createProjectDbClient(root)
   try {
     await createDatabaseAtReleasedManifest(client)
-    await client.literatureCollection.create({
-      data: {
-        id: 'paused',
-        name: 'Paused',
-        nameKey: 'paused',
-        smart: {
-          create: {
-            scopeKind: 'library',
-            autoUpdate: true,
-            automaticPauseReason: 'daily-limit'
-          }
-        }
-      }
-    })
+    await client.$executeRaw`INSERT INTO "LiteratureCollection"
+      (id, name, "nameKey", "createdAt", "updatedAt")
+      VALUES ('paused', 'Paused', 'paused', 1700000000000, 1700000000000)`
+    await client.$executeRaw`INSERT INTO "LiteratureSmartCollection"
+      ("collectionId", "scopeKind", "autoUpdate", "automaticPauseReason")
+      VALUES ('paused', 'library', 1, 'daily-limit')`
     await client.literatureSmartRuleRevision.create({
       data: {
         collectionId: 'paused',

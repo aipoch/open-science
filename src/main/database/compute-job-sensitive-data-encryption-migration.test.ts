@@ -108,10 +108,11 @@ describe('Compute Job sensitive data encryption migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ],
       from: '0015_session_model_call_usage',
-      to: '0061_team_literature_links'
+      to: '0062_literature_collection_search'
     })
     await expect(
       access(`${databasePath}.before-0016_compute_job_sensitive_data_encryption.backup`)

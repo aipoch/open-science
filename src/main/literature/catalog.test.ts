@@ -30,6 +30,7 @@ import {
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
 import { searchTitleRank } from '../../shared/search-text'
+import { normalizeLiteratureSearchTextV1 } from '../../shared/literature-search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -2034,7 +2035,13 @@ describe('LiteratureCatalog', () => {
     const collection = await catalog.transact({ kind: 'create-collection', name: 'Legacy' })
     await client!.literatureCollection.update({
       where: { id: collection.id },
-      data: { name: 'ＡＢＣ', nameKey: 'ａｂｃ', description: 'ＦｏｏＢａｒ' }
+      data: {
+        name: 'ＡＢＣ',
+        nameKey: 'ａｂｃ',
+        description: 'ＦｏｏＢａｒ',
+        normalizedName: normalizeLiteratureSearchTextV1('ＡＢＣ'),
+        normalizedDescription: normalizeLiteratureSearchTextV1('ＦｏｏＢａｒ')
+      }
     })
 
     for (const query of ['ABC', 'ＡＢＣ']) {
