@@ -222,7 +222,7 @@ registerResource(
 registerResource(
   'upload_project_file',
   'research',
-  'Upload a user-authorized local file into a writable Project Session. Supply the exact absolute path and retain requestId. After a timeout or disconnect, use get_project_file_upload with the original requestId. Completed retries return the same version; unconfirmed operations must be inspected before creating a new request. The server streams bytes without executing the file or starting Notebook work.',
+  'Upload a user-authorized local file into a writable Project Session. Supply the exact absolute path and retain requestId. The completed receipt returns sourceFileId for the logical file and sourceVersionId for the immutable Version. After a timeout or disconnect, use get_project_file_upload with the original requestId. Completed retries return the same Version; unconfirmed operations must be inspected before creating a new request. The server streams bytes without executing the file or starting Notebook work.',
   {
     projectId,
     sessionId,
@@ -237,7 +237,7 @@ registerResource(
 registerResource(
   'get_project_file_upload',
   'research',
-  'Query the durable outcome of an upload using its original requestId. Pending means still running; unconfirmed means publication could not be established after a failure or restart. Inspect Project files before making a new request. This query never reads the source path or uploads again.',
+  'Query the durable outcome of an upload using its original requestId. A completed result contains the sourceFileId and exact sourceVersionId to pass to start_run.uploadVersionIds or read_project_file. Pending means still running; unconfirmed means publication could not be established after a failure or restart. Inspect Project files before making a new request. This query never reads the source path or uploads again.',
   { requestId },
   read,
   (client, { requestId }, options) => client.getProjectFileUpload(requestId, options)
@@ -245,7 +245,7 @@ registerResource(
 registerResource(
   'list_project_files',
   'research',
-  'List uploaded files and published Artifacts in one Project. Use the returned sourceFileId and sourceVersionId for an exact read; this does not accept filesystem paths.',
+  'List uploaded files and published Artifacts in one Project. For an upload, use the returned sourceFileId and sourceVersionId for an exact read or the Version ID for start_run.uploadVersionIds. Artifact entries have their own published version identity. This does not accept filesystem paths.',
   {
     projectId,
     collection: projectFileCollection.default({ kind: 'all' }),
@@ -259,7 +259,7 @@ registerResource(
 registerResource(
   'read_project_file',
   'research',
-  'Read a bounded range of one exact Project file version identified by Project, source, sourceFileId and sourceVersionId. Never supply a local path or rely on the latest version.',
+  'Read a bounded range of one exact Project file Version identified by Project, source, sourceFileId and sourceVersionId from list_project_files or an upload receipt. Use nextOffset when the result is truncated. Never supply a local path or rely on the latest Version.',
   {
     projectId,
     source: projectFileSource,
@@ -471,7 +471,7 @@ const withNotebookReview = (result, { projectId, sessionId }) =>
 registerResource(
   'execute_notebook',
   'research',
-  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Code review can become pending after admission. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
+  'Execute bounded Python or R code in the current writable Notebook kernel. Save the returned runId as the execution identity and use workingFiles.relativePath for files created by the cell. First-time runtime approval can return waiting_for_user before a Run exists. Code review can become pending after admission. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
   {
     requestId,
     projectId,
@@ -500,7 +500,7 @@ registerResource(
 registerResource(
   'get_notebook_run',
   'research',
-  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. After a service restart, unconfirmed means a saved admission has no matching Run or terminal decision. Keep querying the original ID if needed and do not submit a replacement.',
+  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output and the returned runId for producerRunId when publishing a file. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. After a service restart, unconfirmed means a saved admission has no matching Run or terminal decision. Keep querying the original ID if needed and do not submit a replacement.',
   notebookRunLookup,
   read,
   async (client, args, options) =>
@@ -662,7 +662,7 @@ registerResource(
 registerResource(
   'start_run',
   'research',
-  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. When using an uploaded file, pass its exact sourceVersionId from the upload receipt or project file list in uploadVersionIds. The service stages those files for the Notebook. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect. Uses the configured permissions and can incur model charges.',
+  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. When using an uploaded file, pass its exact sourceVersionId from the upload receipt or project file list in uploadVersionIds. The service stages those Versions for the Notebook and does not accept a local path here. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect before submitting again. Uses the configured permissions and can incur model charges.',
   {
     requestId,
     projectId,

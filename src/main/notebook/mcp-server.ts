@@ -1657,7 +1657,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
       'Execute a persistent Python/R cell.',
       NOTEBOOK_TOOL_REJECTION_GUIDANCE,
       'Uses the session binding, else the installed, enabled app-managed default. Multiple runtimes require explicit binding only without a usable default.',
-      "artifactVersionInputs: this Run's provenance inputs (Upload/Artifact Version IDs); producerRunId=runId.",
+      "artifactVersionInputs: this Run's provenance inputs (Upload/Artifact Version IDs); producerRunId=runId. Save workingFiles[].relativePath for a later Artifact publication and keep it separate from the returned runId.",
       'Foreground for results needed now; background:true for longer independent work.',
       'Save the returned runId; follow dependency-point query guidance.',
       'Accepted background Runs survive Turn end/MCP disconnect; explicitly cancel with background_run.'
@@ -1719,7 +1719,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
   {
     ...toolInput('notebook_state'),
     title: 'Get notebook state',
-    description: 'Get session state or page saved output by run ID and stream. Follow nextOffset.',
+    description: 'Get session state or page saved output by the exact runId and stream. Follow nextOffset. Use the returned runId as producerRunId when publishing a file, never an Artifact version ID.',
     method: 'state',
     mapResult: (raw, input) => {
       const request = asRecord(input) ?? {}
