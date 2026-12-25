@@ -82,6 +82,26 @@ it('uses the selected Session target and a limited context for the active export
   expect(input.prompt).not.toContain('PRIVATE')
   expect(input.target.model).toEqual({ kind: 'required', id: 'test' })
 })
+it('allows longer page generation and reports the deadline separately from cancellation', async () => {
+  const { command, run } = setup()
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  try {
+    run.mockImplementationOnce(async ({ signal }) => {
+      deadline.abort()
+      signal!.throwIfAborted()
+      throw new Error('The generation deadline was ignored')
+    })
+    await expect(command(lease, { ...request, resources: [] })).resolves.toEqual({
+      kind: 'error',
+      reason: 'timeout'
+    })
+    expect(timeout).toHaveBeenCalledWith(300_000)
+    expect(run.mock.calls[0][0].firstTextTimeoutMs).toBe(120_000)
+  } finally {
+    timeout.mockRestore()
+  }
+})
 it.each([
   '<html><body>unfinished',
   '<html><body><script>alert(1)</script></body></html>',

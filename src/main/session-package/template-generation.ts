@@ -79,7 +79,7 @@ export function createTemplateGeneration({
       if (current?.id === request.id) current.controller.abort()
       return { kind: 'error', reason: 'cancelled' }
     }
-    const deadline = AbortSignal.timeout(request.action === 'generate' ? 120000 : 15000)
+    const deadline = AbortSignal.timeout(request.action === 'generate' ? 300_000 : 15_000)
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, lease.signal, deadline])
     let reason: Extract<TemplateResult, { kind: 'error' }>['reason'] = 'catalog'
@@ -143,7 +143,7 @@ export function createTemplateGeneration({
         agentName: 'Introduction designer',
         description: 'Design a package introduction without tools.',
         signal,
-        firstTextTimeoutMs: 60000,
+        firstTextTimeoutMs: 120_000,
         outputLimitBytes: 128 * 1024,
         prompt: JSON.stringify({
           title: session.title.slice(0, 500),

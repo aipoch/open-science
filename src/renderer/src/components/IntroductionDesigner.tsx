@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LayoutTemplate, Sparkles, X } from 'lucide-react'
+import { CircleHelp, LayoutTemplate, PencilLine, Sparkles, X } from 'lucide-react'
 import type {
   IntroductionTemplate,
   TemplateCommand,
@@ -20,6 +20,7 @@ import {
   dialogPanelClassName,
   dialogTitleClassName
 } from './ui/dialog-chrome'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { Textarea } from './ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
 import { matchReferences } from './package-note-check'
@@ -237,9 +238,9 @@ export function IntroductionDesigner({
   const [reload, setReload] = useState(0)
   const [template, setTemplate] = useState<IntroductionTemplate>()
   const selectedCover = template && covers.get(template)
-  const [versions, setVersions] = useState<string[]>([])
+  const [versions, setVersions] = useState<{ html: string; instruction: string }[]>([])
   const [index, setIndex] = useState(0)
-  const [input, setInput] = useState('')
+  const [prompt, setPrompt] = useState<{ index: number; value: string }>()
   const [progress, setProgress] = useState('')
   const [failure, setFailure] = useState<{ reason: Failure; details?: string }>()
   const [candidate, setCandidate] = useState<string>()
@@ -248,7 +249,9 @@ export function IntroductionDesigner({
   const busy = Boolean(progress)
   const pending = busy || !!failure
   const latest = index === versions.length
-  const content = versions[Math.min(index, versions.length - 1)] ?? source
+  const content = (versions[index] ?? versions.at(-1))?.html ?? source
+  const adjusting = prompt?.index === index
+  const failed = latest && failure
   const messages: Record<Failure, string> = {
     timeout: t('Generation timed out. Check your connection and try again.'),
     links: t(
@@ -294,7 +297,7 @@ export function IntroductionDesigner({
       return
     }
     current.current = undefined
-    setVersions([...versions, candidate])
+    setVersions([...versions, { html: candidate, instruction: last.current.instruction }])
     setCandidate(undefined)
     setProgress('')
   }
@@ -307,6 +310,7 @@ export function IntroductionDesigner({
   async function generate(item: IntroductionTemplate, round: Round): Promise<void> {
     if (current.current || disabled) return
     last.current = round
+    setPrompt(undefined)
     onStart()
     setTemplate(item)
     setIndex(versions.length)
@@ -371,11 +375,26 @@ export function IntroductionDesigner({
     setCandidate(undefined)
     setFailure(undefined)
     setProgress('')
+    setPrompt(undefined)
     onAdopt(content)
   }
   const close = (
     <Button type="button" size="icon" variant="ghost" aria-label={t('Close')} onClick={onClose}>
       <X className="size-4" />
+    </Button>
+  )
+  const adjust = !busy && !adjusting && (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={disabled}
+      onClick={() =>
+        setPrompt({ index, value: versions[index]?.instruction ?? last.current.instruction })
+      }
+    >
+      <PencilLine className="size-3.5" />
+      {t('Adjust prompt')}
     </Button>
   )
   if (!template)
@@ -440,10 +459,37 @@ export function IntroductionDesigner({
         {!editing && (
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto rounded-lg bg-muted/30 p-3">
             <div className="flex items-center gap-2">
-              <Sparkles className="size-4 shrink-0 text-primary" />
-              <strong className="min-w-0 flex-1 truncate text-xs">
-                {template.bytes ? template.title : t('Research overview')}
-              </strong>
+              <Sparkles className="size-4 shrink-0 self-start mt-0.5 text-primary" />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1">
+                  <h3 className="text-sm font-semibold">
+                    {t('Generate a Session package introduction page')}
+                  </h3>
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-5 shrink-0 text-muted-foreground"
+                          aria-label={t('How generation works')}
+                        >
+                          <CircleHelp className="size-3.5" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {t(
+                          'Generation uses the model and reasoning settings of the main agent in this Session.'
+                        )}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                  {template.bytes ? template.title : t('Research overview')}
+                </p>
+              </div>
               <Select value={String(index)} onValueChange={(value) => setIndex(Number(value))}>
                 <SelectTrigger aria-label={t('Version')} className="h-7 w-auto gap-2 text-xs">
                   v{index + 1}
@@ -466,7 +512,7 @@ export function IntroductionDesigner({
               {close}
             </div>
             <div className="flex min-h-36 flex-1 overflow-auto flex-col gap-2 rounded-xl border border-primary/25 bg-card p-2">
-              {latest && busy ? (
+              {latest && pending ? (
                 <div
                   aria-hidden="true"
                   className="grid min-h-16 flex-1 place-items-center [container-type:size]"
@@ -479,9 +525,11 @@ export function IntroductionDesigner({
                         <LayoutTemplate className="size-12 text-primary/60" />
                       </div>
                     )}
-                    <div className="absolute inset-y-0 left-0 hidden w-1/3 motion-safe:block motion-safe:animate-[install-progress-indeterminate_2.6s_ease-in-out_infinite]">
-                      <div className="absolute inset-y-0 inset-x-[15%] -skew-x-12 bg-linear-to-r from-transparent via-white/55 to-transparent" />
-                    </div>
+                    {busy && (
+                      <div className="absolute inset-y-0 left-0 hidden w-1/3 motion-safe:block motion-safe:animate-[install-progress-indeterminate_2.6s_ease-in-out_infinite]">
+                        <div className="absolute inset-y-0 inset-x-[15%] -skew-x-12 bg-linear-to-r from-transparent via-white/55 to-transparent" />
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -491,23 +539,18 @@ export function IntroductionDesigner({
                   </pre>
                 </div>
               )}
-              {latest && failure ? (
+              {failed ? (
                 <Alert
                   level="error"
                   role="alert"
                   title={t('Generation failed')}
-                  description={messages[failure.reason]}
+                  description={messages[failed.reason]}
                   diagnostics={
-                    failure.details
-                      ? { mode: 'disclosure', label: t('Technical details'), text: failure.details }
+                    failed.details
+                      ? { mode: 'disclosure', label: t('Technical details'), text: failed.details }
                       : undefined
                   }
-                  actions={{
-                    primary: {
-                      label: t('Regenerate'),
-                      onClick: () => void generate(template, last.current)
-                    }
-                  }}
+                  shadow={false}
                 />
               ) : latest && busy ? (
                 <div className="space-y-2 px-1 py-1.5">
@@ -522,14 +565,34 @@ export function IntroductionDesigner({
                     <div className="h-full w-1/3 rounded-full bg-linear-to-r from-primary/30 via-primary to-primary/60 motion-safe:animate-[install-progress-indeterminate_1.8s_ease-in-out_infinite] motion-reduce:mx-auto" />
                   </div>
                 </div>
-              ) : (
+              ) : null}
+              {!adjusting && !(latest && busy) && (
                 <div className="flex flex-wrap justify-end gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={() => onPreview(true)}>
-                    {t('Preview')}
-                  </Button>
-                  <Button type="button" size="sm" disabled={disabled} onClick={adopt}>
-                    {t('Use this version')}
-                  </Button>
+                  {!failed && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onPreview(true)}
+                    >
+                      {t('Preview')}
+                    </Button>
+                  )}
+                  {adjust}
+                  {failed ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => void generate(template, last.current)}
+                    >
+                      {t('Regenerate')}
+                    </Button>
+                  ) : (
+                    <Button type="button" size="sm" disabled={disabled} onClick={adopt}>
+                      {t('Use this version')}
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -548,33 +611,46 @@ export function IntroductionDesigner({
             )}
           </div>
         )}
-        <div className="flex shrink-0 items-end gap-2">
-          <Textarea
-            className="min-h-12 resize-none text-xs"
-            rows={2}
-            disabled={busy || disabled}
-            maxLength={4096}
-            aria-label={t('Describe changes')}
-            placeholder={t('Describe changes')}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-          />
-          <Button
-            type="button"
-            size="sm"
-            disabled={!input.trim() || busy || disabled}
-            onClick={() => {
-              void generate(template, {
-                source: editing ? source : content,
-                instruction: input.trim()
-              })
-              setInput('')
-            }}
-          >
-            {t('Send')}
-          </Button>
-          {editing && close}
-        </div>
+        {adjusting ? (
+          <div className="flex shrink-0 flex-col gap-2">
+            <Textarea
+              autoFocus
+              className="min-h-14 max-h-32 resize-none text-sm"
+              rows={2}
+              disabled={disabled}
+              maxLength={4096}
+              aria-label={t('Describe changes')}
+              placeholder={t('Describe changes')}
+              value={prompt.value}
+              onChange={(event) => setPrompt({ index, value: event.target.value })}
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setPrompt(undefined)}>
+                {t('Cancel')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!prompt.value.trim() || disabled}
+                onClick={() =>
+                  void generate(template, {
+                    source: editing ? source : failed ? last.current.source : content,
+                    instruction: prompt.value.trim()
+                  })
+                }
+              >
+                {t('Regenerate')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          editing && (
+            <div className="flex items-center justify-end gap-2">
+              {adjust}
+              {close}
+            </div>
+          )
+        )}
       </div>
     </>
   )
