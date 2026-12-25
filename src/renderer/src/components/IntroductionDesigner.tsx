@@ -243,12 +243,17 @@ export function IntroductionDesigner({
   const [versions, setVersions] = useState<{ html: string; instruction: string }[]>([])
   const [index, setIndex] = useState(0)
   const [prompt, setPrompt] = useState<{ index: number; value: string }>()
-  const [progress, setProgress] = useState('')
+  const [repairAttempt, setRepairAttempt] = useState<number>()
   const [failure, setFailure] = useState<{ reason: Failure; details?: string }>()
   const [candidate, setCandidate] = useState<string>()
   const current = useRef<string | undefined>(undefined)
   const last = useRef<Round>({ source, instruction: '' })
-  const busy = Boolean(progress)
+  const busy = repairAttempt !== undefined
+  const progress = candidate
+    ? t('Preview')
+    : repairAttempt
+      ? t('Repairing links ({{attempt}}/2)…', { attempt: repairAttempt })
+      : t('Generating…')
   const pending = busy || !!failure
   const latest = index === versions.length
   const content = (versions[index] ?? versions.at(-1))?.html ?? source
@@ -289,7 +294,7 @@ export function IntroductionDesigner({
   function fail(reason: Failure, details?: string): void {
     current.current = undefined
     setCandidate(undefined)
-    setProgress('')
+    setRepairAttempt(undefined)
     setFailure({ reason, details })
   }
   function prepared(ok: boolean): void {
@@ -301,7 +306,7 @@ export function IntroductionDesigner({
     current.current = undefined
     setVersions([...versions, { html: candidate, instruction: last.current.instruction }])
     setCandidate(undefined)
-    setProgress('')
+    setRepairAttempt(undefined)
   }
 
   async function generate(item: IntroductionTemplate, round: Round): Promise<void> {
@@ -312,10 +317,10 @@ export function IntroductionDesigner({
     setTemplate(item)
     setIndex(versions.length)
     setFailure(undefined)
-    setProgress(t('Generating…'))
     let html = round.source
     let instruction = round.instruction
     for (let attempt = 0; attempt <= 2; attempt++) {
+      setRepairAttempt(attempt)
       const id = crypto.randomUUID()
       current.current = id
       try {
@@ -345,7 +350,6 @@ export function IntroductionDesigner({
           assetPaths
         )
         if (!issues.length) {
-          setProgress(t('Preview'))
           setCandidate(html)
           return
         }
@@ -357,7 +361,6 @@ export function IntroductionDesigner({
           fail('links', paths)
           return
         }
-        setProgress(t('Repairing links ({{attempt}}/2)…', { attempt: attempt + 1 }))
         instruction =
           'Replace these broken links using the provided destinations or remove them:\n' + paths
       } catch {
@@ -372,7 +375,7 @@ export function IntroductionDesigner({
     if (id) void command({ action: 'cancel', id }).catch(() => undefined)
     setCandidate(undefined)
     setFailure(undefined)
-    setProgress('')
+    setRepairAttempt(undefined)
     setPrompt(undefined)
     onAdopt(content)
   }
@@ -509,7 +512,21 @@ export function IntroductionDesigner({
               </Select>
               {close}
             </div>
-            <div className="flex min-h-36 flex-1 overflow-auto flex-col gap-2 rounded-xl border border-primary/25 bg-card p-2">
+            <div className="flex min-h-36 flex-1 flex-col gap-3 overflow-auto">
+              {failed && (
+                <Alert
+                  level="error"
+                  role="alert"
+                  title={t('Generation failed')}
+                  description={messages[failed.reason]}
+                  diagnostics={
+                    failed.details
+                      ? { mode: 'disclosure', label: t('Technical details'), text: failed.details }
+                      : undefined
+                  }
+                  shadow={false}
+                />
+              )}
               {latest && pending ? (
                 <div
                   aria-hidden="true"
@@ -537,33 +554,25 @@ export function IntroductionDesigner({
                   </pre>
                 </div>
               )}
-              {failed ? (
-                <Alert
-                  level="error"
-                  role="alert"
-                  title={t('Generation failed')}
-                  description={messages[failed.reason]}
-                  diagnostics={
-                    failed.details
-                      ? { mode: 'disclosure', label: t('Technical details'), text: failed.details }
-                      : undefined
-                  }
-                  shadow={false}
-                />
-              ) : latest && busy ? (
+              {latest && busy && (
                 <div className="space-y-2 px-1 py-1.5">
-                  <div role="status" className="text-xs font-medium text-primary">
-                    {progress}
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
+                    <span role="status" className="font-medium text-primary">
+                      {progress}
+                    </span>
+                    {!candidate && (
+                      <span className="text-muted-foreground">{t('Estimated wait: 1–5 min')}</span>
+                    )}
                   </div>
                   <div
                     role="progressbar"
                     aria-label={progress}
-                    className="h-1 overflow-hidden rounded-full bg-primary/10"
+                    className="h-2 overflow-hidden rounded-full bg-primary/10"
                   >
                     <div className="h-full w-1/3 rounded-full bg-linear-to-r from-primary/30 via-primary to-primary/60 motion-safe:animate-[install-progress-indeterminate_1.8s_ease-in-out_infinite] motion-reduce:mx-auto" />
                   </div>
                 </div>
-              ) : null}
+              )}
               {!adjusting && !(latest && busy) && (
                 <div className="flex flex-wrap justify-end gap-2">
                   {!failed && (
