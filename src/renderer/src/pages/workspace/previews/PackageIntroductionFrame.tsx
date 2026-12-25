@@ -1,63 +1,142 @@
-import { introductionRequests } from '../../../../../shared/introduction-runtime'
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import {
-  INTRODUCTION_PROTOCOL,
-  introductionOpens,
-  supportsIntroduction
-} from '../../../../../shared/introduction-bootstrap'
-import { HtmlPreviewFrame } from './HtmlPreviewFrame'
+import { BrowserSurface } from './BrowserSurface'
+import { BrowserFileContext } from './browser-file-context'
+import { HtmlModeToggle } from './renderers/HtmlPreview'
+import { SourcePreviewContent } from './renderers/SourcePreview'
 import { PreviewLoadingContent } from './PreviewFallback'
+import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type {
   IntroductionImage,
   PackageIntroductionAttachment,
   ResolvePackageIntroductionImage
 } from '@/lib/package-attachments/package-introduction-images'
-import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import {
   type PackageAttachmentDraft,
   parsePackageNoteDestination
 } from '../../../../../shared/package-attachment'
-import {
-  MANAGED_PREVIEW_LOAD_ERROR,
-  type AcquireManagedPreviewRequest
+import type {
+  AcquireManagedPreviewRequest,
+  ManagedPreviewResource
 } from '../../../../../shared/preview-resources'
 import { acquireIntroductionResource } from '@/lib/package-attachments/package-introduction-content'
 import {
   directoryReader,
-  INTRODUCTION_ASSET_READ_CONCURRENCY,
   type IntroductionSources
 } from '@/lib/package-attachments/package-introduction-assets'
+import {
+  introductionAssetMime,
+  validIntroductionAsset,
+  introductionQueue
+} from '../../../../../shared/introduction-assets'
+import { prepareIntroductionImage } from '../../../../../shared/introduction-runtime'
 import { introductionDocumentParts } from '@/lib/package-attachments/package-introduction-document'
 import { PackageIntroductionImages } from '@/lib/package-attachments/package-introduction-images'
 import { Alert } from '@/components/ui/alert'
 
-const INTRODUCTION_FRAME_TIMEOUT_MS = 60_000
-const INTRODUCTION_FRAME_TIMEOUT_MAX_MS = 5 * 60_000
+import type { FrameImageMessage } from '../../../../../shared/source-preview'
+import type { ImageChunk } from '../../../../../shared/browser-command'
 
-function introductionFrameTimeoutMs(assetCount: number): number {
-  const batches = Math.ceil(assetCount / INTRODUCTION_ASSET_READ_CONCURRENCY)
-  return Math.min(
-    INTRODUCTION_FRAME_TIMEOUT_MAX_MS,
-    INTRODUCTION_FRAME_TIMEOUT_MS + batches * 5_000
-  )
+function base64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
 }
 
-type ImageRequest = { id: string; requestId: number }
-export type FrameImageMessage = ImageRequest & {
-  type: 'package-image-request' | 'package-image-release'
-}
-type ImageReply = ImageRequest &
-  ({ type: 'package-image-response'; blob: Blob } | { type: 'package-image-error' })
+type HandleImage = (message: FrameImageMessage, reply: (chunk: ImageChunk) => Promise<void>) => void
 
-function isImageMessage(data: Partial<FrameImageMessage> | null): data is FrameImageMessage {
-  return (
-    (data?.type === 'package-image-request' || data?.type === 'package-image-release') &&
-    typeof data.id === 'string' &&
-    typeof data.requestId === 'number' &&
-    Number.isSafeInteger(data.requestId) &&
-    data.requestId > 0
+// Only identifiers parsed from this document can retain images. A stale release
+// or a late read cannot interfere with the next request for the same image.
+function imageHandler(
+  imagesById: Map<string, IntroductionImage>,
+  assets: Map<string, Blob>,
+  reader: ReturnType<typeof directoryReader>,
+  signal: AbortSignal
+): HandleImage {
+  const queue = introductionQueue()
+  const images = new PackageIntroductionImages()
+  const leases = new Map<string, { requestId: number; release: () => void }>()
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const lease of leases.values()) lease.release()
+      leases.clear()
+    },
+    { once: true }
   )
+  // Only prevalidated dependencies and image/text lookups inside this revision
+  // can be requested. Never pass a guest path to the filesystem.
+  const readAsset = async (path: string): Promise<Blob> => {
+    const prepared = assets.get(path)
+    if (prepared) return prepared
+    const mimeType = introductionAssetMime(path)
+    if (!reader || !mimeType || !validIntroductionAsset(path)) throw Error()
+    const image = mimeType.startsWith('image/')
+    if (!image && mimeType !== 'application/json' && mimeType !== 'text/plain') throw Error()
+    return queue(signal, () =>
+      reader.prepare(path, signal, async (blob) => {
+        const value = image ? await prepareIntroductionImage({ path, mimeType, blob }) : blob
+        assets.set(path, value)
+        return value
+      })
+    )
+  }
+  return (message, reply) => {
+    const { id, requestId, type } = message
+    if (signal.aborted || !Number.isSafeInteger(requestId) || requestId <= 0) return
+    const previous = leases.get(id)
+    if (type === 'package-image-release') {
+      if (previous?.requestId === requestId) {
+        previous.release()
+        leases.delete(id)
+      }
+      return
+    }
+    if (previous?.requestId === requestId) return
+    const image = imagesById.get(id)
+    const lease =
+      message.type === 'package-asset-request'
+        ? { blob: readAsset(message.path), release: () => {} }
+        : image && images.retain(image)
+    if (!lease) return
+    previous?.release()
+    const active = { requestId, release: lease.release }
+    leases.set(id, active)
+    const deliver = async (): Promise<void> => {
+      const blob = await lease.blob
+      if (!blob?.size) throw Error()
+      // Bound both IPC and WebSocket frames, including previews larger than 8 MiB.
+      const size = 768 * 1024
+      for (let i = 0; i < blob.size; i += size) {
+        if (leases.get(id) !== active) return
+        const data = await base64(blob.slice(i, i + size))
+        if (leases.get(id) !== active) return
+        await reply({
+          type: 'image-chunk',
+          id,
+          requestId,
+          data,
+          mime: blob.type,
+          last: i + size >= blob.size
+        })
+      }
+    }
+    void deliver()
+      .then(() => {
+        if (type === 'package-asset-request' && leases.get(id) === active) leases.delete(id)
+      })
+      .catch(() => {
+        if (leases.get(id) !== active) return
+        lease.release()
+        leases.delete(id)
+        void reply({ type: 'image-chunk', id, requestId, data: '', mime: '', last: true }).catch(
+          () => {}
+        )
+      })
+  }
 }
 
 export function PackageIntroductionFrame({
@@ -66,7 +145,9 @@ export function PackageIntroductionFrame({
   assets,
   attachment,
   onOpenLink,
-  resolveImage
+  resolveImage,
+  item,
+  draftId
 }: {
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
@@ -74,160 +155,86 @@ export function PackageIntroductionFrame({
   attachment?: PackageIntroductionAttachment
   onOpenLink: (destination: string) => void
   resolveImage?: ResolvePackageIntroductionImage
+  item?: PreviewFileItem
+  draftId?: string
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const frame = useRef<HTMLIFrameElement>(null)
-  const remotePackage =
-    attachment?.source === 'packageAttachment' && isRemoteWebSurface() ? attachment : undefined
-  const { path, projectId, sessionId } = remotePackage ?? {}
-  const request = useMemo<AcquireManagedPreviewRequest>(() => {
-    if (path && projectId && sessionId)
-      return { source: 'packageAttachment', introductionFrame: true, projectId, sessionId, path }
-    return { source: 'html-draft-frame', path: 'draft.html' }
-  }, [path, projectId, sessionId])
+  const tools = useContext(BrowserFileContext)
+  const [mode, setMode] = useState<'render' | 'source'>('render')
+  const [visited, setVisited] = useState(false)
+  const [id] = useState(() => crypto.randomUUID())
+  const path = attachment?.path
+  const { projectId, sessionId } =
+    attachment?.source === 'packageAttachment'
+      ? attachment
+      : { projectId: undefined, sessionId: undefined }
   const frameInput = useMemo(
-    () => ({ content, attachmentsKey, request, assets }),
-    [content, attachmentsKey, request, assets]
+    () => ({ content, attachmentsKey, assets, path, projectId, sessionId, draftId: draftId ?? id }),
+    [content, attachmentsKey, assets, path, projectId, sessionId, draftId, id]
   )
-  const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
-  const open = useEffectEvent(onOpenLink)
+  const [result, setResult] = useState<{
+    frameInput: typeof frameInput
+    resource?: ManagedPreviewResource
+    image?: HandleImage
+  }>()
   const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
-
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    const nonce = crypto.randomUUID()
-    let port: MessagePort | undefined
-    const images = new PackageIntroductionImages()
-    const imageById = new Map<string, IntroductionImage>()
-    const leases = new Map<string, { requestId: number; release: () => void }>()
-    signal.addEventListener(
-      'abort',
-      () => {
-        for (const lease of leases.values()) lease.release()
-        leases.clear()
-      },
-      { once: true }
-    )
-    const { content, request, assets } = frameInput
-    const fail = (): void => {
-      if (signal.aborted) return
-      controller.abort()
-      port?.close()
-      port = undefined
-      setResult({ frameInput })
-    }
-    let timeout = window.setTimeout(fail, introductionFrameTimeoutMs(0))
-    signal.addEventListener('abort', () => window.clearTimeout(timeout), { once: true })
-
-    const receive = (event: MessageEvent): void => {
-      if (
-        signal.aborted ||
-        event.source !== frame.current?.contentWindow ||
-        event.origin !== 'null'
+    const { projectId, sessionId, path, content, draftId } = frameInput
+    const request: Extract<
+      AcquireManagedPreviewRequest,
+      { source: 'packageAttachment' | 'html-draft-frame' }
+    > =
+      path && projectId && sessionId
+        ? { source: 'packageAttachment', introductionFrame: true, projectId, sessionId, path }
+        : {
+            source: 'html-draft-frame',
+            path: 'draft.html',
+            sessionId: path ? 'case:' + path.slice(path.indexOf('/') + 1) : 'draft:' + draftId
+          }
+    async function prepare(): Promise<void> {
+      const images = new Map<string, IntroductionImage>()
+      const reader = directoryReader(frameInput.assets)
+      const prepared = new Map<string, Blob>()
+      const parts = await introductionDocumentParts(content, resolve, signal, reader)
+      const markup = parts.map((part) => {
+        if (typeof part === 'string') return part
+        if ('asset' in part) {
+          const { blob, ...reference } = part
+          prepared.set(part.asset, blob)
+          return reference
+        }
+        images.set(part.id, part.image)
+        const escaped = part.destination
+          .replaceAll('&', '&amp;')
+          .replaceAll('"', '&quot;')
+          .replaceAll('<', '&lt;')
+        return 'data-open-science-image-id="' + part.id + '" data-package-link="' + escaped + '"'
+      })
+      // The guest owns its blob URLs. Transfer the manifest through the same
+      // bounded channel as the assets so large notes do not grow the IPC request.
+      if (reader) prepared.set('', new Blob([JSON.stringify(markup)], { type: 'application/json' }))
+      const html = reader
+        ? '<!doctype html><meta name="open-science-introduction-directory" content="1">'
+        : markup.join('')
+      const resource = await acquireIntroductionResource(
+        { ...request, browserDocument: { html, assets: [] } },
+        signal
       )
-        return
-      if (!port && event.data === MANAGED_PREVIEW_LOAD_ERROR) {
-        fail()
-        return
-      }
-      if (port || event.data?.htmlDraftFrame !== nonce || event.ports.length !== 1) return
-      window.removeEventListener('message', receive)
-      frame.current?.setAttribute('data-package-introduction', '')
-      port = event.ports[0]
-      if (!supportsIntroduction(event.data)) return fail()
-      const acceptOpen = introductionOpens(nonce)
-      const readAsset = directoryReader(assets)
-      const requestAsset = introductionRequests(nonce, signal, readAsset)
-      let ready = false
-      const channel = port
-      const reply = (message: ImageReply): void => channel.postMessage(message)
-      channel.onmessage = ({ data }) => {
-        if (signal.aborted || port !== channel) return
-        if (isImageMessage(data)) {
-          const { id, requestId } = data
-          if (data.type === 'package-image-release') {
-            const active = leases.get(id)
-            if (active?.requestId === requestId) {
-              active.release()
-              leases.delete(id)
-            }
-            return
-          }
-          const image = imageById.get(id)
-          if (!image || leases.has(id)) return
-          const lease = images.retain(image)
-          if (!lease) {
-            reply({ type: 'package-image-error', id, requestId })
-            return
-          }
-          const active = { requestId, release: lease.release }
-          leases.set(id, active)
-          void lease.blob.then((blob) => {
-            if (signal.aborted || leases.get(id) !== active) return
-            if (!blob) {
-              lease.release()
-              leases.delete(id)
-              reply({ type: 'package-image-error', id, requestId })
-              return
-            }
-            reply({ type: 'package-image-response', id, requestId, blob })
-          })
-          return
-        }
-        if (requestAsset(data, channel)) return
-        if (!ready) {
-          if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
-            return fail()
-          ready = true
-          window.clearTimeout(timeout)
-          return
-        }
-        if (
-          ['dragenter', 'dragover', 'dragleave', 'drop'].includes(data?.phase) &&
-          Array.isArray(data.types)
-        ) {
-          frame.current?.dispatchEvent(
-            new CustomEvent('package-frame-drag', { bubbles: true, detail: data })
-          )
-          return
-        }
-        const href = acceptOpen(data)?.href
-        if (href && parsePackageNoteDestination(href)) open(href)
-      }
-      void introductionDocumentParts(content, resolve, signal, readAsset, (count) => {
-        window.clearTimeout(timeout)
-        timeout = window.setTimeout(fail, introductionFrameTimeoutMs(count))
-      })
-        .then((parts) => {
-          if (signal.aborted) return
-          window.clearTimeout(timeout)
-          timeout = window.setTimeout(fail, INTRODUCTION_FRAME_TIMEOUT_MS)
-          const payload = parts.map((part) => {
-            if (typeof part === 'string' || 'asset' in part) return part
-            imageById.set(part.id, part.image)
-            return { id: part.id, destination: part.destination }
-          })
-          channel.postMessage({ parts: payload, nonce })
-        })
-        .catch(fail)
+      if (!signal.aborted)
+        setResult({ frameInput, resource, image: imageHandler(images, prepared, reader, signal) })
     }
-    window.addEventListener('message', receive)
-    void acquireIntroductionResource(request, signal)
-      .then(({ url }) => {
-        if (!signal.aborted) setResult({ frameInput, src: url + '#' + nonce })
-      })
-      .catch(fail)
-
-    return () => {
-      controller.abort()
-      window.removeEventListener('message', receive)
-      port?.close()
-    }
+    void prepare().catch(() => {
+      if (!signal.aborted) {
+        controller.abort()
+        setResult({ frameInput })
+      }
+    })
+    return () => controller.abort()
   }, [frameInput])
-
   if (result?.frameInput !== frameInput) return <PreviewLoadingContent />
-  if (!result.src)
+  if (!result.resource?.application)
     return (
       <Alert
         variant="inline"
@@ -236,12 +243,47 @@ export function PackageIntroductionFrame({
       />
     )
   return (
-    <div className="flex size-full min-h-0 flex-col">
-      <HtmlPreviewFrame
-        ref={frame}
-        src={result.src}
-        title={t('Preview of {{name}}', { name: 'introduction.html' })}
-      />
-    </div>
+    <BrowserSurface
+      key={result.resource.id}
+      resource={result.resource}
+      item={
+        item ?? {
+          type: 'file',
+          id,
+          sessionId: '',
+          format: 'html',
+          name: 'introduction.html',
+          path: 'introduction.html',
+          title: 'introduction.html'
+        }
+      }
+      introduction={{
+        image: result.image,
+        open: (destination) => {
+          if (parsePackageNoteDestination(destination.trim())) onOpenLink(destination.trim())
+        }
+      }}
+      toolbar={
+        <div
+          data-browser-file-tools=""
+          role="group"
+          aria-label={t('HTML file actions')}
+          className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-border-300 bg-bg-000 px-2 py-1.5"
+        >
+          <HtmlModeToggle
+            mode={mode}
+            onChange={(value) => {
+              setMode(value)
+              if (value === 'source') setVisited(true)
+            }}
+          />
+          {tools?.versions}
+          <div className="flex-1" />
+          {tools?.actions(mode === 'source')}
+        </div>
+      }
+      sourceVisible={mode === 'source'}
+      source={visited ? <SourcePreviewContent language="html" content={content} /> : undefined}
+    />
   )
 }

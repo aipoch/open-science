@@ -18,6 +18,7 @@ type PreviewRequestIdentity = {
 }
 
 type ManagedPreviewRequestInput = PreviewRequestIdentity & {
+  browserZip?: string
   imageGenerationSessionId?: string
   managedFileId?: string
   selectedVersionId?: string
@@ -48,6 +49,7 @@ const createManagedPreviewRequest = (
   const source = input.source ?? 'artifact'
   const scope = createPreviewRequestScope({ ...input, source })
   const presentation = {
+    ...(input.browserZip ? { browserZip: input.browserZip } : {}),
     ...(input.mimeType ? { mimeType: input.mimeType } : {}),
     ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes })
   }

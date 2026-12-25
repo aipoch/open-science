@@ -1,3 +1,9 @@
+import {
+  applicationFiles,
+  applicationPath,
+  encodedApplicationPath,
+  type ApplicationFiles
+} from './browser-resources'
 import { htmlDraftFrameDocument } from './managed-preview-policy'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
@@ -24,7 +30,13 @@ import {
   type FileObservation
 } from './bounded-file-io'
 import { waitForManagedFilePublication } from './managed-file-preview'
-import type { ManagedFileReadLease } from './managed-file-versions/read-port'
+import type {
+  LocalPreviewFile,
+  ManagedPreviewResourcesOptions,
+  ManagedPreviewTrustedLease,
+  PreviewProtocolResource,
+  RangeReader
+} from './managed-preview-ports'
 import {
   AnimatedImagePreviewError,
   IMAGE_THUMBNAIL_EDGE,
@@ -110,54 +122,6 @@ const inferMimeType = (
   )
 }
 
-type ManagedPreviewResourcesOptions = {
-  isSceneVideoFile?: (file: LocalPreviewFile) => Promise<boolean>
-  resolvePath: (
-    source: 'literature' | 'local' | 'packageAttachment',
-    request: Extract<
-      AcquireManagedPreviewRequest,
-      { source: 'literature' | 'local' | 'packageAttachment' }
-    >
-  ) => Promise<string>
-  openLatestManagedFile?: (
-    source: 'artifact' | 'upload',
-    request: { projectId: string; fileId: string }
-  ) => Promise<ManagedFileReadLease>
-  openManagedFileVersion?: (
-    source: 'artifact' | 'upload',
-    request: {
-      projectId: string
-      fileId: string
-      versionId: string
-      imageGenerationSessionId?: string
-    }
-  ) => Promise<ManagedFileReadLease>
-  openComputeOutput?: (
-    request: Extract<AcquireManagedPreviewRequest, { source: 'compute-output' }>
-  ) => Promise<ManagedPreviewTrustedLease>
-  openNotebookInput?: (
-    request: Extract<AcquireManagedPreviewRequest, { source: 'notebook-input' }>
-  ) => Promise<ManagedPreviewTrustedLease>
-  openLiterature?: (reference: string) => Promise<ManagedPreviewTrustedLease>
-  openCaseAttachment?: (ownerId: number, path: string) => Promise<ManagedPreviewTrustedLease>
-  openPackageAttachment?: (
-    request: Extract<AcquireManagedPreviewRequest, { source: 'packageAttachment' }>
-  ) => Promise<ManagedPreviewTrustedLease>
-  openStagedEdit?: (key: string) => Promise<ManagedPreviewTrustedLease>
-  createId?: () => string
-}
-
-type ManagedPreviewTrustedLease = Pick<
-  ManagedFileReadLease,
-  'path' | 'size' | 'versionToken' | 'snapshot' | 'read' | 'readRange' | 'verifyUnchanged' | 'close'
-> & {
-  checksum?: string
-  mimeType?: string
-  signal?: AbortSignal
-  version?: Pick<ManagedFileReadLease['version'], 'checksum'> &
-    Partial<Pick<ManagedFileReadLease['version'], 'filename'>>
-}
-
 type ManagedPreviewResourceSnapshot = {
   size: number
   version: number
@@ -166,18 +130,23 @@ type ManagedPreviewResourceSnapshot = {
   mtimeNs: bigint
 }
 
+type IntroductionAsset = { data: Buffer; mime: string }
 type AcquireManagedPreviewOptions = {
+  // Supplied exclusively by the validated Film command, never by the renderer.
+  publishedFilm?: true
   snapshot: ManagedPreviewResourceSnapshot
   maxBytes: number
 }
 
-export type LocalPreviewFile = { projectId: string; sessionId: string; path: string }
-
 type ResourceEntry = ManagedPreviewResource & {
+  files?: ApplicationFiles
   localFile?: LocalPreviewFile
   ownerId: number
   filePath?: string
   draftFrame?: true
+  browserData?: Buffer
+  browserMembers?: Map<string, IntroductionAsset>
+  browserAssetScope?: string
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
@@ -192,32 +161,6 @@ type ResourceEntry = ManagedPreviewResource & {
     mtimeNs: bigint
   }
   strictObservation?: FileObservation & { maxBytes: number }
-}
-
-type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
-
-type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
-  (
-    | { filePath: string; mimeType: string }
-    | {
-        fileHandle: PreviewProtocolFileHandle
-        mimeType: string
-        size: number
-        signal?: AbortSignal
-        introductionDownload?: boolean
-        draftFrame?: true
-        sandboxedAttachment?: boolean
-        verifyUnchanged: () => Promise<void>
-      }
-  )
-
-type RangeReader = {
-  read: (
-    buffer: Uint8Array,
-    offset: number,
-    length: number,
-    position: number
-  ) => Promise<{ bytesRead: number }>
 }
 
 const snapshotFileStat = (fileStat: BigIntStats): ManagedPreviewResourceSnapshot => {
@@ -331,7 +274,7 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     options?: AcquireManagedPreviewOptions
   ): Promise<ManagedPreviewResource> {
-    // Only serve the fixed bootstrap. Remote callers must prove access to the indexed
+    // Remote callers must prove access to the indexed
     // introduction through the normal project/session, digest and file checks.
     const draft = request.source === 'html-draft-frame'
     if (draft || (request.source === 'packageAttachment' && request.introductionFrame === true)) {
@@ -351,8 +294,82 @@ class ManagedPreviewResources {
         }
       }
       const id = this.createId()
+      if (request.browserAsset || request.browserDocument) {
+        const scope = JSON.stringify([
+          request.source,
+          request.projectId,
+          request.sessionId,
+          request.path
+        ])
+        const { browserAsset, browserDocument } = request
+        const members = new Map<string, IntroductionAsset>()
+        let data: Buffer
+        let files: ApplicationFiles | undefined
+        if (browserAsset) {
+          if (
+            browserDocument ||
+            typeof browserAsset.data !== 'string' ||
+            browserAsset.data.length > 12 * 1024 ** 2 ||
+            typeof browserAsset.mime !== 'string' ||
+            !/^image\/(png|jpeg|webp|avif|gif)$/.test(browserAsset.mime)
+          )
+            throw new Error('Invalid introduction image.')
+          data = Buffer.from(browserAsset.data, 'base64')
+          if (!data.length || data.length > 8 * 1024 ** 2)
+            throw new Error('Invalid introduction image size.')
+        } else {
+          if (
+            !browserDocument ||
+            typeof browserDocument.html !== 'string' ||
+            Buffer.byteLength(browserDocument.html) >
+              PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 2 * 1024 ** 2 ||
+            !Array.isArray(browserDocument.assets) ||
+            browserDocument.assets.length > 32
+          )
+            throw new Error('Invalid introduction document.')
+          data = Buffer.from(browserDocument.html)
+          let total = 0
+          for (const { id, path } of browserDocument.assets) {
+            const asset = this.resources.get(id)
+            if (
+              !asset?.browserData ||
+              asset.ownerId !== ownerId ||
+              asset.browserAssetScope !== scope ||
+              typeof path !== 'string' ||
+              !/^[a-zA-Z0-9_-]{1,128}\.(png|jpg|jpeg|webp|gif|avif)$/.test(path) ||
+              members.has(path)
+            )
+              throw new Error('Invalid introduction image reference.')
+            total += asset.size
+            if (total > 64 * 1024 ** 2) throw new Error('Introduction images too large.')
+            members.set(path, { data: asset.browserData, mime: asset.mimeType })
+          }
+          files = await applicationFiles(request, 'introduction.html', undefined, this.options)
+        }
+        const resource: ManagedPreviewResource = {
+          id,
+          url: `${PREVIEW_SCHEME}://${id}/${files?.application.path ?? 'image'}`,
+          ...(files && { application: { ...files.application, introduction: true } }),
+          size: data.byteLength,
+          version: 1,
+          mimeType: browserAsset?.mime ?? 'text/html; charset=utf-8'
+        }
+        this.resources.set(id, {
+          ...resource,
+          ownerId,
+          sandboxedAttachment: true,
+          localOnly: draft,
+          files,
+          browserData: data,
+          browserMembers: members,
+          browserAssetScope: browserAsset ? scope : undefined
+        })
+        return resource
+      }
       const resource = {
         id,
+        application: (await applicationFiles(request, 'draft.html', undefined, this.options))
+          .application,
         url: `${PREVIEW_SCHEME}://${id}/draft.html`,
         size: htmlDraftFrameDocument.byteLength,
         mimeType: 'text/html; charset=utf-8',
@@ -539,11 +556,16 @@ class ManagedPreviewResources {
         localFile &&
         mimeType === 'text/html; charset=utf-8' &&
         (await this.options.isSceneVideoFile?.(localFile))
+      const files =
+        mimeType === 'text/html; charset=utf-8'
+          ? await applicationFiles(request, filePath, trustedLease, this.options)
+          : undefined
       const sourceChecksum = trustedLease?.version?.checksum ?? trustedLease?.checksum
       const id = this.createId()
       const resource: ManagedPreviewResource = {
         id,
-        url: `${PREVIEW_SCHEME}://${id}/${encodeURIComponent(basename(filePath))}`,
+        url: `${PREVIEW_SCHEME}://${id}/${files ? encodedApplicationPath(files.application.path) : encodeURIComponent(basename(filePath))}`,
+        ...(files ? { application: files.application } : {}),
         ...(sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         size: imagePreview?.data.byteLength ?? fileSnapshot.size,
         mimeType,
@@ -564,12 +586,16 @@ class ManagedPreviewResources {
         ...resource,
         ownerId,
         localFile,
+        files,
         filePath,
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
         ...(signal ? { detachRevocation: () => signal.removeEventListener('abort', revoke) } : {}),
         ...(introductionDownload && { introductionDownload: true }),
-        ...(request.source === 'caseAttachment' ? { localOnly: true } : {}),
+        ...(request.source === 'caseAttachment' ||
+        (request.source === 'local' && files && !options?.publishedFilm)
+          ? { localOnly: true }
+          : {}),
         ...(request.source === 'caseAttachment' || request.source === 'packageAttachment'
           ? { sandboxedAttachment: true }
           : {}),
@@ -723,22 +749,41 @@ class ManagedPreviewResources {
 
   async resolveProtocolResource(
     resourceId: string,
-    remote = false
+    remote = false,
+    pathname?: string
   ): Promise<PreviewProtocolResource> {
-    // Protocol access uses the unguessable resource id and never accepts a renderer-supplied path.
+    // Resolve members only within the scope already bound to this capability.
     const resource = this.resources.get(resourceId)
 
     if (!resource || (remote && resource.localOnly)) {
       throw new Error('Managed preview resource is not available.')
     }
 
+    let member: IntroductionAsset | undefined
+    if (resource.files && pathname !== undefined) {
+      const path = applicationPath(pathname)
+      member = resource.browserMembers?.get(path)
+      if (!member && path !== resource.files.application.path) {
+        if (!resource.files.open) throw new Error('No such member.')
+        const result = await resource.files.open(path)
+        if (this.resources.get(resourceId) !== resource) {
+          await result.fileHandle.close()
+          throw new Error('Expired resource.')
+        }
+        return { ...result, application: resource.files.application }
+      }
+    }
     const previewScope = {
+      application: resource.files?.application,
       sandboxedAttachment: resource.sandboxedAttachment,
       introductionDownload: resource.introductionDownload,
       signal: resource.trustedLease?.signal
     }
 
-    const memory = resource.draftFrame ? htmlDraftFrameDocument : resource.imagePreview?.data
+    const memory =
+      member?.data ??
+      resource.browserData ??
+      (resource.draftFrame ? htmlDraftFrameDocument : resource.imagePreview?.data)
     if (memory) {
       let data: Buffer | undefined = memory
       const size = data.byteLength
@@ -759,7 +804,7 @@ class ManagedPreviewResources {
             await releaseRead()
           }
         },
-        mimeType: resource.mimeType,
+        mimeType: member?.mime ?? resource.mimeType,
         size,
         verifyUnchanged: async () => previewScope.signal?.throwIfAborted()
       }
@@ -868,6 +913,7 @@ class ManagedPreviewResources {
       }
 
       return {
+        ...previewScope,
         ...(resource.sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         fileHandle: pinnedHandle,
         mimeType: resource.mimeType,
@@ -1018,6 +1064,7 @@ export {
 }
 export type {
   AcquireManagedPreviewOptions,
+  LocalPreviewFile,
   ManagedPreviewResourceSnapshot,
   ManagedPreviewResourcesOptions,
   ManagedPreviewTrustedLease,

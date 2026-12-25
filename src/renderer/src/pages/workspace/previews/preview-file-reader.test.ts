@@ -39,3 +39,24 @@ describe('createManagedPreviewRequest', () => {
     ).toThrow(/logical identity/i)
   })
 })
+
+it('passes the chosen ZIP alongside the local or versioned entry', () => {
+  const browserZip = 'YXJjaGl2ZQ=='
+  expect(
+    createManagedPreviewRequest({
+      source: 'local',
+      path: '/course/a.html',
+      browserZip
+    })
+  ).toEqual({ source: 'local', path: '/course/a.html', browserZip })
+  expect(
+    createManagedPreviewRequest({
+      source: 'upload',
+      projectId: 'p',
+      path: 'stale',
+      managedFileId: 'file',
+      selectedVersionId: 'v1',
+      browserZip
+    })
+  ).toEqual({ source: 'upload', projectId: 'p', fileId: 'file', versionId: 'v1', browserZip })
+})

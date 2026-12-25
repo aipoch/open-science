@@ -1,7 +1,33 @@
+import type { EditorView } from '@codemirror/view'
 import type {
   PdfTextSelector,
   TextAnnotationAnchor
 } from '../../../../../shared/annotation-contract'
+
+// CodeMirror only mounts the visible lines. Resolve quotes against the document,
+// then materialize a DOM range only when its text is actually on screen.
+const sourceViews = new WeakMap<HTMLElement, EditorView>()
+export const registerSourceView = (view: EditorView): (() => void) => {
+  sourceViews.set(view.contentDOM, view)
+  return () => {
+    sourceViews.delete(view.contentDOM)
+  }
+}
+const sourceView = (surface: HTMLElement): EditorView | undefined => {
+  const content = surface.querySelector<HTMLElement>('.cm-content')
+  return content ? sourceViews.get(content) : undefined
+}
+
+// DOM Range.toString() drops the boundaries between CodeMirror lines.
+export const sourceRangeText = (surface: HTMLElement, range: Range): string | undefined => {
+  const view = sourceView(surface)
+  if (!view) return undefined
+  if (!view.contentDOM.contains(range.commonAncestorContainer)) return ''
+  return view.state.sliceDoc(
+    view.posAtDOM(range.startContainer, range.startOffset),
+    view.posAtDOM(range.endContainer, range.endOffset)
+  )
+}
 
 const collectSurfaceTextNodes = (surface: HTMLElement): Text[] => {
   const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT)
@@ -38,8 +64,9 @@ const rangeForTextOccurrence = (
   quote: string,
   occurrence = 0
 ): Range | undefined => {
-  const nodes = collectSurfaceTextNodes(surface)
-  const text = concatenatedText(nodes)
+  const view = sourceView(surface)
+  const nodes = view ? [] : collectSurfaceTextNodes(surface)
+  const text = view ? view.state.doc.toString() : concatenatedText(nodes)
   let start = -1
   let from = 0
   for (let index = 0; index <= occurrence; index += 1) {
@@ -48,6 +75,15 @@ const rangeForTextOccurrence = (
     from = start + quote.length
   }
   const end = start + quote.length
+  if (view) {
+    if (!view.visibleRanges.some((r) => r.from <= start && r.to >= end)) return undefined
+    const a = view.domAtPos(start),
+      b = view.domAtPos(end)
+    const range = document.createRange()
+    range.setStart(a.node, a.offset)
+    range.setEnd(b.node, b.offset)
+    return range
+  }
   let offset = 0
   let startNode: Text | undefined
   let endNode: Text | undefined
@@ -73,11 +109,25 @@ const rangeForTextOccurrence = (
   return range
 }
 
-const quoteOccurrenceForRange = (surface: HTMLElement, quote: string, range: Range): number => {
+const surfacePosition = (
+  surface: HTMLElement,
+  range: Range
+): { text: string; start: number | undefined } => {
+  const view = sourceView(surface)
+  if (view)
+    return {
+      text: view.state.doc.toString(),
+      start: view.contentDOM.contains(range.commonAncestorContainer)
+        ? view.posAtDOM(range.startContainer, range.startOffset)
+        : undefined
+    }
   const nodes = collectSurfaceTextNodes(surface)
-  const start = rangeStartInSurfaceText(nodes, range)
+  return { text: concatenatedText(nodes), start: rangeStartInSurfaceText(nodes, range) }
+}
+
+const quoteOccurrenceForRange = (surface: HTMLElement, quote: string, range: Range): number => {
+  const { text, start } = surfacePosition(surface, range)
   if (start === undefined) return 0
-  const text = concatenatedText(nodes)
   let occurrence = 0
   let from = 0
   for (;;) {
@@ -104,10 +154,8 @@ const textAnnotationAnchorForRange = (
   surface: HTMLElement,
   range: Range
 ): TextAnnotationAnchor | undefined => {
-  const nodes = collectSurfaceTextNodes(surface)
-  const text = concatenatedText(nodes)
-  const rawStart = rangeStartInSurfaceText(nodes, range)
-  const rawQuote = range.toString()
+  const { text, start: rawStart } = surfacePosition(surface, range)
+  const rawQuote = sourceRangeText(surface, range) ?? range.toString()
   const quote = rawQuote.trim()
   if (rawStart === undefined || !quote) return undefined
   const start = rawStart + rawQuote.indexOf(quote)
@@ -122,7 +170,8 @@ const resolveTextAnnotationRange = (
   surface: HTMLElement,
   annotation: TextAnnotationRangeTarget
 ): Range | undefined => {
-  const text = concatenatedText(collectSurfaceTextNodes(surface))
+  const text =
+    sourceView(surface)?.state.doc.toString() ?? concatenatedText(collectSurfaceTextNodes(surface))
   const { quote, anchor } = annotation
   if (!quote) return undefined
   const matches: { start: number; occurrence: number }[] = []
@@ -156,7 +205,9 @@ const reconcileTextAnnotationRanges = (
   for (const annotation of annotations) {
     const exact = existing.get(annotation.id)
     const range =
-      exact && rangeBelongsToSurface(exact, surface) && exact.toString() === annotation.quote
+      exact &&
+      rangeBelongsToSurface(exact, surface) &&
+      (sourceRangeText(surface, exact) ?? exact.toString()) === annotation.quote
         ? exact
         : resolveTextAnnotationRange(surface, annotation)
     if (range) next.set(annotation.id, range)
@@ -173,8 +224,8 @@ const retargetTextAnnotationRange = (
   if (
     existing &&
     !existing.collapsed &&
-    existing.toString() === quote &&
-    rangeBelongsToSurface(existing, surface)
+    rangeBelongsToSurface(existing, surface) &&
+    (sourceRangeText(surface, existing) ?? existing.toString()) === quote
   ) {
     return existing
   }

@@ -164,6 +164,7 @@ const RuntimesPanel = lazy(async () => {
   )
   return { default: panelModule.RuntimesPanel }
 })
+const BrowserPanel = lazy(() => import('./BrowserPanel'))
 const RemoteControlPanel = lazy(async () => {
   const panelModule = await import('./RemoteControlPanel')
   await panelModule.RemoteControlPanel.preload().catch(() => undefined)
@@ -365,7 +366,8 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     panels: [
       { id: 'general', labelKey: 'General', Icon: Settings2 },
       { id: 'appearance', labelKey: 'Appearance', Icon: Palette },
-      { id: 'notifications', labelKey: 'Notifications', Icon: Bell }
+      { id: 'notifications', labelKey: 'Notifications', Icon: Bell },
+      { id: 'browser', labelKey: 'Built-in browser', Icon: Globe }
     ]
   },
   {
@@ -1912,6 +1914,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         modelView.kind === 'speech-service-edit' ||
                         modelView.kind === 'image-service-create' ||
                         modelView.kind === 'image-service-edit')) ||
+                      activePanel === 'browser' ||
                       activePanel === 'memory' ||
                       activePanel === 'tags'
                       ? 'h-full'
@@ -2104,6 +2107,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <AppearancePanel />
                     ) : activePanel === 'notifications' ? (
                       <NotificationsPanel />
+                    ) : activePanel === 'browser' ? (
+                      <BrowserPanel />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
                     ) : activePanel === 'team' ? (

@@ -952,6 +952,8 @@ describe('preload bridge — public surface inventory', () => {
       'sideChat.onRelayDelivered',
       'sideChat.send',
       'sideChat.start',
+      'sourcePreview.data',
+      'sourcePreview.onBrowserEvent',
       'sourcePreview.onContextMenu',
       'sourcePreview.onNavigationBlocked',
       'specialist.abortPackageUpload',

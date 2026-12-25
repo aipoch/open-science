@@ -6,7 +6,7 @@ import { resolveActionMenuEntries } from '@/components/action-menu'
 
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
-  SOURCE_PREVIEW_MENU_RECIPE,
+  BROWSER_MENU_RECIPE,
   MANAGED_PREVIEW_MENU_RECIPE,
   MANAGED_PDF_PREVIEW_MENU_RECIPE,
   PREVIEW_CAPABILITY_CATALOG,
@@ -35,7 +35,7 @@ describe('preview action model', () => {
       {
         identityKey: 'source:paper',
         catalog: PREVIEW_CAPABILITY_CATALOG,
-        recipe: SOURCE_PREVIEW_MENU_RECIPE,
+        recipe: BROWSER_MENU_RECIPE,
         bindings: {
           'open-source': { execute },
           'copy-source-url': { execute },
@@ -45,8 +45,8 @@ describe('preview action model', () => {
       undefined
     )
     expect(actions.map((action) => action.kind === 'action' && action.action)).toEqual([
-      'open-source',
-      'copy-source-url'
+      'copy-source-url',
+      'open-source'
     ])
   })
 

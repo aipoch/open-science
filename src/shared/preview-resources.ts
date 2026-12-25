@@ -19,6 +19,8 @@ export const VIDEO_PREVIEW_MIME_BY_EXTENSION: ReadonlyMap<string, string> = new 
 ])
 
 type ManagedPreviewPresentation = {
+  // User-supplied, transient resources. Never stored in preview history.
+  browserZip?: string
   mimeType?: string
   maxBytes?: number
   // Owner-authorized original bytes, served as an opaque download.
@@ -35,6 +37,11 @@ type AcquireManagedVersionPreviewRequest = ManagedPreviewPresentation & {
   imageGenerationSessionId?: string
 } & ({ source: 'artifact' } | { source: 'upload' })
 
+export type IntroductionInput = {
+  browserAsset?: { mime: string; data: string }
+  browserDocument?: { html: string; assets: { id: string; path: string }[] }
+}
+
 type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
   path: string
   projectId?: string
@@ -44,16 +51,17 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'notebook-input' }
     | { source: 'literature' }
     | { source: 'local' }
-    | { source: 'packageAttachment'; introductionFrame?: true }
+    | ({ source: 'packageAttachment'; introductionFrame?: true } & IntroductionInput)
     | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
-    | { source: 'html-draft-frame'; path: 'draft.html' }
+    | ({ source: 'html-draft-frame'; path: 'draft.html' } & IntroductionInput)
   )
 
 export type AcquireManagedPreviewRequest =
   AcquireManagedVersionPreviewRequest | AcquirePathPreviewRequest
 
 export type ManagedPreviewResource = {
+  application?: { id: string; path: string; introduction?: true; launch?: string }
   sceneFilmPlayer?: true
   id: string
   url: string
@@ -83,6 +91,24 @@ export type ManagedPreviewRangeResult = {
   end: number
   total: number
   data: Uint8Array
+}
+
+// Desktop supplies a Uint8Array. The Web bridge can serialize its numeric indices as JSON.
+export const previewRangeBytes = (
+  value: unknown,
+  expectedLength: number
+): Uint8Array | undefined => {
+  if (value instanceof Uint8Array) return value
+  if (typeof value !== 'object' || value === null) return undefined
+
+  const serialized = value as Record<number, unknown>
+  const bytes = new Uint8Array(expectedLength)
+  for (let index = 0; index < expectedLength; index += 1) {
+    const byte = serialized[index]
+    if (!Number.isInteger(byte) || (byte as number) < 0 || (byte as number) > 255) return undefined
+    bytes[index] = byte as number
+  }
+  return Object.keys(serialized).length === expectedLength ? bytes : undefined
 }
 
 export type ReleaseManagedPreviewRequest = {

@@ -133,7 +133,11 @@ async function render(
     sessions: { packageOperation },
     packageAttachments: { read },
     previewResources: {
-      acquire: vi.fn(async () => ({ id: 'draft-frame', url: 'about:blank' })),
+      acquire: vi.fn(async () => ({
+        id: 'draft-frame',
+        url: 'about:blank',
+        application: { id: 'a'.repeat(64), path: 'introduction.html' }
+      })),
       release: vi.fn(async () => undefined)
     },
     uploads: {
@@ -516,9 +520,11 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
   await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
   expect(window.api.previewResources.acquire).toHaveBeenCalledExactlyOnceWith({
     source: 'html-draft-frame',
-    path: 'draft.html'
+    path: 'draft.html',
+    sessionId: expect.stringMatching(/^draft:/),
+    browserDocument: { html: expect.stringContaining(text), assets: [] }
   })
-  expect(ui.getByTitle('Preview of introduction.html')).toBeDefined()
+  expect(ui.getByRole('button', { name: 'Show HTML source' })).toBeDefined()
   await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
   expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'draft-frame' })
 }, 30_000)

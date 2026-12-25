@@ -1,4 +1,8 @@
 import {
+  saveBrowserSession,
+  readBrowserSession
+} from '../../pages/workspace/previews/browser-session'
+import {
   addMissingPreviewTabs,
   panes,
   tabId,
@@ -697,11 +701,29 @@ export const usePreviewPersistence = (
         .getState()
         .sessions.filter((session) => session.projectId === activeProjectId)
 
+      const files = snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined
+      const live = usePreviewWorkbenchStore.getState()
+      const browser = readBrowserSession(activeProjectId)
+      const existing = new Set(
+        [
+          ...(files?.items ?? []),
+          ...(live.activeProjectId === activeProjectId ? live.items : [])
+        ].map((item) => item.id)
+      )
+      const pages = browser.items.filter((item) => !existing.has(item.id))
+      const restored: RestoredPreviewSlice | undefined = pages.length
+        ? {
+            ...files,
+            items: [...(files?.items ?? []), ...pages],
+            activeItemId: browser.activeItemId ?? files?.activeItemId,
+            panelState: files?.panelState ?? 'open'
+          }
+        : files
       usePreviewWorkbenchStore
         .getState()
         .activateProject(
           activeProjectId,
-          snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined,
+          restored,
           false,
           (apply) =>
             !cancelled && applyPreviewRestore(activeProjectId, apply, snapshot?.state.panelState)
@@ -718,9 +740,17 @@ export const usePreviewPersistence = (
   // Write through workbench changes so a process-level restart cannot lose the selected Subagent
   // Frame (or another durable preview change) before React gets an unmount opportunity.
   useEffect(() => {
-    const unsubscribe = usePreviewWorkbenchStore.subscribe((state) => {
+    const unsubscribe = usePreviewWorkbenchStore.subscribe((state, previous) => {
       if (!state.activeProjectId) return
       if (suppressedConflictRestoreSaves.has(state.activeProjectId)) return
+      const tabsChanged =
+        state.items !== previous.items ||
+        state.activeItemId !== previous.activeItemId ||
+        state.activeProjectId !== previous.activeProjectId
+      // Composer hydration also updates this store. Saving its placeholder panel
+      // before the project loads can overwrite the last open state on restart.
+      if (!tabsChanged && state.panelState === previous.panelState) return
+      if (tabsChanged) saveBrowserSession(state.activeProjectId, state.items, state.activeItemId)
       schedulePreviewSave({
         projectId: state.activeProjectId,
         state: toPersistedPreviewState(state)

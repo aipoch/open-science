@@ -38,7 +38,7 @@ export async function createDesktopPreviewProxy(
       const range = request.headers.get('range')
       if (range) headers.set('range', range)
       const response = await fetch(
-        `http://127.0.0.1:${state.port}/preview/${encodeURIComponent(url.hostname)}${url.pathname}`,
+        `http://127.0.0.1:${state.port}/preview/${encodeURIComponent(url.hostname)}${url.pathname}${url.search}`,
         {
           method: request.method,
           headers,

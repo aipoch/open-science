@@ -158,6 +158,8 @@ import { createDesktopNativeHandler } from './desktop-native-electron'
 import { createElectronSessionDiagnosticsFallback } from './session-diagnostics/electron-fallback'
 import { parseWebModeOptions } from './web-service/options'
 import { installCliLauncher, uninstallCliLauncher } from './cli-install/launcher'
+import { retainBrowserApplication, releaseBrowserApplication } from './source-preview-webview'
+import type { ManagedPreviewResource } from '../shared/preview-resources'
 import { createDesktopPreviewProxy } from './desktop-preview-proxy'
 import { desktopQuitImpactChanged, type DesktopShutdownWork } from './desktop-runtime-lifecycle'
 import { PackageFileOpenRelay, packagePathsFromArgv } from './session-package/file-open'
@@ -1002,9 +1004,35 @@ async function startDesktop(): Promise<void> {
             return Promise.reject(
               new Error('Desktop is recovering. This operation was not submitted.')
             )
-          return attached.invoke(...args)
+          const [clientId, channel, input] = args
+          const result = attached.invoke(...args)
+          if (
+            channel === 'preview-resources:acquire' ||
+            channel === 'research-video:acquire-preview'
+          )
+            return result.then((value) => {
+              const owner = relay?.documentFor(clientId)
+              const resource = value as ManagedPreviewResource
+              if (owner && resource?.application && attached === client) {
+                retainBrowserApplication(clientId, owner, resource, (request) =>
+                  preview
+                    ? preview.fetch(request)
+                    : Promise.resolve(new Response(null, { status: 503 }))
+                )
+              }
+              return value
+            })
+          if (channel === 'preview-resources:release')
+            return result.then((value) => {
+              releaseBrowserApplication(clientId, (input[0] as { resourceId: string }).resourceId)
+              return value
+            })
+          return result
         },
-        release: (id) => attached.release(id)
+        release: (id) => {
+          releaseBrowserApplication(id)
+          attached.release(id)
+        }
       },
       isApplicationCommandWindow,
       (_document, channel, args) => {

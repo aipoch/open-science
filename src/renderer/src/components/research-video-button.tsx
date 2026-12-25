@@ -1,3 +1,5 @@
+import { BrowserSurface } from '@/pages/workspace/previews/BrowserSurface'
+import type { ManagedPreviewResource } from '../../../shared/preview-resources'
 import {
   FILM_LANGUAGE_ERROR,
   RESEARCH_VIDEO_PLAYER_SIZE_ERROR
@@ -327,38 +329,34 @@ function RemoteFilmPlayer({
   onClose: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const frame = useRef<HTMLIFrameElement>(null)
-  const [viewer, setViewer] = useState<Window | null>(null)
+  const [player, setPlayer] = useState<ManagedPreviewResource>()
   const [failed, setFailed] = useState(false)
   const { projectId, sessionId, branchId, mode = 'research-explanation' } = scope
   useEffect(() => {
-    if (!viewer) return
-    const controller = new AbortController()
-    const load = async (): Promise<void> => {
-      const resource = await window.api.researchVideo.acquirePreview({
-        projectId,
-        sessionId,
-        branchId,
-        mode,
-        filmId: film.id
-      })
-      try {
-        assertResearchVideoPlayerSize(resource.size)
-        const response = await fetch(resource.url, { signal: controller.signal })
-        if (!response.ok) throw new Error()
-        const bytes = await response.arrayBuffer()
-        if (!controller.signal.aborted) viewer.postMessage(bytes, location.origin, [bytes])
-      } finally {
-        await window.api.previewResources
-          .release({ resourceId: resource.id })
-          .catch(() => undefined)
-      }
+    let closed = false
+    let id: string | undefined
+    const release = (): void => {
+      if (id) void window.api.previewResources.release({ resourceId: id }).catch(() => {})
+      id = undefined
     }
-    void load().catch(() => {
-      if (!controller.signal.aborted) setFailed(true)
-    })
-    return () => controller.abort()
-  }, [viewer, projectId, sessionId, branchId, mode, film.id])
+    void window.api.researchVideo
+      .acquirePreview({ projectId, sessionId, branchId, mode, filmId: film.id })
+      .then((resource) => {
+        id = resource.id
+        if (closed) return release()
+        assertResearchVideoPlayerSize(resource.size)
+        if (!resource.application) throw Error()
+        setPlayer(resource)
+      })
+      .catch(() => {
+        release()
+        if (!closed) setFailed(true)
+      })
+    return () => {
+      closed = true
+      release()
+    }
+  }, [projectId, sessionId, branchId, mode, film.id])
   return (
     <WorkflowDialogFrame
       title={film.title}
@@ -370,14 +368,24 @@ function RemoteFilmPlayer({
       {failed ? (
         <Alert level="warning" title={t("HTML couldn't be read for preview")} />
       ) : (
-        <iframe
-          ref={frame}
-          title={film.title}
-          src="/film-viewer"
-          className="h-[70vh] w-full border-0"
-          sandbox="allow-scripts allow-same-origin"
-          onLoad={() => setViewer(frame.current?.contentWindow ?? null)}
-        />
+        <div className="h-[70vh] w-full">
+          {player && (
+            <BrowserSurface
+              key={player.id}
+              resource={player}
+              onClose={onClose}
+              item={{
+                type: 'file',
+                id: player.id,
+                sessionId,
+                title: film.title,
+                name: 'player.html',
+                path: 'player.html',
+                format: 'html'
+              }}
+            />
+          )}
+        </div>
       )}
     </WorkflowDialogFrame>
   )

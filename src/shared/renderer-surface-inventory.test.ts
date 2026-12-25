@@ -133,6 +133,8 @@ const GENERATED_SOURCE_OMISSIONS = [
   'settings.onWslSetupChanged',
   'settings.selectCustomServerTemplate',
   'settings.teamCallPoints',
+  'sourcePreview.data',
+  'sourcePreview.onBrowserEvent',
   'sourcePreview.onContextMenu',
   'sourcePreview.onNavigationBlocked',
   'specialist.exportContributionTemplate',

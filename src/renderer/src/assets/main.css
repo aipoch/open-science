@@ -1905,3 +1905,9 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   grid-column: 1 / -1;
   min-width: 0;
 }
+
+/* A native guest owns a separate event target. Let the current separator
+   finish its pointer drag even when Chromium resizes faster than the host. */
+body:has([data-separator='active']) webview {
+  pointer-events: none;
+}

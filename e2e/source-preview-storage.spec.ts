@@ -7,6 +7,8 @@ import type { Page } from 'playwright'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 
+if (process.platform === 'win32') test.use({ windowMode: 'normal' })
+
 // A real HTTPS transport is required: Playwright routing disables the HTTP cache and cannot
 // establish whether Chromium accepts Set-Cookie or persists its on-disk cache across restarts.
 test('retains source cookies, cache and local storage while session storage ends on restart', async ({
@@ -188,7 +190,7 @@ test('retains source cookies, cache and local storage while session storage ends
     expect(await remote.evaluate(() => window.open('https://example.com') === null)).toBe(true)
     expect(page.context().pages()).toHaveLength(pagesBeforePopup)
     await remote.evaluate(() => {
-      location.href = 'http://127.0.0.1/blocked'
+      location.href = 'open-science-preview://private/blocked'
     })
     expect(remote.url()).toBe(`${origin}/page`)
     const guestId = await page

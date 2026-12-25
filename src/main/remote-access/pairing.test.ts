@@ -248,13 +248,16 @@ describe('RemoteSessionPairingManager', () => {
       isAllowedRemoteHost: (hostname) => hostname === 'home.example.ts.net',
       onChanged
     })
-    const authorize = (id: string): ReturnType<typeof manager.webAccess.authorizeWebSocket> =>
+    const authorize = (
+      id: string,
+      path = '/events'
+    ): ReturnType<typeof manager.webAccess.authorizeWebSocket> =>
       manager.webAccess.authorizeWebSocket(
-        request('/events', {
+        request(path, {
           cookie: `open_science_remote_session=${id}.${id}-secret`,
           origin: 'https://home.example.ts.net'
         }),
-        new URL('https://home.example.ts.net/events')
+        new URL(path, 'https://home.example.ts.net')
       )
     let rejectSave!: (error: Error) => void
     const save = vi.spyOn(repository, 'save').mockImplementationOnce(
@@ -264,11 +267,14 @@ describe('RemoteSessionPairingManager', () => {
         })
     )
     try {
+      const browser = await authorize('first', '/browser')
+      expect(browser?.isCurrent()).toBe(true)
       const firstAccess = await authorize('first')
       const secondAccess = await authorize('second')
       const revocation = manager.revokeBrowsers(['first', 'second', 'first', 'already-removed'])
       const failure = expect(revocation).rejects.toThrow('disk full')
       await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
+      expect(browser?.isCurrent()).toBe(false)
       expect(firstAccess && firstAccess.isCurrent()).toBe(false)
       expect(secondAccess && secondAccess.isCurrent()).toBe(false)
       expect(await authorize('first')).toBeUndefined()

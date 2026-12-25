@@ -513,3 +513,16 @@ describe('SettingsGlobalSearch', () => {
     expect(css).toMatch(/@keyframes settings-search-highlight-out/)
   })
 })
+
+it('finds browser storage without advertising removed backup actions', () => {
+  expect(SETTINGS_SEARCH_INDEX).toContainEqual(
+    expect.objectContaining({
+      panel: 'browser',
+      labelKey: 'Built-in browser',
+      keywords: expect.stringContaining('storage')
+    })
+  )
+  expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.panel === 'browser')?.keywords).not.toMatch(
+    /backup|restore/
+  )
+})

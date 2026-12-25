@@ -28,7 +28,7 @@ vi.mock('@/stores/navigation-store', () => ({
 }))
 vi.mock('@/stores/preview-workbench-store', () => ({
   usePreviewWorkbenchStore: {
-    getState: () => ({ upsertAndActivateItem: openPreview, removeItem: removePreview })
+    getState: () => ({ items: [], upsertAndActivateItem: openPreview, removeItem: removePreview })
   }
 }))
 let root: Root, container: HTMLDivElement
@@ -42,6 +42,7 @@ const api = {
     acquirePreview: vi.fn(async () => ({
       id: 'preview',
       url: '/preview/preview/player.html',
+      application: { id: 'a'.repeat(64), path: 'player.html' },
       size: 32
     })),
     status: vi.fn<(scope?: ResearchVideoStatusRequest) => Promise<ResearchVideoPresentationStatus>>(
@@ -147,17 +148,21 @@ it('opens the published Film by scope for paired Web and releases its resource a
     }
     await click('Generate research film')
     await click('Play research film')
-    const frame = document.querySelector<HTMLIFrameElement>('iframe[src="/film-viewer"]')!
-    const send = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
-    await act(async () => {
-      frame.dispatchEvent(new Event('load'))
-    })
+    expect(document.querySelector('[data-browser-surface]')).not.toBeNull()
+    expect(document.querySelector('iframe[src="/film-viewer"]')).toBeNull()
+    expect(document.querySelector('[data-browser-file-tools]')).toBeNull()
     expect(api.researchVideo.acquirePreview).toHaveBeenCalledExactlyOnceWith({
       ...request,
       mode: 'research-explanation',
       filmId: 'film-1'
     })
-    expect(send).toHaveBeenCalledOnce()
+    expect(fetchResource).not.toHaveBeenCalled()
+    expect(api.previewResources.release).not.toHaveBeenCalled()
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')!
+        .click()
+    })
     expect(api.previewResources.release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'preview' })
     expect(openPreview).not.toHaveBeenCalled()
   } finally {

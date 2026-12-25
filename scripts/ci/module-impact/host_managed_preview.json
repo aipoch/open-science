@@ -1,11 +1,15 @@
 {
   "ownerPaths": [
+    "src/main/browser-data.ts",
+    "src/main/browser-data.test.ts",
+    "src/main/browser-resources.ts",
     "src/main/image-preview-resize.ts",
     "src/main/image-preview-resize.test.ts",
     "src/main/managed-file-preview.test.ts",
     "src/main/managed-file-preview.ts",
     "src/main/managed-preview-ipc.test.ts",
     "src/main/managed-preview-ipc.ts",
+    "src/main/managed-preview-ports.ts",
     "src/main/managed-preview-protocol.test.ts",
     "src/main/managed-preview-policy.ts",
     "src/main/managed-preview-protocol.ts",
@@ -15,6 +19,7 @@
     "src/main/managed-preview-owner-registry.ts"
   ],
   "interfacePaths": [
+    "src/main/browser-data.ts",
     "src/main/managed-file-preview.ts",
     "src/main/managed-preview-ipc.ts",
     "src/main/managed-preview-protocol.ts",
@@ -25,6 +30,7 @@
   "consumerModules": ["research_video", "desktop_composition"],
   "testFiles": {
     "owner": [
+      "src/main/browser-data.test.ts",
       "src/main/image-preview-resize.test.ts",
       "src/main/managed-file-preview.test.ts",
       "src/main/managed-preview-ipc.test.ts",

@@ -1,3 +1,4 @@
+import { readBrowserLibrary } from '@/pages/workspace/previews/browser-library'
 import {
   Children,
   isValidElement,
@@ -191,10 +192,16 @@ const SessionMessageLink = ({
     }, 0)
   }
 
-  const activateSource = (restoreFocus = false): void => {
+  const activateSource = (restoreFocus = false, explicit = false, background = false): void => {
     dismissSourcePreview(restoreFocus)
-    if (sourceItem && isRemoteDomainAllowed) {
-      upsertAndActivateItem(sourceItem)
+    if (sourceItem) {
+      if (!explicit && readBrowserLibrary().linkTarget === 'external') {
+        window.open(sourceItem.url, '_blank', 'noopener,noreferrer')
+        return
+      }
+      if (explicit)
+        usePreviewWorkbenchStore.getState().openLinkedBrowserTab(sourceItem, undefined, background)
+      else upsertAndActivateItem(sourceItem)
       return
     }
     setIsSafetyModalOpen(true)
@@ -284,12 +291,12 @@ const SessionMessageLink = ({
                 openSourcePreview()
                 return
               }
-              activateSource()
+              activateSource(false, event.metaKey || event.ctrlKey, !event.shiftKey)
             }}
             onAuxClick={(event) => {
               if (event.button !== 1) return
               event.preventDefault()
-              activateSource()
+              activateSource(false, true, !event.shiftKey)
             }}
           >
             <SessionLinkFavicon key={faviconUrl ?? 'local'} src={faviconUrl} />

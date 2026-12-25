@@ -242,6 +242,7 @@ vi.mock('./system-lifecycle-adapters', () => ({
   })
 }))
 vi.mock('./office-preview/office-preview-runtime-protocol', () => ({
+  OFFICE_PREVIEW_RUNTIME_SCHEME: 'runtime',
   OFFICE_PREVIEW_RUNTIME_SCHEME_CONFIG: { scheme: 'runtime' },
   registerOfficePreviewRuntimeProtocol: vi.fn()
 }))

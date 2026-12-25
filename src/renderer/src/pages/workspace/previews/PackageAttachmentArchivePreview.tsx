@@ -26,6 +26,7 @@ import {
 } from '../../../../../shared/package-attachment'
 import { FileTypeIcon } from '../file-type-icon'
 import { createPreviewFileItem } from '../preview-file-item'
+import { BrowserFileContext } from './browser-file-context'
 import { PreviewFileContent } from './PreviewFileContent'
 import { PreviewErrorCard, PreviewLoadingContent } from './PreviewFallback'
 import { PreviewRuntimeBoundary } from './preview-runtime'
@@ -57,7 +58,7 @@ export function PackageAttachmentPreviewStatus({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const statusRef = useHorizontalScrollFade<HTMLDivElement>({ wheel: true, observeContent: true })
-  const badge = preview.kind && resourceBadge[preview.kind]
+  const badge = preview.kind && preview.kind !== 'html' && resourceBadge[preview.kind]
   const status =
     preview.status === 'archive'
       ? preview.reused
@@ -277,8 +278,6 @@ function ArchiveContent({
   })
   member.isPackageNote = false
   member.attachmentMember = skillManifests.has(selected.path) ? 'skillManifest' : 'file'
-  // Archive HTML is source code. The child has no persistent Tab or action bindings.
-  if (member.format === 'html') member.format = 'code'
 
   const label = t('Files in archive')
   const files = (
@@ -362,7 +361,9 @@ function ArchiveContent({
             </Tooltip>
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
-            <PreviewFileContent key={member.id} item={member} readOnly />
+            <BrowserFileContext.Provider value={undefined}>
+              <PreviewFileContent key={member.id} item={member} readOnly />
+            </BrowserFileContext.Provider>
           </div>
         </div>
       </div>

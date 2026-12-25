@@ -1566,6 +1566,36 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+async function checkGuestLayout(page: Page, guest: Page): Promise<void> {
+  const view = page.locator('webview:visible')
+  await expect(view).toBeVisible()
+  const dimensions = async (): Promise<number> => {
+    const width = await view.evaluate((el) => el.clientWidth)
+    return Math.abs(width - (await guest.evaluate(() => window.innerWidth)))
+  }
+  console.log(
+    'Embedded viewport',
+    await view.boundingBox(),
+    await guest.evaluate(() => [
+      innerWidth,
+      innerHeight,
+      devicePixelRatio,
+      document.body.getBoundingClientRect().x
+    ])
+  )
+  await expect.poll(dimensions, { timeout: 5000 }).toBeLessThanOrEqual(1)
+}
+
+async function introductionGuest(page: Page): Promise<Page> {
+  const find = (): Page | undefined =>
+    page
+      .context()
+      .pages()
+      .find((p) => /^open-science-preview:\/\/app-[0-9a-f]+\/introduction\.html/.test(p.url()))
+  await expect.poll(() => !!find(), { timeout: 15000 }).toBe(true)
+  return find()!
+}
+
 async function dropAttachmentFolder(files: Locator, folder: string): Promise<void> {
   const page = files.page()
   const cdp = await page.context().newCDPSession(page)
@@ -1601,9 +1631,7 @@ test('imports a dropped resource folder with a nested introduction and separate 
     .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
     .toBe(entry)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  const guide = dialog
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  const guide = await introductionGuest(page)
   await expect(guide.locator('a')).toHaveCSS('color', 'rgb(18, 102, 94)')
   await dialog.screenshot({ path: testInfo.outputPath('dropped-study.png') })
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
@@ -1818,15 +1846,40 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(copy).toBeHidden()
 })
 
-async function clickIntroductionLink(target: Locator): Promise<void> {
-  // A newly shown cross-origin frame can have layout before it receives pointer events.
+async function clickIntroductionLink(page: Page, target: Locator): Promise<void> {
+  await target.scrollIntoViewIfNeeded()
+  const position = await target.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return {
+      x: (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2,
+      y: (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2
+    }
+  })
+  const surface = page.locator('webview:visible')
+  // In a hidden Electron window :hover can be false even after Chromium
+  // dispatches a real pointer event. Check delivery on the intended element.
+  const hit = await target.evaluateHandle((el) => {
+    let received = false
+    el.addEventListener(
+      'pointermove',
+      (e) => {
+        if (e.isTrusted) received = true
+      },
+      { once: true }
+    )
+    return () => received
+  })
   await expect
-    .poll(async () => {
-      await target.hover()
-      return target.evaluate((element) => element.matches(':hover'))
-    })
+    .poll(
+      async () => {
+        await surface.hover({ position })
+        return hit.evaluate((received) => received())
+      },
+      { timeout: 4000 }
+    )
     .toBe(true)
-  await target.click()
+  await hit.dispose()
+  await surface.click({ position })
 }
 
 async function importImageAtlas(
@@ -1947,37 +2000,30 @@ for (const fixed of [false, true]) {
       <div style="min-height:${fixed ? 220 : 0}px"><img alt="Overview" style="width:80%" src="./chart-0.png"></div>
       ${figures.join('')}`
     const { page, open } = await importImageAtlas(app, testInfo, 'html', html)
-    const urls = new Set<string>()
-    page.on('console', (message) => {
-      const text = message.text()
-      if (text.startsWith('created:blob:')) urls.add(text.slice(8))
-      if (text.startsWith('revoked:blob:')) urls.delete(text.slice(8))
-    })
-    // Delay only the overview. Deliver the stale generation first with unusable bytes.
+    // Delay only the overview at the last host-to-guest boundary. The first
+    // response arrives after scrolling away, with intentionally unusable bytes.
     const probe = await page.evaluateHandle(() => {
       const held: ((stale?: boolean) => void)[] = []
-      const active = new Set<number>()
-      window.addEventListener('message', function connect(event) {
-        if (!event.data?.htmlDraftFrame) return
-        window.removeEventListener('message', connect)
-        const port = event.ports[0]
-        port.addEventListener('message', ({ data }) => {
-          if (data?.type === 'package-image-request') active.add(data.requestId)
-          if (data?.type === 'package-image-release') active.delete(data.requestId)
-        })
-        const post = port.postMessage.bind(port)
-        port.postMessage = (data) => {
-          if (data?.type === 'package-image-response' && data.id === 'image-0')
-            held.push((stale) => post(stale ? { ...data, blob: new Blob() } : data))
-          else post(data)
+      const prototype = customElements.get('webview')!.prototype
+      const execute = prototype.executeJavaScript
+      prototype.executeJavaScript = function (code: string, ...args: unknown[]) {
+        if (code.includes('"type":"image-chunk"') && code.includes('"id":"image-0"')) {
+          held.push((stale) =>
+            execute.call(
+              this,
+              stale ? code.replace(/"data":"[^"]+"/, '"data":"AA=="') : code,
+              ...args
+            )
+          )
+          return Promise.resolve()
         }
-      })
-      return { held, active }
+        return execute.call(this, code, ...args)
+      }
+      return { held }
     })
     await open.click()
     const panel = page.locator('#main-content')
-    const parent = panel.frameLocator('iframe[title="Preview of introduction.html"]')
-    const frame = parent.frameLocator('iframe[srcdoc]')
+    const frame = await introductionGuest(page)
     const images = frame.locator('img')
     const first = images.first()
     const anchor = images.nth(1)
@@ -2016,13 +2062,13 @@ for (const fixed of [false, true]) {
         return positions
       }
     })
-    await page.screenshot({ path: testInfo.outputPath('before-response.png') })
+    await writeFile(testInfo.outputPath('before-response.png'), await app.captureBrowserViewport())
     await probe.evaluate(({ held }) => {
       held.shift()!(true)
       held.shift()!()
     })
     await expect(first).toHaveJSProperty('naturalWidth', 600)
-    await page.screenshot({ path: testInfo.outputPath('after-response.png') })
+    await writeFile(testInfo.outputPath('after-response.png'), await app.captureBrowserViewport())
     const positions = await samples.evaluate((finish) => finish())
     expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(1)
     expect(await first.evaluate((img) => img.style.width)).toBe('80%')
@@ -2037,20 +2083,41 @@ for (const fixed of [false, true]) {
     await probe.evaluate(({ held }) => held.shift()!())
     await expect(first).toHaveJSProperty('naturalWidth', 600)
     expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
-    expect(urls.size).toBeGreaterThan(0)
+    const urls = await images.evaluateAll((elements) =>
+      elements.map((el) => (el as HTMLImageElement).src).filter((url) => url.startsWith('blob:'))
+    )
+    expect(urls.length).toBeGreaterThan(0)
     if (!fixed) {
-      // Unload only the sandbox. The React preview and its port owner stay mounted.
-      const leases = (): Promise<number> => probe.evaluate(({ active }) => active.size)
-      expect(await leases()).toBeGreaterThan(0)
-      await parent.locator('iframe[srcdoc]').evaluate((el) => el.remove())
-      await expect.poll(leases).toBe(0)
+      // Unload just the document and verify blob URLs are no longer usable.
+      await page
+        .locator('[data-browser-navigation]')
+        .getByRole('button', { name: 'Reload', exact: true })
+        .click()
+      await expect(anchor).toHaveJSProperty('naturalWidth', 600)
+      await expect
+        .poll(() =>
+          frame.evaluate(
+            async (urls) =>
+              (
+                await Promise.all(
+                  urls.map((url) =>
+                    fetch(url).then(
+                      () => 1,
+                      () => 0
+                    )
+                  )
+                )
+              ).some(Boolean),
+            urls
+          )
+        )
+        .toBe(false)
     }
     await panel
-      .getByTestId('preview-card-header')
+      .getByRole('tabpanel', { name: 'introduction.html' })
       .getByRole('button', { name: 'Close preview of introduction.html' })
       .click()
-    await expect(panel.locator('iframe[data-package-introduction]')).toHaveCount(0)
-    await expect.poll(() => urls.size).toBe(0)
+    await expect.poll(() => frame.isClosed()).toBe(true)
   })
 }
 
@@ -2058,7 +2125,7 @@ test('opens duplicate image names and a large linked image from the copied promp
   app
 }, testInfo) => {
   const { page, projectId, dialog } = await openIntroductionExport(app, 'Image links')
-  await page.setViewportSize({ width: 1200, height: 800 })
+  await app.setMainWindowSize(1380, 940)
   const root = testInfo.outputPath('Figures')
   const widths = new Map<number, number>()
   for (const [folder, width, background] of [
@@ -2133,9 +2200,7 @@ test('opens duplicate image names and a large linked image from the copied promp
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   const panel = page.locator('#main-content')
   const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
-  const frame = panel
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  const frame = await introductionGuest(page)
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(frame.locator('img')).toHaveCount(2)
   for (const image of images) {
@@ -2143,7 +2208,7 @@ test('opens duplicate image names and a large linked image from the copied promp
     const width = widths.get(image.sizeBytes)
     expect(width).toBeDefined()
     await expect(figure).toHaveJSProperty('naturalWidth', width)
-    await clickIntroductionLink(figure)
+    await clickIntroductionLink(page, figure)
     await expect(
       panel.getByRole('tabpanel').getByRole('img', { name: /图表 #1/ })
     ).toHaveJSProperty('naturalWidth', width)
@@ -2151,11 +2216,11 @@ test('opens duplicate image names and a large linked image from the copied promp
   }
   const link = frame.getByText('Full resolution', { exact: true })
   await expect(link).toBeVisible()
-  await page.screenshot({
-    path: testInfo.outputPath('attachment-prompt-import.png'),
-    animations: 'disabled'
-  })
-  await clickIntroductionLink(link)
+  await writeFile(
+    testInfo.outputPath('attachment-prompt-import.png'),
+    await app.captureBrowserViewport()
+  )
+  await clickIntroductionLink(page, link)
   await expect(panel.getByRole('img', { name: 'large.png', exact: true })).toHaveJSProperty(
     'naturalWidth',
     2200
@@ -2239,9 +2304,8 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
   await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  const previewFrame = dialog
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  await expect(dialog.locator('[data-browser-navigation]')).toBeVisible()
+  const previewFrame = await introductionGuest(page)
   await expect(previewFrame.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
@@ -2274,6 +2338,11 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(warning).toHaveCount(0)
   await expect(preview).toBeFocused()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
+  // Dismissing the warning can resize the preview after the first scroll.
+  await expect(async () => {
+    await missing.scrollIntoViewIfNeeded()
+    await expect(missing).toBeInViewport({ ratio: 1, timeout: 1000 })
+  }).toPass({ timeout: 20_000 })
   await missing.click()
   await expect(warning).toBeVisible()
   await dialog.getByRole('tab', { name: 'Skills' }).click()
@@ -2297,9 +2366,12 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  await figure.scrollIntoViewIfNeeded()
-  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
-  await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
+  const reopened = await introductionGuest(page)
+  await reopened.locator('img[alt="figure & chart.png"]').scrollIntoViewIfNeeded()
+  await expect(
+    reopened.getByRole('link', { name: 'figure & chart.png', exact: true })
+  ).toHaveJSProperty('naturalWidth', 1)
+  await expect(reopened.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
 // Use the small checked-in archive so reading a guide never depends on installing resources.
@@ -2702,27 +2774,41 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   expect(await cardStyle(right.getByRole('tabpanel', { name: 'Session package guide' }))).toEqual(
     introductionStyle
   )
-  const frame = panel
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
+  await expect(panel.locator('[data-browser-navigation]')).toBeVisible()
+  const frame = await introductionGuest(page)
+  await checkGuestLayout(page, frame)
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
-  const millimeters = frame.getByRole('button', { name: 'Millimeters', exact: true })
-  // Frame layout can precede Chromium's hit-test data for the nested document.
-  await expect
-    .poll(async () => {
-      await millimeters.hover()
-      return millimeters.evaluate((button) => button.matches(':hover'))
-    })
-    .toBe(true)
-  await millimeters.click()
+  // Send physical input via the workbench. Direct CDP input to a child
+  // target can bypass the host bounds and hide an off-screen control.
+  const millimeters = await frame
+    .getByRole('button', { name: 'Millimeters', exact: true })
+    .boundingBox()
+  expect(millimeters).not.toBeNull()
+  await page
+    .locator('webview:visible')
+    .click({ position: { x: millimeters!.x + 8, y: millimeters!.y + 8 } })
   await expect(frame.locator('#reading')).toContainText('18 mm')
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
+  await checkGuestLayout(page, frame)
+  const heading = await frame.locator('h1').boundingBox()
+  console.log('Introduction heading', heading)
+  expect(heading!.x + heading!.width).toBeLessThanOrEqual(await frame.evaluate(() => innerWidth))
+  await frame.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
+  await writeFile(
+    testInfo.outputPath('workspace-introduction.png'),
+    await app.captureBrowserViewport()
+  )
   await expect(note).toHaveAttribute('aria-selected', 'true')
-  await frame.locator('img[alt="View data"]').click()
+  await clickIntroductionLink(page, frame.locator('img[alt="View data"]'))
   const imageTab = panel.getByRole('tab', { name: 'figure.png', exact: true })
   await expect(panel.getByRole('tab', { name: 'example_data.csv', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -2734,7 +2820,7 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(table.getByText('3.8', { exact: true })).toBeVisible()
   await expect(imageTab).toHaveCount(0)
   await note.click()
-  await clickIntroductionLink(figure)
+  await clickIntroductionLink(page, figure)
   await expect(imageTab).toHaveAttribute('aria-selected', 'true')
   await expect(panel.getByRole('img', { name: 'figure.png', exact: true })).toHaveJSProperty(
     'naturalWidth',
@@ -2758,16 +2844,22 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   const cdp = await page.context().newCDPSession(page)
   const drag = nativePackageDrag(cdp)
   for (const [name, target] of [
-    ['introduction', panel.locator('iframe[title="Preview of introduction.html"]')],
+    ['introduction', page.locator('webview:visible')],
     ['guide', guide]
   ] as const) {
+    // Raw CDP drag events skip Playwright's hit testing after a tab switch.
+    await target.hover({ trial: true })
     await drag(target, 'dragEnter')
     await drag(target, 'dragOver')
     await expect(page.getByTestId('workspace-package-overlay')).toBeVisible({ timeout: 4000 })
-    await page.screenshot({
-      path: testInfo.outputPath(`${name}-package.png`),
-      animations: 'disabled'
-    })
+    await writeFile(testInfo.outputPath(`${name}-package.png`), await app.captureBrowserViewport())
+    if (name === 'introduction') {
+      // CDP routes drag events to a single renderer until the next dragEnter.
+      // Chromium enters the host once the guest stops accepting pointer events.
+      await expect(target).toHaveCSS('pointer-events', 'none')
+      await drag(target, 'dragEnter')
+      await drag(target, 'dragOver')
+    }
     await drag(target, 'drop')
     await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
     await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -2788,7 +2880,7 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(moved).toHaveAttribute('aria-selected', 'true')
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await guideTab.click()
-  await frame.locator('img[alt="View data"]').click()
+  await clickIntroductionLink(page, frame.locator('img[alt="View data"]'))
   await expect(moved).toHaveAttribute('aria-selected', 'true')
   await expect(note).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('tab', csv)).toHaveCount(1)
@@ -2803,11 +2895,8 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await note.dragTo(right.getByTestId('preview-tab-strip'))
   const rightNote = right.getByRole('tab', { name: 'introduction.html', exact: true })
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
-  const movedDataLink = right
-    .frameLocator('iframe[title="Preview of introduction.html"]')
-    .frameLocator('iframe[srcdoc]')
-    .locator('img[alt="View data"]')
-  await clickIntroductionLink(movedDataLink)
+  const movedDataLink = (await introductionGuest(page)).locator('img[alt="View data"]')
+  await clickIntroductionLink(page, movedDataLink)
   await expect(panel.getByRole('tab', csv)).toHaveAttribute('aria-selected', 'true')
   await expect(rightNote).toHaveAttribute('aria-selected', 'true')
   await guideTab.dragTo(panel.getByTestId('conversation-tab-strip'))
@@ -5814,157 +5903,499 @@ test('shows large export notes literally across link and fence boundaries while 
   )
 })
 
-test('round trips an introduction folder with isolated assets and same-name business images', async ({
-  app
-}, testInfo) => {
-  test.setTimeout(120000)
-  const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
-  await page.setViewportSize({ width: 1260, height: 860 })
-  const capture = async (name: string): Promise<void> => {
-    const directory = process.env.INTRODUCTION_EVIDENCE_DIR
-    if (!directory) return
-    await mkdir(directory, { recursive: true })
-    await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' })
-  }
-  const folder = testInfo.outputPath('Study guide')
-  const decoration = await sharp(
-    Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" rx="8" fill="#12665e"/><path d="M18 28V15Q9 15 8 7Q18 6 18 15Q19 6 29 8Q28 17 18 17" fill="#d9f4bd" stroke="#d9f4bd" stroke-width="2"/></svg>'
-    )
+async function importWebArchive(web: Page, archive: string, name: string): Promise<void> {
+  await web.getByRole('main').evaluate(
+    (main, payload) => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.items.add(
+        new File([Uint8Array.from(atob(payload), (c) => c.charCodeAt(0))], 'report.science')
+      )
+      main.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+    },
+    (await readFile(archive)).toString('base64')
   )
-    .png()
-    .toBuffer()
-  const chart = await sharp(
-    Buffer.from(
-      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="100"><rect width="320" height="100" rx="8" fill="#e8f4f1"/><path d="M10 80H310M10 50H310M10 20H310" stroke="#c4d9d6"/><path d="M10 80L60 66L110 68L160 54L210 47L260 28L310 16" stroke="#12665e" stroke-width="4" fill="none"/></svg>'
+  const importing = web.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'New project', exact: true }).click()
+  await importing.getByLabel('Project name', { exact: true }).fill(name)
+  await importing.getByRole('button', { name: 'Continue', exact: true }).click()
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  await expect(web.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+}
+
+const browserJourney = test.extend({
+  trace: 'off',
+  channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL
+})
+browserJourney(
+  'S07 Web edits, exports and reimports a live HTML introduction with inline images and attachment links',
+  async ({ app, browser }, info) => {
+    test.setTimeout(200000)
+    const root = process.env.EB_EVIDENCE || info.outputDir
+    const initial = await app.completeOnboarding()
+    const projectId = await initial.evaluate(
+      async () => (await window.api.projects.create({ name: 'Water stations' })).id
     )
-  )
-    .png()
-    .toBuffer()
-  const directory: Record<string, string | Buffer> = {
-    'introduction.html': [
-      '<!doctype html><link rel="stylesheet" href="./styles/main.css">',
-      '<script defer src="./scripts/main.js"></script>',
-      '<header><img alt="Study mark" src="./assets/logo.png"><h1>Growth study</h1></header>',
-      '<main><img alt="Growth curve" src="./logo.png">',
-      '<section><output></output><a href="./logo.png">Open chart</a></section></main>'
-    ].join('\n'),
-    'assets/logo.png': decoration,
-    'styles/main.css': [
-      'body{margin:12px;font:14px system-ui;color:#183832}',
-      'header,main,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}',
-      'h1{font:600 21px system-ui;margin:0;color:#12665e}',
-      'main{margin-top:12px}main img{max-width:100%}',
-      'section{flex-direction:column;align-items:start;background:url("../assets/logo.png") no-repeat right top;background-size:14px;padding-right:22px}',
-      'a{color:#12665e}'
-    ].join('\n'),
-    'scripts/main.js':
-      'introduction.getAssetText("./data/sample.json").then(value => {document.querySelector("output").textContent = JSON.parse(value).summary})',
-    'data/sample.json': '{"summary":"7 measurements"}'
+    const sessionId = 'measurement-reports'
+    await app.restartWithSessionFixture({
+      id: sessionId,
+      projectId,
+      title: 'Water report',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1
+    })
+    const web = await browser.newPage({ viewport: { width: 1320, height: 920 } })
+    try {
+      await web.goto(await app.authenticatedWebUrl())
+      await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
+      await web.evaluate(() =>
+        Object.defineProperty(window, 'showSaveFilePicker', {
+          value: undefined,
+          configurable: true
+        })
+      )
+      await startFixtureExport(web, projectId, sessionId)
+      const dialog = web.getByRole('dialog', { name: 'Export Session package', exact: true })
+      await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+      await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+      await web.getByRole('option', { name: 'html', exact: true }).click()
+      const editor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+      const picker = web.waitForEvent('filechooser')
+      await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+      const image = await sharp({
+        create: { width: 90, height: 43, channels: 3, background: '#cc5b32' }
+      })
+        .png()
+        .toBuffer()
+      await (
+        await picker
+      ).setFiles([
+        { name: 'water.png', mimeType: 'image/png', buffer: image },
+        {
+          name: 'observations.txt',
+          mimeType: 'text/plain',
+          buffer: Buffer.from('River depth: 2.3 metres.')
+        }
+      ])
+      await expect(dialog.getByText('observations.txt', { exact: true })).toBeVisible()
+      const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;font:17px system-ui}button,a{box-sizing:border-box;display:block;width:200px;height:48px;color:white;line-height:48px;background:#326}.ok{background:#2381dc}img{display:block}</style>
+   <button onclick="this.style.background='#15ca43';this.textContent='230 cm'">2.3 m</button>
+   <a href="./observations.txt">Open measurements</a><img alt="Water" src="./water.png" onload="if(this.naturalWidth===90)document.querySelector('button').className='ok'">
+   <h2>River measurements</h2>`
+      await editor.fill(html)
+      await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+      const view = web.locator('[data-hosted-browser][data-ready=true]:visible')
+      const pixel = (): Promise<number[]> =>
+        view.evaluate((c: HTMLCanvasElement) =>
+          Array.from(c.getContext('2d')!.getImageData(15, 15, 1, 1).data)
+        )
+      const expectLoadedImage = async (): Promise<void> => {
+        await expect
+          .poll(
+            async () => {
+              const [red, , blue] = await pixel()
+              return red < 90 && blue > 185
+            },
+            { timeout: 20000 }
+          )
+          .toBe(true)
+      }
+      await expectLoadedImage()
+      await view.click({ position: { x: 40, y: 25 } })
+      await expect
+        .poll(async () => {
+          const [red, green] = await pixel()
+          return red < 80 && green > 170
+        })
+        .toBe(true)
+      await web.screenshot({ path: join(root, 'Web-edit.png') })
+      await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+      await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+      const transfer = web.waitForEvent('download')
+      await dialog.getByRole('button', { name: /^Download .*\.science/ }).click()
+      const archive = info.outputPath('web-report.science')
+      await (await transfer).saveAs(archive)
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+      const unpacked = info.outputPath('saved')
+      await readPackageArchive(archive, unpacked)
+      expect(await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')).toBe(html)
+      expect(await readFile(join(unpacked, 'attachment', 'water.png'))).toEqual(image)
+      await importWebArchive(web, archive, 'Water reimport')
+      await expectLoadedImage()
+      await web.screenshot({ path: join(root, 'Web-replay.png') })
+      await view.click({ position: { x: 45, y: 74 } })
+      await expect(web.getByText('River depth: 2.3 metres.', { exact: false }).last()).toBeVisible()
+      await web.screenshot({ path: join(root, 'Web-attachment.png') })
+      expect(await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')).toBe(html)
+    } finally {
+      await web.close()
+    }
   }
-  for (const [relative, data] of Object.entries(directory)) {
-    await mkdir(dirname(join(folder, relative)), { recursive: true })
-    await writeFile(join(folder, relative), data)
-  }
-  await writeFile(join(folder, '.DS_Store'), 'metadata')
-  await writeFile(join(folder, 'assets', 'Thumbs.db'), 'thumbnail cache')
-  const business = testInfo.outputPath('logo.png')
-  await writeFile(business, chart)
-  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
-  await files.locator('input[type=file][multiple]').setInputFiles(business)
-  await expect(files.getByTitle('logo.png', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Introduction options' }).click()
-  const chooser = page.waitForEvent('filechooser')
-  await page.getByRole('menuitem', { name: 'Upload introduction folder' }).click()
-  await (await chooser).setFiles(folder)
-  await expect
-    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
-    .toBe(String(directory['introduction.html']))
-  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
-  directory['introduction.html'] += '<!-- edited after folder upload -->'
-  await fillSource(
-    dialog.getByRole('textbox', { name: 'introduction.html' }),
-    String(directory['introduction.html'])
+)
+
+for (const archiveKind of ['skill', 'web'] as const)
+  browserJourney(
+    'S03 S07 Desktop and Web run an indexed HTML member with adjacent assets in a reimported ZIP ' +
+      archiveKind,
+    async ({ app, browser }, info) => {
+      test.setTimeout(180000)
+      const root = process.env.EB_EVIDENCE || info.outputDir
+      const desktop = await app.completeOnboarding()
+      const projectId = await desktop.evaluate(
+        async () => (await window.api.projects.create({ name: 'Notebook archive' })).id
+      )
+      const archive = await app.configureSessionPackageDialogs()
+      const directory = info.outputPath('course-package')
+      const manifest = await readPackageArchive(
+        'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
+        directory
+      )
+      const attachments = join(directory, 'attachment')
+      await mkdir(attachments)
+      const zip = buildDeterministicSpecialistZip({
+        ...(archiveKind === 'skill'
+          ? {
+              'skill.md': Buffer.from(
+                '---\nname: example-method\ndescription: Example method\n---\n# Evidence extraction'
+              )
+            }
+          : {}),
+        'optics.html': Buffer.from(
+          '<!doctype html><meta charset=utf-8><style>body{margin:0}button{background:black;color:white;display:block;width:220px;height:60px;border:0}</style><button id=plot>Optics</button><script src="assets/plot.js"></script>'
+        ),
+        'assets/plot.js': Buffer.from(
+          "const b=document.querySelector('button');b.style.background='#2153dd';b.onclick=()=>{b.style.background='#15ca43';b.textContent='Refraction'}"
+        )
+      })
+      const files: PackageAttachmentIndex['files'] = []
+      for (const [name, data, mimeType] of [
+        ['introduction.md', Buffer.from('[Open optics](./method.zip)'), 'text/markdown'],
+        ['method.zip', zip, 'application/zip']
+      ] as const) {
+        await writeFile(join(attachments, name), data)
+        files.push({
+          id: 'att_' + files.length,
+          name,
+          originalName: name,
+          categoryId: null,
+          size: data.length,
+          sha256: createHash('sha256').update(data).digest('hex'),
+          mimeType,
+          addedAt: '2026-01-01T00:00:00Z'
+        })
+      }
+      await writeFile(
+        join(attachments, 'attachment.json'),
+        JSON.stringify({
+          projectId: manifest.source.projectId,
+          sessionId: manifest.source.sessionId,
+          schemaVersion: 1,
+          revision: 1,
+          categories: [],
+          files
+        })
+      )
+      await writeFile(
+        join(directory, 'manifest.json'),
+        JSON.stringify({ ...manifest, requiredFeatures: ['attachment'] })
+      )
+      await writePackageArchive(directory, archive)
+      const bytes = await readFile(archive)
+      const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
+      try {
+        for (const [label, page] of [
+          ['Desktop', desktop],
+          ['Web', web]
+        ] as const) {
+          if (page === desktop)
+            await page.evaluate((id) => {
+              void window.api.sessions.importPackage({ projectId: id })
+            }, projectId)
+          else {
+            // Connect after the desktop import has settled. Its transient dialog
+            // would otherwise also cover the other client's drop surface.
+            await web.goto(await app.authenticatedWebUrl())
+            await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
+            await expect(page.getByRole('main')).toBeVisible()
+            await page.getByRole('main').evaluate((main, data) => {
+              const dataTransfer = new DataTransfer()
+              dataTransfer.items.add(
+                new File([Uint8Array.from(atob(data), (x) => x.charCodeAt(0))], 'course.science')
+              )
+              main.dispatchEvent(
+                new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer })
+              )
+            }, bytes.toString('base64'))
+          }
+          const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+          if (page === web) {
+            await dialog.getByRole('button', { name: 'New project', exact: true }).click()
+            await dialog.getByLabel('Project name', { exact: true }).fill('Web optics')
+            await dialog.getByRole('button', { name: 'Continue', exact: true }).click()
+          }
+          await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+          await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+          await expect(dialog).toBeHidden()
+          const introduction = page.getByRole('tabpanel', { name: 'introduction.md', exact: true })
+          await introduction.getByRole('link', { name: 'Open optics' }).click()
+          if (archiveKind === 'skill') {
+            await expect(page.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+            const open = page.getByRole('button', { name: 'optics.html', exact: true })
+            if (!(await open.isVisible()))
+              await page.getByRole('button', { name: 'Files in archive' }).click()
+            await open.click()
+          }
+          const view = page.locator(
+            'webview:visible,[data-hosted-browser][data-ready=true]:visible'
+          )
+          await expect(view).toBeVisible()
+          const expectPlot = async (expected: number[]): Promise<void> => {
+            // Hosted frames use JPEG. Check every channel with a small tolerance.
+            await expect
+              .poll(async () => {
+                const measured =
+                  page === desktop
+                    ? await page
+                        .context()
+                        .pages()
+                        .find((p) => p.url().startsWith('open-science-preview://app-'))
+                        ?.locator('#plot')
+                        .evaluate((el) =>
+                          getComputedStyle(el).backgroundColor.match(/\d+/g)?.map(Number)
+                        )
+                    : await view.evaluate((canvas: HTMLCanvasElement) =>
+                        Array.from(canvas.getContext('2d')!.getImageData(10, 10, 1, 1).data).slice(
+                          0,
+                          3
+                        )
+                      )
+                if (!measured || measured.length !== 3) return Infinity
+                return Math.max(...measured.map((v, i) => Math.abs(v - expected[i])))
+              })
+              .toBeLessThan(15)
+          }
+          await expectPlot([33, 83, 221])
+          if (page === desktop)
+            await checkGuestLayout(
+              page,
+              page
+                .context()
+                .pages()
+                .find((p) => p.url().startsWith('open-science-preview://app-'))!
+            )
+          await view.click({ position: { x: 50, y: 20 } })
+          await expectPlot([21, 202, 67])
+          await page.screenshot({
+            animations: 'disabled',
+            path: join(root, label + '-' + archiveKind + '-zip.png')
+          })
+          await page.getByRole('button', { name: 'Show HTML source' }).click()
+          await expect(
+            page
+              .getByRole('textbox', { name: 'Source', exact: true })
+              .filter({ hasText: 'assets/plot.js' })
+              .first()
+          ).toBeVisible()
+          await page.screenshot({
+            animations: 'disabled',
+            path: join(root, label + '-' + archiveKind + '-zip-source.png')
+          })
+          await page.getByRole('button', { name: 'Show rendered HTML' }).click()
+          await expectPlot([21, 202, 67])
+          expect((await readFile(archive)).equals(bytes)).toBe(true)
+        }
+      } finally {
+        await web.close()
+      }
+    }
   )
-  await capture('introduction-directory')
-  const frame = (host: Locator): ReturnType<Locator['frameLocator']> =>
-    host.frameLocator('iframe[title="Preview of introduction.html"]').frameLocator('iframe[srcdoc]')
-  const checkGuide = async (host: Locator): Promise<void> => {
-    const guide = frame(host)
-    await expect(guide.getByRole('heading', { name: 'Growth study' })).toHaveCSS(
-      'color',
-      'rgb(18, 102, 94)'
+
+browserJourney(
+  'round trips an introduction folder with isolated assets and same-name business images',
+  async ({ browser, app }, testInfo) => {
+    test.setTimeout(120000)
+    const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
+    await page.setViewportSize({ width: 1260, height: 860 })
+    const capture = async (name: string): Promise<void> => {
+      const directory = process.env.INTRODUCTION_EVIDENCE_DIR
+      if (!directory) return
+      await mkdir(directory, { recursive: true })
+      await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' })
+    }
+    const folder = testInfo.outputPath('Study guide')
+    const decoration = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" rx="8" fill="#12665e"/><path d="M18 28V15Q9 15 8 7Q18 6 18 15Q19 6 29 8Q28 17 18 17" fill="#d9f4bd" stroke="#d9f4bd" stroke-width="2"/></svg>'
+      )
     )
-    await expect(guide.locator('section')).toHaveCSS('background-image', /blob:/)
-    await expect(guide.locator('output')).toHaveText('7 measurements')
-    const mark = guide.getByRole('img', { name: 'Study mark' })
-    await expect(mark).toHaveJSProperty('naturalWidth', 36)
-    await expect(mark).toHaveJSProperty('tabIndex', -1)
-    await expect(guide.getByRole('link', { name: 'Growth curve' })).toHaveJSProperty(
+      .png()
+      .toBuffer()
+    const chart = await sharp(
+      Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="100"><rect width="320" height="100" rx="8" fill="#e8f4f1"/><path d="M10 80H310M10 50H310M10 20H310" stroke="#c4d9d6"/><path d="M10 80L60 66L110 68L160 54L210 47L260 28L310 16" stroke="#12665e" stroke-width="4" fill="none"/></svg>'
+      )
+    )
+      .png()
+      .toBuffer()
+    const directory: Record<string, string | Buffer> = {
+      'introduction.html': [
+        '<!doctype html><link rel="stylesheet" href="./styles/main.css">',
+        '<script defer src="./scripts/main.js"></script>',
+        '<header><img alt="Study mark" src="./assets/logo.png"><h1>Growth study</h1></header>',
+        '<main><img alt="Growth curve" src="./logo.png">',
+        '<section><output></output><a href="./logo.png">Open chart</a></section></main>'
+      ].join('\n'),
+      'assets/logo.png': decoration,
+      'styles/main.css': [
+        'body{margin:12px;font:14px system-ui;color:#183832}',
+        'header,main,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}',
+        'h1{font:600 21px system-ui;margin:0;color:#12665e}',
+        'main{margin-top:12px}main img{max-width:100%}',
+        'section{flex-direction:column;align-items:start;background:url("../assets/logo.png") no-repeat right top;background-size:14px;padding-right:22px}',
+        'a{color:#12665e}'
+      ].join('\n'),
+      'scripts/main.js':
+        'introduction.getAssetText("./data/sample.json").then(value => {document.querySelector("output").textContent = JSON.parse(value).summary; if (JSON.parse(value).summary === "7 measurements") document.body.style.borderTop="8px solid #12665e"})',
+      'data/sample.json': '{"summary":"7 measurements"}'
+    }
+    for (const [relative, data] of Object.entries(directory)) {
+      await mkdir(dirname(join(folder, relative)), { recursive: true })
+      await writeFile(join(folder, relative), data)
+    }
+    await writeFile(join(folder, '.DS_Store'), 'metadata')
+    await writeFile(join(folder, 'assets', 'Thumbs.db'), 'thumbnail cache')
+    const business = testInfo.outputPath('logo.png')
+    await writeFile(business, chart)
+    const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+    await files.locator('input[type=file][multiple]').setInputFiles(business)
+    await expect(files.getByTitle('logo.png', { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Introduction options' }).click()
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('menuitem', { name: 'Upload introduction folder' }).click()
+    await (await chooser).setFiles(folder)
+    await expect
+      .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
+      .toBe(String(directory['introduction.html']))
+    await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+    directory['introduction.html'] += '<!-- edited after folder upload -->'
+    await fillSource(
+      dialog.getByRole('textbox', { name: 'introduction.html' }),
+      String(directory['introduction.html'])
+    )
+    await capture('introduction-directory')
+    const checkGuide = async (): Promise<Page> => {
+      const guide = await introductionGuest(page)
+      await expect(guide.getByRole('heading', { name: 'Growth study' })).toHaveCSS(
+        'color',
+        'rgb(18, 102, 94)'
+      )
+      await expect(guide.locator('section')).toHaveCSS('background-image', /blob:/)
+      await expect(guide.locator('output')).toHaveText('7 measurements')
+      const mark = guide.getByRole('img', { name: 'Study mark' })
+      await expect(mark).toHaveJSProperty('naturalWidth', 36)
+      await expect(mark).toHaveJSProperty('tabIndex', -1)
+      await expect(guide.getByRole('link', { name: 'Growth curve' })).toHaveJSProperty(
+        'naturalWidth',
+        320
+      )
+      return guide
+    }
+    await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+    const draftGuide = await checkGuide()
+    await capture('introduction-editor')
+    await dialog.getByRole('tab', { name: 'Skills' }).click()
+    await clickIntroductionLink(page, draftGuide.getByRole('img', { name: 'Study mark' }))
+    await expect(dialog.getByRole('tab', { name: 'Skills' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    await clickIntroductionLink(page, draftGuide.getByRole('link', { name: 'Growth curve' }))
+    await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+    await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+    if (process.env.INTRODUCTION_EVIDENCE_DIR)
+      await copyFile(archive, join(process.env.INTRODUCTION_EVIDENCE_DIR, 'directory.science'))
+    const unpacked = testInfo.outputPath('directory-export')
+    const manifest = await readPackageArchive(archive, unpacked)
+    expect(manifest.requiredFeatures).toEqual(
+      expect.arrayContaining([
+        'attachment-introduction-html-v1',
+        'attachment-introduction-directory-v1'
+      ])
+    )
+    const root = join(unpacked, 'attachment')
+    const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
+    expect(index).toMatchObject({
+      schemaVersion: 1,
+      introductionFormat: 'html'
+    })
+    expect(index.files.map((file: { name: string }) => file.name).sort()).toEqual([
+      'introduction.html',
+      'logo.png'
+    ])
+    expect(Object.keys(index).sort()).toEqual([
+      'categories',
+      'files',
+      'introductionFormat',
+      'projectId',
+      'revision',
+      'schemaVersion',
+      'sessionId'
+    ])
+    expect(await readdir(root)).not.toContain('introduction.html')
+    expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
+    for (const [relative, data] of Object.entries(directory)) {
+      const bytes = await readFile(join(root, 'introduction', relative))
+      expect(bytes).toEqual(typeof data === 'string' ? Buffer.from(data) : data)
+    }
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.evaluate(
+      (projectId) => void window.api.sessions.importPackage({ projectId }),
+      projectId
+    )
+    const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+    await importing.getByRole('button', { name: 'Import', exact: true }).click()
+    await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+    const panel = page.locator('#main-content')
+    const importedGuide = await checkGuide()
+    await capture('introduction-imported')
+    await clickIntroductionLink(page, importedGuide.getByRole('link', { name: 'Open chart' }))
+    await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
       'naturalWidth',
       320
     )
+    await capture('introduction-business-image')
+    const web = await browser.newPage({ viewport: { width: 1260, height: 860 } })
+    try {
+      await web.goto(await app.authenticatedWebUrl())
+      await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
+      await importWebArchive(web, archive, 'Web growth')
+      // The border is painted only by the folder script after its JSON lookup.
+      const canvas = web.locator('[data-hosted-browser][data-ready=true]:visible')
+      await expect
+        .poll(
+          () =>
+            canvas.evaluate((view: HTMLCanvasElement) => {
+              const [r, g, b] = view.getContext('2d')!.getImageData(40, 16, 1, 1).data
+              return Math.max(Math.abs(r - 18), Math.abs(g - 102), Math.abs(b - 94))
+            }),
+          { timeout: 20000 }
+        )
+        .toBeLessThan(25)
+      await web.screenshot({
+        path: join(
+          process.env.INTRODUCTION_EVIDENCE_DIR ?? testInfo.outputDir,
+          'introduction-web.png'
+        )
+      })
+    } finally {
+      await web.close()
+    }
   }
-  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  await checkGuide(dialog)
-  await capture('introduction-editor')
-  await dialog.getByRole('tab', { name: 'Skills' }).click()
-  await clickIntroductionLink(frame(dialog).getByRole('img', { name: 'Study mark' }))
-  await expect(dialog.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'true')
-  await clickIntroductionLink(frame(dialog).getByRole('link', { name: 'Growth curve' }))
-  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
-  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
-  if (process.env.INTRODUCTION_EVIDENCE_DIR)
-    await copyFile(archive, join(process.env.INTRODUCTION_EVIDENCE_DIR, 'directory.science'))
-  const unpacked = testInfo.outputPath('directory-export')
-  const manifest = await readPackageArchive(archive, unpacked)
-  expect(manifest.requiredFeatures).toEqual(
-    expect.arrayContaining([
-      'attachment-introduction-html-v1',
-      'attachment-introduction-directory-v1'
-    ])
-  )
-  const root = join(unpacked, 'attachment')
-  const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
-  expect(index).toMatchObject({
-    schemaVersion: 1,
-    introductionFormat: 'html'
-  })
-  expect(index.files.map((file: { name: string }) => file.name).sort()).toEqual([
-    'introduction.html',
-    'logo.png'
-  ])
-  expect(Object.keys(index).sort()).toEqual([
-    'categories',
-    'files',
-    'introductionFormat',
-    'projectId',
-    'revision',
-    'schemaVersion',
-    'sessionId'
-  ])
-  expect(await readdir(root)).not.toContain('introduction.html')
-  expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
-  for (const [relative, data] of Object.entries(directory)) {
-    const bytes = await readFile(join(root, 'introduction', relative))
-    expect(bytes).toEqual(typeof data === 'string' ? Buffer.from(data) : data)
-  }
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-  await page.evaluate(
-    (projectId) => void window.api.sessions.importPackage({ projectId }),
-    projectId
-  )
-  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
-  await importing.getByRole('button', { name: 'Import', exact: true }).click()
-  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
-  const panel = page.locator('#main-content')
-  await checkGuide(panel)
-  await capture('introduction-imported')
-  await clickIntroductionLink(frame(panel).getByRole('link', { name: 'Open chart' }))
-  await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
-    'naturalWidth',
-    320
-  )
-  await capture('introduction-business-image')
-})
+)

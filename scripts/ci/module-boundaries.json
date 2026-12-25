@@ -5339,6 +5339,7 @@
     },
     "renderer_utilities": {
       "sources": [
+        "src/renderer/src/lib/clipboard.ts",
         "src/renderer/src/lib/customize-chat.ts",
         "src/renderer/src/lib/error-detail.ts",
         "src/renderer/src/lib/format-datetime.ts",

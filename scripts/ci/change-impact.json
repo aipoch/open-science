@@ -294,6 +294,9 @@
         "src/main/local-rpc-transport.ts",
         "packages/notebook-code-risk/src/index.ts",
         "src/main/notebook/runtime-service.ts",
+        "src/main/web-service/hosted-browser.ts",
+        "src/main/web-service/hosted-maintenance.ts",
+        "src/main/web-service/hosted-profiles.ts",
         "src/main/web-service/task-notebook-readiness.ts",
         "src/main/web-service/task-api.ts",
         "src/main/web-service/project-file-upload.ts",
@@ -411,6 +414,7 @@
         "src/shared/renderer-contracts/**",
         "src/shared/settings.ts",
         "src/shared/settings-runtime.ts",
+        "src/shared/source-preview.ts",
         "src/shared/update.ts",
         "src/shared/web-api-map.generated.ts",
         "src/shared/wsl-setup.ts",
@@ -548,10 +552,16 @@
         "e2e/session-data-file-links.spec.ts",
         "e2e/office-spreadsheet-search.spec.ts",
         "e2e/video-preview.spec.ts",
-        "e2e/fixtures/pptx.ts",
-        "e2e/fixtures/video-preview/**"
+        "e2e/fixtures/pptx.ts"
       ],
       "capabilities": ["desktop_e2e_source", "e2e_workspace"]
+    },
+    {
+      "id": "desktop_e2e_shared_video",
+      "role": "owner",
+      "runner": "playwright",
+      "paths": ["e2e/fixtures/video-preview/**"],
+      "capabilities": ["desktop_e2e_source", "e2e_workspace", "e2e_regressions"]
     },
     {
       "id": "desktop_e2e_regressions",
@@ -618,8 +628,10 @@
         "e2e/message-scroll-reanchor.spec.ts",
         "e2e/message-scroll-release.spec.ts",
         "e2e/message-tool-order.spec.ts",
+        "e2e/fixtures/preview-source.ts",
         "e2e/preview-context-menu.spec.ts",
         "e2e/artifact-long-filenames.spec.ts",
+        "e2e/embedded-browser.spec.ts",
         "e2e/source-preview-storage.spec.ts",
         "e2e/reproducibility-preview.spec.ts",
         "e2e/skill-permission-card.spec.ts",

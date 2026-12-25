@@ -11,7 +11,9 @@
     "src/main/web-service/compute-password-handoff.ts",
     "src/main/web-service/controller.test.ts",
     "src/main/web-service/external-access-contract.ts",
+    "src/main/web-service/hosted-browser.test.ts",
     "src/main/web-service/http-server.test.ts",
+    "src/main/web-service/hosted-browser.ts",
     "src/main/web-service/http-server.ts",
     "src/main/web-service/index.test.ts",
     "src/main/web-service/index.ts",
@@ -35,7 +37,10 @@
     "src/main/web-service/task-api.test.ts",
     "src/main/web-service/task-api.ts",
     "src/main/web-service/task-notebook-readiness.test.ts",
-    "src/main/web-service/task-notebook-readiness.ts"
+    "src/main/web-service/task-notebook-readiness.ts",
+    "src/main/web-service/hosted-profiles.ts",
+    "src/main/web-service/hosted-navigation.ts",
+    "src/main/web-service/hosted-maintenance.ts"
   ],
   "interfacePaths": [
     "src/main/web-service/application-event-projections.ts",
@@ -56,6 +61,7 @@
       "src/main/web-service/auth.test.ts",
       "src/main/web-service/compute-password-handoff.test.ts",
       "src/main/web-service/controller.test.ts",
+      "src/main/web-service/hosted-browser.test.ts",
       "src/main/web-service/http-server.test.ts",
       "src/main/web-service/index.test.ts",
       "src/main/web-service/internal-web-event-stream.test.ts",

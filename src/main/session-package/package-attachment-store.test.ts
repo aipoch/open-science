@@ -1090,6 +1090,27 @@ async function previewFixture(
   return { root, dir, store, commands, request, prepare, index }
 }
 
+it('opens untyped web ZIPs at index.html without weakening indexed resource validation', async () => {
+  const bytes = zip({
+    'lesson/demo.htm': Buffer.from('Demo'),
+    'lesson/index.html': Buffer.from('<script src="chart.js"></script>'),
+    'lesson/chart.js': Buffer.from('void 0')
+  })
+  const { prepare, store } = await previewFixture(bytes)
+  try {
+    await expect(prepare()).resolves.toMatchObject({
+      status: 'archive',
+      kind: 'html',
+      entry: 'lesson/index.html',
+      members: expect.arrayContaining([{ path: 'lesson/chart.js', size: 6 }])
+    })
+    await expect(prepare()).resolves.toMatchObject({ reused: true })
+  } finally {
+    await store.closePreviews()
+  }
+  const indexed = await previewFixture(bytes, 'skill')
+  await expect(indexed.prepare()).resolves.toEqual({ status: 'invalid', kind: 'skill' })
+})
 const wrappedConnector = zip({ 'connector/config.json': connector })
 const embeddedSkill = { 'skills/demo-skill/SKILL.md': skillManifest }
 const specialistZip = zip({

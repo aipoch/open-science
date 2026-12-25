@@ -7243,3 +7243,78 @@ it('recovers a lost submission response through the real SDK and CLI without sta
     await owner.dispose()
   }
 })
+
+it('only upgrades authenticated same-origin browser clients and never accepts raw browser commands', async () => {
+  const staticRoot = await mkdtemp(join(tmpdir(), 'os-browser-http-'))
+  roots.push(staticRoot)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot,
+    rpc: { channels: () => [], invoke: async () => undefined },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: staticRoot,
+      platform: 'darwin',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const origin = 'http://127.0.0.1:' + server.port
+  const endpoint =
+    'ws://127.0.0.1:' + server.port + '/browser?client=5702c53b-eb56-4af9-892f-44116516b836'
+  const cookie = 'open_science_web_token=test-token'
+  const connect = async (headers: Record<string, string>): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const socket = new WebSocket(endpoint, { headers })
+      socket.on('unexpected-response', (_, res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      socket.on('open', () =>
+        socket.send(JSON.stringify({ type: 'Runtime.evaluate', expression: '1' }))
+      )
+      socket.on('close', (code) => resolve(code))
+      socket.on('error', reject)
+    })
+  expect(await connect({ origin })).toBe(401)
+  expect(await connect({ origin: 'https://other.invalid', cookie })).toBe(401)
+  expect(await connect({ origin, cookie })).toBe(1008)
+  const launch = vi.fn().mockRejectedValue(new Error('missing engine'))
+  vi.doMock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
+  try {
+    for (const attempt of [1, 2]) {
+      const socket = new WebSocket(endpoint, { headers: { origin, cookie } })
+      await new Promise<void>((resolve) => socket.once('open', resolve))
+      const observed: string[] = []
+      socket.on('message', (data) => observed.push(data.toString()))
+      applicationEvents.publish('project:created', {
+        id: 'browser-test',
+        name: 'Browser',
+        description: '',
+        isExample: false,
+        createdAt: 1,
+        updatedAt: 1
+      })
+      const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+      socket.send(
+        JSON.stringify({
+          type: 'attach',
+          width: 640,
+          height: 480,
+          id: 'bfc91111-9935-4f0d-b718-8c7eedc5abee',
+          url: 'https://example.invalid'
+        })
+      )
+      await closed
+      expect(observed.map((data) => JSON.parse(data))).toEqual([
+        { type: 'error', reason: 'unavailable' }
+      ])
+      expect(launch).toHaveBeenCalledTimes(attempt * 3)
+    }
+  } finally {
+    vi.doUnmock('playwright-core')
+  }
+})

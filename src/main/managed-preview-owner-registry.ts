@@ -32,7 +32,8 @@ type ManagedPreviewOwnerRegistry = {
   getLocalFile?: (lease: ApplicationCallerLease, resourceId: string) => LocalPreviewFile | undefined
   acquire: (
     lease: ApplicationCallerLease,
-    request: AcquireManagedPreviewRequest
+    request: AcquireManagedPreviewRequest,
+    authority?: { publishedFilm: true }
   ) => Promise<ManagedPreviewResource>
   readRange: (
     lease: ApplicationCallerLease,
@@ -88,7 +89,8 @@ export const buildManagedPreviewOwnerRegistry = (
 
   const acquire = async (
     lease: ApplicationCallerLease,
-    request: AcquireManagedPreviewRequest
+    request: AcquireManagedPreviewRequest,
+    authority?: { publishedFilm: true }
   ): Promise<ManagedPreviewResource> => {
     const { maxBytes, ...resourceRequest } = request
     if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)) {
@@ -105,7 +107,11 @@ export const buildManagedPreviewOwnerRegistry = (
       if (!isActive(ticket, lease)) {
         throw new Error('Managed preview owner is no longer available.')
       }
-      resource = await handlers.acquire(ticket.ownerId, resourceRequest, { snapshot, maxBytes })
+      resource = await handlers.acquire(ticket.ownerId, resourceRequest, {
+        snapshot,
+        maxBytes,
+        ...authority
+      })
     } else {
       resource = await handlers.acquire(ticket.ownerId, resourceRequest)
     }

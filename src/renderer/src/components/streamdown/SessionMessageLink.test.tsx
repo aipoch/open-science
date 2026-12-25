@@ -93,7 +93,7 @@ describe('SessionMessageLink', () => {
     expect(container.querySelector('[data-session-link-favicon]')).toBeNull()
   })
 
-  it('keeps the external-link safety confirmation for a non-HTTPS session link', async () => {
+  it('opens HTTP in the isolated workbench and reserves confirmation for external protocols', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
 
     await act(async () => {
@@ -109,19 +109,14 @@ describe('SessionMessageLink', () => {
     const dialog = document.body.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Open external link?"]'
     )
-    expect(dialog).not.toBeNull()
-
-    const openLink = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
-      (button) => button.textContent?.trim() === 'Open link'
-    )
-    await act(async () => {
-      openLink?.click()
-    })
-
-    expect(open).toHaveBeenCalledWith('http://example.com/paper', '_blank', 'noreferrer')
+    expect(dialog).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    expect(usePreviewWorkbenchStore.getState().items).toMatchObject([
+      { type: 'source', url: 'http://example.com/paper' }
+    ])
   })
 
-  it('loads unknown HTTPS metadata while keeping external navigation confirmation', async () => {
+  it('opens an unknown HTTPS domain internally without notebook network approval', async () => {
     vi.useFakeTimers()
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
 
@@ -160,20 +155,11 @@ describe('SessionMessageLink', () => {
     const dialog = document.body.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Open external link?"]'
     )
-    expect(dialog).not.toBeNull()
-    expect(usePreviewWorkbenchStore.getState()).toMatchObject({
-      panelState: 'collapsed',
-      items: []
-    })
-
-    const openLink = Array.from(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
-      (button) => button.textContent?.trim() === 'Open link'
-    )
-    await act(async () => {
-      openLink?.click()
-    })
-
-    expect(open).toHaveBeenCalledWith('https://tracking.example/paper', '_blank', 'noreferrer')
+    expect(dialog).toBeNull()
+    expect(open).not.toHaveBeenCalled()
+    expect(usePreviewWorkbenchStore.getState().items).toMatchObject([
+      { type: 'source', url: 'https://tracking.example/paper' }
+    ])
   })
 
   it('shows local source details on hover and opens an approved source in the preview panel', async () => {
@@ -283,10 +269,10 @@ describe('SessionMessageLink', () => {
 
     expect(usePreviewWorkbenchStore.getState()).toMatchObject({
       panelState: 'open',
-      activeItemId: 'source:https://example.com/paper#results',
+      activeItemId: usePreviewWorkbenchStore.getState().items[0].id,
       items: [
         expect.objectContaining({
-          id: 'source:https://example.com/paper#results',
+          id: expect.stringMatching(/^source:[a-f0-9-]+$/),
           type: 'source',
           title: 'Genome study',
           url: 'https://example.com/paper#results'
@@ -465,13 +451,40 @@ describe('SessionMessageLink', () => {
     })
   })
 
-  it('keeps a numeric non-HTTPS link on the external-link safety path', async () => {
+  it('renders a numeric HTTP link as a session link', async () => {
     await act(async () => {
       root.render(<SessionMessageLink href="http://example.com/paper">1</SessionMessageLink>)
     })
 
     expect(container.querySelector('[data-citation-marker]')).toBeNull()
     expect(container.querySelector('[data-session-message-link]')).not.toBeNull()
+  })
+
+  it('reuses the displayed target but creates an independent tab for an explicit open', async () => {
+    await act(async () => {
+      root.render(<SessionMessageLink href="https://example.com/paper">Paper</SessionMessageLink>)
+    })
+    const link = container.querySelector<HTMLAnchorElement>('[data-source-preview-link]')!
+    await act(async () => {
+      link.click()
+      link.click()
+    })
+    const original = usePreviewWorkbenchStore.getState().activeItemId
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(1)
+    await act(async () => {
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, metaKey: true, cancelable: true })
+      )
+    })
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(original)
+    await act(async () => {
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, ctrlKey: true, shiftKey: true, cancelable: true })
+      )
+    })
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(3)
+    expect(usePreviewWorkbenchStore.getState().activeItemId).not.toBe(original)
   })
 
   it('routes middle-click HTTPS activation directly to the source panel', async () => {
@@ -493,9 +506,11 @@ describe('SessionMessageLink', () => {
     expect(
       document.body.querySelector('[role="dialog"][aria-label="Open external link?"]')
     ).toBeNull()
-    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(
-      'source:https://example.com/paper'
-    )
+    const state = usePreviewWorkbenchStore.getState()
+    expect(state.items.find((item) => item.id === state.activeItemId)).toMatchObject({
+      type: 'source',
+      url: 'https://example.com/paper'
+    })
   })
   it('updates a same-length source URL when rendered Markdown is replaced', async () => {
     const content = '[Paper](https://example.com/old) summary.'
