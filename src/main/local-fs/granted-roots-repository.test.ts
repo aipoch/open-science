@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
@@ -48,6 +48,34 @@ const root = (id: string, path: string, access: 'ro' | 'rw' = 'ro'): GrantedLoca
 })
 
 describe('granted local roots repository', () => {
+  it.each(['insert', 'upgrade'])(
+    'rolls back a recovery %s cancelled before commit',
+    async (mode) => {
+      const repository = await createRepository()
+      const grant = root('id-1', '/data/one')
+      if (mode === 'upgrade') await repository.upsertByPath(grant)
+      const before = await repository.list()
+      const revision = repository.launchRevision
+      const controller = new AbortController()
+      const signal = controller.signal
+      const check = signal.throwIfAborted.bind(signal)
+      vi.spyOn(signal, 'throwIfAborted')
+        .mockImplementationOnce(check)
+        .mockImplementationOnce(check)
+        .mockImplementationOnce(() => {
+          controller.abort(new Error('cancelled during write'))
+          check()
+        })
+      await expect(
+        mode === 'upgrade'
+          ? repository.setAccess(grant.id, 'rw', signal)
+          : repository.upsertByPath({ ...grant, access: 'rw' }, signal)
+      ).rejects.toThrow('cancelled during write')
+      expect(await repository.list()).toEqual(before)
+      expect(repository.launchRevision).toBe(revision)
+    }
+  )
+
   it('returns record creation times and stable revisions without touching granted paths', async () => {
     const repository = await createRepository()
     const empty = await repository.authorizedSnapshot()

@@ -10233,6 +10233,13 @@
     "Weekly PubMed search query": "Consulta semanal de PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Revisa las ejecuciones bioinformáticas más recientes frente a las listas de muestras, los registros y los archivos de resultados. Resume los pasos completados, en ejecución y fallidos, incluye nombres de archivos y errores, e identifica los problemas prioritarios de hoy.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Encuentra el trabajo recurrente, estable y eficaz de las conversaciones y tareas del proyecto de esta semana. Reutiliza una capacidad existente cuando sea posible. De lo contrario, crea y guarda una nueva capacidad personal e informa de su nombre, casos de uso y un comando reutilizable.",
-    "Every {{weekday}} at {{time}}": "Cada {{weekday}} a las {{time}}"
+    "Every {{weekday}} at {{time}}": "Cada {{weekday}} a las {{time}}",
+    "Folder access required": "Se requiere acceso a la carpeta",
+    "Grant and retry": "Conceder acceso y reintentar",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Conceder acceso de lectura y escritura y volver a ejecutar este comando una vez en una línea de comandos reiniciada. Los efectos secundarios anteriores podrían repetirse. El acceso se aplica a todas las sesiones hasta que se revoque en Archivos.",
+    "This folder does not exist and will be created.": "Esta carpeta no existe y se creará.",
+    "Create and grant folder": "Crear carpeta y conceder acceso",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "¿Crear esta carpeta y conceder acceso de lectura y escritura? La carpeta y sus archivos permanecerán en este equipo después de revocar el acceso.",
+    "Select Read & write to allow changes or create a missing folder.": "Seleccione Lectura y escritura para permitir cambios o crear una carpeta que falta."
   }
 }

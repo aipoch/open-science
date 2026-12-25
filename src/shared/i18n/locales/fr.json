@@ -10233,6 +10233,13 @@
     "Weekly PubMed search query": "Requête PubMed hebdomadaire",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Examinez les dernières exécutions bioinformatiques par rapport aux listes d’échantillons, aux journaux et aux fichiers de résultats. Résumez les étapes terminées, en cours et échouées, indiquez les noms de fichiers et les erreurs, et identifiez les problèmes prioritaires du jour.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Trouvez le travail récurrent, stable et efficace dans les conversations et les tâches du projet cette semaine. Réutilisez une capacité existante si possible, sinon créez et enregistrez une nouvelle capacité personnelle, puis indiquez son nom, ses cas d’usage et une commande réutilisable.",
-    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}"
+    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}",
+    "Folder access required": "Accès au dossier requis",
+    "Grant and retry": "Autoriser et réessayer",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Autoriser la lecture et l’écriture et réexécuter cette commande une fois dans un terminal redémarré. Les effets secondaires précédents peuvent se répéter. L’accès s’applique à toutes les sessions jusqu’à sa révocation dans Fichiers.",
+    "This folder does not exist and will be created.": "Ce dossier n’existe pas et sera créé.",
+    "Create and grant folder": "Créer le dossier et autoriser l’accès",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Créer ce dossier et autoriser la lecture et l’écriture ? Le dossier et ses fichiers resteront sur cet ordinateur après la révocation de l’accès.",
+    "Select Read & write to allow changes or create a missing folder.": "Sélectionnez « Lire et écrire » pour autoriser les modifications ou créer un dossier manquant."
   }
 }

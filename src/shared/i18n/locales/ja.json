@@ -9831,6 +9831,13 @@
     "Weekly PubMed search query": "毎週のPubMed検索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "サンプル一覧、ログ、結果ファイルと照合して最新のバイオインフォマティクス実行を確認してください。完了、実行中、失敗の手順をまとめ、結果ファイル名とエラーを含め、今日最優先の問題を特定してください。",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "今週のプロジェクトの会話とタスクから、繰り返し行われ安定して効果的な作業を見つけてください。可能なら既存の機能を再利用し、そうでなければ新しい個人用機能を作成して保存し、その名前、用途、再利用できるコマンドを報告してください。",
-    "Every {{weekday}} at {{time}}": "{{weekday}}の{{time}}"
+    "Every {{weekday}} at {{time}}": "{{weekday}}の{{time}}",
+    "Folder access required": "フォルダーへのアクセスが必要です",
+    "Grant and retry": "許可して再試行",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "読み取りと書き込みを許可し、再起動したシェルでこのコマンドを一度だけ再実行します。前回の副作用が繰り返される場合があります。アクセスは「ファイル」で取り消すまで、すべてのセッションに適用されます。",
+    "This folder does not exist and will be created.": "このフォルダーは存在しないため、作成されます。",
+    "Create and grant folder": "フォルダーを作成してアクセスを許可",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "このフォルダーを作成し、読み取りと書き込みを許可しますか？アクセスを取り消した後も、フォルダーとファイルはこのコンピューターに残ります。",
+    "Select Read & write to allow changes or create a missing folder.": "変更を許可するか存在しないフォルダーを作成するには、「読み取りと書き込み」を選択してください。"
   }
 }

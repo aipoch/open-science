@@ -10028,6 +10028,13 @@
     "Weekly PubMed search query": "Wöchentliche PubMed-Suchabfrage",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Prüfen Sie die neuesten bioinformatischen Läufe anhand von Probenlisten, Logs und Ergebnisdateien. Fassen Sie abgeschlossene, laufende und fehlgeschlagene Schritte zusammen, nennen Sie Ergebnisdateinamen und Fehler und ermitteln Sie die heute dringendsten Probleme.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Finden Sie wiederkehrende, stabile und wirksame Arbeit in den Projektkonversationen und Aufgaben dieser Woche. Verwenden Sie nach Möglichkeit eine vorhandene Fähigkeit, erstellen und speichern Sie andernfalls eine neue persönliche Fähigkeit, und nennen Sie anschließend deren Namen, Anwendungsfälle und einen wiederverwendbaren Befehl.",
-    "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}"
+    "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}",
+    "Folder access required": "Ordnerzugriff erforderlich",
+    "Grant and retry": "Zugriff gewähren und erneut versuchen",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Lese- und Schreibzugriff gewähren und diesen Befehl einmal in einer neu gestarteten Befehlszeile erneut ausführen. Frühere Nebeneffekte können sich wiederholen. Der Zugriff gilt für alle Sitzungen, bis er unter Dateien widerrufen wird.",
+    "This folder does not exist and will be created.": "Dieser Ordner existiert nicht und wird erstellt.",
+    "Create and grant folder": "Ordner erstellen und Zugriff gewähren",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Diesen Ordner erstellen und Lese- und Schreibzugriff gewähren? Der Ordner und seine Dateien bleiben nach dem Widerruf des Zugriffs auf diesem Computer.",
+    "Select Read & write to allow changes or create a missing folder.": "Wählen Sie „Lesen und schreiben“, um Änderungen zuzulassen oder einen fehlenden Ordner zu erstellen."
   }
 }

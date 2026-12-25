@@ -1,4 +1,5 @@
 import type { ToolCallLocation, ToolKind } from '@agentclientprotocol/sdk'
+import type { NotebookShellCommandLanguage } from './notebook'
 import type { NotebookLanguage } from './notebook-language-contract'
 
 export type AcpPermissionScope = 'once' | 'session' | 'project' | 'global'
@@ -102,6 +103,78 @@ export function isAppOwnedNotebookRuntimeReview(value: unknown): value is {
   return Boolean(
     rawInput.notebookRuntimeSelection && typeof rawInput.notebookRuntimeSelection === 'object'
   )
+}
+
+export function isAppOwnedNotebookFolderApproval(value: unknown): value is {
+  appOwned: true
+  rawInput: {
+    notebookFolderApproval: {
+      path: string
+      command: string
+      access: 'rw'
+      createDirectory: boolean
+      projectId?: string
+      language?: NotebookShellCommandLanguage
+    }
+  }
+} {
+  if (!value || typeof value !== 'object' || !('appOwned' in value) || value.appOwned !== true)
+    return false
+  const rawInput = 'rawInput' in value ? value.rawInput : undefined
+  if (!rawInput || typeof rawInput !== 'object' || !('notebookFolderApproval' in rawInput))
+    return false
+  const raw = rawInput.notebookFolderApproval
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const record = raw as Record<string, unknown>
+  return (
+    typeof record.path === 'string' &&
+    record.path.length > 0 &&
+    typeof record.command === 'string' &&
+    record.access === 'rw' &&
+    typeof record.createDirectory === 'boolean'
+  )
+}
+
+// Remote projections must also withhold partial cards and retained permission
+// events. A settled request may no longer be present in pendingPermissions.
+const hasFolderApproval = (value: unknown): boolean =>
+  value !== null &&
+  typeof value === 'object' &&
+  'appOwned' in value &&
+  value.appOwned === true &&
+  'rawInput' in value &&
+  value.rawInput !== null &&
+  typeof value.rawInput === 'object' &&
+  'notebookFolderApproval' in value.rawInput
+
+export const isLocalFolderApproval = (value: unknown): boolean =>
+  hasFolderApproval(value) ||
+  (value !== null &&
+    typeof value === 'object' &&
+    'kind' in value &&
+    value.kind === 'permission' &&
+    'raw' in value &&
+    hasFolderApproval(value.raw))
+
+export const withoutLocalFolderApprovals = <
+  T extends { pendingPermissions: readonly AcpPermissionRequest[]; events?: readonly unknown[] }
+>(
+  state: T
+): T => {
+  const pending = state.pendingPermissions.some(isLocalFolderApproval)
+  const retained = state.events?.some(isLocalFolderApproval)
+  if (!pending && !retained) return state
+  return {
+    ...state,
+    ...(pending
+      ? {
+          pendingPermissions: state.pendingPermissions.filter(
+            (item) => !isLocalFolderApproval(item)
+          )
+        }
+      : {}),
+    ...(retained ? { events: state.events?.filter((item) => !isLocalFolderApproval(item)) } : {})
+  }
 }
 
 export type PendingNotebookReview =

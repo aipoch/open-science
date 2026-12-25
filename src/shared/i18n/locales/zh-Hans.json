@@ -9831,6 +9831,13 @@
     "Weekly PubMed search query": "每周一条Pubmed检索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "对照样本清单、日志和结果文件检查最近一批生信分析，汇总已完成、运行中和失败的步骤，附结果文件名及报错，并指出今天优先排查的问题。",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "从本周项目对话和任务中找出反复执行、步骤稳定且效果良好的工作。优先复用现有能力，否则创建并保存新的个人能力，并报告名称、适用场景和可复用指令。",
-    "Every {{weekday}} at {{time}}": "每周{{weekday}} {{time}}"
+    "Every {{weekday}} at {{time}}": "每周{{weekday}} {{time}}",
+    "Folder access required": "需要文件夹访问权限",
+    "Grant and retry": "授权并重试",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授权后，命令行将重启并重新执行此命令一次。已完成的操作可能会重复。所有会话都能读写该文件夹，直到你在“文件”中撤销授权。",
+    "This folder does not exist and will be created.": "此文件夹不存在，将会创建。",
+    "Create and grant folder": "创建并授权文件夹",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "创建此文件夹并授予读写权限？撤销访问权限后，文件夹及其文件仍会保留在本机。",
+    "Select Read & write to allow changes or create a missing folder.": "选择“读写”以允许更改或创建缺失的文件夹。"
   }
 }

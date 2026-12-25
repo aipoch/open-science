@@ -9829,6 +9829,13 @@
     "Capture work experience as a reusable capability": "업무 경험을 재사용 가능한 역량으로 기록",
     "Weekly paper color palette": "주간 논문 색상 팔레트",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "이번 주 프로젝트 대화와 작업에서 반복적이고 안정적이며 효과적인 업무를 찾으세요. 가능하면 기존 기능을 재사용하고, 그렇지 않으면 새로운 개인 기능을 만들어 저장한 뒤 이름, 사용 사례와 재사용 가능한 명령을 보고하세요.",
-    "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}"
+    "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}",
+    "Folder access required": "폴더 액세스 권한 필요",
+    "Grant and retry": "허용하고 다시 시도",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "읽기 및 쓰기 액세스를 허용하고 다시 시작한 셸에서 이 명령을 한 번 다시 실행합니다. 이전 작업의 부수 효과가 반복될 수 있습니다. 액세스 권한은 파일에서 취소할 때까지 모든 세션에 적용됩니다.",
+    "This folder does not exist and will be created.": "이 폴더는 존재하지 않으므로 새로 만듭니다.",
+    "Create and grant folder": "폴더를 만들고 액세스 허용",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "이 폴더를 만들고 읽기 및 쓰기 액세스를 허용하시겠습니까? 액세스 권한을 취소한 후에도 폴더와 파일은 이 컴퓨터에 남습니다.",
+    "Select Read & write to allow changes or create a missing folder.": "변경을 허용하거나 없는 폴더를 만들려면 읽기 및 쓰기를 선택하세요."
   }
 }

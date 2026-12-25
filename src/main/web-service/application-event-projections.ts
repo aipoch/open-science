@@ -1,6 +1,7 @@
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import {
   isAppOwnedNotebookCodeReview,
+  isLocalFolderApproval,
   isAppOwnedNotebookRuntimeReview
 } from '../../shared/acp-permission-contract'
 import { WEB_RPC_PROTOCOL_VERSION, isWebRpcEventChannel } from '../../shared/web-rpc-contract'
@@ -70,6 +71,7 @@ const projectPublicTaskEvents = (
       if (
         isAppOwnedNotebookCodeReview(item) ||
         isAppOwnedNotebookRuntimeReview(item) ||
+        isLocalFolderApproval(item) ||
         (item.kind === 'permission' &&
           (isNotebookCodeReviewCard(item.raw) || isNotebookRuntimeReviewCard(item.raw)))
       ) {
@@ -83,6 +85,7 @@ const projectPublicTaskEvents = (
   }
   if (event.channel === 'acp:permission-request') {
     const { sessionId } = event.payload
+    if (isLocalFolderApproval(event.payload)) return []
     if (isAppOwnedNotebookRuntimeReview(event.payload)) {
       const { projectId, promptMessageId } = event.payload.rawInput.notebookRuntimeSelection
       if (typeof promptMessageId !== 'string' || !promptMessageId) return []

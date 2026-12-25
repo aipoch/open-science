@@ -10411,6 +10411,13 @@
     "Weekly PubMed search query": "Еженедельный запрос PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Проверьте последние биоинформатические запуски по спискам образцов, журналам и файлам результатов. Обобщите завершенные, выполняющиеся и неудачные шаги, укажите имена файлов результатов и ошибки, определите сегодняшние приоритетные проблемы.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Найдите повторяющуюся, стабильную и эффективную работу в диалогах и задачах проекта на этой неделе. По возможности используйте существующую возможность, иначе создайте и сохраните новую личную возможность, затем сообщите ее название, варианты использования и повторно применимую команду.",
-    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}"
+    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}",
+    "Folder access required": "Требуется доступ к папке",
+    "Grant and retry": "Разрешить и повторить",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "Разрешить чтение и запись и повторить эту команду один раз в перезапущенной командной строке. Предыдущие побочные эффекты могут повториться. Доступ действует во всех сессиях до его отзыва в разделе «Файлы».",
+    "This folder does not exist and will be created.": "Эта папка не существует и будет создана.",
+    "Create and grant folder": "Создать папку и разрешить доступ",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "Создать эту папку и разрешить чтение и запись? Папка и её файлы останутся на этом компьютере после отзыва доступа.",
+    "Select Read & write to allow changes or create a missing folder.": "Выберите «Чтение и запись», чтобы разрешить изменения или создать отсутствующую папку."
   }
 }

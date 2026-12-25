@@ -385,6 +385,7 @@ const formatAttachmentSize = (size: number): string => {
 
 type ConversationPanelView = {
   activeSession: ChatSession | undefined
+  isPresentationActive?: boolean
   sessionLoadError?: string
   onRetrySessionLoad?: () => void
   authenticationRecovery?: AgentAuthenticationRecovery
@@ -2099,6 +2100,7 @@ const ConversationPanel = ({
       <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
         <WorkspaceMessageScroller
           activeSession={activeSession}
+          isPresentationActive={view.isPresentationActive}
           sessionImport={sessionImport}
           onStartResearch={
             canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())

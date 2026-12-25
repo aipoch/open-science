@@ -9831,6 +9831,13 @@
     "Weekly PubMed search query": "每週一條Pubmed檢索式",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "根據樣本清單、日誌和結果檔案檢查最新的生物資訊分析執行結果。整理已完成、執行中和失敗的步驟，附上結果檔案名稱與錯誤，並指出今天優先處理的問題。",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "找出本週專案對話和工作中反覆出現、穩定且有效的工作。可行時重用現有能力，否則建立並儲存新的個人能力，然後回報其名稱、使用情境和可重複使用的指令。",
-    "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}"
+    "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}",
+    "Folder access required": "需要資料夾存取權限",
+    "Grant and retry": "授權並重試",
+    "Grant read/write access and retry this command once in a restarted Shell. Earlier side effects may be repeated. Access applies across Sessions until revoked in Files.": "授權後，命令列會重新啟動，並重新執行此命令一次。先前完成的操作可能會重複。所有工作階段都能讀寫此資料夾，直到你在「檔案」中撤銷授權。",
+    "This folder does not exist and will be created.": "此資料夾不存在，將會建立。",
+    "Create and grant folder": "建立資料夾並授權",
+    "Create this folder and grant read/write access? The folder and its files remain on this computer after access is revoked.": "建立此資料夾並授予讀寫權限？撤銷存取權限後，資料夾及其檔案仍會保留在這部電腦上。",
+    "Select Read & write to allow changes or create a missing folder.": "選擇「讀寫」以允許變更或建立缺失的資料夾。"
   }
 }
