@@ -12,6 +12,7 @@ import {
   FolderUp,
   Paperclip,
   Pencil,
+  Sparkles,
   Trash2,
   Upload,
   X
@@ -32,6 +33,8 @@ import {
   useState
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { readIntroductionZip } from './introduction-zip'
+import { IntroductionDesigner } from './IntroductionDesigner'
 import { Button } from './ui/button'
 import {
   dialogSectionChevronClassName,
@@ -878,6 +881,9 @@ export function PackageAttachmentSelection({
   const noteId = useId()
   const noteErrorId = useId()
   const categoryEditorId = useId()
+  const [designer, setDesigner] = useState<'design' | 'editing'>()
+  const designing = designer === 'design'
+  const templateCommand = window.api?.packageAttachments?.template
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
@@ -1457,9 +1463,7 @@ export function PackageAttachmentSelection({
       if (guide.length) {
         if (chosen || multiple) {
           report(
-            t(
-              'Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.'
-            )
+            t('Include exactly one nonempty introduction.md or introduction.html at the root.')
           )
           return
         }
@@ -1721,8 +1725,8 @@ export function PackageAttachmentSelection({
     return introductionSource(storedAssets)
   }, [draft.folderUploads, uploadedAssets, storedAssets, selection.introductionPaths])
   useEffect(
-    () => onBlocked?.(oversizedHtmlEdit || !!restoreId),
-    [onBlocked, oversizedHtmlEdit, restoreId]
+    () => onBlocked?.(designing || oversizedHtmlEdit || !!restoreId),
+    [onBlocked, designing, oversizedHtmlEdit, restoreId]
   )
   const warnEmptyIntroduction =
     !notePresent &&
@@ -1874,9 +1878,7 @@ export function PackageAttachmentSelection({
           ? t('Check the path, type and size of “{{path}}”. Keep assets in subfolders.', {
               path: folder.invalid
             })
-          : t(
-              'Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.'
-            )
+          : t('Include exactly one nonempty introduction.md or introduction.html at the root.')
       )
       return false
     }
@@ -1897,7 +1899,10 @@ export function PackageAttachmentSelection({
       signal.throwIfAborted()
       if (draftRef.current !== current) return false
       applied = await replaceIntroduction(folder.entry, folder.format, signal, report, assets)
-      if (applied) setPreview(false)
+      if (applied) {
+        setDesigner(undefined)
+        setPreview(false)
+      }
       return applied
     } finally {
       if (!applied)
@@ -2048,7 +2053,9 @@ export function PackageAttachmentSelection({
     }, target)
   }
   const attachmentsChanging = Boolean(intake || deletionPending || restoreId)
-  const editingDisabled = selection.readOnly || attachmentsChanging
+  const editingDisabled = selection.readOnly || attachmentsChanging || designing
+  const showTemplateMenu =
+    format === 'html' && !designer && !!templateCommand && !selection.readOnly
   const tabIntake = intake?.owner === tab ? intake : undefined
   const activeUploadNotice = uploadNotices[tab]
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
@@ -2251,10 +2258,37 @@ export function PackageAttachmentSelection({
         }))
     )
   ]
-  const replaceNoteLabel =
-    format === 'md'
-      ? t('Choose a local .md file to replace the contents of introduction.md')
-      : t('Choose a local .html file to replace the contents of introduction.html')
+  const replaceNoteLabel = t(
+    'Choose a local .{{format}} file or a ZIP to replace the introduction and its assets',
+    { format }
+  )
+  const selectIntroductionFile = (file: File): void => {
+    const zip = /\.zip$/i.test(file.name)
+    if (!zip && !file.name.toLowerCase().endsWith(`.${format}`)) {
+      setNoteError({ level: 'warning', message: replaceNoteLabel })
+      return
+    }
+    void runIntake('note', async (signal, report) => {
+      if (!zip) {
+        if (await replaceIntroduction(file, format, signal, report)) setDesigner(undefined)
+        return
+      }
+      const current = draftRef.current
+      let files: IntroductionFile[]
+      try {
+        files = await readIntroductionZip(file, signal)
+      } catch {
+        if (!signal.aborted)
+          report(
+            t(
+              'Choose a valid, unencrypted introduction ZIP. The archive and its extracted contents must each be 128 MiB or smaller.'
+            )
+          )
+        return
+      }
+      if (current === draftRef.current) await uploadIntroductionFolder(files, signal, report)
+    })
+  }
   const openNoteLink = (destination: string): boolean => {
     const target = parsePackageNoteDestination(destination)
     if (!target) return false
@@ -2612,6 +2646,42 @@ export function PackageAttachmentSelection({
     }
   }
 
+  const renderNotePreview = (html: string): React.JSX.Element => (
+    <div
+      ref={notePreviewRef}
+      className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
+      tabIndex={0}
+      aria-label={t('Preview')}
+      role="region"
+    >
+      {format === 'html' ? (
+        oversizedHtmlEdit || (readMissingSource && noteError?.retry) ? null : readMissingSource ? (
+          <PreviewLoadingContent />
+        ) : (
+          <PackageIntroductionFrame
+            attachmentsKey={draft.files}
+            assets={previewAssets}
+            content={html}
+            onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
+            resolveImage={resolveNoteImage}
+          />
+        )
+      ) : large ? (
+        // A byte page can begin inside a code fence or end inside a link.
+        <pre className="m-0 font-mono text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+          {noteContent}
+        </pre>
+      ) : (
+        <PackageNoteMarkdown
+          assets={previewAssets}
+          content={html}
+          onOpenLink={openNoteLink}
+          resolveImage={resolveNoteImage}
+        />
+      )}
+    </div>
+  )
+
   return (
     <section className={dialogSectionClassName}>
       <div className="relative flex min-h-10 items-center gap-1 ps-3 pe-10">
@@ -2693,7 +2763,10 @@ export function PackageAttachmentSelection({
                   value={format}
                   disabled={editingDisabled}
                   onValueChange={(value) => {
-                    if (value === 'md' || value === 'html') void switchFormat(value)
+                    if (value === 'md' || value === 'html') {
+                      setDesigner(undefined)
+                      void switchFormat(value)
+                    }
                   }}
                 >
                   <SelectTrigger
@@ -2783,30 +2856,44 @@ export function PackageAttachmentSelection({
                         <ChevronDown className="size-3.5" aria-hidden="true" />
                       </SplitButtonTrigger>
                     </SplitButtonGroup>
-                    <SplitButtonContent className="max-w-72">
+                    <SplitButtonContent align="end" className="max-w-72">
                       <DropdownMenuItem onSelect={() => introductionInput.current?.click()}>
                         <FolderUp aria-hidden="true" />
                         {t('Upload introduction folder')}
                       </DropdownMenuItem>
+                      {showTemplateMenu && (
+                        <DropdownMenuItem
+                          disabled={
+                            atNoteCapacity ||
+                            readMissingSource ||
+                            oversizedSavedHtml ||
+                            oversizedHtmlEdit ||
+                            conflictingPages ||
+                            noteContent.length > 131072
+                          }
+                          onSelect={() => {
+                            setPreview(false)
+                            setMissingHtmlLink(false)
+                            setDesigner('design')
+                          }}
+                        >
+                          <Sparkles className="me-2 size-4 text-primary" aria-hidden="true" />
+                          {t('Generate with AI')}
+                        </DropdownMenuItem>
+                      )}
                     </SplitButtonContent>
                   </SplitButton>
                   <input
                     ref={noteInput}
                     type="file"
-                    accept={`.${format}`}
+                    accept={`.${format},.zip`}
                     hidden
                     disabled={editingDisabled}
                     onChange={(event) => {
                       const file = event.currentTarget.files?.[0]
                       event.currentTarget.value = ''
                       if (!file) return
-                      if (!file.name.toLowerCase().endsWith(`.${format}`)) {
-                        setNoteError({ level: 'warning', message: replaceNoteLabel })
-                        return
-                      }
-                      void runIntake('note', async (signal, report) => {
-                        await replaceIntroduction(file, format, signal, report)
-                      })
+                      selectIntroductionFile(file)
                     }}
                   />
                   <input
@@ -2954,7 +3041,40 @@ export function PackageAttachmentSelection({
                 }}
               />
             )}
-            {expanded && oversizedSavedHtml && selection.index && storedIntroduction ? (
+            {designer && templateCommand && format === 'html' && (
+              <IntroductionDesigner
+                operationId={operationId}
+                command={templateCommand}
+                source={noteContent}
+                resources={noteCandidates}
+                assetPaths={introductionPaths}
+                frame={{
+                  attachmentsKey: draft.files,
+                  assets: previewAssets,
+                  onOpenLink: (destination) => setMissingHtmlLink(!openNoteLink(destination)),
+                  resolveImage: resolveNoteImage
+                }}
+                preview={preview}
+                renderPreview={renderNotePreview}
+                onPreview={setPreview}
+                editing={!designing}
+                disabled={attachmentsChanging || atNoteCapacity || noteContent.length > 131072}
+                onStart={() => setDesigner('design')}
+                onClose={() => {
+                  setDesigner(undefined)
+                  setPreview(false)
+                }}
+                onAdopt={(html) => {
+                  editIntroduction({ introduction: html, folderUploads: draft.folderUploads })
+                  setDesigner('editing')
+                  setPreview(false)
+                }}
+              />
+            )}
+            {designing ? null : expanded &&
+              oversizedSavedHtml &&
+              selection.index &&
+              storedIntroduction ? (
               <PackageIntroductionDownloadNotice
                 attachment={introductionAttachment(selection.index, storedIntroduction)}
                 description={t(
@@ -2963,43 +3083,10 @@ export function PackageAttachmentSelection({
                 )}
               />
             ) : expanded && preview ? (
-              <div
-                ref={notePreviewRef}
-                className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
-                tabIndex={0}
-                aria-label={t('Preview')}
-                role="region"
-              >
-                {format === 'html' ? (
-                  oversizedHtmlEdit ||
-                  (readMissingSource && noteError?.retry) ? null : readMissingSource ? (
-                    <PreviewLoadingContent />
-                  ) : (
-                    <PackageIntroductionFrame
-                      attachmentsKey={draft.files}
-                      assets={previewAssets}
-                      content={noteContent}
-                      onOpenLink={(destination) => setMissingHtmlLink(!openNoteLink(destination))}
-                      resolveImage={resolveNoteImage}
-                    />
-                  )
-                ) : large ? (
-                  // A byte page can begin inside a code fence or end inside a link.
-                  <pre className="m-0 font-mono text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
-                    {noteContent}
-                  </pre>
-                ) : (
-                  <PackageNoteMarkdown
-                    assets={previewAssets}
-                    content={noteContent}
-                    onOpenLink={openNoteLink}
-                    resolveImage={resolveNoteImage}
-                  />
-                )}
-              </div>
+              renderNotePreview(noteContent)
             ) : null}
             {expanded && !oversizedSavedHtml && (
-              <div className={preview ? 'hidden' : 'contents'}>
+              <div className={preview || designing ? 'hidden' : 'contents'}>
                 <Suspense fallback={<PreviewLoadingContent />}>
                   <PackageNoteEditor
                     key={documentId + offset}

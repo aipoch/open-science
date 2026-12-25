@@ -486,7 +486,7 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
   const { ui, updates, stageLocalFile, packageOperation } = await render(savedIndex())
   const format = ui.getByRole('combobox', { name: 'Introduction format' })
   await chooseFormat(format, 'html')
-  const input = container.querySelector('input[accept=".html"]')!
+  const input = container.querySelector('input[accept=".html,.zip"]')!
   const text = '<p>' + 'é'.repeat((PACKAGE_INTRODUCTION_HTML_MAX_BYTES - 8) / 2) + '</p>\n'
   const file = new File([text], 'notes.HTML')
   await act(async () => fireEvent.change(input, { target: { files: [file] } }))
@@ -569,7 +569,7 @@ it('offers a download for an oversized historical HTML introduction without read
 it('keeps the saved introduction identity when an empty replacement removes its text', async () => {
   const index = introIndex('html')
   const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
-  await pick('input[accept=".html"]', new File([], 'empty.html'))
+  await pick('input[accept=".html,.zip"]', new File([], 'empty.html'))
   expect(noteText(ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLElement)).toBe('')
   expect(ui.getByRole('status').textContent).toContain('without an introduction')
   expect(updates.at(-1)).toMatchObject({
@@ -600,8 +600,8 @@ it.each([0, 1])(
     expect(updates).toHaveLength(0)
     if (reservedFileCount) {
       await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'html')
-      await pick('input[accept=".html"]', new File(['<p>H</p>'], 'note.html'))
-    } else await pick('input[accept=".md"]', new File([], 'empty.md'))
+      await pick('input[accept=".html,.zip"]', new File(['<p>H</p>'], 'note.html'))
+    } else await pick('input[accept=".md,.zip"]', new File([], 'empty.md'))
     await pickFile()
     expect(updates.at(-1)?.files.at(-1)?.originalName).toBe('new.txt')
     expect(updates.at(-1)?.introduction).toBe(reservedFileCount ? '<p>H</p>' : '')
@@ -1603,7 +1603,7 @@ it('shows connector intake and validation feedback in its own tab', async () => 
 it('shows the note replacement error above the editor while attachments are expanded', async () => {
   const { ui } = await render(savedIndex())
   await act(async () =>
-    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
+    fireEvent.change(container.querySelector('input[accept=".md,.zip"]')!, {
       target: { files: [new File(['Plain text'], 'invalid-note.txt')] }
     })
   )
@@ -1622,7 +1622,7 @@ it('uses the error surface when uploading a replacement note fails', async () =>
   const { ui, stageLocalFile } = await render(savedIndex())
   stageLocalFile.mockRejectedValueOnce(new Error('Could not stage the selected file'))
   await act(async () =>
-    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
+    fireEvent.change(container.querySelector('input[accept=".md,.zip"]')!, {
       target: { files: [new File(['Markdown'], 'note.md')] }
     })
   )

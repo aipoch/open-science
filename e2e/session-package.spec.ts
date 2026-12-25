@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, type TestInfo } from '@playwright/test
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import sharp from 'sharp'
+import { strToU8, zipSync } from 'fflate'
 import { createHash } from 'node:crypto'
 import { copyFile, stat, writeFile, readFile, readdir, mkdir, rename } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -1566,6 +1567,159 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+test('generates and adopts an HTML introduction after recovering from missing links', async ({
+  app
+}, testInfo) => {
+  await app.configureFakeAgent()
+  const { page, dialog, archive } = await openIntroductionExport(app, 'Template generation fixture')
+  await page.setViewportSize({ width: 1200, height: 860 })
+  const options = dialog.getByRole('button', { name: 'Introduction options' })
+  const source = dialog.getByRole('radio', { name: 'Source', exact: true })
+  const preview = dialog.getByRole('radio', { name: 'Preview', exact: true })
+  const rendered = dialog.getByRole('region', { name: 'Preview' })
+  await options.click()
+  await expect(page.getByRole('menuitem', { name: 'Upload introduction folder' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Generate with AI' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Generate with AI' })).toHaveCount(0)
+  const choose = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: /Choose a local .html file/ }).click()
+  const picker = await choose
+  await picker.setFiles({
+    name: 'original.html',
+    mimeType: 'text/html',
+    buffer: Buffer.from('<html><body>Original introduction</body></html>')
+  })
+  await expect(dialog.getByRole('textbox', { name: 'introduction.html' })).toContainText(
+    'Original introduction'
+  )
+  await preview.click()
+  await options.click()
+  const generate = page.getByRole('menuitem', { name: 'Generate with AI' })
+  await expect(generate).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('generation-menu.png') })
+  await generate.click()
+  await expect(source).toBeChecked()
+  const useTemplate = dialog.getByRole('button', { name: 'Use', exact: true }).first()
+  const previewTemplate = dialog.getByRole('button', { name: 'Preview', exact: true }).first()
+  await expect(useTemplate).toBeVisible()
+  await preview.click()
+  await expect(useTemplate).toBeHidden()
+  await expect(
+    rendered
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
+      .getByText('Original introduction')
+  ).toBeVisible()
+  await source.click()
+  await expect(useTemplate).toBeVisible()
+  await useTemplate.hover()
+  await page.screenshot({ path: testInfo.outputPath('generation-templates.png') })
+  await previewTemplate.click()
+  const templateDialog = page.getByRole('dialog', { name: /v\d+\.\d+\.\d+$/ })
+  await expect(templateDialog.getByRole('button', { name: 'Use', exact: true })).toBeVisible()
+  const example = templateDialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(example.locator('body')).not.toBeEmpty()
+  await expect(example.getByText('Original introduction')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('generation-template-preview.png') })
+  await page.keyboard.press('Escape')
+  await expect(templateDialog).toBeHidden()
+  await expect(previewTemplate).toBeFocused()
+  const adjust = dialog.getByRole('button', { name: 'Adjust prompt' })
+  const prompt = dialog.getByRole('textbox', { name: 'Describe changes' })
+  const regenerate = dialog.getByRole('button', { name: 'Regenerate', exact: true })
+  const gate = await app.holdNextFakeSessionCreate()
+  try {
+    await useTemplate.click()
+    await expect(dialog.getByRole('progressbar', { name: 'Generating…' })).toBeVisible()
+    await expect(dialog.locator('pre:visible')).toHaveCount(0)
+    await expect(dialog.getByText('Estimated wait: 1–5 min')).toBeVisible()
+    await expect(dialog.getByRole('progressbar', { name: 'Generating…' })).toHaveCSS(
+      'height',
+      '8px'
+    )
+    await expect(prompt).toHaveCount(0)
+    await expect(adjust).toHaveCount(0)
+    await expect(
+      dialog.getByRole('heading', { name: 'Generate a Session package introduction page' })
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: 'How generation works' }).hover()
+    await expect(page.getByRole('tooltip')).toContainText('main agent')
+    await page.screenshot({ path: testInfo.outputPath('generation-in-progress.png') })
+  } finally {
+    await writeFile(gate.release, '')
+  }
+  const adopt = dialog.getByRole('button', { name: 'Use this version' })
+  await expect(adopt).toBeVisible({ timeout: 45000 })
+  await expect(prompt).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('generation-ready.png') })
+  await adjust.click()
+  await expect(prompt).toBeFocused()
+  await prompt.fill('Use missing-figure.png')
+  await regenerate.click()
+  await expect(dialog.getByText('Generation failed', { exact: true })).toBeVisible({
+    timeout: 45000
+  })
+  await expect(adopt).toHaveCount(0)
+  await expect(dialog.locator('pre:visible')).toHaveCount(0)
+  await expect(prompt).toHaveCount(0)
+  await expect(adjust).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('generation-failed.png') })
+  const version = dialog.getByRole('combobox', { name: 'Version', exact: true })
+  await preview.click()
+  await expect(
+    rendered
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
+      .getByText('Study overview')
+  ).toBeVisible()
+  await expect(version).toBeHidden()
+  await source.click()
+  await expect(version).toHaveText('v2')
+  await expect(dialog.getByText('Generation failed', { exact: true })).toBeVisible()
+  await version.click()
+  await page.getByRole('option', { name: 'v1', exact: true }).click()
+  await expect(adopt).toBeVisible()
+  await version.click()
+  await page.getByRole('option', { name: /v2/ }).click()
+  await regenerate.click()
+  await expect(dialog.getByText('Generation failed', { exact: true })).toBeVisible()
+  await expect(version).toHaveText('v2')
+  await adjust.click()
+  await expect(prompt).toHaveValue('Use missing-figure.png')
+  await prompt.fill('Keep only the heading and results')
+  await page.screenshot({ path: testInfo.outputPath('generation-adjust.png') })
+  await regenerate.click()
+  await expect(adopt).toBeVisible()
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).click()
+  await expect(
+    dialog
+      .frameLocator('iframe[title="Preview of introduction.html"]')
+      .frameLocator('iframe[srcdoc]')
+      .getByText('Study overview')
+  ).toBeVisible()
+  await expect(rendered).toBeVisible()
+  await expect(adopt).toBeHidden()
+  await page.screenshot({ path: testInfo.outputPath('generation-preview.png') })
+  await source.click()
+  await adopt.click()
+  await expect(
+    dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+  ).toContainText('Study overview')
+  await page.screenshot({ path: testInfo.outputPath('generation-adopted.png') })
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('generated-introduction')
+  await readPackageArchive(archive, unpacked)
+  const html = await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')
+  expect(html).toContain('Study overview')
+  expect(html).not.toContain('missing-figure.png')
+})
+
 async function dropAttachmentFolder(files: Locator, folder: string): Promise<void> {
   const page = files.page()
   const cdp = await page.context().newCDPSession(page)
@@ -2212,11 +2366,11 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   const chooseHtml = page.waitForEvent('filechooser')
   await dialog
     .getByRole('button', {
-      name: 'Choose a local .html file to replace the contents of introduction.html'
+      name: 'Choose a local .html file or a ZIP to replace the introduction and its assets'
     })
     .click()
   const picker = await chooseHtml
-  expect(await picker.element().getAttribute('accept')).toBe('.html')
+  expect(await picker.element().getAttribute('accept')).toBe('.html,.zip')
   const htmlDraft = [
     '<h1>Methods for readers</h1>',
     '<svg aria-label="Figure" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
@@ -2248,10 +2402,20 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(previewFrame.locator('svg circle')).toBeVisible()
   // The SVG can push the image below the preload margin. Its link role is set on decode.
   const figure = previewFrame.locator('img[alt="figure & chart.png"]')
-  await figure.scrollIntoViewIfNeeded()
   const inlineImage = previewFrame.getByRole('link', { name: 'figure & chart.png', exact: true })
-  await expect(inlineImage).toBeVisible()
-  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  const revealFigure = async (): Promise<void> => {
+    // Decoding the one-pixel image can shrink its placeholder and change the scroll position.
+    await expect
+      .poll(() =>
+        figure.evaluate((image: HTMLImageElement) => {
+          image.scrollIntoView({ block: 'center', behavior: 'instant' })
+          return image.naturalWidth
+        })
+      )
+      .toBe(1)
+    await expect(inlineImage).toBeVisible()
+  }
+  await revealFigure()
   const missing = previewFrame.getByRole('link', { name: 'Missing attachment' })
   const message = 'The linked attachment could not be found in this package.'
   const warning = dialog.locator('[data-alert-level="warning"]').filter({ hasText: message })
@@ -2274,9 +2438,10 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(warning).toHaveCount(0)
   await expect(preview).toBeFocused()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
-  await missing.click()
+  await missing.press('Enter')
   await expect(warning).toBeVisible()
   await dialog.getByRole('tab', { name: 'Skills' }).click()
+  await revealFigure()
   await inlineImage.click()
   await expect(warning).toHaveCount(0)
   await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
@@ -2297,8 +2462,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
-  await figure.scrollIntoViewIfNeeded()
-  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  await revealFigure()
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
 
@@ -2952,7 +3116,8 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect
     .poll(async () => Math.abs((await editor.boundingBox())!.height - editorBounds.height))
     .toBeLessThanOrEqual(1)
-  const replaceNoteLabel = 'Choose a local .md file to replace the contents of introduction.md'
+  const replaceNoteLabel =
+    'Choose a local .md file or a ZIP to replace the introduction and its assets'
   const replaceNote = dialog.getByRole('button', { name: replaceNoteLabel, exact: true })
   await expect(replaceNote).toBeVisible({ timeout: 5000 })
   expect((await replaceNote.boundingBox())!.x).toBeGreaterThan((await preview.boundingBox())!.x)
@@ -2964,7 +3129,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await replaceNote.click()
   const noteChooser = await noteChooserPromise
   expect(noteChooser.isMultiple()).toBe(false)
-  expect(await noteChooser.element().getAttribute('accept')).toBe('.md')
+  expect(await noteChooser.element().getAttribute('accept')).toBe('.md,.zip')
   await noteChooser.setFiles(notePath)
   await expect.poll(() => visibleSource(editor)).toBe('Supplemental methods')
   if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
@@ -5750,7 +5915,7 @@ test('shows large export notes literally across link and fence boundaries while 
   const noteChooserPromise = page.waitForEvent('filechooser')
   await dialog
     .getByRole('button', {
-      name: 'Choose a local .md file to replace the contents of introduction.md'
+      name: 'Choose a local .md file or a ZIP to replace the introduction and its assets'
     })
     .click()
   await (
@@ -5812,6 +5977,62 @@ test('shows large export notes literally across link and fence boundaries while 
   expect(await readFile(join(unpacked, 'attachment', 'introduction.md'))).toEqual(
     Buffer.from(expected)
   )
+})
+
+test('replaces the introduction from ZIP only after validation', async ({ app }, testInfo) => {
+  const { page, dialog, archive } = await openIntroductionExport(app, 'ZIP introduction')
+  await page.setViewportSize({ width: 1200, height: 860 })
+  const upload = async (entries: Record<string, string>): Promise<void> => {
+    const choose = page.waitForEvent('filechooser')
+    await dialog.getByRole('button', { name: /Choose a local \.(md|html) file/ }).click()
+    const picker = await choose
+    expect(await picker.element().getAttribute('accept')).toContain('.zip')
+    await picker.setFiles({
+      name: 'introduction.zip',
+      mimeType: 'application/zip',
+      buffer: Buffer.from(
+        zipSync(
+          Object.fromEntries(Object.entries(entries).map(([name, text]) => [name, strToU8(text)]))
+        )
+      )
+    })
+  }
+  const editor = dialog.getByRole('textbox', { name: 'introduction.html' })
+  await upload({ 'introduction.md': '# Field notes' })
+  await expect
+    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.md' })))
+    .toBe('# Field notes')
+  await upload({ 'introduction.html': '<h1>Original</h1>', 'assets/old.css': 'body{color:red}' })
+  await expect.poll(() => visibleSource(editor)).toContain('Original')
+  await upload({ 'introduction.md': '# Another', 'introduction.html': '<h1>Conflict</h1>' })
+  await expect(dialog.getByRole('alert').filter({ hasText: 'exactly one' })).toBeVisible()
+  await expect.poll(() => visibleSource(editor)).toContain('Original')
+  await page.screenshot({ path: testInfo.outputPath('zip-invalid.png') })
+  const entry =
+    '<link rel="stylesheet" href="./styles/main.css"><h1>Study guide</h1><p>Three field sites along the river</p>'
+  const style =
+    'body{margin:36px;font:16px system-ui;background:#f0f7f4;color:#36514b}h1{color:#12665e;font:36px Georgia}'
+  await upload({ 'introduction/introduction.html': entry, 'introduction/styles/main.css': style })
+  await expect.poll(() => visibleSource(editor)).toBe(entry)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  const frame = dialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(frame.getByRole('heading', { name: 'Study guide' })).toHaveCSS(
+    'color',
+    'rgb(18, 102, 94)'
+  )
+  await dialog.getByRole('button', { name: /Choose a local .html file/ }).hover()
+  await expect(page.getByRole('tooltip')).toContainText('ZIP')
+  await page.screenshot({ path: testInfo.outputPath('zip-preview.png') })
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('from-zip')
+  await readPackageArchive(archive, unpacked)
+  const dir = join(unpacked, 'attachment', 'introduction')
+  expect((await readdir(dir)).sort()).toEqual(['introduction.html', 'styles'])
+  expect(await readFile(join(dir, 'introduction.html'), 'utf8')).toBe(entry)
+  expect(await readFile(join(dir, 'styles/main.css'), 'utf8')).toBe(style)
 })
 
 test('round trips an introduction folder with isolated assets and same-name business images', async ({

@@ -170,6 +170,11 @@ export const platformContracts = {
 } as const
 
 export const projectFilesGetOverviewContracts = {
+  'packageAttachments.template': callable<import('../introduction-template').TemplateCommand>()(
+    'project-files',
+    ['packageAttachments:template', ELECTRON],
+    { optionalMember: true }
+  ),
   'packageAttachments.expandDroppedPaths': callable<
     (
       files: File[],

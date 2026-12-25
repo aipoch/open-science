@@ -1,0 +1,1995 @@
+<!doctype html>
+<html lang="zh-CN">
+  <!-- 交互原型：通过演示场景或 ?variant=first / timeout / links 查看两类生成失败及恢复路径。 -->
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Introduction HTML AI 生成 · 高保真交互原型</title>
+    <style>
+      :root {
+        --background: #fafaf8;
+        --foreground: #202321;
+        --card: #fff;
+        --card-foreground: #202321;
+        --popover: #fff;
+        --muted: #ececea;
+        --muted-foreground: hsl(90 3% 34%);
+        --primary: oklch(0.47 0.105 184);
+        --primary-foreground: oklch(0.985 0.008 180);
+        --secondary: #ececea;
+        --secondary-foreground: #202321;
+        --accent: oklch(0.87 0.115 82);
+        --border: #dededa;
+        --input: #dededa;
+        --ring: oklch(0.58 0.11 184);
+        --success: #22734a;
+        --success-surface: #e6f5ea;
+        --warning: #85570f;
+        --warning-surface: #fff5dc;
+        --radius-lg: 12px;
+        --radius-md: 10px;
+        --shadow-dialog: 0 8px 32px rgb(10 10 10 / 12%);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--background);
+        color: var(--foreground);
+        font-family:
+          Inter,
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+      }
+      body {
+        font-size: 14px;
+        line-height: 1.45;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      select:focus-visible {
+        outline: 3px solid color-mix(in oklab, var(--ring) 28%, transparent);
+        outline-offset: 2px;
+      }
+      .page {
+        max-width: 1160px;
+        margin: 0 auto;
+        padding: 28px 28px 44px;
+      }
+      .prototype-note {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 15px;
+        color: var(--muted-foreground);
+        font-size: 12px;
+      }
+      .prototype-note strong {
+        color: var(--foreground);
+        font-weight: 600;
+      }
+      .prototype-note span {
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 4px 9px;
+        background: var(--card);
+      }
+      .dialog-section {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        font-size: 14px;
+        background: var(--card);
+        overflow: hidden;
+        box-shadow: 0 1px 2px rgb(10 10 10 / 3%);
+      }
+      .section-trigger {
+        min-height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--border);
+        background: var(--card);
+      }
+      .paperclip {
+        width: 17px;
+        height: 17px;
+        color: var(--muted-foreground);
+      }
+      .section-title {
+        font-weight: 500;
+      }
+      .help {
+        width: 19px;
+        height: 19px;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--muted-foreground);
+        display: grid;
+        place-items: center;
+        font-size: 12px;
+      }
+      .help:hover {
+        background: var(--muted);
+        color: var(--foreground);
+      }
+      .section-body {
+        padding: 12px;
+      }
+      .editor-shell {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(330px, 42%);
+        gap: 16px;
+        min-height: 426px;
+      }
+      .editor-column {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .file-toolbar {
+        min-height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 9px;
+        flex-wrap: wrap;
+      }
+      .file-name {
+        display: flex;
+        align-items: center;
+        gap: 1px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .format-select {
+        height: 28px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        background: transparent;
+        padding: 0 22px 0 6px;
+        color: var(--foreground);
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+      }
+      .format-select:hover {
+        background: var(--muted);
+      }
+      .toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .toggle {
+        height: 32px;
+        display: flex;
+        align-items: center;
+        background: color-mix(in oklab, var(--muted) 30%, transparent);
+        border-radius: 9px;
+        padding: 0;
+      }
+      .toggle button {
+        width: 32px;
+        height: 32px;
+        border: 0;
+        background: transparent;
+        color: var(--muted-foreground);
+        display: grid;
+        place-items: center;
+      }
+      .toggle button:first-child {
+        border-radius: 9px 0 0 9px;
+      }
+      .toggle button:last-child {
+        border-radius: 0 9px 9px 0;
+      }
+      .toggle button:hover {
+        background: var(--muted);
+        color: var(--foreground);
+      }
+      .toggle button.active {
+        background: #d7d7d2;
+        color: var(--foreground);
+      }
+      .toolbar-icon {
+        height: 32px;
+        width: 32px;
+        border: 0;
+        border-radius: 9px;
+        background: color-mix(in oklab, var(--muted) 30%, transparent);
+        color: var(--muted-foreground);
+        display: grid;
+        place-items: center;
+      }
+      .toolbar-icon:hover {
+        background: var(--muted);
+        color: var(--foreground);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .upload-group {
+        position: relative;
+        display: flex;
+      }
+      .upload-group:has(#introOptions:not([hidden])) #uploadIntro {
+        border-radius: 9px 0 0 9px;
+      }
+      #introOptions {
+        border-radius: 0 9px 9px 0;
+        width: 24px;
+        border-left: 1px solid var(--border);
+      }
+      #introMenu {
+        position: absolute;
+        top: 100%;
+        right: 0;
+        z-index: 5;
+        background: var(--card);
+        border-radius: 12px 0 12px 12px;
+        padding: 5px;
+        border: 1px solid var(--border);
+        box-shadow: var(--shadow-dialog);
+      }
+      #aiEntry {
+        background: transparent;
+        border: 0;
+        padding: 8px 12px;
+        border-radius: 8px;
+        color: var(--foreground);
+        white-space: nowrap;
+      }
+      #aiEntry:hover,
+      #aiEntry:focus-visible {
+        background: var(--muted);
+      }
+      .editor-surface,
+      .generation-surface,
+      .template-state {
+        background: #fbfbfa;
+        border-radius: var(--radius-lg);
+      }
+      .editor-surface {
+        min-height: 386px;
+        flex: 1;
+        border: 1px solid var(--border);
+        overflow: auto;
+      }
+      .code-editor {
+        padding: 16px 14px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+        line-height: 1.75;
+        color: #47504a;
+      }
+      .line {
+        display: grid;
+        grid-template-columns: 30px 1fr;
+      }
+      .line-no {
+        color: #b4b9b4;
+        text-align: right;
+        padding-right: 10px;
+        user-select: none;
+      }
+      .tag {
+        color: #0c746d;
+      }
+      .attr {
+        color: #a25a16;
+      }
+      .str {
+        color: #7961a7;
+      }
+      .comment {
+        color: #909893;
+      }
+      .preview-surface {
+        height: 100%;
+        min-height: 386px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        background: color-mix(in oklab, var(--muted) 70%, white);
+        padding: 12px;
+        overflow: auto;
+      }
+      .preview-frame {
+        min-height: 360px;
+        height: 100%;
+        background: #fff;
+        border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
+        border-radius: 9px;
+        overflow: hidden;
+      }
+      .mock-site {
+        min-height: 360px;
+        padding: 28px;
+        background: linear-gradient(160deg, #ecf7f1, #fff 54%, #e8f1ff);
+        position: relative;
+        overflow: hidden;
+      }
+      .mock-orb {
+        position: absolute;
+        width: 180px;
+        height: 180px;
+        border-radius: 50%;
+        right: -46px;
+        top: -58px;
+        background: rgb(31 144 131 / 16%);
+      }
+      .mock-orb.two {
+        width: 90px;
+        height: 90px;
+        right: 76px;
+        top: 110px;
+        background: rgb(90 147 219 / 18%);
+      }
+      .mock-kicker {
+        color: #16756f;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+      }
+      .mock-site h2 {
+        font-size: 29px;
+        line-height: 1.08;
+        letter-spacing: -0.05em;
+        max-width: 270px;
+        margin: 17px 0 10px;
+      }
+      .mock-site p {
+        font-size: 12px;
+        color: #64736d;
+        max-width: 250px;
+      }
+      .mock-cta {
+        display: inline-block;
+        background: #16756f;
+        color: #fff;
+        font-size: 11px;
+        padding: 8px 12px;
+        border-radius: 7px;
+        margin-top: 12px;
+      }
+      .preview-note {
+        position: absolute;
+        bottom: 13px;
+        left: 14px;
+        right: 14px;
+        background: rgb(255 255 255 / 82%);
+        border: 1px solid rgb(22 117 111 / 18%);
+        border-radius: 8px;
+        padding: 8px 9px;
+        color: #52615c;
+        font-size: 10px;
+      }
+      .template-state,
+      .conversation-state {
+        display: none;
+        min-height: 426px;
+      }
+      .template-state.active,
+      .conversation-state.active {
+        display: block;
+        animation: enter 0.22s ease both;
+      }
+      @keyframes enter {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      .state-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      .state-head h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .generation-surface,
+      .template-state {
+        padding: 12px;
+        flex: 1;
+        overflow: auto;
+      }
+      .close-state {
+        border: 0;
+        background: transparent;
+        color: var(--muted-foreground);
+        font-size: 18px;
+        line-height: 1;
+      }
+      .template-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px;
+        max-width: 760px;
+      }
+      .template-item {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        transition:
+          border-color 0.18s,
+          box-shadow 0.18s;
+        align-items: center;
+        gap: 13px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 10px;
+        background: var(--card);
+      }
+      .template-item:hover,
+      .template-item:focus-within {
+        border-color: color-mix(in oklab, var(--primary) 34%, var(--border));
+        box-shadow: 0 4px 14px rgb(10 10 10 / 5%);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .template-thumb {
+          transition: transform 0.2s;
+        }
+        .template-item:is(:hover, :focus-within) .template-thumb {
+          transform: scale(1.03);
+        }
+      }
+      .template-thumb {
+        aspect-ratio: 16 / 9;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #153e47, #2b9180 53%, #d9f1d9);
+        position: relative;
+        overflow: hidden;
+      }
+      .template-thumb::before {
+        content: '';
+        position: absolute;
+        width: 88px;
+        height: 88px;
+        border: 1px solid rgb(255 255 255 / 45%);
+        border-radius: 50%;
+        right: -11px;
+        top: -25px;
+        box-shadow:
+          0 0 0 12px rgb(255 255 255 / 8%),
+          0 0 0 24px rgb(255 255 255 / 6%);
+      }
+      .template-thumb::after {
+        content: '3D LAB';
+        position: absolute;
+        left: 11px;
+        bottom: 10px;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .template-title {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .template-meta {
+        margin-top: 4px;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .pills {
+        display: flex;
+        gap: 5px;
+        margin-top: 8px;
+      }
+      .pill {
+        padding: 3px 7px;
+        background: var(--muted);
+        border-radius: 999px;
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .button {
+        height: 28px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        padding: 0 10px;
+        background: var(--primary);
+        color: var(--primary-foreground);
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .button:hover {
+        background: color-mix(in oklab, var(--primary) 90%, black);
+      }
+      .button.secondary {
+        background: var(--secondary);
+        color: var(--secondary-foreground);
+      }
+      .button.secondary:hover {
+        background: color-mix(in oklab, var(--secondary), var(--foreground) 5%);
+      }
+      .button.outline {
+        background: var(--card);
+        border-color: var(--border);
+        color: var(--foreground);
+      }
+      .button.outline:hover {
+        background: var(--muted);
+      }
+      .template-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .conversation-state {
+        min-height: 426px;
+      }
+      .conversation-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 11px;
+      }
+      .conversation-title {
+        display: flex;
+        gap: 9px;
+        align-items: flex-start;
+      }
+      .spark {
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        background: var(--primary);
+        color: var(--primary-foreground);
+        display: grid;
+        place-items: center;
+        font-size: 12px;
+      }
+      .conversation-title h3 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .conversation-title p {
+        margin: 3px 0 0;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .versions-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 9px;
+      }
+      .versions-toolbar label {
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .version-select {
+        height: 28px;
+        border: 1px solid var(--input);
+        border-radius: 8px;
+        background: var(--card);
+        color: var(--foreground);
+        padding: 0 24px 0 8px;
+        font-size: 11px;
+      }
+      .version-status {
+        margin-left: auto;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .content-card {
+        border: 1px solid color-mix(in oklab, var(--primary) 27%, var(--border));
+        border-radius: var(--radius-lg);
+        background: var(--card);
+        padding: 12px;
+        box-shadow: 0 5px 18px rgb(22 117 111 / 7%);
+        position: relative;
+        overflow: hidden;
+      }
+      .latest .card-content {
+        display: block;
+      }
+      .latest .card-copy,
+      .latest .card-snapshot {
+        display: none;
+      }
+      .content-card:not(.latest) .template-thumb {
+        display: none;
+      }
+      .template-glare {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          105deg,
+          transparent 30%,
+          rgb(255 255 255 / 60%),
+          transparent 70%
+        );
+        animation: sweep 2.6s ease-in-out infinite;
+      }
+      .card-head {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-head strong {
+        font-size: 12px;
+      }
+      .badge {
+        padding: 3px 7px;
+        background: color-mix(in oklab, var(--primary) 13%, white);
+        color: var(--primary);
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .card-head small {
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .card-content {
+        position: relative;
+        display: grid;
+        grid-template-columns: 180px minmax(0, 1fr);
+        gap: 12px;
+        align-items: center;
+        margin-top: 10px;
+      }
+      .card-snapshot {
+        height: 92px;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #153e47, #2b9180 53%, #d9f1d9);
+        position: relative;
+        overflow: hidden;
+      }
+      .card-snapshot::after {
+        content: 'LIVE HTML\A Course 3D Lab';
+        white-space: pre;
+        position: absolute;
+        left: 10px;
+        bottom: 10px;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.35;
+      }
+      .card-copy h4 {
+        margin: 0 0 4px;
+        font-size: 12px;
+      }
+      .card-copy p {
+        margin: 0;
+        color: var(--muted-foreground);
+        font-size: 11px;
+        line-height: 1.45;
+      }
+      .card-metrics {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+        margin-top: 7px;
+      }
+      .metric {
+        padding: 3px 6px;
+        border-radius: 6px;
+        background: var(--muted);
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .card-actions {
+        position: relative;
+        display: grid;
+        align-items: center;
+        min-height: 44px;
+        margin-top: 11px;
+      }
+      .version-actions {
+        display: flex;
+        gap: 7px;
+      }
+      .card-actions > [hidden] {
+        display: none;
+      }
+      .card-actions > :not([hidden]) {
+        animation: reveal 0.18s ease-out;
+      }
+      @keyframes reveal {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      .prototype-note {
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .demo-switch {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+      }
+      .demo-switch select {
+        padding-right: 6px;
+      }
+      .error-summary {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        flex: 1 1 250px;
+      }
+      .error-summary svg {
+        flex: none;
+        margin-top: 1px;
+        color: var(--danger);
+      }
+      .error-summary strong {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .error-summary p {
+        margin: 3px 0 0;
+        color: var(--muted-foreground);
+        line-height: 1.55;
+      }
+      .content-card.failed {
+        --danger: oklch(0.49 0.16 15);
+        --error-fill: oklch(0.945 0.023 15);
+        border-color: var(--border);
+        box-shadow: none;
+      }
+      .failed .badge {
+        color: var(--danger);
+        background: var(--error-fill);
+      }
+      .failed .card-snapshot::after {
+        content: attr(data-caption);
+      }
+      .generation-error {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 11px 12px;
+        background: var(--error-fill);
+        border-radius: var(--radius-md);
+        font-size: 11px;
+      }
+      .error-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: auto;
+      }
+      .details-toggle {
+        background: transparent;
+        color: var(--muted-foreground);
+        font-weight: 500;
+      }
+      .details-toggle:hover {
+        color: var(--foreground);
+        background: rgb(0 0 0 / 4%);
+      }
+      .details-toggle svg {
+        margin-left: 4px;
+        vertical-align: middle;
+      }
+      .details-toggle[aria-expanded='true'] svg {
+        transform: rotate(180deg);
+      }
+      .error-details {
+        flex-basis: 100%;
+        padding: 8px 10px;
+        background: var(--muted);
+        border-radius: 7px;
+        overflow-wrap: anywhere;
+      }
+      .button:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+      }
+      @media (max-width: 520px) {
+        .conversation-head,
+        .versions-toolbar {
+          flex-wrap: wrap;
+        }
+        .chat textarea {
+          min-width: 0;
+        }
+        .version-status {
+          margin-left: 0;
+        }
+        .card-head {
+          flex-wrap: wrap;
+        }
+      }
+      .progress-line {
+        display: grid;
+        gap: 5px;
+      }
+      .progress-top,
+      .progress-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+        line-height: 14px;
+      }
+      .progress-top {
+        color: var(--primary);
+        font-size: 11px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .progress {
+        height: 4px;
+        background: color-mix(in oklab, var(--primary) 10%, transparent);
+        border-radius: 99px;
+        overflow: hidden;
+      }
+      .progress span {
+        display: block;
+        height: 100%;
+        border-radius: inherit;
+        width: 33.333%;
+        background: linear-gradient(90deg, transparent, var(--primary), transparent);
+        animation: slide 1.8s ease-in-out infinite;
+      }
+      @keyframes slide {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(400%);
+        }
+      }
+      @keyframes sweep {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(100%);
+        }
+      }
+      .progress-meta {
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .progress span,
+        .card-actions > :not([hidden]),
+        .conversation-state.active {
+          animation: none;
+        }
+        .template-glare {
+          display: none;
+        }
+      }
+      .chat {
+        margin-top: 12px;
+      }
+      .chat-label {
+        display: flex;
+        justify-content: space-between;
+        color: var(--muted-foreground);
+        font-size: 10px;
+        margin-bottom: 6px;
+      }
+      .chat-status {
+        color: var(--warning);
+      }
+      .chat-row {
+        display: flex;
+        align-items: flex-end;
+        gap: 7px;
+      }
+      .chat textarea {
+        height: 52px;
+        min-height: 52px;
+        flex: 1;
+        resize: vertical;
+        border: 1px solid var(--input);
+        border-radius: 9px;
+        padding: 8px 9px;
+        background: var(--card);
+        color: var(--foreground);
+        font-size: 11px;
+      }
+      .chat textarea:disabled {
+        background: color-mix(in oklab, var(--muted) 48%, white);
+        color: #a1a7a2;
+        cursor: not-allowed;
+      }
+      .adopted-note {
+        display: none;
+        margin-bottom: 9px;
+        padding: 7px 9px;
+        border: 1px solid rgb(34 115 74 / 20%);
+        border-radius: 8px;
+        background: var(--success-surface);
+        color: var(--success);
+        font-size: 11px;
+      }
+      .conversation-state.adopted .adopted-note {
+        display: block;
+      }
+      .conversation-state.adopted .chat-status {
+        color: var(--success);
+      }
+      .conversation-state.adopted .content-card {
+        border-color: rgb(34 115 74 / 28%);
+      }
+      .section-footer {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .section-footer strong {
+        color: var(--foreground);
+        font-weight: 500;
+      }
+      .flow-section {
+        margin-top: 18px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        background: var(--card);
+        padding: 14px;
+      }
+      .flow-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-bottom: 11px;
+      }
+      .flow-head h2 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .flow-head span {
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .flow {
+        display: flex;
+        gap: 7px;
+        overflow: auto;
+        padding: 2px 1px 8px;
+      }
+      .flow-node {
+        min-width: 132px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px;
+        background: var(--card);
+        cursor: pointer;
+      }
+      .flow-node:hover,
+      .flow-node.active {
+        border-color: color-mix(in oklab, var(--primary) 38%, var(--border));
+        box-shadow: 0 0 0 3px color-mix(in oklab, var(--primary) 9%, transparent);
+      }
+      .flow-node.pending {
+        border-style: dashed;
+      }
+      .flow-node .num {
+        color: var(--primary);
+        font-size: 10px;
+        font-weight: 700;
+      }
+      .flow-node h4 {
+        margin: 3px 0 2px;
+        font-size: 10px;
+      }
+      .flow-node p {
+        margin: 0;
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .flow-arrow {
+        align-self: center;
+        color: #a1a7a2;
+      }
+      .flow-detail {
+        display: none;
+        border: 1px solid color-mix(in oklab, var(--primary) 18%, var(--border));
+        border-radius: 8px;
+        background: color-mix(in oklab, var(--primary) 4%, white);
+        padding: 8px 10px;
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .flow-detail.visible {
+        display: block;
+      }
+      .change-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .change-item {
+        display: flex;
+        gap: 6px;
+        align-items: flex-start;
+        color: var(--muted-foreground);
+        font-size: 10px;
+      }
+      .change-id {
+        flex: none;
+        padding: 2px 5px;
+        border-radius: 5px;
+        background: color-mix(in oklab, var(--primary) 12%, white);
+        color: var(--primary);
+        font-weight: 700;
+      }
+      .dialog-backdrop {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 10;
+        align-items: center;
+        justify-content: center;
+        padding: 32px;
+        background: rgb(0 0 0 / 50%);
+      }
+      .dialog-backdrop.open {
+        display: flex;
+      }
+      .dialog {
+        width: min(920px, 92vw);
+        height: 620px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--card);
+        box-shadow: var(--shadow-dialog);
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+      }
+      .dialog-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border);
+      }
+      .dialog-header h2 {
+        margin: 0;
+        font-size: 17px;
+      }
+      .dialog-header p {
+        margin: 4px 0 0;
+        color: var(--muted-foreground);
+        font-size: 12px;
+      }
+      .dialog-close {
+        width: 30px;
+        height: 30px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted-foreground);
+        font-size: 18px;
+      }
+      .dialog-body {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 260px;
+        flex: 1;
+        min-height: 0;
+      }
+      .dialog-preview {
+        padding: 15px;
+        background: color-mix(in oklab, var(--muted) 70%, white);
+        overflow: auto;
+      }
+      .dialog-preview .preview-frame {
+        min-height: 100%;
+        height: 100%;
+      }
+      .dialog-side {
+        border-left: 1px solid var(--border);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+      }
+      .dialog-side h3 {
+        margin: 0;
+        font-size: 14px;
+      }
+      .dialog-side p {
+        margin: 5px 0 13px;
+        color: var(--muted-foreground);
+        font-size: 11px;
+        line-height: 1.5;
+      }
+      .detail-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 9px;
+        color: var(--muted-foreground);
+        font-size: 11px;
+      }
+      .detail-list li {
+        display: flex;
+        gap: 7px;
+      }
+      .detail-list b {
+        color: var(--primary);
+      }
+      .dialog-side .spacer {
+        flex: 1;
+      }
+      .dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 7px;
+        margin-top: 15px;
+      }
+      .toast {
+        position: fixed;
+        right: 18px;
+        bottom: 18px;
+        z-index: 20;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: #262b29;
+        color: #fff;
+        font-size: 11px;
+        box-shadow: var(--shadow-dialog);
+        opacity: 0;
+        transform: translateY(7px);
+        pointer-events: none;
+        transition: 0.2s;
+      }
+      .toast.show {
+        opacity: 1;
+        transform: none;
+      }
+      @media (max-width: 820px) {
+        .page {
+          padding: 16px;
+        }
+        .editor-shell {
+          grid-template-columns: 1fr;
+        }
+        .preview-surface {
+          min-height: 300px;
+        }
+        .card-content {
+          grid-template-columns: 1fr;
+        }
+        .dialog-body {
+          grid-template-columns: 1fr;
+        }
+        .dialog-side {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+        }
+        .change-list {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <div class="prototype-note">
+        <strong>Package attachments · Introduction</strong
+        ><label class="demo-switch"
+          >原型演示
+          <select id="demo" class="version-select">
+            <option value="editor">源码编辑</option>
+            <option value="template">模板选择</option>
+            <option value="running">生成中</option>
+            <option value="first">首次生成失败 · 请求超时</option>
+            <option value="timeout">生成失败 · 请求超时</option>
+            <option value="links">生成失败 · 资源缺失</option>
+            <option value="success">生成完成</option>
+          </select>
+        </label>
+      </div>
+      <section class="dialog-section" aria-label="Package attachments">
+        <div class="section-trigger">
+          <span class="paperclip">⌕</span><span class="section-title">Package attachments</span
+          ><button class="help" title="查看附件说明">?</button>
+        </div>
+        <div class="section-body">
+          <div id="editorState" class="editor-shell">
+            <div class="editor-column">
+              <div class="file-toolbar">
+                <div class="file-name">
+                  introduction.<select
+                    id="formatSelect"
+                    class="format-select"
+                    aria-label="Introduction format"
+                  >
+                    <option>html</option>
+                    <option>md</option>
+                  </select>
+                </div>
+                <div class="toolbar-actions">
+                  <div class="toggle" aria-label="源码和预览">
+                    <button class="active" data-editor-mode="source" title="Source">⌘</button
+                    ><button data-editor-mode="preview" title="Preview">◉</button>
+                  </div>
+                  <div class="upload-group">
+                    <button class="toolbar-icon" id="uploadIntro" title="Replace introduction.html">
+                      ↥
+                    </button>
+                    <input type="file" id="introFile" accept=".html" hidden />
+                    <button
+                      class="toolbar-icon"
+                      id="introOptions"
+                      aria-label="Introduction options"
+                      aria-controls="introMenu"
+                      aria-expanded="false"
+                    >
+                      ⌄
+                    </button>
+                    <div id="introMenu" hidden><button id="aiEntry">✦ AI 生成</button></div>
+                  </div>
+                </div>
+              </div>
+              <div class="editor-surface">
+                <div id="sourceEditor" class="code-editor">
+                  <div class="line">
+                    <span class="line-no">1</span
+                    ><span><span class="comment">&lt;!-- introduction.html --&gt;</span></span>
+                  </div>
+                  <div class="line">
+                    <span class="line-no">2</span
+                    ><span
+                      ><span class="tag">&lt;main</span> <span class="attr">class</span>=<span
+                        class="str"
+                        >"course-hero"</span
+                      ><span class="tag">&gt;</span></span
+                    >
+                  </div>
+                  <div class="line">
+                    <span class="line-no">3</span
+                    ><span
+                      >&nbsp;&nbsp;<span class="tag">&lt;h1&gt;</span>Build a living 3D lesson<span
+                        class="tag"
+                        >&lt;/h1&gt;</span
+                      ></span
+                    >
+                  </div>
+                  <div class="line">
+                    <span class="line-no">4</span
+                    ><span
+                      >&nbsp;&nbsp;<span class="tag">&lt;p&gt;</span
+                      >把课程资源组织成可探索的实验空间。<span class="tag">&lt;/p&gt;</span></span
+                    >
+                  </div>
+                  <div class="line">
+                    <span class="line-no">5</span
+                    ><span
+                      >&nbsp;&nbsp;<span class="tag">&lt;img</span>
+                      <span class="attr">src</span>=<span class="str">"assets/lab-hero.webp"</span>
+                      <span class="attr">alt</span>=<span class="str">"3D lab preview"</span>
+                      <span class="tag">/&gt;</span></span
+                    >
+                  </div>
+                  <div class="line">
+                    <span class="line-no">6</span
+                    ><span
+                      >&nbsp;&nbsp;<span class="tag">&lt;a</span>
+                      <span class="attr">href</span>=<span class="str">"#start"</span
+                      ><span class="tag">&gt;</span>开始探索<span class="tag"
+                        >&lt;/a&gt;</span
+                      ></span
+                    >
+                  </div>
+                  <div class="line">
+                    <span class="line-no">7</span
+                    ><span><span class="tag">&lt;/main&gt;</span></span>
+                  </div>
+                </div>
+                <div id="editorPreview" class="preview-surface" hidden>
+                  <div class="preview-frame">
+                    <div class="mock-site">
+                      <div class="mock-orb"></div>
+                      <div class="mock-orb two"></div>
+                      <div class="mock-kicker">OPEN SCIENCE LAB</div>
+                      <h2>Build a living 3D lesson</h2>
+                      <p>把课程资源组织成可探索的实验空间。</p>
+                      <span class="mock-cta">开始探索</span>
+                      <div class="preview-note">实时渲染 · 当前有效版本</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="preview-surface">
+              <div class="preview-frame">
+                <div class="mock-site">
+                  <div class="mock-orb"></div>
+                  <div class="mock-orb two"></div>
+                  <div class="mock-kicker">OPEN SCIENCE LAB</div>
+                  <h2>Build a living 3D lesson</h2>
+                  <p>把课程资源组织成可探索的实验空间。</p>
+                  <span class="mock-cta">开始探索</span>
+                  <div class="preview-note">HtmlPreviewFrame · 当前有效版本</div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="templateState" class="template-state">
+            <div class="state-head">
+              <div>
+                <h3>选择一个模板</h3>
+              </div>
+              <button class="close-state" id="closeTemplate" title="返回源码编辑">×</button>
+            </div>
+            <div class="template-list">
+              <div class="template-item">
+                <div class="template-thumb"></div>
+                <div>
+                  <div class="template-title">Course 3D Lab</div>
+                  <div class="template-meta">实验课程展示页 · v1.0.0 · ZIP 3.1 MiB</div>
+                  <div class="pills">
+                    <span class="pill">HTML</span><span class="pill">3D 教学</span
+                    ><span class="pill">catalog.json</span>
+                  </div>
+                </div>
+                <div class="template-actions">
+                  <button class="button outline" id="previewTemplate">预览</button
+                  ><button class="button" id="useTemplate">采用</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="conversationState" class="conversation-state">
+            <div class="generation-surface">
+              <div class="conversation-head">
+                <div class="conversation-title">
+                  <span class="spark">✦</span>
+                  <div>
+                    <h3 id="conversationTitle">正在生成 Introduction</h3>
+                    <p id="conversationSubtitle">生成期间可以切换源码与预览，但消息暂不可发送。</p>
+                  </div>
+                </div>
+              </div>
+              <div class="adopted-note" id="adoptedNote"></div>
+              <div class="versions-toolbar">
+                <label for="versionSelect">生成版本</label>
+                <select id="versionSelect" class="version-select"></select>
+                <span id="versionStatus" class="version-status"></span>
+              </div>
+              <article class="content-card" id="versionCard">
+                <div class="card-head">
+                  <div>
+                    <span class="badge" id="versionBadge"></span>
+                    <strong id="cardHeadline"></strong>
+                  </div>
+                  <small id="cardTime"></small>
+                </div>
+                <div class="card-content">
+                  <div class="template-thumb"><div class="template-glare"></div></div>
+                  <div class="card-snapshot" id="snapshot"></div>
+                  <div class="card-copy">
+                    <h4>Course 3D Lab · Introduction</h4>
+                    <p id="cardDescription"></p>
+                    <div class="card-metrics" id="metrics">
+                      <span class="metric">资源映射 12/12</span
+                      ><span class="metric">双缓冲渲染</span><span class="metric">链接检测</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="card-actions">
+                  <div class="progress-line" id="generationProgress" hidden>
+                    <div class="progress-top">
+                      <span id="stageTitle"></span>
+                    </div>
+                    <div
+                      class="progress"
+                      id="progressTrack"
+                      role="progressbar"
+                      aria-labelledby="stageTitle"
+                    >
+                      <span></span>
+                    </div>
+                    <div class="progress-meta">
+                      <span id="progressMeta"></span><span id="progressHint"></span>
+                    </div>
+                  </div>
+                  <div class="generation-error" id="generationError" hidden>
+                    <div class="error-summary" role="alert" aria-atomic="true">
+                      <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        aria-hidden="true"
+                      >
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 7.5v5m0 4h.01" />
+                      </svg>
+                      <div>
+                        <strong id="errorTitle"></strong>
+                        <p id="errorDescription"></p>
+                      </div>
+                    </div>
+                    <div class="error-actions">
+                      <button
+                        class="button details-toggle"
+                        id="toggleDetails"
+                        aria-controls="errorDetails"
+                        aria-expanded="false"
+                      >
+                        错误详情<svg
+                          aria-hidden="true"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.6"
+                        >
+                          <path d="m3 6 5 5 5-5" />
+                        </svg>
+                      </button>
+                      <button class="button" id="retryGeneration">重新生成</button>
+                    </div>
+                    <div class="error-details" id="errorDetails" hidden></div>
+                  </div>
+                  <div class="version-actions" id="versionActions" hidden>
+                    <button class="button outline" id="previewVersion">预览此版本</button>
+                    <button class="button" id="adoptVersion">采用此版本</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+            <div class="chat">
+              <div class="chat-label">
+                <label for="chatInput">继续调整页面</label
+                ><span id="chatStatus" class="chat-status">生成中，暂不可发送</span>
+              </div>
+              <div class="chat-row">
+                <textarea
+                  id="chatInput"
+                  disabled
+                  placeholder="生成完成后，可以继续描述你想调整的内容"
+                ></textarea
+                ><button class="button" id="sendFollowup" disabled>发送</button>
+              </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 7px; margin-top: 8px">
+              <button class="button secondary" id="advanceGeneration">推进生成状态</button
+              ><button class="button secondary" id="closeGeneration">关闭生成</button>
+            </div>
+          </div>
+          <div class="section-footer">
+            <span>Introduction changes are saved with the package operation.</span
+            ><strong id="stateLabel">HTML editor</strong>
+          </div>
+        </div>
+      </section>
+      <section class="flow-section">
+        <div class="flow-head">
+          <h2>交互路径与状态</h2>
+          <span>点击节点查看设计意图</span>
+        </div>
+        <div class="flow">
+          <div
+            class="flow-node active"
+            data-detail="主按钮上传说明文件，展开右侧菜单可选择 AI 生成。"
+          >
+            <span class="num">#1</span>
+            <h4>AI 生成入口</h4>
+            <p>项目真实工具栏位置</p>
+          </div>
+          <span class="flow-arrow">›</span>
+          <div
+            class="flow-node"
+            data-detail="双列模板卡片仅占用源码区。切到预览时保留选择和生成进度。"
+          >
+            <span class="num">#2</span>
+            <h4>模板列表</h4>
+            <p>编辑区内切换</p>
+          </div>
+          <span class="flow-arrow">›</span>
+          <div
+            class="flow-node"
+            data-detail="选择模板后进入对话界面，源码和预览切换继续使用项目现有的 ToggleGroup 语义。"
+          >
+            <span class="num">#3</span>
+            <h4>对话式生成</h4>
+            <p>源码 / 预览可用</p>
+          </div>
+          <span class="flow-arrow">›</span>
+          <div
+            class="flow-node pending"
+            data-detail="卡片底部显示阶段和进度。通过“生成版本”下拉框切换到历史版本，后台生成继续。"
+          >
+            <span class="num">#4</span>
+            <h4>生成中</h4>
+            <p>消息不可发送</p>
+          </div>
+          <span class="flow-arrow">›</span>
+          <div
+            class="flow-node"
+            data-detail="成功时可预览或采用。失败时原位显示原因和重试操作，可展开详情或补充要求。用顶部“原型演示”切换超时和资源缺失场景。"
+          >
+            <span class="num">#5</span>
+            <h4>生成结果</h4>
+            <p>预览采用 / 失败重试</p>
+          </div>
+          <span class="flow-arrow">›</span>
+          <div
+            class="flow-node pending"
+            data-detail="采用和关闭都会终止当前任务。采用后回到源码编辑，并保留底部对话框。"
+          >
+            <span class="num">#6</span>
+            <h4>任务收束</h4>
+            <p>源码编辑 + 对话</p>
+          </div>
+        </div>
+        <div class="flow-detail" id="flowDetail">
+          <strong>当前节点</strong>
+          <span id="flowDetailText">主按钮上传说明文件，展开右侧菜单可选择 AI 生成。</span>
+        </div>
+        <div class="change-list">
+          <div class="change-item">
+            <span class="change-id">#1</span><span>HTML 工具栏提供 AI 生成入口</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#2</span><span>模板列表和内容展示区使用动效展开</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#3</span><span>大弹窗预览模板，确认后进入生成</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#4</span><span>生成中锁定编辑器并保留预览切换</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#5</span><span>候选双缓冲，失败内容不覆盖当前预览</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#6</span><span>资源链接检测结果在生成状态中可见</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#7</span><span>支持最多两轮自动修复，再接受附加提示词</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#8</span><span>最终 HTML 与 assets 目录原子提交</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#9</span><span>上传按钮右侧展开 AI 生成菜单</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#10</span><span>悬浮或聚焦卡片突出封面</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#11</span><span>模板列表仅替换源码组件</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#12</span><span>生成界面保留源码与预览切换按钮</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#13</span
+            ><span>仅通过下拉框切换版本，失败时保留上一有效预览</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#14</span><span>采用或关闭时终止任务并恢复对应编辑状态</span>
+          </div>
+          <div class="change-item">
+            <span class="change-id">#15</span
+            ><span>生成失败时可展开错误详情、重新生成或补充要求</span>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="dialog-backdrop" id="previewDialog">
+      <div class="dialog">
+        <div class="dialog-header">
+          <div>
+            <h2>模板预览</h2>
+            <p>Course 3D Lab · v1.0.0 · 适配 Introduction HTML</p>
+          </div>
+          <button class="dialog-close" id="closePreview" aria-label="关闭模板预览">×</button>
+        </div>
+        <div class="dialog-body">
+          <div class="dialog-preview">
+            <div class="preview-frame">
+              <div class="mock-site">
+                <div class="mock-orb"></div>
+                <div class="mock-orb two"></div>
+                <div class="mock-kicker">OPEN SCIENCE LAB</div>
+                <h2>Build a living 3D lesson</h2>
+                <p>把课程资源组织成可探索的实验空间，并让每个实验步骤都拥有清晰的上下文。</p>
+                <span class="mock-cta">开始探索</span>
+                <div class="preview-note">模板预览 · 尚未读取当前会话资源</div>
+              </div>
+            </div>
+          </div>
+          <div class="dialog-side">
+            <h3>Course 3D Lab</h3>
+            <p>面向实验课程的内容展示模板。生成时会优先替换模板资源，并保留可编辑的 HTML 结构。</p>
+            <ul class="detail-list">
+              <li><b>✓</b><span>支持包内图片和附件相对路径替换</span></li>
+              <li><b>✓</b><span>保留模板动效和响应式布局</span></li>
+              <li><b>✓</b><span>生成后可继续输入调整提示词</span></li>
+              <li><b>◌</b><span>生成时运行资源链接检测</span></li>
+            </ul>
+            <div class="spacer"></div>
+            <div class="dialog-actions">
+              <button class="button secondary" id="cancelPreview">返回列表</button
+              ><button class="button" id="dialogUse">采用</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="toast" id="toast">已完成</div>
+    <script>
+      const $ = (id) => document.getElementById(id)
+      const templateState = $('templateState'),
+        conversationState = $('conversationState'),
+        dialog = $('previewDialog')
+      const stages = [
+        ['正在整理模板资源', '读取模板清单与会话资源', '准备生成页面'],
+        ['正在生成页面结构', '已完成资源映射，正在写入 introduction.html', '等待语法检查'],
+        ['正在运行语法检查', 'HTML 结构有效', '准备检查资源链接'],
+        ['正在检测资源链接', '保留上一次有效预览', '等待检查结果']
+      ]
+      const failures = {
+        timeout: {
+          title: '生成请求超时',
+          description: 'AI 服务未及时响应。请检查网络连接后重新生成。',
+          details: '生成页面结构时，等待 AI 响应超过 60 秒，本次请求已结束。'
+        },
+        links: {
+          title: '找不到课程封面',
+          description: '自动修复两次后仍有 1 个链接失效。请在下方指定其他图片，或要求移除封面。',
+          details:
+            'introduction.html 第 5 行 · img src="assets/lab-hero.webp" · 资源目录中未找到该文件。'
+        }
+      }
+      let step, versions, adopted, failure
+      const demo = $('demo')
+      const selection = $('versionSelect')
+      const running = () => !failure && step < stages.length
+      const selectedVersion = () =>
+        selection.value === 'latest' ? versions[0] : versions.find((v) => v.id === selection.value)
+      function toast(message) {
+        const node = $('toast')
+        node.textContent = message
+        node.classList.add('show')
+        clearTimeout(window.toastTimer)
+        window.toastTimer = setTimeout(() => node.classList.remove('show'), 2100)
+      }
+      const options = $('introOptions')
+      const upload = $('uploadIntro')
+      const editor = $('sourceEditor').parentElement
+      editor.before(templateState, conversationState)
+      function menu(open) {
+        $('introMenu').hidden = !open
+        options.setAttribute('aria-expanded', String(open))
+        if (open) $('aiEntry').focus()
+      }
+      options.onclick = () => menu($('introMenu').hidden)
+      document.addEventListener('click', (event) => {
+        if (!options.contains(event.target)) menu(false)
+      })
+      upload.onclick = () => $('introFile').click()
+      $('introFile').onchange = () => {
+        const file = $('introFile').files[0]
+        if (file) toast(file.name)
+      }
+      $('formatSelect').onchange = () => {
+        const ext = $('formatSelect').value
+        options.hidden = ext !== 'html'
+        $('introFile').accept = '.' + ext
+        upload.title = 'Replace introduction.' + ext
+      }
+      function setStage(name) {
+        if (name !== 'conversation') demo.value = name
+        menu(false)
+        if (name !== 'editor') $('formatSelect').value = 'html'
+        $('formatSelect').disabled = upload.disabled = name !== 'editor'
+        $('formatSelect').onchange()
+        if (upload.disabled) options.hidden = true
+        templateState.classList.toggle('active', name === 'template')
+        conversationState.classList.toggle('active', name === 'conversation')
+        showMode('source')
+        $('stateLabel').textContent =
+          name === 'editor'
+            ? 'HTML editor'
+            : name === 'template'
+              ? 'Template selection'
+              : 'Conversation design mode'
+      }
+      $('aiEntry').onclick = () => {
+        setStage('template')
+        toast('已切换到模板选择')
+      }
+      $('closeTemplate').onclick = () => setStage('editor')
+      $('previewTemplate').onclick = () => dialog.classList.add('open')
+      $('closePreview').onclick = () => dialog.classList.remove('open')
+      $('cancelPreview').onclick = () => dialog.classList.remove('open')
+      dialog.onclick = (e) => {
+        if (e.target === dialog) dialog.classList.remove('open')
+      }
+      function startConversation(first = false) {
+        dialog.classList.remove('open')
+        setStage('conversation')
+        failure = null
+        versions = first
+          ? []
+          : [
+              {
+                id: 'v2',
+                title: '资源链接修复后',
+                description: '已修复课程封面和实验素材的引用，资源链接检查通过。'
+              },
+              {
+                id: 'v1',
+                title: '初始候选',
+                description: '根据课程模板生成了介绍页初稿，保留了实验步骤和课程入口。'
+              }
+            ]
+        $('chatInput').value = ''
+        startRound(0)
+      }
+      $('useTemplate').onclick = () => startConversation()
+      $('dialogUse').onclick = () => startConversation()
+      function startRound(initialStep) {
+        // 失败的尝试复用本轮编号，不进入可采用的历史版本。
+        if (!failure) {
+          const next = versions.length ? Number(versions[0].id.slice(1)) + 1 : 1
+          versions.unshift({
+            id: 'v' + next,
+            title: '已生成',
+            description: '已完成资源替换、语法检查与链接检测。可以预览页面，或采用此版本继续编辑。'
+          })
+        }
+        failure = null
+        step = initialStep
+        adopted = null
+        renderOptions(versions[0])
+        update()
+      }
+      function renderOptions(selected) {
+        selection.replaceChildren(
+          ...versions.map(
+            (v, i) =>
+              new Option(
+                v.id +
+                  ' · ' +
+                  (i ? v.title : failure ? '生成失败' : running() ? '生成中' : '最新版本'),
+                i ? v.id : 'latest'
+              )
+          )
+        )
+        selection.selectedIndex = versions.indexOf(selected)
+        selection.disabled = versions.length === 1
+      }
+      function showDetails(open) {
+        $('toggleDetails').setAttribute('aria-expanded', String(open))
+        $('errorDetails').hidden = !open
+      }
+      $('toggleDetails').onclick = () => showDetails($('errorDetails').hidden)
+      $('retryGeneration').onclick = () => {
+        if (failure) startRound(0)
+      }
+      function update() {
+        const version = selectedVersion()
+        const latest = version === versions[0]
+        const busy = running()
+        const showProgress = busy && latest
+        const failed = latest && Boolean(failure)
+        const error = failures[failure]
+        const previous = versions[1]
+        demo.value =
+          failure === 'timeout' && !previous ? 'first' : failure || (busy ? 'running' : 'success')
+        $('generationProgress').hidden = !showProgress
+        $('generationError').hidden = !failed
+        $('versionCard').classList.toggle('failed', failed)
+        $('metrics').style.display = failed ? 'none' : ''
+        showDetails(false)
+        if (failed) {
+          $('snapshot').dataset.caption = previous
+            ? previous.id + ' · 上次有效预览'
+            : '原始 Introduction'
+          $('errorTitle').textContent = error.title
+          $('errorDescription').textContent = error.description
+          $('errorDetails').textContent = error.details
+        }
+        $('versionActions').hidden = showProgress || failed
+        $('versionCard').classList.toggle('latest', showProgress)
+        if (showProgress) {
+          const [title, meta, hint] = stages[step]
+          $('stageTitle').textContent = title
+          $('progressMeta').textContent = meta
+          $('progressHint').textContent = hint
+        }
+        $('versionBadge').textContent = failed ? '生成失败' : latest ? '最新版本' : '历史版本'
+        $('cardHeadline').textContent = failed
+          ? version.id
+          : version.id + ' · ' + (showProgress ? '生成中' : version.title)
+        $('cardTime').textContent = showProgress || failed ? '刚刚' : latest ? '刚刚完成' : ''
+        $('cardDescription').textContent = failed
+          ? previous
+            ? '已保留 ' + previous.id + ' 的预览，当前源码和资源未更改。'
+            : '已保留原始 Introduction，当前源码和资源未更改。'
+          : showProgress
+            ? '正在将模板、会话资源和附件整理成可编辑的介绍页。'
+            : version.description
+        $('versionStatus').textContent = failed
+          ? '本次结果不可采用'
+          : showProgress
+            ? '实时更新'
+            : adopted === version
+              ? '当前编辑版本'
+              : '可预览或采用'
+        conversationState.classList.toggle('adopted', Boolean(adopted))
+        $('conversationTitle').textContent = failure
+          ? 'Introduction 生成失败'
+          : busy
+            ? '正在生成 Introduction'
+            : adopted
+              ? '已采用 ' + adopted.id + ' · 源码编辑'
+              : 'Introduction 已生成'
+        const recovery = previous
+          ? '可以重新生成，或切换到之前的版本。'
+          : '可以重新生成，或在下方补充要求。'
+        $('conversationSubtitle').textContent = failure
+          ? latest
+            ? recovery
+            : '正在查看历史版本。切换到 ' + versions[0].id + ' 可查看错误并重试。'
+          : busy
+            ? '生成期间可以切换源码与预览，但消息暂不可发送。'
+            : '可以切换版本，或在下方继续描述调整需求。'
+        $('chatInput').disabled = $('sendFollowup').disabled = busy
+        $('chatInput').placeholder = busy
+          ? '生成完成后，可以继续描述你想调整的内容'
+          : failed && failure === 'links'
+            ? '例如：移除封面图片，保留课程标题和介绍'
+            : '描述你想调整的内容'
+        $('chatStatus').textContent = busy
+          ? '生成中，暂不可发送'
+          : failed
+            ? '发送后重新生成'
+            : '可以继续描述调整'
+        $('advanceGeneration').hidden = !busy
+      }
+      selection.onchange = update
+      function showScenario(name) {
+        if (name === 'editor' || name === 'template') {
+          setStage(name)
+          return
+        }
+        if (name === 'first') startConversation(true)
+        else if (
+          !conversationState.classList.contains('active') ||
+          (name === 'timeout' && versions.length === 1)
+        )
+          startConversation()
+        else if (!running() && (!failure || name === 'running')) startRound(0)
+        if (name === 'running') return
+        failure = name === 'success' ? null : name === 'first' ? 'timeout' : name
+        step = stages.length
+        renderOptions(versions[0])
+        update()
+      }
+      demo.onchange = () => showScenario(demo.value)
+      $('advanceGeneration').onclick = () => {
+        if (!running()) return
+        const selected = selectedVersion()
+        step++
+        if (!running()) renderOptions(selected)
+        update()
+      }
+      $('closeGeneration').onclick = () => {
+        step = stages.length
+        setStage('editor')
+      }
+      $('previewVersion').onclick = () =>
+        document.querySelector('[data-editor-mode="preview"]').click()
+      $('adoptVersion').onclick = () => {
+        if (running() || failure) {
+          if (selectedVersion() === versions[0]) return
+          versions.shift()
+        }
+        adopted = selectedVersion()
+        failure = null
+        step = stages.length
+        renderOptions(adopted)
+        $('adoptedNote').textContent =
+          '已采用 ' + adopted.id + '。当前内容已回到源码编辑状态，对话框仍保留在底部。'
+        document.querySelector('[data-editor-mode="source"]').click()
+        update()
+      }
+      $('sendFollowup').onclick = () => {
+        const input = $('chatInput')
+        if (!input.value.trim()) {
+          toast('请输入调整内容')
+          input.focus()
+          return
+        }
+        input.value = ''
+        startRound(1)
+      }
+      function showMode(mode) {
+        const preview = mode === 'preview'
+        document
+          .querySelectorAll('[data-editor-mode]')
+          .forEach((button) =>
+            button.classList.toggle('active', button.dataset.editorMode === mode)
+          )
+        templateState.hidden = conversationState.hidden = preview
+        editor.hidden =
+          !preview &&
+          (templateState.classList.contains('active') ||
+            conversationState.classList.contains('active'))
+        $('sourceEditor').hidden = preview
+        $('editorPreview').hidden = !preview
+      }
+      document
+        .querySelectorAll('[data-editor-mode]')
+        .forEach((button) => (button.onclick = () => showMode(button.dataset.editorMode)))
+      document.querySelectorAll('.flow-node').forEach(
+        (node) =>
+          (node.onclick = () => {
+            document
+              .querySelectorAll('.flow-node')
+              .forEach((item) => item.classList.remove('active'))
+            node.classList.add('active')
+            $('flowDetail').classList.add('visible')
+            $('flowDetailText').textContent = node.dataset.detail
+          })
+      )
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !$('introMenu').hidden) {
+          menu(false)
+          options.focus()
+        }
+        if (e.key === 'Escape' && dialog.classList.contains('open')) dialog.classList.remove('open')
+      })
+      const variant = new URLSearchParams(location.search).get('variant')
+      if (Array.from(demo.options).some((option) => option.value === variant)) showScenario(variant)
+    </script>
+  </body>
+</html>
