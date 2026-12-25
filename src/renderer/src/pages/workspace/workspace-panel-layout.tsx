@@ -10,15 +10,10 @@ import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview
 import {
   useWorkspaceTabs,
   panePreviewId,
-  previewTab,
-  sessionTab,
   otherPane,
   type WorkspaceTabs,
   type WorkspacePane
 } from '@/stores/workspace-tabs-store'
-import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
-import { usePackageOperationStore } from '@/stores/package-operation-store'
-import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -54,18 +49,6 @@ const SIDEBAR_TOGGLE_RIGHT_INSET = 38
 const PREVIEW_PANEL_DEFAULT_SIZE = 40
 const PREVIEW_PANEL_DEFAULT_SIZE_CSS = `${PREVIEW_PANEL_DEFAULT_SIZE}%`
 const PREVIEW_PANEL_MIN_OPEN_SIZE = 30
-const IMPORT_LAYOUT_KEY = 'open-science:first-session-package-layout'
-
-function claimFirstImport(hasPriorImports: boolean): boolean {
-  try {
-    if (localStorage.getItem(IMPORT_LAYOUT_KEY)) return false
-    localStorage.setItem(IMPORT_LAYOUT_KEY, 'true')
-  } catch {
-    // Leave the user's split alone if we can't remember the one-time adjustment.
-    return false
-  }
-  return !hasPriorImports
-}
 
 function availablePanelWidth(group: HTMLElement): number {
   // Dividers occupy space outside the percentage-based panel allocation.
@@ -542,72 +525,25 @@ const useWorkspacePanelLayout = (
     collapseFocusTargetRef: previewToggleRef
   })
 
-  const pendingGuide = usePackageOperationStore((state) => state.pendingGuide)
-  const firstGuide = useRef<
-    | {
-        projectId: string
-        sessionId: string
-        previousPreview: WorkspaceTabs['preview']['active']
-      }
-    | undefined
-  >(undefined)
-  const syncImportLayout = useEffectEvent(() => {
-    if (pendingGuide) {
-      if (
-        !isMobile &&
-        pendingGuide.projectId === projectId &&
-        tabs.conversation.active === sessionTab(pendingGuide.sessionId) &&
-        claimFirstImport(pendingGuide.hasPriorImports)
-      ) {
-        firstGuide.current = {
-          projectId,
-          sessionId: pendingGuide.sessionId,
-          previousPreview: tabs.preview.active
-        }
+  const request = useWorkspaceTabs((state) => state.panelRequest)
+  const applyPanelRequest = useEffectEvent(() => {
+    if (!request || useWorkspaceTabs.getState().panelRequest !== request) return
+    useWorkspaceTabs.setState({ panelRequest: undefined })
+    if (isMobile || projectId !== request.projectId) return
+    if (request.action === 'collapse-sidebar') {
+      if (tabs.conversation.active === request.tab)
         sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
-      }
       return
     }
-
-    // Clearing pendingGuide only means the attachment query finished. A dirty preview
-    // can still be waiting for the user to approve leaving it.
-    const request = firstGuide.current
-    if (!request) return
-    if (
-      isMobile ||
-      projectId !== request.projectId ||
-      tabs.conversation.active !== sessionTab(request.sessionId)
-    ) {
-      firstGuide.current = undefined
-      return
-    }
-    if (tabs.preview.active === request.previousPreview) return
-    const id = packageGuideId(projectId, request.sessionId)
-    if (tabs.preview.active !== previewTab(id)) {
-      firstGuide.current = undefined
-      return
-    }
-    if (previewPort.state !== 'open') return
-    firstGuide.current = undefined
-    // Only automatic import activation carries the guide initialization callback.
-    // After a cancelled leave, a manual open of the same guide must keep the user's split.
-    const item = usePreviewWorkbenchStore.getState().items.find((entry) => entry.id === id)
-    if (item?.type !== 'tool' || !item.onPackageGuideReady) return
+    if (tabs.preview.active !== request.tab || previewPort.state !== 'open') return
     const group = preview.separatorRef.current?.parentElement
     const available = group && availablePanelWidth(group)
     if (available)
       preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
   })
   useLayoutEffect(() => {
-    syncImportLayout()
-  }, [
-    pendingGuide,
-    projectId,
-    tabs.conversation.active,
-    tabs.preview.active,
-    previewPort.state,
-    isMobile
-  ])
+    applyPanelRequest()
+  }, [request])
 
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return

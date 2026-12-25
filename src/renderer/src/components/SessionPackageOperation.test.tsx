@@ -2807,27 +2807,24 @@ it('shows the Desktop handoff without an approval control in the local Web UI', 
 })
 
 const imported = { projectId: 'target', sessionId: 'imported' }
-const controls = (
-  <ImportedSessionControls
-    session={{
-      projectId: imported.projectId,
-      id: imported.sessionId,
-      title: 'Study',
-      cwd: '',
-      messages: [],
-      status: 'idle',
-      createdAt: 1,
-      updatedAt: 1,
-      packageOrigin: {
-        importId: 'operation',
-        sourceProjectId: 'src',
-        sourceSessionId: 's',
-        importedAt: 1,
-        manifestChecksum: 'a'.repeat(64)
-      }
-    }}
-  />
-)
+const importedSession = {
+  projectId: imported.projectId,
+  id: imported.sessionId,
+  title: 'Study',
+  cwd: '',
+  messages: [],
+  status: 'idle' as const,
+  createdAt: 1,
+  updatedAt: 1,
+  packageOrigin: {
+    importId: 'operation',
+    sourceProjectId: 'src',
+    sourceSessionId: 's',
+    importedAt: 1,
+    manifestChecksum: 'a'.repeat(64)
+  }
+}
+const controls = <ImportedSessionControls session={importedSession} />
 const guideKey = previewTab(packageGuideId(imported.projectId, imported.sessionId))
 const introduction = {
   id: 'att_note',
@@ -2877,6 +2874,48 @@ function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
   })
   return list
 }
+
+it.each([
+  ['first', false, false, true],
+  ['marked', true, false, false],
+  ['existing import', false, true, false],
+  ['marked with history', true, true, false],
+  ['read failed', false, false, false],
+  ['write failed', false, false, false],
+  ['mobile', false, false, false]
+] as const)(
+  'requests the first import layout only when eligible (%s)',
+  async (scenario, marked, history, expected) => {
+    prepareImport()
+    const sessions = history
+      ? [importedSession, { ...importedSession, id: 'previous' }]
+      : [importedSession]
+    useSessionStore.setState({ sessions })
+    const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
+    usePackageOperationStore.setState({ operation: receipt, open: true })
+    await act(async () => root.render(<SessionPackageOperation />))
+    await act(async () => button('Open imported Session').click())
+    const getItem = vi.fn(() => {
+      if (scenario === 'read failed') throw new Error('disabled')
+      return marked ? 'true' : null
+    })
+    const setItem = vi.fn(() => {
+      if (scenario === 'write failed') throw new Error('full')
+    })
+    vi.stubGlobal('localStorage', { getItem, setItem })
+    if (scenario === 'mobile') vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    useWorkspaceTabs.setState({ panelRequest: undefined })
+    await act(async () => navigate.mock.calls[0][3]!())
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
+      expected ? 'collapse-sidebar' : undefined
+    )
+    if (scenario === 'mobile') expect(getItem).not.toHaveBeenCalled()
+    if (scenario === 'first' || scenario === 'existing import')
+      expect(setItem).toHaveBeenCalledWith('open-science:first-session-package-layout', 'true')
+    useWorkspaceTabs.setState({ panelRequest: undefined })
+    useSessionStore.setState({ sessions: [] })
+  }
+)
 
 it('opens a fork without scheduling an imported guide', async () => {
   prepareImport()

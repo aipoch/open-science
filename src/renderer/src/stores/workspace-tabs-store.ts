@@ -163,6 +163,12 @@ function readLayout(project: string): WorkspaceTabs {
   }
 }
 type Store = {
+  // Transient panel commands are consumed after React commits the target tab.
+  panelRequest?: {
+    projectId: string
+    tab: WorkspaceTab
+    action: 'collapse-sidebar' | 'narrow-preview'
+  }
   projects: Record<string, WorkspaceTabs>
   update: (project: string, edit: (layout: WorkspaceTabs) => WorkspaceTabs) => void
 }

@@ -2315,6 +2315,7 @@ async function guideFixture(
   right: Locator
   importStudy: (title: string, kind: GuideContents) => Promise<Locator>
   startImport: (title: string, kind: GuideContents) => Promise<Locator>
+  widths: () => Promise<number[]>
 }> {
   const page = existingPage ?? (await app.completeOnboarding())
   await createProjectViaUi(page, 'Guide study')
@@ -2416,18 +2417,18 @@ async function guideFixture(
     await expect(guide).toBeVisible()
     return guide
   }
-  return { page, main, right, importStudy, startImport }
-}
-
-test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
-  const { page, importStudy } = await guideFixture(app, testInfo)
-  await app.setMainWindowSize(1440, 900)
   const widths = (): Promise<number[]> =>
     page.evaluate(() =>
       ['left-panel', 'main-content', 'right-panel-resizable'].map(
         (id) => document.getElementById(id)!.getBoundingClientRect().width
       )
     )
+  return { page, main, right, importStudy, startImport, widths }
+}
+
+test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
+  const { page, importStudy, widths } = await guideFixture(app, testInfo)
+  await app.setMainWindowSize(1440, 900)
   await expect(page.locator('#left-panel')).toBeVisible()
   await importStudy('Station measurements', 'files')
   const available = (await widths()).reduce((sum, width) => sum + width, 0)
@@ -2453,7 +2454,7 @@ for (const decision of ['approve', 'cancel'] as const) {
     app
   }, testInfo) => {
     await app.completeOnboarding()
-    const { page, main, right, startImport } = await guideFixture(
+    const { page, main, right, startImport, widths } = await guideFixture(
       app,
       testInfo,
       await app.configureFakeAgent()
@@ -2471,14 +2472,15 @@ for (const decision of ['approve', 'cancel'] as const) {
     await right.getByRole('button', { name: 'Edit notes.md', exact: true }).click()
     await right.getByRole('textbox', { name: 'Edit notes.md source' }).fill('Unsaved findings')
 
+    const available = (await widths()).reduce((sum, width) => sum + width, 0)
+    const width = async (): Promise<number> => (await widths())[2]
+    await expect.poll(width).toBeCloseTo(available * 0.4, 0)
+    const original = await width()
     const dialog = await startImport('Field report', 'files')
     const confirm = page.getByTestId('discard-preview-changes-confirmation')
     await expect(confirm).toBeVisible()
     await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
-    const preview = page.locator('#right-panel-resizable')
-    const width = (): Promise<number> => preview.evaluate((el) => el.getBoundingClientRect().width)
-    const original = await width()
-    const available = original + (await main.evaluate((el) => el.getBoundingClientRect().width))
+    await expect.poll(width).toBeCloseTo(original, 0)
     const discard = confirm.getByRole('button', { name: 'Discard changes' })
     await page.screenshot({ path: testInfo.outputPath('before-approval.png'), scale: 'css' })
     if (decision === 'approve') await discard.click()
@@ -2490,6 +2492,7 @@ for (const decision of ['approve', 'cancel'] as const) {
       await expect(right.getByRole('textbox', { name: 'Edit notes.md source' })).toHaveValue(
         'Unsaved findings'
       )
+      await expect.poll(width).toBeCloseTo(original, 0)
       // A manual open must keep the original split, even after any resize has settled.
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await main.getByRole('button', { name: 'Session package guide', exact: true }).click()
@@ -4283,6 +4286,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   }, projectId)
   const sessionOpenButton = (id: string): string =>
     `[data-session-id="${id}"] [data-slot="session-open-button"]`
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
   await page.locator(sessionOpenButton(sessionId)).click()
   await expect(guide).toBeVisible()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toHaveCount(0)

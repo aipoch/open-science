@@ -25,17 +25,21 @@ export const packageGuideId = (projectId: string, sessionId: string): string =>
 export function openPackageGuide(
   projectId: string,
   sessionId: string,
-  onPackageGuideReady?: (group?: PackageAttachmentGroup) => void
+  onPackageGuideReady?: (group?: PackageAttachmentGroup) => void,
+  onActivated?: () => void
 ): void {
-  usePreviewWorkbenchStore.getState().upsertAndActivateItem({
-    type: 'tool',
-    toolKind: 'package-guide',
-    id: packageGuideId(projectId, sessionId),
-    projectId,
-    sessionId,
-    title: 'Session package guide',
-    onPackageGuideReady
-  })
+  usePreviewWorkbenchStore.getState().upsertAndActivateItem(
+    {
+      type: 'tool',
+      toolKind: 'package-guide',
+      id: packageGuideId(projectId, sessionId),
+      projectId,
+      sessionId,
+      title: 'Session package guide',
+      onPackageGuideReady
+    },
+    onActivated
+  )
 }
 
 function activateInPlace(id: string, pane: WorkspacePane, onVisible?: () => void): void {
