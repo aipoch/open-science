@@ -3,6 +3,7 @@ import {
   Suspense,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -18,6 +19,7 @@ import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { introductionSource } from '@/lib/package-attachments/package-introduction-assets'
 import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { cn } from '@/lib/utils'
 import {
@@ -59,6 +61,7 @@ type LoadState =
   | {
       status: 'ready'
       index: PackageAttachmentIndex | null
+      hasIntroductionDirectory?: boolean
       selection?: Selection
       attachment?: Selection
     }
@@ -112,6 +115,14 @@ export function CaseAttachmentDialogContent({
   const expanded = Boolean(requestId)
   const load = request?.load
   const index = load?.status === 'ready' ? load.index : undefined
+  const hasIntroductionDirectory = load?.status === 'ready' && load.hasIntroductionDirectory
+  const assets = useMemo(
+    () =>
+      index && requestId && hasIntroductionDirectory
+        ? introductionSource(index, requestId)
+        : undefined,
+    [index, requestId, hasIntroductionDirectory]
+  )
   const selection = load?.status === 'ready' ? load.selection : undefined
   const introduction = getPackageIntroduction(index)
   const attachment = load?.status === 'ready' ? load.attachment : undefined
@@ -153,7 +164,7 @@ export function CaseAttachmentDialogContent({
     }
     const open = async (): Promise<void> => {
       try {
-        const { index: openedIndex } = await api.open({
+        const { index: openedIndex, hasIntroductionDirectory } = await api.open({
           requestId,
           source: kind === 'official' ? { kind, slug: id } : { kind, caseId: id }
         })
@@ -165,6 +176,7 @@ export function CaseAttachmentDialogContent({
           publish({
             status: 'ready',
             index,
+            hasIntroductionDirectory,
             selection: selected,
             attachment:
               introduction && restoredFile && restoredFile !== introduction ? selected : undefined
@@ -254,6 +266,7 @@ export function CaseAttachmentDialogContent({
             isPackageNote && index
               ? {
                   revision: index.revision,
+                  assets,
                   size: file.size,
                   onOpenLink: openNoteLink,
                   resolveImage: resolveIntroductionImage(index, { requestId })

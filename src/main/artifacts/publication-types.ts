@@ -62,18 +62,23 @@ type PendingArtifactVersionRoutingRequest = {
   runId: string
   filename: string
   sourcePath: string
+  sizeHint?: number
   routing: PendingArtifactVersionRouting
   allowRoutingReplacement?: boolean
   replaceUnroutedBytes?: boolean
   signal?: AbortSignal
 }
 
-type BindPendingArtifactVersionRouting = (
-  routing: PendingArtifactVersionRouting,
-  sourcePath: string
-) => Promise<void>
-
 type ArtifactPublicationStorage = PendingFileTransactionStorage & {
+  createArtifactFile: (request: {
+    projectId: string
+    sessionId: string
+    filename: string
+    filePath: string
+    mimeType?: string
+    metadata?: { kind?: 'plan' }
+    runId?: string
+  }) => Promise<ArtifactFile>
   durability: FileDurability & { readMarkerFile?: (path: string) => Promise<string> }
   assertSafePathSegment: (segment: string) => string
   assertSafeFilename: (filename: string) => string
@@ -81,17 +86,30 @@ type ArtifactPublicationStorage = PendingFileTransactionStorage & {
   getProjectArtifactDir: (projectId: string) => string
   getMessageDir: (projectId: string, sessionId: string, messageId: string) => string
   readSubdirectoryNames: (directory: string) => Promise<string[]>
-  readFileEntries: (directory: string) => Promise<Array<{ name: string }>>
+  readFileEntries: (
+    directory: string,
+    include?: (name: string) => boolean
+  ) => Promise<Array<{ name: string }>>
   isPendingArtifactRunDirectory: (name: string) => boolean
   cleanupLegacyExecutionHandoffs: (directory: string) => Promise<void>
+  createBudgetRouteReader: () => (directory: string, filename: string) => Promise<boolean>
   readArtifactMetadata: (directory: string, filename: string) => Promise<ArtifactMetadata>
+  readReplayMetadata: (
+    directory: string,
+    filename: string
+  ) => Promise<{ metadata: ArtifactMetadata; regularFile: boolean }>
+  syncReplayedMetadataDirectory: (directory: string) => Promise<void>
   toPendingRouting: (metadata: ArtifactMetadata) => PendingArtifactVersionRouting | undefined
   moveArtifactMetadata: (
     sourceDirectory: string,
     targetDirectory: string,
     filename: string
   ) => Promise<void>
-  recoverMovedArtifactMetadata: (sourceDirectory: string, targetDirectory: string) => Promise<void>
+  recoverMovedArtifactMetadata: (
+    sourceDirectory: string,
+    targetDirectory: string,
+    moved: ReadonlySet<string>
+  ) => Promise<void>
   listMessageFiles: (request: {
     projectId: string
     sessionId: string
@@ -106,7 +124,6 @@ export type {
   ArtifactPublicationStorage,
   ArtifactRunFinalizationMarker,
   ArtifactRunMarkerReadResult,
-  BindPendingArtifactVersionRouting,
   PendingArtifactRunPublication,
   PendingArtifactVersionRoute,
   PendingArtifactVersionRouting,

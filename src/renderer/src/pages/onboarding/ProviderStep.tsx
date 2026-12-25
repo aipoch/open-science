@@ -555,6 +555,7 @@ const ProviderStep = ({
         return
       }
       setCatalogPreview({ signature, result })
+      if (!formValue.localPresetId) return
       setFormValue((current) => ({
         ...current,
         localModels: mergeLocalModels(
@@ -1813,7 +1814,7 @@ const ProviderStep = ({
                 }}
                 errors={showProviderErrors ? formErrors : undefined}
                 disabled={isSaving || isContinuing || isRefreshingModels}
-                onRefreshModels={formValue.localPresetId ? handleRefreshModels : undefined}
+                onRefreshModels={formValue.type === 'custom' ? handleRefreshModels : undefined}
                 hasStoredKey={credentialSource?.hasKey}
                 modelCatalog={visibleCatalog}
                 modelCatalogStatus={

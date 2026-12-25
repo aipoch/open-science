@@ -5791,6 +5791,8 @@ describe('Session deletion result', () => {
     for (const result of [
       { status: 'deleted', runtimeDetached: true },
       { status: 'deleted', runtimeDetached: true, cleanupPending: true },
+      { status: 'failed', reason: 'runtime', runtimeDetached: false },
+      { status: 'failed', reason: 'runtime', runtimeDetached: true },
       { status: 'failed', reason: 'persistence', runtimeDetached: true }
     ])
       expect(sessionDeletionResultSchema.parse(result)).toEqual(result)

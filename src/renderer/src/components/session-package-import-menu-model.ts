@@ -1,9 +1,9 @@
-import { PackageOpen } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import type { ActionMenuBinding, ActionMenuDefinition, ActionMenuRecipeEntry } from './action-menu'
 export { sessionPackageImportAvailable } from '../lib/session-package-capabilities'
 
 export const PACKAGE_IMPORT_ACTIONS = {
-  import: { labelKey: 'Import Session package…', icon: PackageOpen }
+  import: { labelKey: 'Import Session package…', icon: SciencePackageIcon }
 } satisfies Record<string, ActionMenuDefinition>
 export const PACKAGE_IMPORT_RECIPE = [
   { kind: 'action', action: 'import' }

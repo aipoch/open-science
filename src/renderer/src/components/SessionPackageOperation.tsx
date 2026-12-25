@@ -41,6 +41,7 @@ import {
   PackageOpen,
   X
 } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { Label } from '@/components/ui/label'
@@ -483,6 +484,12 @@ const BrowserTransferRow = ({
   )
 }
 
+const OPERATION_FALLBACK_ICONS = {
+  export: SciencePackageIcon,
+  import: SciencePackageIcon,
+  fork: PackageOpen
+}
+
 export const PackageExportProgressButton = ({
   iconOnly = false
 }: {
@@ -516,7 +523,7 @@ export const PackageExportProgressButton = ({
           ? Check
           : busy
             ? LoaderCircle
-            : PackageOpen
+            : OPERATION_FALLBACK_ICONS[operation.kind]
   return (
     <Button
       variant="ghost"
@@ -585,7 +592,7 @@ export const PackageOperationIndicator = ({
         ? Clock3
         : busy
           ? LoaderCircle
-          : PackageOpen
+          : OPERATION_FALLBACK_ICONS[operation.kind]
   const action = configuringExport ? t('Continue setup') : t('View progress')
   return (
     <span role="group" aria-label={t('Package progress')} className="inline-flex shrink-0">
@@ -907,7 +914,13 @@ export const SessionPackageOperation = ({
   const showAttachmentSizeWarning =
     attachmentBytes > 10 * 1024 ** 2 && attachmentWarningDismissedFor !== operation.id
   const OperationIcon =
-    operation.state === 'succeeded' ? Check : waiting ? Clock3 : busy ? LoaderCircle : PackageOpen
+    operation.state === 'succeeded'
+      ? Check
+      : waiting
+        ? Clock3
+        : busy
+          ? LoaderCircle
+          : OPERATION_FALLBACK_ICONS[operation.kind]
   const respond = async (request: PackageOperationRequest): Promise<void> => {
     setError(undefined)
     if (request.action === 'confirm-import')

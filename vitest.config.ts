@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { availableParallelism, cpus } from 'node:os'
 import { basename, dirname, resolve } from 'path'
 import { configDefaults, defineConfig } from 'vitest/config'
+import { bundleNotebookInputs } from './scripts/bundle-notebook-inputs.mjs'
 import { packageTestExcludePatterns } from './scripts/ci/package-test-impact.mjs'
 import WindowsTestSequencer from './scripts/ci/windows-test-sequencer'
 
@@ -191,6 +192,18 @@ const coveragePackageNames: string[] = JSON.parse(
 // Mirrors the renderer alias from electron.vite.config.ts so tests that mount real component
 // trees (instead of mocking every aliased import) can resolve '@/...' without a build step.
 export default defineConfig({
+  plugins: [
+    {
+      name: 'opencode-notebook-inputs',
+      enforce: 'pre',
+      async load(id) {
+        if (!id.endsWith('?opencode')) return
+        const { contents, watchFiles } = await bundleNotebookInputs(id.split('?')[0])
+        for (const path of watchFiles) this.addWatchFile(path)
+        return 'export default ' + JSON.stringify(contents)
+      }
+    }
+  ],
   server: {
     // Vitest may still canonicalize worker URLs through the shared install even when module
     // resolution preserves symlinks. Limit the additional allowance to this repository root.

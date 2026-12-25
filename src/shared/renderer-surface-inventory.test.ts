@@ -142,6 +142,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'specialist.selectPackage',
   'update.setAutomaticDownloads',
   'uploads.onTransferProgress',
+  'window.announceInterfaceScaleShortcutReady',
   'window.announceWindowFindAppearance',
   'window.announceWindowFindContentReady',
   'window.announceWindowFindQueryReady',
@@ -159,6 +160,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'window.onFindInOffice',
   'window.onHideWindowFind',
   'window.onInterfaceScaleShortcut',
+  'window.onInterfaceScaleShortcutIntent',
   'window.onShowWindowFind',
   'window.onWindowFindAppearance',
   'window.onWindowFindQuery',
@@ -201,6 +203,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   literature: ['team'],
+  speech: ['cancel-read-answer', 'read-answer-pcm-chunk', 'read-answer-segment'],
   specialist: [
     'cancel-handoff',
     'create',
@@ -309,6 +312,9 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   ],
   settings: [
     'import-agent-home-skills',
+    'inspect-skill-marketplace-source',
+    'add-skill-marketplace-source',
+    'remove-skill-marketplace-source',
     'list-agent-home-skills',
     'preview-agent-home-skill',
     'organization-skill',

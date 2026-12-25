@@ -2,23 +2,42 @@ import type { ProvisionStatus } from '@aipoch/environment'
 import { probeLinuxIsolation } from '@aipoch/notebook-network-sandbox'
 import type { NotebookMemoryPolicyState } from '../../shared/notebook-memory'
 import type { NotebookNetworkStatus } from '../../shared/notebook-network'
-import type { TaskNotebookReadiness, TaskReadinessCheck } from '../../shared/task-api'
+import type {
+  TaskNotebookReadiness,
+  TaskNotebookReadinessPhase,
+  TaskReadinessCheck
+} from '../../shared/task-api'
 
 const ready = { status: 'ready' } as const
 const unconfirmed = { status: 'unconfirmed', reason: 'notebook_evidence_unavailable' } as const
 
-async function observe<T>(work: Promise<unknown>): Promise<T | undefined> {
+type Observation<T> = Readonly<{
+  value?: T
+  phase: TaskNotebookReadinessPhase
+}>
+
+async function observe<T>(work: () => Promise<unknown>): Promise<Observation<T>> {
+  const startedAt = performance.now()
   let timer: ReturnType<typeof setTimeout> | undefined
+  const duration = (): number => Math.max(0, Math.round(performance.now() - startedAt))
   try {
-    return (await Promise.race([
-      work,
+    const result = await Promise.race([
+      Promise.resolve()
+        .then(work)
+        .then((value) => ({ outcome: 'completed' as const, value })),
       new Promise<undefined>((resolve) => {
         // Memory sampling has its own five second deadline. Observe it long enough to get its result.
         timer = setTimeout(() => resolve(undefined), 6_000)
       })
-    ])) as T | undefined
+    ])
+    return result === undefined
+      ? { phase: { outcome: 'timed_out', durationMs: duration() } }
+      : {
+          value: result.value as T,
+          phase: { outcome: 'completed', durationMs: duration() }
+        }
   } catch {
-    return undefined
+    return { phase: { outcome: 'invocation_failed', durationMs: duration() } }
   } finally {
     clearTimeout(timer)
   }
@@ -182,17 +201,24 @@ export async function readTaskNotebookReadiness(
   ) => Promise<unknown>
 ): Promise<TaskNotebookReadiness | undefined> {
   const platform = process.platform
-  const [environment, network, memory] = await Promise.all([
-    observe<ProvisionStatus>(invoke('notebook-env:status')),
+  const [environmentObservation, networkObservation, memoryObservation] = await Promise.all([
+    observe<ProvisionStatus>(() => invoke('notebook-env:status')),
     // The Settings owner performs the bounded platform compatibility probe without changing setup.
-    observe<NotebookNetworkStatus>(invoke('settings:get-notebook-network-status')),
-    observe<NotebookMemoryPolicyState>(invoke('notebook:memory-policy-state', {}))
+    observe<NotebookNetworkStatus>(() => invoke('settings:get-notebook-network-status')),
+    observe<NotebookMemoryPolicyState>(() => invoke('notebook:memory-policy-state', {}))
   ])
-  if (!environment && !network && !memory) return undefined
+  const environment = environmentObservation.value
+  const network = networkObservation.value
+  const memory = memoryObservation.value
   return {
     platform,
     environment: environmentCheck(environment),
     ...(await networkChecks(platform, network)),
-    memoryPolicy: memoryCheck(memory)
+    memoryPolicy: memoryCheck(memory),
+    phaseDiagnostics: {
+      hostStatus: memoryObservation.phase,
+      networkFence: networkObservation.phase,
+      runtimePreparation: environmentObservation.phase
+    }
   }
 }

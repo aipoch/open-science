@@ -1024,8 +1024,11 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
     form: '页面表单保留'
   })
   expect(sourceDocumentRequestCount).toBe(1)
+  const pixelRatio = (): Promise<number> => page.evaluate(() => window.devicePixelRatio)
+  const baseline = await pixelRatio()
   await app.setMainWindowSize(1400, 950)
   await app.setMainWindowZoomFactor(1.25)
+  await expect.poll(pixelRatio).toBeCloseTo(baseline * 1.25, 2)
   await expect(sourceFrame).toBeVisible()
   const rightClickTarget = nativePage.getByRole('heading', { name: 'Fixture source' })
   // Capture the real guest click: resize/zoom can invalidate bounds read before input dispatch.
@@ -1045,17 +1048,22 @@ test('previews and opens an Agent HTTPS source link in the isolated preview tab'
   await rightClickTarget.click({ button: 'right', position: { x: 8, y: 10 } })
   const sourceMenu = page.getByRole('menu')
   await expect(sourceMenu.getByText('Copy link', { exact: true })).toBeVisible()
+  const sourceMenuAnchor = page.getByTestId('preview-tab-context-menu-anchor')
+  await expect(sourceMenuAnchor).toHaveCount(1)
   const sourceBounds = (await sourceFrame.boundingBox())!
   const clickPointer = JSON.parse(
     (await rightClickTarget.getAttribute('data-e2e-context-pointer'))!
   )
   await expect
     .poll(async () => {
-      const sourceBounds = (await sourceFrame.boundingBox())!
-      const menuBounds = (await sourceMenu.boundingBox())!
+      const currentSourceBounds = (await sourceFrame.boundingBox())!
+      const anchorBounds = await sourceMenuAnchor.evaluate((element) => {
+        const rect = element.getBoundingClientRect()
+        return { x: rect.left, y: rect.top }
+      })
       return Math.max(
-        Math.abs(menuBounds.x - (sourceBounds.x + clickPointer.x)),
-        Math.abs(menuBounds.y - (sourceBounds.y + clickPointer.y))
+        Math.abs(anchorBounds.x - (currentSourceBounds.x + clickPointer.x)),
+        Math.abs(anchorBounds.y - (currentSourceBounds.y + clickPointer.y))
       )
     })
     .toBeLessThan(5)

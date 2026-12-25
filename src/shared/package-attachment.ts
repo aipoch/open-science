@@ -1,3 +1,8 @@
+import {
+  validIntroductionAssets,
+  validIntroductionPath,
+  introductionAssetMime
+} from './introduction-assets'
 import { z } from 'zod'
 import { MAX_UPLOAD_FILE_BYTES, uploadedAttachmentSchema } from './uploads'
 import { defineApplicationCommandContract } from './application-command-contract'
@@ -29,6 +34,12 @@ export const packageNotePageSchema = z
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FILE_LIMIT = 1000
+// Keep room for older archives containing a second copy of the introduction.
+export const PACKAGE_MAX_ENTRIES =
+  10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT + 2
+// Every new attachment export includes manifest, session, records, README, RO-Crate and
+// attachment.json. The writer checks the actual deduplicated inventory once it is known.
+export const PACKAGE_MAX_ATTACHMENT_ENTRIES = PACKAGE_MAX_ENTRIES - 6
 const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
@@ -283,6 +294,16 @@ export const packageAttachmentDraftSchema = z
     introductionFormat: packageIntroductionFormatSchema.optional(),
     introduction: z.string().optional(),
     introductionPages: z.array(packageNotePageSchema).optional(),
+    // Omitted preserves the stored layout, null replaces it with a flat file, [] is an entry-only folder.
+    folderUploads: z
+      .array(
+        z.strictObject({
+          path: z.string().max(512),
+          size: file.shape.size,
+          pendingId: z.uuid()
+        })
+      )
+      .nullish(),
     excludedResourceKeys: z
       .array(z.string().max(530))
       .max(5 * PACKAGE_ATTACHMENT_LIMIT)
@@ -295,6 +316,13 @@ export const packageAttachmentDraftSchema = z
       )
       .optional()
   })
+  .refine(
+    ({ folderUploads, introductionFormat }) =>
+      !folderUploads ||
+      (folderUploads.length < PACKAGE_MAX_ATTACHMENT_ENTRIES &&
+        validIntroductionAssets(folderUploads, introductionFormat ?? 'md') &&
+        new Set(folderUploads.map((a) => a.pendingId)).size === folderUploads.length)
+  )
   .refine(
     ({ introduction, introductionFormat, introductionPages }) =>
       introductionPages === undefined ||
@@ -420,6 +448,9 @@ const encodePackageNoteSegment = (value: string): string =>
 export const packageNoteFileDestination = (name: string): string =>
   './' + encodePackageNoteSegment(name.normalize('NFC'))
 
+export const packageIntroductionAssetDestination = (path: string): string =>
+  './' + path.split('/').map(encodePackageNoteSegment).join('/')
+
 export const packageNoteResourceDestination = (
   resource: Pick<PackageResource, 'kind' | 'id'>
 ): string =>
@@ -485,6 +516,7 @@ export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
   introduction: z.string().optional(),
+  introductionPaths: z.array(z.string()).optional(),
   legacyHtmlSource: packageNoteSourceSchema.optional(),
   reservedFileCount: z.number().int().nonnegative().max(PACKAGE_ATTACHMENT_FILE_LIMIT).optional(),
   resources: z
@@ -515,6 +547,13 @@ const archiveMemberPathSchema = z.string().min(1).max(8192)
 export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
   expectedSha256: file.shape.sha256.optional(),
   memberPath: archiveMemberPathSchema.optional(),
+  expectedRevision: z.number().int().positive().optional(),
+  relativePath: z
+    .string()
+    .refine(
+      (path) => path.includes('/') && validIntroductionPath(path) && !!introductionAssetMime(path)
+    )
+    .optional(),
   encoding: z.enum(['utf8', 'base64']).optional(),
   offset: z.number().int().nonnegative().optional(),
   maxBytes: z.number().int().positive().optional()
@@ -627,6 +666,7 @@ export const packageAttachmentCommandContracts = {
       z.strictObject({
         index: packageAttachmentIndexSchema,
         title: z.string(),
+        hasIntroductionDirectory: z.boolean().optional(),
         readOnly: z.boolean()
       })
     )
@@ -654,6 +694,7 @@ export const packageAttachmentCommandContracts = {
 }
 export type PackageAttachmentReference = z.infer<typeof packageAttachmentReferenceSchema>
 export type PackageAttachmentGroup = {
+  hasIntroductionDirectory?: boolean
   index: PackageAttachmentIndex
   title: string
   readOnly: boolean

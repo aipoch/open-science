@@ -658,6 +658,13 @@ const withTransientSessionState = (
         const activity =
           hydrated.activities?.find((item) => item.id === id) ??
           hydrated.conversationGraph?.activities.find((item) => item.id === id)
+        // A live request can precede its activity. The runtime clears it when the request leaves.
+        if (!activity?.elicitation && source.liveInteractionState?.elicitation) {
+          return (
+            !source.activities?.some((item) => item.id === id && item.elicitation) &&
+            !source.conversationGraph?.activities.some((item) => item.id === id && item.elicitation)
+          )
+        }
         return (
           activity?.elicitation?.state === 'pending' &&
           (!activity.elicitation.durable ||

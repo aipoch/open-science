@@ -1422,6 +1422,8 @@ class NotebookRuntimeService {
       options.environmentStateTracker ??
       new EnvironmentStateTracker({
         dataRoot: options.dataRoot,
+        onRunManifestWritten: (checksum, info, contents) =>
+          this.repository.rememberEnvironmentManifest(checksum, info, contents),
         platform: options.platform,
         resolveMicromamba: async () =>
           options.micromambaRunner

@@ -2,6 +2,8 @@ import {
   parsePackageNoteDestination,
   type PackageNotePage
 } from '../../../shared/package-attachment'
+import { introductionAssetPath } from '../../../shared/introduction-bootstrap'
+import { introductionAssetMime } from '../../../shared/introduction-assets'
 import type { Reference } from './package-note-references'
 
 export type NoteLocation = Pick<
@@ -15,9 +17,15 @@ export type NoteIssue = {
   locations: NoteLocation[]
 }
 
-export function matchReferences(refs: Reference[], files: readonly NoteFile[]): NoteIssue[] {
+export function matchReferences(
+  refs: Reference[],
+  files: readonly NoteFile[],
+  paths: readonly string[] = []
+): NoteIssue[] {
   const available = new Map(files.map(({ detail, image }) => [detail.normalize('NFC'), image]))
   const lower = new Set([...available.keys()].map((name) => name.toLowerCase()))
+  const assets = new Set(paths)
+  for (const path of assets) lower.add(path.toLowerCase())
   const issues = new Map<string, NoteIssue>()
   const destinations = new Map<string, ReturnType<typeof parsePackageNoteDestination>>()
   function destination(path: string): ReturnType<typeof parsePackageNoteDestination> {
@@ -29,18 +37,23 @@ export function matchReferences(refs: Reference[], files: readonly NoteFile[]): 
     if (ref.fallbackFor && destination(ref.fallbackFor)) continue
     const { path } = ref
     const target = destination(path)
-    const name = target && 'name' in target ? target.name : undefined
-    const reason = /^(?:file:|[a-z]:[\\/]|[\\/]|~[\\/])/i.test(path)
-      ? 'absolute'
-      : !name
-        ? 'invalid'
-        : !available.has(name)
-          ? lower.has(name.toLowerCase())
-            ? 'case'
-            : 'missing'
-          : ref.unsupported || (ref.image && !available.get(name))
-            ? 'unsupported'
-            : undefined
+    const asset = introductionAssetPath(path)
+    const name = asset ?? (target && 'name' in target ? target.name : undefined)
+    let reason: NoteIssue['reason'] | undefined
+    if (/^(?:file:|[a-z]:[\\/]|[\\/]|~[\\/])/i.test(path)) reason = 'absolute'
+    else if (!name) reason = 'invalid'
+    else if (!(asset ? assets : available).has(name))
+      reason = lower.has(name.toLowerCase()) ? 'case' : 'missing'
+    else if (asset) {
+      const mime = introductionAssetMime(asset)
+      const image = mime?.startsWith('image/')
+      const supported =
+        (ref.image && image) ||
+        (ref.assetKind === 'style' && mime === 'text/css') ||
+        (ref.assetKind === 'script' && mime === 'text/javascript') ||
+        (ref.assetKind === 'media' && (image || mime === 'font/woff2'))
+      if (!supported) reason = 'unsupported'
+    } else if (ref.unsupported || (ref.image && !available.get(name))) reason = 'unsupported'
     if (!reason) continue
     const key = reason + ':' + (name ?? path)
     const issue: NoteIssue = issues.get(key) ?? { path, reason, locations: [] }

@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.6 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.7 — Nouveautés
 
-_20 décembre 2026_
+_22 décembre 2026_
 
-- **Les actualités de l’équipe dans votre centre de messages** : lisez les annonces de l’équipe, recevez des notifications sur les nouvelles compétences d’équipe et les cas d’équipe partagés, et suivez les mises à jour ou les retraits de vos compétences d’équipe installées avec une synchronisation en temps réel.
-- **Des scènes 3D autonomes hors ligne** : utilisez les outils JavaScript de la compétence intégrée 3D Assets pour créer des scènes HTML modifiables et autonomes à partir des figures, des données et des résultats de Notebook de votre session.
-- **Préréglages de narration MiniMax** : configurez les voix Speech 2.8 HD ou Turbo pour les régions Chine ou Mondial afin de narrer des films de recherche dans huit langues.
-- **Aperçu des pièces jointes depuis la liste de littérature** : ouvrez les PDF directement et parcourez les pièces jointes non PDF regroupées par tableaux, images et autres fichiers.
-- **Des paquets et des autorisations de dossiers plus fluides** : importez les introductions depuis des dossiers de pièces jointes, déposez des paquets `.science` dans tout l’espace de travail et révoquez ou restreignez l’accès à un dossier sans interrompre les Notebooks en cours d’exécution.
+- **Claude Opus 5.6 et Sonnet 5.6** : les nouvelles connexions Anthropic adoptent Sonnet 5.6 par défaut, avec Opus 5.6 à ses côtés — les deux avec un contexte de 1M et une sortie maximale de 128K.
+- **Deux nouveaux fournisseurs de narration** : Bailian d’Alibaba Cloud (Qwen Audio 3.1 TTS, trois régions) et Volcengine (Seed TTS 3.0) rejoignent MiniMax et les services personnalisés pour la narration des films de recherche, chacun avec des voix sélectionnées et des ID de voix personnalisés.
+- **Des compétences provenant de plus d’une place de marché** : abonnez-vous à des sources de compétences supplémentaires dans les paramètres, parcourez chaque catalogue avec sa provenance intacte et installez avec un stockage chiffré des jetons.
+- **Une passerelle, de nombreux modèles** : une connexion à une passerelle personnalisée porte désormais plusieurs modèles récupérés à la demande, avec recherche, filtres et repli manuel.
+- **Des paquets qui vérifient leurs propres introductions** : l’éditeur de source partagé signale les liens locaux absents du brouillon de pièces jointes, et la barre d’outils PDF ajoute des préréglages de zoom de 50 % à 300 %.
 
-[Notes complètes v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
+[Notes complètes v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH a évalué AIPOCH Open-Science sur des tâches allant de la recherche d�
 | Reproduire des résultats publiés            | CORE-Bench-Hard                            | CORE-Bench-Hard — 36 tâches de test sur 37 réussies en local (97,30 %), nouveaux essais compris.                                                                                                            |
 | Formuler des hypothèses à partir de données | DiscoveryBench                             | DiscoveryBench — Sur 25 tâches du jeu de validation, la note moyenne attribuée par le modèle juge en local est de 0,7467/1.                                                                                 |
 | Comparer des publications                   | ArxivDIGESTables-Clean, 100 tâches de test | **49.03%** (`score_tables/mean`). Évaluation locale avec un autre modèle évaluateur.                                                                                                                        |
+| Science des matériaux numérique             | CompMat-Bench Tasks (SF)                   | Avec GPT-6.2 Astra, 93 des 94 tâches en une étape avec guidage complet ont été réussies en local (**98.9%**).                                                                                               |
 
 <details>
 <summary>Périmètre et rapports d’évaluation</summary>
@@ -184,6 +185,8 @@ Consultez le [rapport AstaBench et ASI-Bench](https://aipoch.com/benchmark/open-
 [CORE-Bench-Hard · Rapport de reproductibilité](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · Rapport](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · Rapport](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

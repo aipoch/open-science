@@ -8,6 +8,7 @@ import {
 import {
   SYSTEM_PROXY_ENV_KEYS,
   clearSystemProxyEnvironment,
+  hasProxyServer,
   loopbackProxyBypassEnvironment,
   type SystemProxyEnvironment
 } from './system-proxy'
@@ -25,11 +26,6 @@ const captureProxyEnvironment = (environment: NodeJS.ProcessEnv): SystemProxyEnv
   }
   return captured
 }
-
-const hasProxyServer = (environment: SystemProxyEnvironment): boolean =>
-  ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy'].some((key) =>
-    Boolean(environment[key as keyof SystemProxyEnvironment])
-  )
 
 const withLoopbackBypass = (
   environment: SystemProxyEnvironment,

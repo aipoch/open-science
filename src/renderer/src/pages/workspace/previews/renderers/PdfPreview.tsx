@@ -74,7 +74,12 @@ import { useTranslation } from 'react-i18next'
 
 import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import {
   Popover,
@@ -99,6 +104,10 @@ import {
   sanitizePdfDocumentSource,
   type PdfDocumentSource
 } from '../../../../../../shared/pdf-document-source'
+import {
+  INTERFACE_SCALE_SHORTCUT_EVENT,
+  type InterfaceScaleShortcut
+} from '../../../../../../shared/interface-scale'
 import { joinPdfTextItems, type PdfTextItem } from '../../../../../../shared/pdf-text'
 import { TagSelection } from '../../../settings/ResourceTagControls'
 import { createPreviewFileItemForManagedVersion } from '../../preview-file-item'
@@ -244,6 +253,7 @@ const FIT_PAGE_WIDTH = 768
 const MIN_ZOOM = 0.5
 const MAX_ZOOM = 3
 const ZOOM_BUTTON_STEP = 0.25
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
 const READING_POSITION_UPDATE_MS = 100
 const OUTLINE_DEFAULT_WIDTH = 240
 const SIDEBAR_MIN_READER_WIDTH = 1120
@@ -1271,6 +1281,7 @@ const PdfZoomControls = ({
   onNavigate,
   onZoomIn,
   onZoomOut,
+  onZoomTo,
   onReset,
   canGoBack,
   canGoForward,
@@ -1284,6 +1295,7 @@ const PdfZoomControls = ({
   onNavigate: (pageNumber: number) => void
   onZoomIn: () => void
   onZoomOut: () => void
+  onZoomTo: (zoom: number) => void
   onReset: () => void
   canGoBack: boolean
   canGoForward: boolean
@@ -1294,6 +1306,7 @@ const PdfZoomControls = ({
   const [editingPage, setEditingPage] = useState(false)
   const [pageDraft, setPageDraft] = useState(String(currentPage))
   const pageLabel = t('Page {{current}} of {{total}}', { current: currentPage, total: pageCount })
+  const zoomPercentage = Math.round(zoom * 100)
   const actions = [
     ...(canGoBack || canGoForward
       ? [
@@ -1385,9 +1398,34 @@ const PdfZoomControls = ({
             {pageCount}
           </span>
         </div>
-        <span className="inline-flex h-7 min-w-[3ch] items-center justify-center px-1 text-center text-[11px] tabular-nums text-text-200">
-          {Math.round(zoom * 100)}%
-        </span>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="h-7 w-auto min-w-[3ch] px-1 text-[11px] tabular-nums text-text-200 hover:text-text-000 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11"
+              aria-label={`${t('Zoom percentage')}: ${zoomPercentage}%`}
+            >
+              {zoomPercentage}%
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center" className="min-w-20">
+            {ZOOM_PRESETS.map((preset) => {
+              const percentage = Math.round(preset * 100)
+              return (
+                <DropdownMenuItem
+                  key={preset}
+                  className="justify-center tabular-nums"
+                  aria-current={zoom === preset ? 'true' : undefined}
+                  onSelect={() => onZoomTo(preset)}
+                >
+                  {percentage}%
+                </DropdownMenuItem>
+              )
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
         {children}
         {actions.map(({ label, icon: Icon, onClick, disabled }) => (
           <Tooltip key={label}>
@@ -3944,7 +3982,29 @@ const PdfReaderContent = ({
     })
   }, [annotationProps?.item, document, effectiveRendition, scrollToPage])
 
-  const zoomBy = (delta: number): void => updateZoom((current) => clampZoom(current + delta))
+  const zoomBy = useCallback(
+    (delta: number): void => updateZoom((current) => clampZoom(current + delta)),
+    [updateZoom]
+  )
+  useEffect(() => {
+    const scroll = scrollRef.current
+    if (!scroll || presentation === 'search' || readingMode !== 'original') return
+
+    const handleInterfaceScaleShortcut = (event: Event): void => {
+      const shortcut = (event as CustomEvent<InterfaceScaleShortcut>).detail
+      if (shortcut === 'increase') zoomBy(ZOOM_BUTTON_STEP)
+      else if (shortcut === 'decrease') zoomBy(-ZOOM_BUTTON_STEP)
+      else if (shortcut === 'reset') updateZoom(() => 1)
+      else return
+      event.preventDefault()
+      // PDF.js replaces the focused text layer on zoom. Keep subsequent shortcuts in the reader.
+      scroll.focus({ preventScroll: true })
+    }
+
+    scroll.addEventListener(INTERFACE_SCALE_SHORTCUT_EVENT, handleInterfaceScaleShortcut)
+    return () =>
+      scroll.removeEventListener(INTERFACE_SCALE_SHORTCUT_EVENT, handleInterfaceScaleShortcut)
+  }, [presentation, readingMode, updateZoom, zoomBy])
   const changeCursorMode = useCallback((mode: PdfCursorMode): void => {
     panGestureRef.current = undefined
     setPanning(false)
@@ -4865,6 +4925,14 @@ const PdfReaderContent = ({
                   role="region"
                   aria-label={t('{{name}} scrollable preview', { name })}
                   onPointerDown={(event) => {
+                    if (
+                      presentation !== 'search' &&
+                      readingMode === 'original' &&
+                      event.button === 0 &&
+                      event.isPrimary
+                    ) {
+                      event.currentTarget.focus({ preventScroll: true })
+                    }
                     if (cursorMode !== 'hand' || event.button !== 0 || !event.isPrimary) return
                     event.preventDefault()
                     event.currentTarget.setPointerCapture(event.pointerId)
@@ -5178,6 +5246,7 @@ const PdfReaderContent = ({
                         onNavigate={navigateToPage}
                         onZoomIn={() => zoomBy(ZOOM_BUTTON_STEP)}
                         onZoomOut={() => zoomBy(-ZOOM_BUTTON_STEP)}
+                        onZoomTo={(value) => updateZoom(() => value)}
                         onReset={() => updateZoom(() => 1)}
                       >
                         {translationRenditionControl}

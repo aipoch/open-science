@@ -175,3 +175,37 @@ it('transfers a long definition once and preserves every use and its definition 
   expect(issue.locations.at(-1)).toMatchObject({ useLine: 2000, line: 2002 })
   expect(JSON.stringify(refs).length).toBeLessThan(source.length)
 })
+
+it('checks presentation paths separately from ordinary package files', () => {
+  const files = images('logo.png')
+  const paths = ['assets/logo.png', 'styles/a.css', 'scripts/app.js']
+  expect(matchReferences(parseReferences('md', '![fig](./assets/logo.png)'), files, paths)).toEqual(
+    []
+  )
+  const refs = parseReferences(
+    'html',
+    '<link rel="stylesheet" href="styles/a.css"><script src="scripts/app.js"></script><img src="assets/logo.png"><img src="wrong/logo.png"><iframe src="scripts/app.js"></iframe>'
+  )
+  expect(matchReferences(refs, files, paths).map(({ path, reason }) => [path, reason])).toEqual([
+    ['wrong/logo.png', 'missing'],
+    ['scripts/app.js', 'unsupported']
+  ])
+})
+
+it.each(['module', ' importmap ', 'SpeculationRules'])(
+  'locates unsupported %s scripts without flagging classic scripts',
+  (type) => {
+    const source =
+      '<script src="scripts/app.js"></script>\n<img src=" ./img/logo.png ">\n<script type="' +
+      type +
+      '" src="  ./scripts/app.js  "></script>'
+    const issues = matchReferences(
+      parseReferences('html', source),
+      [],
+      ['scripts/app.js', 'img/logo.png']
+    )
+    expect(issues).toMatchObject([{ reason: 'unsupported', locations: [{ line: 3 }] }])
+    const { from, to } = issues[0].locations[0]
+    expect(source.slice(from, to)).toBe('./scripts/app.js')
+  }
+)

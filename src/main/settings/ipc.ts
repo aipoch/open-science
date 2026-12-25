@@ -81,6 +81,9 @@ import type {
 } from '../../shared/wsl-setup'
 import { SettingsService } from './service'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceDetailRequest,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceBatchRequest,
@@ -457,7 +460,9 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
-      snapshotCommits.projectAfter(workflows.runtime.refreshProviderModels(request))
+      snapshotCommits.projectAfter(
+        workflows.runtime.refreshProviderModels({ ...request, allowInsecureHttp: true })
+      )
   )
   ipcMainHandle('settings:add-onboarding-kilo-provider', () =>
     snapshotCommits.currentSnapshotAfter(service.addOnboardingKiloProvider())
@@ -530,6 +535,24 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle(
     'settings:list-skill-marketplace',
     (_event, request?: SkillMarketplaceCatalogRequest) => service.listSkillMarketplace(request)
+  )
+  ipcMainHandle('settings:list-skill-marketplace-sources', () =>
+    service.listSkillMarketplaceSources()
+  )
+  ipcMainHandle(
+    'settings:inspect-skill-marketplace-source',
+    (_event, request: InspectSkillMarketplaceSourceRequest) =>
+      service.inspectSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:add-skill-marketplace-source',
+    (_event, request: AddSkillMarketplaceSourceRequest) =>
+      service.addSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:remove-skill-marketplace-source',
+    (_event, request: RemoveSkillMarketplaceSourceRequest) =>
+      service.removeSkillMarketplaceSource(request)
   )
   ipcMainHandle('settings:get-skill-marketplace-batch', () => service.getSkillMarketplaceBatch())
   ipcMainHandle('settings:stop-skill-marketplace-batch', (_event, id: string) =>

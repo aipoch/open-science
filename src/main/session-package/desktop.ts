@@ -70,6 +70,7 @@ import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { readExportReceipt, saveExportReceipt } from './export-receipt'
 import { readImportReceipt, saveImportReceipt } from './import-receipt'
+import type { DataRootWriteOptions } from '../storage/migration-state'
 import {
   createOwnedTemporaryDirectory,
   PackageCleanupPendingError,
@@ -202,6 +203,7 @@ const safeFailureMessages = new Set([
 // the bytes reviewed in the confirmation before import or external save.
 export class SessionPackageDesktop {
   readonly operations: SessionPackageOperation
+  private introductionUploads?: { operationId: string; md: string[]; html: string[] }
   private pendingFiles: NativeImportFile[] = []
   private activeFile?: NativeImportFile
   private sensitiveReview?: {
@@ -230,8 +232,16 @@ export class SessionPackageDesktop {
       service: SessionPackageService
       exportReceiptProfile?: string
       translate: NativeTranslator
-      withDataRootWrite: <T>(work: () => Promise<T>) => Promise<T>
-      withPackageCleanupWrite?: <T>(operationId: string, work: () => Promise<T>) => Promise<T>
+      withDataRootWrite: <T>(
+        work: () => Promise<T>,
+        scope?: { owner?: 'session-package-cleanup'; operationId?: string },
+        options?: DataRootWriteOptions
+      ) => Promise<T>
+      withPackageCleanupWrite?: <T>(
+        operationId: string,
+        work: () => Promise<T>,
+        options?: DataRootWriteOptions
+      ) => Promise<T>
       afterImport: (
         identity: SessionPackageRequest,
         originClientId: string | undefined,
@@ -645,23 +655,7 @@ export class SessionPackageDesktop {
         if (!this.operations.snapshot.cleanupPending) return this.operations.snapshot
         if (this.pendingCleanup.size)
           return this.operations.retryCleanup(async (signal) => {
-            await this.withPackageCleanupWrite(request.operationId, async () => {
-              const errors: unknown[] = []
-              for (const cleanup of this.pendingCleanup) {
-                signal.throwIfAborted()
-                try {
-                  await cleanup()
-                  this.pendingCleanup.delete(cleanup)
-                } catch (error) {
-                  errors.push(error)
-                }
-              }
-              if (errors.length)
-                throw new AggregateError(
-                  errors,
-                  this.options.translate('Temporary files could not be removed. Try cleanup again.')
-                )
-            })
+            await this.retryPendingCleanup(signal, request.operationId)
           })
       }
       return this.options.service
@@ -874,7 +868,18 @@ export class SessionPackageDesktop {
         ...(previous?.resourceUploads?.map((f) => f.pendingId) ?? [])
       ]
       const result = this.operations.respond(request)
+      // Switching formats parks the other draft. Only a replacement within
+      // the same format retires its previous directory.
+      const format =
+        request.draft.introductionFormat ??
+        getPackageIntroductionFormat(this.operations.snapshot?.summary?.packageAttachments?.index)
+      if (this.introductionUploads?.operationId !== request.operationId)
+        this.introductionUploads = { operationId: request.operationId, md: [], html: [] }
+      before.push(...this.introductionUploads[format])
+      this.introductionUploads[format] = request.draft.folderUploads?.map((a) => a.pendingId) ?? []
       const after = new Set([
+        ...this.introductionUploads.md,
+        ...this.introductionUploads.html,
         ...request.draft.files.map((f) => f.pendingId),
         ...(request.draft.resourceUploads?.map((f) => f.pendingId) ?? [])
       ])
@@ -896,11 +901,19 @@ export class SessionPackageDesktop {
       .then(() => snapshot)
   }
 
-  private withPackageCleanupWrite<T>(operationId: string, work: () => Promise<T>): Promise<T> {
-    return (
-      this.options.withPackageCleanupWrite?.(operationId, work) ??
-      this.options.withDataRootWrite(work)
-    )
+  private withPackageCleanupWrite<T>(
+    operationId: string,
+    work: () => Promise<T>,
+    options?: DataRootWriteOptions
+  ): Promise<T> {
+    if (this.options.withPackageCleanupWrite) {
+      return options === undefined
+        ? this.options.withPackageCleanupWrite(operationId, work)
+        : this.options.withPackageCleanupWrite(operationId, work, options)
+    }
+    return options === undefined
+      ? this.options.withDataRootWrite(work)
+      : this.options.withDataRootWrite(work, {}, options)
   }
 
   private recoverySnapshot(
@@ -955,6 +968,21 @@ export class SessionPackageDesktop {
     await this.operation
     await this.enqueueing
     for (const source of sources) await source?.onReleased?.()
+    const pendingCleanupOperation = this.operations.snapshot
+    if (this.pendingCleanup.size && pendingCleanupOperation?.cleanupPending) {
+      try {
+        await this.operations.retryCleanup(async (signal) => {
+          await this.retryPendingCleanup(signal, pendingCleanupOperation.id, {
+            waitForAvailability: false
+          })
+        })
+      } catch (error) {
+        createLogger('session-package').warn(
+          'Session package cleanup remained pending while closing',
+          diagnosticErrorFields(error)
+        )
+      }
+    }
     if (this.downloadDirectory) await rm(this.downloadDirectory, { recursive: true, force: true })
   }
 
@@ -1053,6 +1081,34 @@ export class SessionPackageDesktop {
       // This private error preserves the result type of the supplied work.
       return error.outcome.value as T
     }
+  }
+
+  private async retryPendingCleanup(
+    signal?: AbortSignal,
+    operationId?: string,
+    writeOptions?: DataRootWriteOptions
+  ): Promise<void> {
+    const write = operationId
+      ? (work: () => Promise<void>) => this.withPackageCleanupWrite(operationId, work, writeOptions)
+      : (work: () => Promise<void>) => this.options.withDataRootWrite(work, {}, writeOptions)
+    await write(async () => {
+      const errors: unknown[] = []
+      for (const cleanup of this.pendingCleanup) {
+        signal?.throwIfAborted()
+        try {
+          await cleanup()
+          this.pendingCleanup.delete(cleanup)
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      this.operations.setCleanupPending(this.pendingCleanup.size > 0)
+      if (errors.length)
+        throw new AggregateError(
+          errors,
+          this.options.translate('Temporary files could not be removed. Try cleanup again.')
+        )
+    })
   }
 
   private async copyArchive(
@@ -2026,6 +2082,8 @@ export class SessionPackageDesktop {
               await preparedAttachments?.discard()
             } finally {
               release?.()
+              if (this.introductionUploads?.operationId === attachmentOperationId)
+                this.introductionUploads = undefined
               await discardPackageAttachmentTransfers(attachmentOperationId)
             }
           }

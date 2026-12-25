@@ -28,6 +28,7 @@ import { createManagedFileReferenceResolver } from './file-reference-resolver'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 import { AcpPromptContentOwner, type PreparedAcpPromptContent } from './prompt-content-owner'
 import {
+  freshSessionAttachment,
   materializeSessionAgentConfiguration,
   toAcpSessionAgentTarget,
   type SessionAgentTargetSource
@@ -632,6 +633,40 @@ describe('ACP Task Agent port', () => {
       resumeFallback: { historyPreamble: 'Fallback conversation.' }
     })
     expect(runtime.cancelPrompt).toHaveBeenCalledWith({ sessionId: 'session-stable' })
+  })
+
+  it('passes fresh attachment through ACP without treating a local branch as a provider id', async () => {
+    const sessionId = 'branch-local-test'
+    const resumeSession = vi.fn(async () => ({ sessionId, providerSessionId: 'native-thread' }))
+    const port = createAcpTaskAgentPort(
+      {
+        getSnapshot: () => ({ sessionIds: [] }),
+        resumeSession,
+        resetSessionContext: vi.fn(),
+        setPermissionProfile: vi.fn(),
+        setMemoryEnabled: vi.fn(),
+        sendPrompt: vi.fn(),
+        sendPromptObserved: vi.fn(),
+        cancelPrompt: vi.fn()
+      },
+      { create: vi.fn() }
+    )
+    await expect(
+      port.resumeSession({
+        sessionId,
+        projectId: 'project-1',
+        cwd: '/workspace',
+        permissionProfile: 'ask',
+        freshAttachment: true
+      })
+    ).resolves.toMatchObject({ sessionId, providerSessionId: 'native-thread' })
+    expect(resumeSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        [freshSessionAttachment]: true,
+        providerSessionId: undefined
+      })
+    )
   })
 
   it('materializes legacy Session identity for Task resumes', async () => {

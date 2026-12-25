@@ -215,7 +215,7 @@ export const SinglePagePdfPreview = (
   props: React.ComponentProps<typeof SinglePageCanvas>
 ): React.JSX.Element => (
   <div className="relative size-full overflow-hidden p-4" data-single-page-pdf-preview>
-    <ZoomablePreview>
+    <ZoomablePreview keyboardZoom>
       <SinglePageCanvas {...props} />
     </ZoomablePreview>
   </div>

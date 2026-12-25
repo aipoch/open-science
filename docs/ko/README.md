@@ -53,17 +53,17 @@
 
 > 이 문서는 영어 `README.md`의 번역본입니다. 내용이 다르면 [영문 원본](../../README.md)을 기준으로 합니다.
 
-### 💡 AIPOCH Open-Science v1.4.6 업데이트
+### 💡 AIPOCH Open-Science v1.4.7 업데이트
 
-_2026년 12월 20일_
+_2026년 12월 22일_
 
-- **메시지 센터에서 팀 소식 확인**: 팀 공지를 읽고, 새 팀 스킬과 공유된 팀 케이스 소식을 알림으로 받으며, 설치한 팀 스킬의 업데이트나 제거 상태를 실시간 동기화로 확인할 수 있습니다.
-- **오프라인 3D 에셋 장면**: 내장 3D Assets 스킬의 JavaScript 도구를 사용해 세션의 그림, 데이터, Notebook 결과로 편집 가능한 독립형 HTML 장면을 만들 수 있습니다.
-- **MiniMax 내레이션 프리셋**: 중국 또는 글로벌 지역의 Speech 2.8 HD 또는 Turbo 음성을 구성해 여덟 가지 언어로 연구 영상을 내레이션할 수 있습니다.
-- **문헌 목록에서 첨부 파일 미리 보기**: PDF를 바로 열고, PDF가 아닌 첨부 파일을 표, 이미지, 기타 파일로 그룹화해 살펴할 수 있습니다.
-- **더 매끄러운 패키지와 폴더 권한**: 첨부 파일 폴더에서 소개를 가져오고, 작업 공간 아무 곳에나 `.science` 패키지를 끌어다 놓으며, 실행 중인 Notebook을 방해하지 않고 폴더 접근 권한을 해지하거나 축소할 수 있습니다.
+- **Claude Opus 5.6과 Sonnet 5.6**: 새 Anthropic 연결은 Sonnet 5.6을 기본값으로 사용하며 Opus 5.6도 함께 제공됩니다. 두 모델 모두 1M 컨텍스트와 128K 최대 출력을 지원합니다.
+- **새로운 내레이션 제공업체 두 곳**: Alibaba Cloud Bailian(Qwen Audio 3.1 TTS, 리전 세 곳)과 Volcengine(Seed TTS 3.0)이 MiniMax 및 사용자 지정 서비스와 함께 연구 영상 내레이션에 추가되었으며, 선별된 음성과 사용자 지정 음성 ID를 지원합니다.
+- **여러 마켓플레이스에서 스킬 설치**: 설정에서 추가 스킬 소스를 구독하고, 출처 정보가 유지된 카탈로그를 탐색하며, 토큰 암호화 저장으로 설치할 수 있습니다.
+- **하나의 게이트웨이로 여러 모델**: 사용자 지정 게이트웨이 연결이 필요할 때 가져오는 여러 모델을 지원하며, 검색, 필터, 수동 추가를 제공합니다.
+- **자체 소개를 검사하는 패키지**: 공유 소스 편집기가 첨부 파일 초안에서 누락된 로컬 링크를 표시하고, PDF 도구 모음에 50%~300% 확대/축소 프리셋이 추가되었습니다.
 
-[v1.4.6 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
+[v1.4.7 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 
@@ -173,6 +173,7 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 | 발표된 결과 재현            | CORE-Bench-Hard                           | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
 | 데이터에서 가설 발견        | DiscoveryBench                            | DiscoveryBench — 검증 세트에서 선택한 25개 과제의 로컬 모델 평가 평균은 0.7467/1입니다.                                                                |
 | 연구 논문 비교              | ArxivDIGESTables-Clean, 테스트 과제 100개 | **49.03%** (`score_tables/mean`). 대체 평가 모델을 사용한 로컬 평가.                                                                                   |
+| 계산 재료 과학              | CompMat-Bench Tasks (SF)                  | GPT-6.2 Astra를 이용한 로컬 평가에서 전체 절차가 안내된 단일 단계 과제 94개 중 93개를 통과했습니다(**98.9%**).                                         |
 
 <details>
 <summary>평가 범위 및 보고서</summary>
@@ -184,6 +185,8 @@ AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실�
 [CORE-Bench-Hard · 재현성 평가 보고서](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
 [ArxivDIGESTables-Clean · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+
+[CompMat-Bench · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-compmat-bench)
 
 </details>
 

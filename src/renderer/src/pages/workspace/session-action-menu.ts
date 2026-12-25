@@ -13,10 +13,10 @@ import {
   Trash2,
   Video,
   PackageCheck,
-  PackageOpen,
-  Package
+  PackageOpen
 } from 'lucide-react'
 
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import type {
   ActionMenuBinding,
   ActionMenuDefinition,
@@ -48,9 +48,7 @@ export type SessionActionInvocation = Readonly<{
   presentedStatus: SessionStatus
 }>
 
-export const isImportedSession = (session: ChatSession): boolean =>
-  Boolean(session.packageOrigin) ||
-  (session.contentLoaded === false && session.id.startsWith('import-'))
+export { isImportedSession } from '@/stores/session-actionability'
 
 export const SESSION_ACTION_CATALOG = {
   'toggle-pin': { labelKey: 'Pin', icon: Pin },
@@ -63,7 +61,7 @@ export const SESSION_ACTION_CATALOG = {
   'research-explanation': { labelKey: 'Generate research film', icon: Video },
   discuss: { labelKey: 'Discuss', icon: MessageSquare },
   export: { labelKey: 'Export conversation…', icon: Download },
-  'export-package': { labelKey: 'Export Session package', icon: Package },
+  'export-package': { labelKey: 'Export Session package', icon: SciencePackageIcon },
   'export-diagnostics': { labelKey: 'Export diagnostics…', icon: Stethoscope },
   fork: { labelKey: 'Fork', icon: GitBranch },
   archive: { labelKey: 'Archive', icon: Archive },

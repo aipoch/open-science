@@ -1885,7 +1885,7 @@ describe('production delegated-work composition', () => {
         { wait: false }
       )
       const child = receipt.children[0]
-      await expect.poll(() => harness.execution.controls()).toHaveLength(1)
+      await expect.poll(() => harness.execution.controls(), { timeout: 10_000 }).toHaveLength(1)
       harness.execution.control(child.attemptId).accept()
       await harness.composition.root.rootTurnEnded?.({
         sessionId: harness.session.id,

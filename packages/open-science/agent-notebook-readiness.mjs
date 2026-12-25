@@ -150,6 +150,10 @@ const actions = {
 
 const status = z.enum(['ready', 'blocked', 'checking', 'unconfirmed'])
 const check = z.object({ status, reason: z.enum(Object.keys(actions)).optional().catch(undefined) })
+const phase = z.object({
+  outcome: z.enum(['completed', 'timed_out', 'invocation_failed']),
+  durationMs: z.number().finite().nonnegative()
+})
 const sources = z.enum([
   'darwin-sysctl-dispatch',
   'linux-proc',
@@ -163,6 +167,11 @@ const sources = z.enum([
 const scope = z
   .string()
   .regex(/^(darwin:host|windows:host|linux:host|linux:cgroup-v[12]:\/[\w./:@-]{0,241}|default)$/u)
+const phaseDiagnosticsSchema = z.object({
+  hostStatus: phase,
+  networkFence: phase,
+  runtimePreparation: phase
+})
 const schemas = {
   environment: check.extend({
     python: check.optional(),
@@ -205,6 +214,7 @@ export function projectAgentNotebookReadiness(evidence, profile, language) {
       schema.safeParse(evidence?.[key]).data ?? { status: 'unconfirmed' }
     ])
   )
+  const phaseDiagnostics = phaseDiagnosticsSchema.safeParse(evidence?.phaseDiagnostics).data
   const environment = checks.environment
   if (environment.python && environment.r) {
     const languages = [environment.python, environment.r]
@@ -250,6 +260,7 @@ export function projectAgentNotebookReadiness(evidence, profile, language) {
     checks: {
       ...(platform.success ? { platform: platform.data } : {}),
       ...(mode ? { executionMode: mode } : {}),
+      ...(phaseDiagnostics ? { phaseDiagnostics } : {}),
       ...checks
     },
     next: readinessActions(Object.values(checks), profile, language)

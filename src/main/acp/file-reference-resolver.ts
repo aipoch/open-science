@@ -29,6 +29,9 @@ const log = createLogger('acp-file-reference-resolver')
 // Only Main can mark a Task upload reference for exact resolution.
 export const exactUploadVersion = Symbol('exactUploadVersion')
 
+// A context reset can deliver the interrupted prompt's own uploads inside provider history.
+export const replayedPromptUpload = Symbol('replayedPromptUpload')
+
 export const taskUploadReference = (
   projectId: string,
   upload: PersistedUploadedAttachment

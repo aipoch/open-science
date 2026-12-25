@@ -2,6 +2,7 @@ import { Pin, PinOff } from 'lucide-react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { resolveActionMenuEntries } from '@/components/action-menu'
+import { PACKAGE_IMPORT_ACTIONS } from '@/components/session-package-import-menu-model'
 import type { ChatSession } from '@/stores/session-store'
 
 import {
@@ -40,6 +41,13 @@ const invocation = (session: ChatSession): SessionActionInvocation => ({
 })
 
 describe('session action menu', () => {
+  it('uses the same package icon for import and export, distinct from artifact actions', () => {
+    const packageIcon = SESSION_ACTION_CATALOG['export-package'].icon
+    expect(packageIcon).toBe(PACKAGE_IMPORT_ACTIONS.import.icon)
+    expect(packageIcon).not.toBe(SESSION_ACTION_CATALOG['view-artifacts'].icon)
+    expect(packageIcon).not.toBe(SESSION_ACTION_CATALOG['check-artifacts'].icon)
+  })
+
   it.each([
     createSession({
       packageOrigin: {

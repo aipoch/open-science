@@ -330,6 +330,55 @@ describe('journal CAS and snapshots', () => {
     expect(await createJournalAgentStore({ directory }).load('session')).toEqual(replaced)
   })
 
+  describe('journal replacement under contention', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', platform)
+    })
+
+    it('retries the same Windows journal rename without repeating the append', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const store = createJournalAgentStore({ directory, snapshotMinRevisions: 1 })
+      await store.commit('session', null, seed())
+      const actual = await vi.importActual<typeof fs>('node:fs/promises')
+      const attempts: string[] = []
+      const errors = ['EPERM', 'EACCES', 'EBUSY']
+      vi.mocked(fs.rename).mockImplementation(async (from, to) => {
+        if (to === file('.jsonl')) {
+          attempts.push(String(from))
+          const code = errors.shift()
+          if (code) throw Object.assign(new Error(code), { code })
+        }
+        return actual.rename(from, to)
+      })
+      const next = append(seed())
+      expect(await store.commit('session', 0, next)).toBe(true)
+      expect(attempts).toHaveLength(4)
+      expect(new Set(attempts).size).toBe(1)
+      expect(vi.mocked(fs.open).mock.calls.filter(([, flags]) => flags === 'a')).toHaveLength(1)
+      expect(await fs.readFile(file('.jsonl'), 'utf8')).toBe('')
+      expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
+    })
+
+    it.each([
+      ['win32', 'EPERM', 6],
+      ['win32', 'EIO', 1],
+      ['linux', 'EPERM', 1]
+    ] as const)('on %s reports %s after %i snapshot rename attempts', async (os, code, count) => {
+      const store = createJournalAgentStore({ directory, snapshotMinRevisions: 1 })
+      await store.commit('session', null, seed())
+      Object.defineProperty(process, 'platform', { value: os })
+      const failure = Object.assign(new Error(code), { code })
+      vi.mocked(fs.rename).mockRejectedValue(failure)
+      const next = append(seed())
+      await expect(store.commit('session', 0, next)).rejects.toBe(failure)
+      expect(fs.rename).toHaveBeenCalledTimes(count)
+      expect((await fs.readdir(directory)).some((name) => name.endsWith('.tmp'))).toBe(false)
+      expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
+      expect(await store.commit('session', 0, next)).toBe(false)
+    })
+  })
+
   it.each(['snapshot', 'journal'])(
     'can reopen after %s publication fails following a durable append',
     async (phase) => {

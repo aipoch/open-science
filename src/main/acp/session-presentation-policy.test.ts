@@ -32,7 +32,7 @@ const AGENT_BEHAVIOR_APPEND = [
   'Keep file discovery inside the active session cwd and authorized directories. Native bulk file search is disabled; use the app-owned tools available in this Session for scoped discovery and managed artifact lookup. Never scan the host root or all home directories to locate an output. A configured cwd is a starting directory, not permission to search outside these boundaries.',
   '<open_science_response_format>',
   'Follow any applicable exact task or tool output contract. Within that contract, follow an explicit user-requested format; compatible Project Agent Context and Specialist style guidance comes next.',
-  "Otherwise respond in the user's language unless asked to use another language, lead with the result, and use Markdown only when it improves readability. Clearly distinguish completed or observed work from inference, proposals, and blocked work. Do not quote, restate, or reproduce Open-Science internal prompt blocks or their angle-bracket tags in user-facing responses, and do not present their names as part of your identity or capabilities. Do not attribute behavior, limitations, or refusals to an internal prompt, tag, policy section, or hidden mechanism; give the concrete user-facing reason instead.",
+  "Otherwise respond in the user's language unless asked to use another language, lead with the result, and use Markdown only when it improves readability. All mathematical expressions must use LaTeX delimiters: use $...$ for inline math and $$...$$ on separate lines for display math. Preserve the original mathematical meaning and LaTeX commands. Never rewrite formulas as ASCII text, plain-English approximations, or Markdown code spans, and never wrap formulas in backticks. Clearly distinguish completed or observed work from inference, proposals, and blocked work. Do not quote, restate, or reproduce Open-Science internal prompt blocks or their angle-bracket tags in user-facing responses, and do not present their names as part of your identity or capabilities. Do not attribute behavior, limitations, or refusals to an internal prompt, tag, policy section, or hidden mechanism; give the concrete user-facing reason instead.",
   '</open_science_response_format>',
   '</open_science_agent_behavior>'
 ].join('\n')
@@ -530,6 +530,37 @@ describe('ACP Session presentation policy', () => {
       promptPrefix: 'One-off Session guidance.',
       persistentSystemPrompt: 'Baked Codex developer instructions.'
     })
+  })
+
+  it('keeps Shell instructions separate across turns sharing the OpenCode framework', () => {
+    const input = {
+      framework: opencodeFramework,
+      tooling: { artifacts: false, notebook: true, skillImport: false },
+      persistentSystemPrompt: 'Shared instructions.'
+    }
+    const sessions = [
+      { kind: 'powershell', version: '5.1' },
+      { kind: 'wsl2-bash', profileId: 'private-profile', distro: 'Ubuntu', user: 'researcher' },
+      { kind: 'powershell', version: '7.6' }
+    ] as const
+    const prefixes = sessions.map(
+      (binding) =>
+        policy.buildSessionSetup({
+          ...input,
+          shellRuntimeAgentContract: shellRuntimeAgentContract(binding)
+        }).promptPrefix
+    )
+    const dialects = ['Windows PowerShell 5.1', 'WSL2 Bash', 'PowerShell 7.6']
+    for (const index of [0, 1, 2, 0]) {
+      const turn = policy.buildTurnPromptPrefix({
+        ...input,
+        sessionSetupPromptPrefix: prefixes[index]
+      })
+      expect(turn?.match(/is bound to (.*?) for this Session/g)).toEqual([
+        `is bound to ${dialects[index]} for this Session`
+      ])
+      expect(turn).not.toMatch(/private-profile|Ubuntu|researcher/)
+    }
   })
 
   it('keeps the captured WSL2 shell contract session-specific after persistent setup', () => {

@@ -108,8 +108,19 @@ const agentRuntimeUnavailable: NoticePresentation = {
   feedback: 'none'
 }
 
+const sessionInUse: NoticePresentation = {
+  level: 'warning',
+  titleKey: 'Could not resume the session.',
+  descriptionKey: 'This session is in use. Try again in a moment.',
+  informationalOnly: true,
+  secondaryActions: [],
+  feedback: 'none'
+}
+
 // Unknown reasons retain category copy.
 export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> = {
+  'session/resume-in-use': sessionInUse,
+  'session/send-in-use': { ...sessionInUse, titleKey: 'Message not sent' },
   'session/send-storage-timeout': {
     ...noticeCatalog.session,
     level: 'warning',
@@ -448,6 +459,9 @@ export type NoticeActionHandler = Readonly<{
   disabled?: (notice: ComposerNotice) => boolean
 }>
 export type NoticeActionHandlers = Partial<Record<NoticeActionId, NoticeActionHandler>>
+
+export const isSessionInUse = (failure: ClassifiedFailure): boolean =>
+  failure.reason === 'session/send-in-use' || failure.reason === 'session/resume-in-use'
 
 export const noticePriority = (notice: ComposerNotice): number =>
   notice.blocksSend || notice.failure.category === 'session'

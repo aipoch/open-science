@@ -8,6 +8,7 @@ import {
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { SessionModeState } from '@agentclientprotocol/sdk'
+import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
   PermissionProfileUnavailableError,
@@ -42,7 +43,11 @@ import {
 import { codexStorageDir, codexSubscriptionStorageDir } from '../settings/codex-paths'
 import { CODEX_VERSION, spawnCodexWithInstallAdmission } from '../settings/managed-codex'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { clearSystemProxyEnvironment } from '../settings/system-proxy'
+import {
+  clearSystemProxyEnvironment,
+  hasProxyServer,
+  loopbackProxyBypassEnvironment
+} from '../settings/system-proxy'
 import { createPosixProcessTreeOwnership, trackOwnedPosixProcessTree } from '../process-tree'
 import codexNativeModelInstructions from './codex-native-model-instructions.md?raw'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
@@ -80,6 +85,7 @@ export const nativeCodexSharingKey = (backend: ResolvedAgentBackend): string | u
     .digest('hex')
 }
 
+const log = createLogger('codex')
 const CODEX_PROVIDER_ID = 'open-science'
 // The bridge needs a bundled classic-tool model to expose function-shaped MCP tools. The native
 // 0.166.0 catalog lists gpt-5.5 in classic mode. The bridge sends the selected upstream model ID.
@@ -449,13 +455,12 @@ const buildSpawnEnvironment = (
   const env = augmentedPathEnv(sourceEnv)
 
   for (const key of CODEX_ENV_KEYS) delete env[key]
-  // A resolved proxy or DIRECT decision is authoritative. A resolver failure uses `inherit` so a
-  // working proxy supplied by the process launcher remains available as the fallback.
+  // A resolved proxy or DIRECT decision replaces all inherited proxy variables.
   if (input.proxyEnvironmentMode === 'replace') {
     clearSystemProxyEnvironment(env)
   }
 
-  return {
+  const childEnv: NodeJS.ProcessEnv = {
     ...env,
     ...input.env,
     // Keep native edits on the host approval path for new and resumed sessions.
@@ -464,6 +469,10 @@ const buildSpawnEnvironment = (
     CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
     ...nodeRuntimeEnvironment()
   }
+
+  // The native HTTP client can discover a system proxy even without HTTP_PROXY.
+  // Merge last so a provider override cannot drop the app's loopback MCP routes.
+  return { ...childEnv, ...loopbackProxyBypassEnvironment(childEnv) }
 }
 
 const mapCodexPermissionProfile = (
@@ -520,11 +529,14 @@ export const createCodexFramework = ({
         ? `"${input.executablePath}"`
         : input.executablePath
     const args = isJavaScript ? [input.executablePath, ...input.args] : input.args
-    const ownership = createPosixProcessTreeOwnership(
-      buildSpawnEnvironment(input, sourceEnv),
-      platform
-    )
+    const env = buildSpawnEnvironment(input, sourceEnv)
+    const ownership = createPosixProcessTreeOwnership(env, platform)
 
+    log.info('MCP proxy environment', {
+      proxyEnvironmentMode: input.proxyEnvironmentMode ?? 'inherit',
+      hasProxyEnvironment: hasProxyServer(env),
+      loopbackBypassEnabled: env.NO_PROXY?.split(',').includes('127.0.0.1') ?? false
+    })
     const child = spawnCodexWithInstallAdmission(
       [input.executablePath, ...(input.env.CODEX_PATH ? [input.env.CODEX_PATH] : [])],
       () =>

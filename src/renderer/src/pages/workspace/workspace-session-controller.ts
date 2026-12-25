@@ -23,6 +23,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useArchiveUndoStore } from '@/stores/archive-undo-store'
 import {
   isSessionDeletionAllowed,
+  sessionDeletionError,
   projectSessionActionability
 } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
@@ -68,7 +69,7 @@ type SessionDeletionFailureReason = Extract<SessionDeletionResult, { status: 'fa
 type SessionDeleteDialogState = {
   session: ChatSession
   isDeleting: boolean
-  error: SessionDeletionFailureReason | 'unknown' | null
+  error: SessionDeletionFailureReason | 'detached' | 'unknown' | null
 }
 type SpecialistSendIntent = {
   draftSpecialistId: string | null | undefined
@@ -333,7 +334,7 @@ const useWorkspaceSessionController = ({
             ? {
                 ...current,
                 isDeleting: false,
-                error: result.reason
+                error: sessionDeletionError(result)
               }
             : current
         )

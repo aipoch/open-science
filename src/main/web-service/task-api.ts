@@ -756,6 +756,7 @@ class HeadlessTaskApi {
           this.invoke('projects:update-archive', request) as Promise<Project>
       },
       sessions: {
+        listSummaries: ports.controls?.listSessionSummaries,
         findArtifact: async (artifactId) => {
           const candidates = this.ports.controls?.findArtifactSessions
           if (!candidates) throw new Error('Task artifact lookup is unavailable.')

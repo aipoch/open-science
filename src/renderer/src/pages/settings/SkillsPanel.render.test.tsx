@@ -276,6 +276,43 @@ it('navigates to the conflicting Skill detail even when the retained search hide
   expect(onNavigate).toHaveBeenCalledWith({ kind: 'detail', id: 'personal-mine' })
 })
 
+it.each([true, false])(
+  'offers Add source directly in the marketplace Add skill menu only with write access (%s)',
+  async (writable) => {
+    Object.assign(window.api.settings, {
+      listSkillMarketplace: vi.fn().mockResolvedValue({ ok: true, value: marketplaceCatalog }),
+      getSkillMarketplaceBatch: vi.fn().mockResolvedValue(null),
+      listSkillMarketplaceSources: vi.fn().mockResolvedValue([]),
+      ...(writable
+        ? {
+            inspectSkillMarketplaceSource: vi.fn(),
+            addSkillMarketplaceSource: vi.fn(),
+            removeSkillMarketplaceSource: vi.fn()
+          }
+        : {})
+    })
+    await act(async () =>
+      root.render(<SkillsPanel view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
+    )
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-settings-anchor="skills.add"]'
+    )!
+    openRadixMenu(trigger)
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent?.startsWith('Add source')
+    )
+    expect(Boolean(item)).toBe(writable)
+    if (!item) return
+    await act(async () => item.click())
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(document.activeElement?.id).toBe('skill-marketplace-source-url')
+    await act(async () =>
+      [...document.querySelectorAll('button')].find((el) => el.textContent === 'Cancel')!.click()
+    )
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+  }
+)
+
 describe('SkillsPanel (list view)', () => {
   it('opens details from row whitespace and metadata without duplicating title navigation', () => {
     const onNavigate = vi.fn()

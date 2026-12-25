@@ -29,7 +29,6 @@ import {
   ResourceCatalogActions,
   ResourceCatalogFilter,
   ResourceCatalogHeader,
-  ResourceCatalogToolbar,
   ResourceCenterModeTabs
 } from '../../marketplace/ResourceCenterModeTabs'
 import { ResourceDetailActions, ResourceDetailHeader } from '../../marketplace/ResourceDetailLayout'
@@ -39,7 +38,8 @@ import {
   ResourceMarketplaceIdentity
 } from '../../marketplace/ResourceMarketplaceIdentity'
 import { ResourceTagBadges, ResourceTagMenu, ResourceTagSummary } from '../ResourceTagControls'
-import { SettingsSearchInput } from '../SettingsSearchInput'
+import { SettingsSearchForm } from '../SettingsSearchInput'
+import { SkillMarketplaceSourceIcon } from '../SkillMarketplaceSourceBar'
 import { SkillMarketplaceUpdateDialog } from '../SkillMarketplaceUpdateDialog'
 import { useTeamSkillApi, useTeamSkillContext } from './team-skill-api'
 import {
@@ -95,6 +95,8 @@ export function TeamSkillMarket({
     marketIntent,
     clearMarketIntent
   } = useTeamSkillContext()
+  const submitPendingSearch = useRef<(() => void) | null>(null)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [categories, setCategories] = useState<TeamSkillCategory[]>([])
@@ -164,37 +166,41 @@ export function TeamSkillMarket({
   }, [api, refresh])
   useEffect(() => {
     let current = true
-    const timer = setTimeout(
-      () => {
-        void api({ action: 'list', q: query, category, page })
-          .then((response) => {
-            if (!current) return
-            if (!response.ok) return setError({ key: requestKey, failure: response })
-            setError(undefined)
-            setResult((previous) => {
-              const data = response.value
-              if (page === 1 || previous?.key !== filterKey || previous.data.page >= page)
-                return { key: filterKey, data }
-              const items = new Map(previous.data.items.map((item) => [item.id, item]))
-              for (const item of data.items) items.set(item.id, item)
-              return {
-                key: filterKey,
-                data: {
-                  ...data,
-                  items: [...items.values()],
-                  statuses: { ...previous.data.statuses, ...data.statuses }
-                }
+    const runSearch = (): void => {
+      submitPendingSearch.current = null
+      void api({ action: 'list', q: query, category, page })
+        .then((response) => {
+          if (!current) return
+          if (!response.ok) return setError({ key: requestKey, failure: response })
+          setError(undefined)
+          setResult((previous) => {
+            const data = response.value
+            if (page === 1 || previous?.key !== filterKey || previous.data.page >= page)
+              return { key: filterKey, data }
+            const items = new Map(previous.data.items.map((item) => [item.id, item]))
+            for (const item of data.items) items.set(item.id, item)
+            return {
+              key: filterKey,
+              data: {
+                ...data,
+                items: [...items.values()],
+                statuses: { ...previous.data.statuses, ...data.statuses }
               }
-            })
+            }
           })
-          .catch(() => {
-            if (current) setError({ key: requestKey, failure: unknownFailure })
-          })
-      },
-      page === 1 && query ? 200 : 0
-    )
+        })
+        .catch(() => {
+          if (current) setError({ key: requestKey, failure: unknownFailure })
+        })
+    }
+    const timer = setTimeout(runSearch, page === 1 && query ? 200 : 0)
+    submitPendingSearch.current = () => {
+      clearTimeout(timer)
+      runSearch()
+    }
     return () => {
       current = false
+      submitPendingSearch.current = null
       clearTimeout(timer)
     }
   }, [api, category, filterKey, page, pageAttempt, query, requestKey])
@@ -491,59 +497,43 @@ export function TeamSkillMarket({
             </Button>
           ) : undefined)
         }
+        sourceBar={sourceSwitch}
         selectionBar={selectionBar}
-        toolbar={
-          <ResourceCatalogToolbar
-            activeFilterCount={category ? 1 : 0}
-            onResetFilters={() => setCategory('')}
-            search={
-              <SettingsSearchInput
-                value={query}
-                disabled={batchActive}
-                onChange={(event) => {
-                  setQuery(
-                    Array.from(event.target.value.replaceAll('\0', '')).slice(0, 200).join('')
-                  )
-                }}
-                aria-label={t('Search skills')}
-                placeholder={t('Search skills…')}
-              />
-            }
-            trailing={
-              <>
-                {data ? (
-                  <p role="status" className="ml-auto text-xs tabular-nums text-muted-foreground">
-                    {t('Results: {{results}} / {{total}}', {
-                      results: data.items.length,
-                      total: data.total
-                    })}
-                  </p>
-                ) : null}
-                <ResourceCatalogActions
-                  onRefresh={refreshMarket}
-                  refreshing={pending}
-                  refreshDisabled={batchActive}
-                  items={
-                    batchMode
-                      ? [
-                          {
-                            label: t('Exit selection'),
-                            onSelect: exitBatchMode,
-                            disabled: batchActive
-                          }
-                        ]
-                      : [{ label: t('Batch manage'), onSelect: () => setBatchMode(true) }]
-                  }
-                />
-              </>
-            }
-          >
+      >
+        <ResourceCenterModeTabs
+          count={installedCount}
+          value="marketplace"
+          onChange={(value) => {
+            if (value === 'installed') onInstalledTab()
+          }}
+        />
+      </ResourceCatalogHeader>
+      <div data-slot="team-skill-market-controls" className="@container space-y-3">
+        <div
+          data-slot="team-skill-market-search-row"
+          className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[54rem]:grid-cols-2"
+        >
+          <SettingsSearchForm
+            onSearch={() => {
+              submitPendingSearch.current?.()
+              resultsRef.current?.focus()
+            }}
+            value={query}
+            disabled={batchActive}
+            onChange={(event) => {
+              setQuery(Array.from(event.target.value.replaceAll('\0', '')).slice(0, 200).join(''))
+            }}
+            aria-label={t('Search skills')}
+            placeholder={t('Search skills…')}
+          />
+          <div className="flex min-w-0 flex-wrap items-center gap-2 @min-[54rem]:justify-end [&_[data-slot=resource-catalog-filter]]:gap-2">
             <ResourceCatalogFilter label={t('Category')}>
               <Select
                 value={category || ALL_CATEGORY}
+                disabled={batchActive}
                 onValueChange={(value) => setCategory(value === ALL_CATEGORY ? '' : value)}
               >
-                <SelectTrigger aria-label={t('Category')} className="w-44">
+                <SelectTrigger aria-label={t('Category')} className="w-auto min-w-36 text-xs">
                   <span className="truncate">{selectedCategoryLabel}</span>
                 </SelectTrigger>
                 <SelectContent>
@@ -556,20 +546,55 @@ export function TeamSkillMarket({
                 </SelectContent>
               </Select>
             </ResourceCatalogFilter>
-          </ResourceCatalogToolbar>
-        }
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <ResourceCenterModeTabs
-            count={installedCount}
-            value="marketplace"
-            onChange={(value) => {
-              if (value === 'installed') onInstalledTab()
-            }}
-          />
-          {sourceSwitch}
+            {category ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={batchActive}
+                className="h-8 px-2 text-xs"
+                onClick={() => setCategory('')}
+              >
+                {t('Reset filters')}
+              </Button>
+            ) : null}
+            <div className="flex shrink-0 items-center gap-2 [&_button]:h-8">
+              <ResourceCatalogActions
+                onRefresh={refreshMarket}
+                refreshing={pending}
+                refreshDisabled={batchActive}
+                onSelectMultiple={batchMode ? undefined : () => setBatchMode(true)}
+              />
+            </div>
+          </div>
         </div>
-      </ResourceCatalogHeader>
+        <div
+          ref={resultsRef}
+          tabIndex={-1}
+          data-slot="team-skill-market-meta-bar"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-0.5"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {data ? (
+              <>
+                <p role="status" className="font-medium tabular-nums text-foreground">
+                  {t('Results: {{results}} / {{total}}', {
+                    results: data.items.length,
+                    total: data.total
+                  })}
+                </p>
+                <span aria-hidden="true" className="text-border">
+                  ·
+                </span>
+              </>
+            ) : null}
+            <span className="inline-flex min-w-0 max-w-60 items-center gap-1 text-xs text-muted-foreground">
+              <SkillMarketplaceSourceIcon kind="team" className="size-3" />
+              <span className="truncate">{t('Team')}</span>
+            </span>
+          </div>
+        </div>
+      </div>
       {categoryError ? <TeamSkillErrorNotice error={categoryError} /> : null}
       {failure ? <TeamSkillErrorNotice error={failure} /> : null}
       {installError ? <TeamSkillErrorNotice error={installError} /> : null}

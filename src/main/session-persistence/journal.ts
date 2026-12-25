@@ -187,6 +187,11 @@ export class SessionJournalStore {
       return result
     })
   }
+  async sourceFingerprint(path: string): Promise<string | undefined> {
+    const key = logicalPath(path)
+    const fingerprint = await this.fingerprint(key)
+    return fingerprint === 'missing' ? undefined : JSON.stringify([key, fingerprint])
+  }
   authorityFingerprint(read: SessionJournalRead): string {
     const source = this.reads.get(read)
     if (!source) return fail("Journal authority proof requires this Session owner's read.")
