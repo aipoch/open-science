@@ -6532,10 +6532,8 @@ describe('ConversationPanel composer intake', () => {
     )
     expect(container.querySelectorAll('.agent-markdown-streaming')).toHaveLength(1)
 
-    await act(async () => vi.advanceTimersByTimeAsync(496))
-    expect(container.textContent).not.toContain('Flow')
-    await act(async () => vi.advanceTimersByTimeAsync(16))
-    expect(container.textContent).toContain('F')
+    await act(async () => vi.advanceTimersByTimeAsync(512))
+    expect(container.querySelector('.agent-markdown-streaming')?.textContent).toBe('')
 
     const nextAssistant = {
       id: 'assistant-after-tool',
@@ -6571,13 +6569,15 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent).not.toContain('Tool after current answer')
     expect(container.textContent).not.toContain(nextAssistant.text)
 
-    await act(async () => vi.advanceTimersByTimeAsync(96))
+    await act(async () => vi.advanceTimersByTimeAsync(160))
+    await act(async () => vi.advanceTimersByTimeAsync(32))
     expect(container.textContent).toContain('Flow')
     expect(container.textContent).toContain('Tool after current answer')
     expect(container.textContent).not.toContain(nextAssistant.text)
     await act(async () => vi.advanceTimersByTimeAsync(512))
-    expect(container.textContent).toContain('N')
     expect(container.textContent).not.toContain(nextAssistant.text)
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    expect(container.textContent).toContain(nextAssistant.text)
   })
 
   it('does not replay a buffered Side chat answer after the panel reopens', async () => {
@@ -6633,7 +6633,7 @@ describe('ConversationPanel composer intake', () => {
       }
     })
     await act(async () => vi.advanceTimersByTimeAsync(512))
-    expect(container.textContent).toContain('R')
+    expect(container.querySelector('.agent-markdown-streaming')?.textContent).toBe('')
     expect(container.textContent).not.toContain(assistantEntry.text)
 
     renderSidePanel()
@@ -6659,8 +6659,8 @@ describe('ConversationPanel composer intake', () => {
       }
     })
     expect(container.textContent).not.toContain(continuedAnswer)
-    await act(async () => vi.advanceTimersByTimeAsync(512))
-    expect(container.textContent).toContain(`${assistantEntry.text},`)
+    await act(async () => vi.advanceTimersByTimeAsync(900))
+    expect(container.textContent).toContain(continuedAnswer)
   })
 
   it('keeps main approval and ask-user surfaces available while Side chat is open', () => {

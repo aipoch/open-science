@@ -626,6 +626,20 @@ type WorkspaceMessageReviewProps = {
   onRerun?: (review: ReviewWithChecks) => Promise<boolean>
 }
 
+const TurnFooterRow = ({
+  messageId,
+  children
+}: {
+  messageId: string
+  children: ReactNode
+}): React.JSX.Element => (
+  <MessageScrollerItem messageId={messageId} className="min-w-0" disableContainment>
+    <div className="flow-root px-4 pb-1 md:px-6">
+      <div className="mx-auto w-full max-w-[56rem]">{children}</div>
+    </div>
+  </MessageScrollerItem>
+)
+
 // Keep reviewer updates local to their card. Subscribing the transcript parent to the whole Session
 // review array made every reviewer push rebuild every rich Markdown message in large conversations.
 const WorkspaceMessageReview = ({
@@ -2057,6 +2071,17 @@ const WorkspaceMessageScrollerImpl = ({
   const agentLoadingPhase = ownsSendPresentation
     ? 'hidden'
     : getAgentLoadingPhase(activeSession, { credentialPending, sendPreparing })
+  // Keep Thinking in the action row until the last visible block settles, even
+  // when the provider has already closed. Tool and approval phases own their rows.
+  const tail = presentedConversationItems.at(-1)
+  const showThinkingFooter =
+    tail?.type === 'message' &&
+    tail.message.role === 'agent' &&
+    (agentLoadingPhase === 'thinking' ||
+      (agentLoadingPhase === 'hidden' &&
+        !ownsSendPresentation &&
+        presentingMessageIds.has(tail.message.id) &&
+        assistantFooterMessageIds.has(tail.message.id)))
   const [terminalAnnouncement, setTerminalAnnouncement] = useState<
     TerminalAnnouncement | undefined
   >()
@@ -2841,22 +2866,12 @@ const WorkspaceMessageScrollerImpl = ({
                       skipScrollAnchorOnMount
                     }
                     if (item.message.role === 'agent') {
-                      const nextConversationItem = conversationItems[itemIndex + 1]
-                      // Completed activity rows remain visible too. Any following activity row means
-                      // this message is not replacing the trailing loading row and needs no reserve.
-                      const hasFollowingActivityRow =
-                        nextConversationItem?.type === 'activity' ||
-                        nextConversationItem?.type === 'activity-group'
                       messageItemProps.onPresentationChange = handleMessagePresentationChange
                       messageItemProps.presentationSourceOpen =
                         itemIndex === conversationItems.length - 1
                       messageItemProps.presentationAnimateOnMount =
                         presentationScopeRemainedVisible &&
                         !visibleMessageSnapshot.messageIds.has(item.message.id)
-                      messageItemProps.reserveLoadingRowHeight =
-                        !hasFollowingActivityRow &&
-                        !isResumingSession &&
-                        agentLoadingPhase === 'hidden'
                     }
 
                     return (
@@ -2908,6 +2923,7 @@ const WorkspaceMessageScrollerImpl = ({
                   }
 
                   if (item.type === 'turn-completion') {
+                    if (presentingMessageIds.has(item.message.id)) return null
                     const promptMessage = item.message.responseToMessageId
                       ? transcriptMessageById.get(item.message.responseToMessageId)
                       : undefined
@@ -2922,50 +2938,36 @@ const WorkspaceMessageScrollerImpl = ({
                       ? legacyRuntimeIdentity
                       : runtimeSegment
 
-                    return presentingMessageIds.has(item.message.id) ? null : (
+                    return (
                       <Fragment key={item.id}>
-                        <MessageScrollerItem
-                          messageId={item.id}
-                          className="min-w-0"
-                          disableContainment
-                        >
-                          {/* Match the loading row's 60px minimum so completion cannot pull
-                            bottom-follow back after the final text has appeared. */}
-                          <div className="min-h-[60px] px-4 pb-1 md:px-6">
-                            <div className="mx-auto w-full max-w-[56rem]">
-                              {item.message.responseToMessageId && (
-                                <ScheduleMessageCards promptId={item.message.responseToMessageId} />
-                              )}
-                              <WorkspaceAssistantTurnCompletion
-                                message={item.message}
-                                // Only Main conversation opts into explicit turn authority; legacy
-                                // and isolated Subagent footers retain their Message lifecycle.
-                                turnOutcome={
-                                  showTurnOutcomes ? promptMessage?.turnOutcome : undefined
-                                }
-                                turnStartedAt={promptMessage?.createdAt}
-                                runtimeIdentity={runtimeIdentity}
-                                canBranchInNewSession={canBranchInNewSession}
-                                onBranchInNewSession={onBranchInNewSession}
-                                reading={readingMessageId === item.message.id}
-                                readStatus={
-                                  readingMessageId === item.message.id
-                                    ? activeReadStatus
-                                    : undefined
-                                }
-                                readError={failedMessageId === item.message.id}
-                                onReadAloud={answerSpeechEnabled ? handleReadAloud : undefined}
-                              />
-                              {(item.id === latestScheduleFooterId ||
-                                promptMessage?.attribution?.feature === 'schedule') && (
-                                <SessionScheduleBanner
-                                  promptId={item.message.responseToMessageId}
-                                  latest={item.id === latestScheduleFooterId}
-                                />
-                              )}
-                            </div>
-                          </div>
-                        </MessageScrollerItem>
+                        <TurnFooterRow messageId={item.id}>
+                          {item.message.responseToMessageId && (
+                            <ScheduleMessageCards promptId={item.message.responseToMessageId} />
+                          )}
+                          <WorkspaceAssistantTurnCompletion
+                            message={item.message}
+                            // Only Main conversation opts into explicit turn authority; legacy
+                            // and isolated Subagent footers retain their Message lifecycle.
+                            turnOutcome={showTurnOutcomes ? promptMessage?.turnOutcome : undefined}
+                            turnStartedAt={promptMessage?.createdAt}
+                            runtimeIdentity={runtimeIdentity}
+                            canBranchInNewSession={canBranchInNewSession}
+                            onBranchInNewSession={onBranchInNewSession}
+                            reading={readingMessageId === item.message.id}
+                            readStatus={
+                              readingMessageId === item.message.id ? activeReadStatus : undefined
+                            }
+                            readError={failedMessageId === item.message.id}
+                            onReadAloud={answerSpeechEnabled ? handleReadAloud : undefined}
+                          />
+                          {(item.id === latestScheduleFooterId ||
+                            promptMessage?.attribution?.feature === 'schedule') && (
+                            <SessionScheduleBanner
+                              promptId={item.message.responseToMessageId}
+                              latest={item.id === latestScheduleFooterId}
+                            />
+                          )}
+                        </TurnFooterRow>
                         {currentSessionId ? (
                           <WorkspaceMessageReview
                             projectId={currentProjectId}
@@ -3215,6 +3217,16 @@ const WorkspaceMessageScrollerImpl = ({
                   <WorkspaceAgentLoadingRow
                     sessionId={activeSession.id}
                     phase="resuming"
+                    visiblePermissionPending={visiblePermissionPending}
+                  />
+                ) : transcriptWindow.end === conversationItems.length &&
+                  showThinkingFooter &&
+                  activeSession ? (
+                  <WorkspaceAgentLoadingRow
+                    compact
+                    sessionId={activeSession.id}
+                    phase="thinking"
+                    agentStatus={activeSession.agentStatus}
                     visiblePermissionPending={visiblePermissionPending}
                   />
                 ) : transcriptWindow.end === conversationItems.length &&

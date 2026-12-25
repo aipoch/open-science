@@ -50,10 +50,11 @@ import {
 import { LinkSafetyModal } from './LinkSafetyModal'
 import { SessionMessageLink } from './SessionMessageLink'
 import { createStreamingBlockquote } from './streaming-blockquote'
+import { AnimatedPresentationContainer } from './AnimatedPresentationContainer'
 import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
 import { useCodeHighlighter } from './use-code-highlighter'
-import { useSmoothStreamingContent } from './use-smooth-streaming-content'
+import { useSmoothStreamingContent, type RevealControl } from './use-smooth-streaming-content'
 import { registerAgentMarkdownRoot } from './mermaid-source-registry'
 import { cn } from '@/lib/utils'
 
@@ -77,6 +78,7 @@ type AgentMarkdownProps = {
 }
 
 type RichAgentMarkdownProps = AgentMarkdownProps & {
+  reveal?: RevealControl
   incrementalBlocks?: boolean
 }
 
@@ -348,6 +350,7 @@ const RichAgentMarkdown = memo(
     allowMedia = true,
     sessionLinks = false,
     components,
+    reveal,
     incrementalBlocks = false,
     extension
   }: RichAgentMarkdownProps): React.JSX.Element => {
@@ -410,39 +413,45 @@ const RichAgentMarkdown = memo(
     }, [components, extension, sessionLinks, isAnimating])
 
     return (
-      <div
-        ref={rootRef}
-        className={cn(
-          'agent-markdown-root max-w-full min-w-0',
-          isAnimating && 'agent-markdown-streaming'
-        )}
+      <AnimatedPresentationContainer
+        reveal={reveal}
+        active={isAnimating}
+        contentLength={renderedContent.length}
       >
-        <Streamdown
-          className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
-          plugins={plugins}
-          controls={AGENT_CONTROLS}
-          linkSafety={agentLinkSafety}
-          components={renderedComponents}
-          rehypePlugins={rehypePlugins}
-          dir="auto"
-          mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
-          isAnimating={isAnimating}
-          animated={false}
-          BlockComponent={AsyncStreamingBlock}
-          parseMarkdownIntoBlocksFn={segmentBlocks}
-          parseIncompleteMarkdown={isAnimating}
-          normalizeHtmlIndentation={!isAnimating}
-          allowedTags={allowedTags}
-          literalTagContent={extension?.literalTagContent}
-          disallowedElements={
-            allowMedia ? EMBEDDED_DOCUMENT_ELEMENTS : NETWORK_FETCHING_MEDIA_ELEMENTS
-          }
-          shikiTheme={plugins.code ? shikiThemes : undefined}
-          mermaid={plugins.mermaid ? mermaidOptions : undefined}
+        <div
+          ref={rootRef}
+          className={cn(
+            'agent-markdown-root max-w-full min-w-0',
+            isAnimating && 'agent-markdown-streaming'
+          )}
         >
-          {renderedContent}
-        </Streamdown>
-      </div>
+          <Streamdown
+            className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
+            plugins={plugins}
+            controls={AGENT_CONTROLS}
+            linkSafety={agentLinkSafety}
+            components={renderedComponents}
+            rehypePlugins={rehypePlugins}
+            dir="auto"
+            mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
+            isAnimating={isAnimating}
+            animated={false}
+            BlockComponent={AsyncStreamingBlock}
+            parseMarkdownIntoBlocksFn={segmentBlocks}
+            parseIncompleteMarkdown={isAnimating}
+            normalizeHtmlIndentation={!isAnimating}
+            allowedTags={allowedTags}
+            literalTagContent={extension?.literalTagContent}
+            disallowedElements={
+              allowMedia ? EMBEDDED_DOCUMENT_ELEMENTS : NETWORK_FETCHING_MEDIA_ELEMENTS
+            }
+            shikiTheme={plugins.code ? shikiThemes : undefined}
+            mermaid={plugins.mermaid ? mermaidOptions : undefined}
+          >
+            {renderedContent}
+          </Streamdown>
+        </div>
+      </AnimatedPresentationContainer>
     )
   }
 )
@@ -458,6 +467,7 @@ const PresentedAgentMarkdown = memo(
     allowMedia = true,
     sessionLinks = false,
     components,
+    reveal,
     incrementalBlocks = true,
     extension,
     fallback
@@ -475,6 +485,7 @@ const PresentedAgentMarkdown = memo(
         allowMedia={allowMedia}
         sessionLinks={sessionLinks}
         components={components}
+        reveal={reveal}
         incrementalBlocks={incrementalBlocks}
         extension={extension}
       />
@@ -486,29 +497,9 @@ PresentedAgentMarkdown.displayName = 'PresentedAgentMarkdown'
 
 // Keeps renderer-specific failures from unmounting the surrounding workspace.
 const AgentMarkdown = memo(
-  ({
-    content,
-    isAnimating = false,
-    allowMedia = true,
-    sessionLinks = false,
-    components,
-    extension,
-    fallback
-  }: AgentMarkdownProps): React.JSX.Element => {
+  ({ content, isAnimating = false, ...props }: AgentMarkdownProps): React.JSX.Element => {
     const presentation = useSmoothStreamingContent(content, isAnimating)
-
-    return (
-      <PresentedAgentMarkdown
-        content={presentation.content}
-        isAnimating={presentation.isPresenting}
-        allowMedia={allowMedia}
-        sessionLinks={sessionLinks}
-        components={components}
-        incrementalBlocks={false}
-        extension={extension}
-        fallback={fallback}
-      />
-    )
+    return <PresentedAgentMarkdown {...props} {...presentation} incrementalBlocks={false} />
   }
 )
 

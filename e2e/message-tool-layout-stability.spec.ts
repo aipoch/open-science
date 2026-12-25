@@ -175,20 +175,19 @@ test('keeps a running tool stationary while one line of buffered Markdown finish
   await expect(toolGroup).not.toBeVisible()
   await expect(conversation.getByText('Thinking', { exact: true })).toBeVisible()
 
-  const bufferedGeometry = await bufferedMessage.evaluate((element) => {
-    const markdown = element.closest<HTMLElement>('.agent-markdown-root')
-    const surface =
-      markdown?.closest<HTMLElement>('[data-annotation-surface]') ?? markdown?.parentElement
-    if (!markdown || !surface) throw new Error('Could not resolve the Agent message surface.')
-    return {
-      markdownHeight: markdown.getBoundingClientRect().height,
-      surfaceHeight: surface.getBoundingClientRect().height
-    }
-  })
-  expect(
-    bufferedGeometry.surfaceHeight - bufferedGeometry.markdownHeight,
-    JSON.stringify(bufferedGeometry)
-  ).toBe(0)
+  // The Markdown node is visible while its parent is still expanding. Verify the
+  // final line height without mistaking a partially revealed line for extra space.
+  await expect
+    .poll(() =>
+      bufferedMessage.evaluate((element) => {
+        const markdown = element.closest<HTMLElement>('.agent-markdown-root')
+        const surface =
+          markdown?.closest<HTMLElement>('[data-annotation-surface]') ?? markdown?.parentElement
+        if (!markdown || !surface) throw new Error('Could not resolve the Agent message surface.')
+        return surface.getBoundingClientRect().height - markdown.getBoundingClientRect().height
+      })
+    )
+    .toBe(0)
 
   await expect(toolGroup).toBeVisible()
 

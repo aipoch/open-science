@@ -124,7 +124,7 @@ describe('AgentMarkdown streaming presentation', () => {
     expect(container.querySelector('pre')?.textContent).not.toContain('<aside')
   })
 
-  it('continues painting while target content grows faster than animation frames', async () => {
+  it('holds an incomplete trailing block until it reaches a safe presentation boundary', async () => {
     await act(async () => {
       root.render(<AgentMarkdown content="流" isAnimating />)
     })
@@ -137,8 +137,25 @@ describe('AgentMarkdown streaming presentation', () => {
     }
 
     const visible = container.querySelector('.agent-markdown')?.textContent ?? ''
-    expect(visible.length).toBeGreaterThan(0)
-    expect(visible.length).toBeLessThan(70)
+    expect(visible.length).toBe(0)
+  })
+
+  it('renders a long table and code followed by prose without synthetic markup during streaming', async () => {
+    const table = [
+      '| name | value |',
+      '| --- | --- |',
+      ...Array.from({ length: 21 }, (_, i) => '| ' + i + ' | ' + 'value'.repeat(8) + ' |')
+    ].join('\n')
+    const code = Array.from(
+      { length: 21 },
+      (_, i) => 'const declaration' + i + ' = "this is a long example";'
+    ).join('\n')
+    const source = [table, '```js\n' + code + '\n```', '已有结论。', ''].join('\n\n')
+    await act(async () => root.render(<AgentMarkdown content={source} isAnimating />))
+    for (let i = 0; i < 12; i++) await act(async () => vi.advanceTimersByTimeAsync(200))
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(21)
+    expect(container.querySelectorAll('pre')).toHaveLength(1)
+    expect(container.querySelector('p')?.textContent).toBe('已有结论。')
   })
 
   it('does not re-split the completed prefix when only the streaming tail changes', async () => {
