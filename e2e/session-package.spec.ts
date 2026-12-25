@@ -2307,14 +2307,16 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 type GuideContents = 'markdown' | 'empty' | 'resources' | 'files'
 async function guideFixture(
   app: ElectronApp,
-  testInfo: TestInfo
+  testInfo: TestInfo,
+  existingPage?: Page
 ): Promise<{
   page: Page
   main: Locator
   right: Locator
   importStudy: (title: string, kind: GuideContents) => Promise<Locator>
+  startImport: (title: string, kind: GuideContents) => Promise<Locator>
 }> {
-  const page = await app.completeOnboarding()
+  const page = existingPage ?? (await app.completeOnboarding())
   await createProjectViaUi(page, 'Guide study')
   const project = (): Promise<string | undefined> =>
     page.evaluate(
@@ -2325,7 +2327,7 @@ async function guideFixture(
   const archive = await app.configureSessionPackageDialogs()
   const main = page.locator('#main-content')
   const right = page.locator('#right-panel')
-  const importStudy = async (title: string, kind: GuideContents): Promise<Locator> => {
+  const startImport = async (title: string, kind: GuideContents): Promise<Locator> => {
     const directory = testInfo.outputPath(title)
     const manifest = await readPackageArchive(
       'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
@@ -2398,6 +2400,10 @@ async function guideFixture(
     )
     const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
     await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+    return dialog
+  }
+  const importStudy = async (title: string, kind: GuideContents): Promise<Locator> => {
+    const dialog = await startImport(title, kind)
     await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
     if (kind === 'empty') {
       return main
@@ -2410,7 +2416,7 @@ async function guideFixture(
     await expect(guide).toBeVisible()
     return guide
   }
-  return { page, main, right, importStudy }
+  return { page, main, right, importStudy, startImport }
 }
 
 test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
@@ -2441,6 +2447,63 @@ test('only the first package import adjusts the workspace split', async ({ app }
   await expect.poll(async () => (await widths()).map(Math.round)).toEqual(adjusted.map(Math.round))
   await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
 })
+
+for (const decision of ['approve', 'cancel'] as const) {
+  test(`sizes the first package guide only after accepting a deferred preview change (${decision})`, async ({
+    app
+  }, testInfo) => {
+    await app.completeOnboarding()
+    const { page, main, right, startImport } = await guideFixture(
+      app,
+      testInfo,
+      await app.configureFakeAgent()
+    )
+    await app.setMainWindowSize(1440, 900)
+    await page.locator('input[type="file"][multiple]').setInputFiles({
+      name: 'notes.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Research notes')
+    })
+    await expect(page.getByRole('button', { name: 'Remove attachment notes.md' })).toBeVisible()
+    await submitPromptViaUi(page, 'Review these notes.')
+    await expect(main.getByText('Deterministic reply:', { exact: false })).toBeVisible()
+    await main.getByRole('button', { name: 'Preview uploaded attachment notes.md' }).click()
+    await right.getByRole('button', { name: 'Edit notes.md', exact: true }).click()
+    await right.getByRole('textbox', { name: 'Edit notes.md source' }).fill('Unsaved findings')
+
+    const dialog = await startImport('Field report', 'files')
+    const confirm = page.getByTestId('discard-preview-changes-confirmation')
+    await expect(confirm).toBeVisible()
+    await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+    const preview = page.locator('#right-panel-resizable')
+    const width = (): Promise<number> => preview.evaluate((el) => el.getBoundingClientRect().width)
+    const original = await width()
+    const available = original + (await main.evaluate((el) => el.getBoundingClientRect().width))
+    const discard = confirm.getByRole('button', { name: 'Discard changes' })
+    await page.screenshot({ path: testInfo.outputPath('before-approval.png'), scale: 'css' })
+    if (decision === 'approve') await discard.click()
+    else await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(confirm).toBeHidden()
+    if (await dialog.isVisible())
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    if (decision === 'cancel') {
+      await expect(right.getByRole('textbox', { name: 'Edit notes.md source' })).toHaveValue(
+        'Unsaved findings'
+      )
+      // A manual open must keep the original split, even after any resize has settled.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await main.getByRole('button', { name: 'Session package guide', exact: true }).click()
+      await discard.click()
+    }
+    await expect(right.getByRole('heading', { name: 'Field report' })).toBeVisible()
+    if (decision === 'approve') {
+      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(available * 0.3 + 1, 1)
+    } else {
+      await expect.poll(width).toBeCloseTo(original, 0)
+    }
+    await page.screenshot({ path: testInfo.outputPath(`after-${decision}.png`), scale: 'css' })
+  })
+}
 
 test('first import without attachments gives the whole workspace to the conversation', async ({
   app

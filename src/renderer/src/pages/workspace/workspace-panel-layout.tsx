@@ -18,6 +18,7 @@ import {
 } from '@/stores/workspace-tabs-store'
 import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -542,7 +543,14 @@ const useWorkspacePanelLayout = (
   })
 
   const pendingGuide = usePackageOperationStore((state) => state.pendingGuide)
-  const firstGuide = useRef<string | undefined>(undefined)
+  const firstGuide = useRef<
+    | {
+        projectId: string
+        sessionId: string
+        previousPreview: WorkspaceTabs['preview']['active']
+      }
+    | undefined
+  >(undefined)
   const syncImportLayout = useEffectEvent(() => {
     if (pendingGuide) {
       if (
@@ -551,17 +559,40 @@ const useWorkspacePanelLayout = (
         tabs.conversation.active === sessionTab(pendingGuide.sessionId) &&
         claimFirstImport(pendingGuide.hasPriorImports)
       ) {
-        firstGuide.current = previewTab(packageGuideId(projectId, pendingGuide.sessionId))
+        firstGuide.current = {
+          projectId,
+          sessionId: pendingGuide.sessionId,
+          previousPreview: tabs.preview.active
+        }
         sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
       }
       return
     }
 
-    // The attachment query can finish without a guide. Consume the request even then,
-    // so opening an unrelated preview later preserves its usual width.
-    const guide = firstGuide.current
+    // Clearing pendingGuide only means the attachment query finished. A dirty preview
+    // can still be waiting for the user to approve leaving it.
+    const request = firstGuide.current
+    if (!request) return
+    if (
+      isMobile ||
+      projectId !== request.projectId ||
+      tabs.conversation.active !== sessionTab(request.sessionId)
+    ) {
+      firstGuide.current = undefined
+      return
+    }
+    if (tabs.preview.active === request.previousPreview) return
+    const id = packageGuideId(projectId, request.sessionId)
+    if (tabs.preview.active !== previewTab(id)) {
+      firstGuide.current = undefined
+      return
+    }
+    if (previewPort.state !== 'open') return
     firstGuide.current = undefined
-    if (!guide || isMobile || previewPort.state !== 'open' || tabs.preview.active !== guide) return
+    // Only automatic import activation carries the guide initialization callback.
+    // After a cancelled leave, a manual open of the same guide must keep the user's split.
+    const item = usePreviewWorkbenchStore.getState().items.find((entry) => entry.id === id)
+    if (item?.type !== 'tool' || !item.onPackageGuideReady) return
     const group = preview.separatorRef.current?.parentElement
     const available = group && availablePanelWidth(group)
     if (available)
@@ -569,7 +600,14 @@ const useWorkspacePanelLayout = (
   })
   useLayoutEffect(() => {
     syncImportLayout()
-  }, [pendingGuide, projectId, tabs.conversation.active, isMobile])
+  }, [
+    pendingGuide,
+    projectId,
+    tabs.conversation.active,
+    tabs.preview.active,
+    previewPort.state,
+    isMobile
+  ])
 
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return
