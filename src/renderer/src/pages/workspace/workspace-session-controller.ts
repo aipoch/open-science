@@ -105,7 +105,7 @@ type WorkspaceSessionController = {
     }
   }
   actions: {
-    clearExportError: () => void
+    setExportError: (error: string | null) => void
     openEdit: (session: ChatSession) => void
     closeEdit: () => void
     changeEditTitleDraft: (draft: string) => void
@@ -747,7 +747,7 @@ const useWorkspaceSessionController = ({
       }
     },
     actions: {
-      clearExportError: () => setExportError(null),
+      setExportError,
       openEdit: sessionDetails.open,
       closeEdit: sessionDetails.close,
       changeEditTitleDraft: sessionDetails.changeTitle,

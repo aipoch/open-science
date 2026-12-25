@@ -3,6 +3,7 @@ import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
 import { useSessionStore } from '@/stores/session-store'
+import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
 import {
   emptyWorkspaceTabs,
   openWorkspaceTab,
@@ -4214,6 +4215,7 @@ it('preserves edited org-case draft across Try again on upload failure and clear
     })
   )
   await act(async () => button('Try again').click())
+  expect(flushSessionPersistence).toHaveBeenLastCalledWith('session:s')
   expect(exportPackage).toHaveBeenCalledWith(snapshot.session)
 
   await act(async () =>

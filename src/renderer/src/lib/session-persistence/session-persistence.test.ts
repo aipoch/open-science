@@ -1078,7 +1078,7 @@ describe('renderer session persistence bridge', () => {
     expect(useSessionStore.getState().sessions[0]?.contentLoaded).not.toBe(false)
   })
 
-  it('uses narrow commands for unopened metadata edits without hydrating history', async () => {
+  it('uses the latest received title for unopened metadata edits without echoing it', async () => {
     const authority = createPersistedSession({
       id: 'session-2',
       projectId: 'project-1',
@@ -1106,20 +1106,29 @@ describe('renderer session persistence bridge', () => {
       undefined
     )
     const rename = vi.fn(async () =>
-      sessionMetadataReceipt({ ...authority, title: 'Renamed', revision: 1 })
+      sessionMetadataReceipt({ ...authority, title: 'Renamed', revision: 2 })
     )
     const setPinned = vi.fn(async () =>
-      sessionMetadataReceipt({ ...authority, title: 'Renamed', pinned: true, revision: 2 })
+      sessionMetadataReceipt({ ...authority, title: 'Renamed', pinned: true, revision: 3 })
     )
     const api = createApi({ rename, setPinned })
     const save = createStoreSaver(api, useSessionStore.getState())
+    useSessionStore.getState().applyDurableSessionProjection({
+      source: useSessionStore.getState().sessions[0],
+      session: { ...authority, title: 'Generated', revision: 1, sessionDetailsSource: 'generated' },
+      mode: 'session-details-authority'
+    })
+    await save(useSessionStore.getState())
+    expect(rename).not.toHaveBeenCalled()
+    expect(setPinned).not.toHaveBeenCalled()
+
     useSessionStore.getState().renameSession(authority.id, 'Renamed')
     useSessionStore.getState().togglePinned(authority.id)
     await save(useSessionStore.getState())
     expect(rename).toHaveBeenCalledWith({
       projectId: 'project-1',
       sessionId: 'session-2',
-      expectedTitle: 'Restored',
+      expectedTitle: 'Generated',
       title: 'Renamed'
     })
     expect(setPinned).toHaveBeenCalledWith({
@@ -1135,7 +1144,7 @@ describe('renderer session persistence bridge', () => {
       pinned: true,
       contentLoaded: false,
       messages: [],
-      revision: 2
+      revision: 3
     })
     await save(useSessionStore.getState())
     expect(rename).toHaveBeenCalledTimes(1)

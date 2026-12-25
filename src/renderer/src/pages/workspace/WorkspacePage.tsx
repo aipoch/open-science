@@ -1524,7 +1524,7 @@ const WorkspaceConversationOwner = ({
       beforeOpen?.()
       // The draft effect saves the outgoing doc/attachments and restores the new-conversation state.
       clearActionError()
-      sessionController.actions.clearExportError()
+      sessionController.actions.setExportError(null)
       setAttachmentError(null)
       useNavigationStore.getState().recordUserNavigation()
       const existing = useWorkspaceTabs.getState().projects[scopedProjectId] ?? emptyWorkspaceTabs
@@ -1730,6 +1730,7 @@ const WorkspaceConversationOwner = ({
   }
 
   const openPackageExport = async (session: ChatSession): Promise<void> => {
+    sessionController.actions.setExportError(null)
     const previous = usePackageOperationStore.getState().operation?.id
     try {
       await exportSessionPackage(session)
@@ -1737,12 +1738,14 @@ const WorkspaceConversationOwner = ({
       const operation = usePackageOperationStore.getState().operation
       // Transfer failures have their own retry surface. Failures before admission stay in Workspace.
       if (operation?.id === previous || operation?.kind !== 'export')
-        setAttachmentError(error instanceof Error ? error.message : String(error))
+        sessionController.actions.setExportError(
+          error instanceof Error ? error.message : String(error)
+        )
     }
   }
 
   const openSessionWithoutExportError = (sessionId: string): void => {
-    sessionController.actions.clearExportError()
+    sessionController.actions.setExportError(null)
     openSession(sessionId)
   }
 

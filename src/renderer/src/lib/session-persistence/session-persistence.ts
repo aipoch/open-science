@@ -81,7 +81,6 @@ import {
   hydrateSession,
   hydrateSessionSummary,
   stripTransientMessageState,
-  isExternallyHydratedSession,
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
@@ -2821,18 +2820,30 @@ const createStoreSaver = (
         })
         continue
       }
+      const authority = getExternallyHydratedSessionAuthority(session)
       if (session.contentLoaded === false) {
         if (previousSession === session && !isForced) continue
-        const conflictRebaseFields = [
-          ...new Set([
-            ...(previousSession
-              ? (['title', 'pinned'] as const).filter((field) =>
-                  conflictRebaseFieldChanged(previousSession, session, field)
-                )
-              : []),
-            ...(options?.conflictRebaseFieldsByTarget?.get(target) ?? [])
-          ])
-        ].filter((field): field is 'title' | 'pinned' => field === 'title' || field === 'pinned')
+        const initialMetadata = (): { title: string; pinned: boolean } =>
+          acknowledgedMetadata.get(session.id) ?? {
+            title: previousSession?.title ?? session.title,
+            pinned: previousSession?.pinned === true
+          }
+        const retryFields = options?.conflictRebaseFieldsByTarget?.get(target)
+        const conflictRebaseFields: ('title' | 'pinned')[] = []
+        for (const field of ['title', 'pinned'] as const) {
+          const changed =
+            previousSession && conflictRebaseFieldChanged(previousSession, session, field)
+          // A lifecycle update can reach a summary before the command receipt. Acknowledge
+          // fields already saved by Main without sending them back as local edits.
+          if (changed && authority && session[field] === authority[field]) {
+            acknowledgedMetadata.set(session.id, {
+              ...initialMetadata(),
+              [field]: field === 'title' ? authority.title : authority.pinned === true
+            })
+          } else if (changed || retryFields?.includes(field)) {
+            conflictRebaseFields.push(field)
+          }
+        }
         // Catalog hydration changes object identity without introducing a local metadata edit.
         if (!isForced && conflictRebaseFields.length === 0) continue
         if (
@@ -2841,11 +2852,6 @@ const createStoreSaver = (
           api.setPinned &&
           pendingSessionConversationCommands(session.id).length === 0
         ) {
-          const initialMetadata = (): { title: string; pinned: boolean } =>
-            acknowledgedMetadata.get(session.id) ?? {
-              title: previousSession?.title ?? session.title,
-              pinned: previousSession?.pinned === true
-            }
           const intent = (): SessionFieldWriteIntent => {
             const baseline = initialMetadata()
             return {
@@ -2975,9 +2981,6 @@ const createStoreSaver = (
         })
         continue
       }
-      const authority = isExternallyHydratedSession(session)
-        ? getExternallyHydratedSessionAuthority(session)
-        : undefined
       if (authority) {
         const previousAuthority = acknowledgedSessions.get(session.id)
         const authorityIsNewer =
@@ -3086,7 +3089,7 @@ const createStoreSaver = (
           streamingDirtySessionIds.has(session.id)) &&
         (isForced ||
           streamingDirtySessionIds.has(session.id) ||
-          !isExternallyHydratedSession(session) ||
+          !authority ||
           hasUnsavedLocalTitle ||
           hasUnsavedContextReset) &&
         !hasStagedUploads(session) &&
