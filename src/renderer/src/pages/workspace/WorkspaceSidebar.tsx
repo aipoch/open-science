@@ -1465,7 +1465,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                         size="icon-xs"
                         data-project-clear
                         aria-label={t('Clear search')}
-                        className="absolute right-1 top-1/2 -translate-y-1/2 text-text-100 hover:bg-bg-200 hover:text-text-100"
+                        className="absolute inset-y-0 right-1 my-auto text-text-100 hover:bg-bg-200 hover:text-text-100"
                         onMouseDown={(event) => event.preventDefault()}
                         onKeyDown={(event) => {
                           if (
