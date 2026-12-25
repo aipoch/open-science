@@ -475,7 +475,7 @@ async function main(): Promise<void> {
         : process.platform === 'darwin'
           ? join(home, 'Library', 'Application Support')
           : process.env.XDG_CONFIG_HOME || join(home, '.config')
-    profilePath = resolveElectronProfile({ appData, configRoot, packaged })
+    profilePath = resolveElectronProfile({ appData, configRoot, packaged, home })
     const profileSelection = selectDefaultCliCredentialProfile({
       home,
       configRoot,

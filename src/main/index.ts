@@ -129,6 +129,7 @@ import {
 } from './credential-identity/bootstrap'
 import { readCredentialCiphertexts } from './credential-identity/ciphertext-inventory'
 import { classifyCredentialFailure } from './credential-identity/diagnostic'
+import { selectWindowsDesktopProfile } from './credential-identity/legacy-cli-profile'
 import { CREDENTIAL_INVENTORY_MAX_AGE_MS } from './credential-identity/inventory-handoff'
 import {
   recoveryCredentialInventoryOptions,
@@ -400,7 +401,8 @@ async function startDesktop(): Promise<void> {
   const configRoot =
     preservedStartupOptions?.configRoot ??
     resolveBootstrapConfigRoot(app.getPath('home'), app.isPackaged)
-  const profilePath = resolveElectronProfile({
+  const requestedProfile = resolveElectronProfile({
+    home: app.getPath('home'),
     appData: app.getPath('appData'),
     configRoot,
     packaged: app.isPackaged,
@@ -408,7 +410,17 @@ async function startDesktop(): Promise<void> {
       ? { env: { ...process.env, OPEN_SCIENCE_USER_DATA: preservedStartupOptions.profilePath } }
       : {})
   })
-  // Selecting paths does not open Chromium databases; scope the lock before credential preflight.
+  const selection =
+    !initialRecoveryError && !preservedStartupOptions && process.platform === 'win32'
+      ? selectWindowsDesktopProfile({
+          home: app.getPath('home'),
+          configRoot,
+          profilePath: requestedProfile,
+          packaged: app.isPackaged,
+          credentialStore: getCredentialStore()
+        })
+      : undefined
+  const profilePath = selection?.profilePath ?? requestedProfile
   app.setPath('userData', profilePath)
   app.setPath('sessionData', profilePath)
   if (
@@ -420,6 +432,8 @@ async function startDesktop(): Promise<void> {
   }
   // The existing profile log also records why a cold-launch installer handoff was declined.
   initLogger({ logDir: join(profilePath, 'desktop-logs') })
+  if (selection?.validationCiphertexts)
+    bootstrapLog.info('Selected verified historical CLI profile')
   // Verified handoff configuration selects the credential identity before Chromium starts.
   // An incomplete installation opens only the recovery shell and never reads application secrets.
   if (!initialRecoveryError) {
@@ -468,6 +482,13 @@ async function startDesktop(): Promise<void> {
           startupCredentialInventoryCapturedAt = Date.now()
         }
       }
+      // A fallback was selected for existing credentials. A stale selection must never
+      // authorize initialization if the entire inventory disappeared before the final lease.
+      const evidence = selection?.validationCiphertexts
+      if (evidence && !startupCredentialCiphertexts?.length)
+        throw new CredentialIdentityError('windows-profile-key-unavailable', undefined, {
+          code: 'profile-changed'
+        })
       app.setName(identity.appName)
       prepareCredentialValidation(
         identity,
@@ -480,7 +501,9 @@ async function startDesktop(): Promise<void> {
         try {
           validatedWindowsProfile = validateWindowsDesktopProfile(
             { configRoot, profilePath },
-            startupCredentialCiphertexts!,
+            evidence
+              ? [...evidence, ...startupCredentialCiphertexts!]
+              : startupCredentialCiphertexts!,
             cipher
           )
         } finally {
@@ -2546,6 +2569,7 @@ const runCliInstallerMode = async (
 ): Promise<void> => {
   const configRoot = resolveBootstrapConfigRoot(app.getPath('home'), app.isPackaged)
   const profilePath = resolveElectronProfile({
+    home: app.getPath('home'),
     appData: app.getPath('appData'),
     configRoot,
     packaged: app.isPackaged
