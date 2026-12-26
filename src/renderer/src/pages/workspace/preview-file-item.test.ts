@@ -251,6 +251,27 @@ describe('preview file item helpers', () => {
     expect(item).toHaveProperty('selectedVersionId', 'artifact-version-2')
   })
 
+  it('pins a message text preview to the Version represented by its card', () => {
+    const item = createPreviewFileItemFromArtifact(
+      createManagedArtifact({
+        artifactId: 'artifact-lineage-1',
+        versionId: 'artifact-version-2',
+        versionNumber: 2,
+        name: 'report.md',
+        path: '/workspace/results/report.md',
+        fileUrl: 'file:///workspace/results/report.md',
+        mimeType: 'text/markdown'
+      }),
+      'session-1',
+      'project-1'
+    )
+
+    expect(item).toMatchObject({
+      selectedVersionId: 'artifact-version-2',
+      path: 'artifact-version:project-1/session-1/artifact-lineage-1/artifact-version-2'
+    })
+  })
+
   it('keeps an explicit Artifact history selection pinned', () => {
     const item = createPreviewFileItem({
       id: 'artifact-lineage-1',
