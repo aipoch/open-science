@@ -134,6 +134,30 @@ it('isolates callback failures and reports stale display without logging private
   client.close()
 })
 
+it('distinguishes a retired session event projection from an isolated callback error', async () => {
+  const socket = new Socket()
+  mocks.connect.mockResolvedValue(socket)
+  const onDeliveryFailure = vi.fn()
+  const onDisconnect = vi.fn()
+  const client = await connectDesktopRuntime({
+    endpoint: { path: 'unused', secret: 'unused', generation: streamId, version: 'test' },
+    onEvent: vi.fn(),
+    onDeliveryFailure,
+    onDisconnect
+  })
+  socket.frame({
+    kind: 'event',
+    protocolVersion: WEB_EVENT_STREAM_PROTOCOL_VERSION,
+    streamId,
+    sequence: 1,
+    channel: 'session:updated',
+    payload: { kind: 'session-invalidation' }
+  })
+  expect(onDeliveryFailure).toHaveBeenCalledExactlyOnceWith({ kind: 'session-projection' })
+  expect(onDisconnect).not.toHaveBeenCalled()
+  client.close()
+})
+
 it('preserves the first socket failure as the cause after a later close', async () => {
   const { socket, client, onDisconnect } = await setup()
   const failure = new Error('private socket details')

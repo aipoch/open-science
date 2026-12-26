@@ -60,6 +60,7 @@ export function createDesktopRuntimeRecovery(options: {
 }): {
   state(): DesktopRuntimeRecoveryState
   disconnect(client: DesktopRuntimeClient): void
+  projectionLost(client: DesktopRuntimeClient): void
   reconnect(): Promise<DesktopRuntimeRecoveryState>
   setClosing(closing: boolean): void
   setShutdownProgress(active: boolean): void
@@ -84,6 +85,9 @@ export function createDesktopRuntimeRecovery(options: {
   const childAlive = (): boolean => isRuntimeProcessAlive(processId)
   let roundDeadline = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let projectionTimer: ReturnType<typeof setTimeout> | undefined
+  let nextProjectionRecovery = 0
+  let projectionLost = false
   let stopped = false
   let restartAuthorization: Promise<ServiceLifetimeRecord | undefined> | undefined
   let pendingRestartedGeneration: string | undefined
@@ -174,11 +178,37 @@ export function createDesktopRuntimeRecovery(options: {
   const owner = {
     state: () => state,
     setShutdownProgress: (active: boolean) => publish({ ...state, shutdownProgress: active }),
+    projectionLost: (client: DesktopRuntimeClient): void => {
+      // An attachment that loses its stream during activation cannot finish reconciliation.
+      if (client === pendingCandidate) {
+        cancellation?.abort()
+        return
+      }
+      if (client !== current || state.phase !== 'connected') return
+      projectionLost = true
+      if (state.closing || projectionTimer) return
+      const remaining = nextProjectionRecovery - performance.now()
+      if (remaining > 0) {
+        // The hydrator has retired. No later event can trigger a retry after this cooldown.
+        projectionTimer = setTimeout(() => {
+          projectionTimer = undefined
+          owner.projectionLost(client)
+        }, Math.ceil(remaining))
+        projectionTimer.unref()
+        return
+      }
+      nextProjectionRecovery = performance.now() + 60_000
+      client.close()
+      owner.disconnect(client)
+    },
     disconnect: (client: DesktopRuntimeClient) => {
       if (client !== current && client !== pendingCandidate) return
       // Retiring the failed original process is part of this explicit repair. Its exit must
       // not cancel the replacement; a pending replacement disconnect still cancels normally.
       if (repairing && client === current) return
+      clearTimeout(projectionTimer)
+      projectionTimer = undefined
+      projectionLost = false
       cancellation?.abort()
       // Keep the lost connection observable if quit is canceled; schedule() still
       // prevents reconnecting while shutdown owns the attachment.
@@ -202,7 +232,8 @@ export function createDesktopRuntimeRecovery(options: {
         clearTimeout(retryTimer)
       }
       publish({ ...state, closing })
-      if (!closing) schedule()
+      if (!closing && projectionLost) owner.projectionLost(current)
+      else if (!closing) schedule()
     },
     reconnect: (automatic = false): Promise<DesktopRuntimeRecoveryState> => {
       if (attempt) return attempt
@@ -296,7 +327,7 @@ export function createDesktopRuntimeRecovery(options: {
             if (!automatic && options.repair) {
               try {
                 return await options.connect(
-                  AbortSignal.any([controller.signal, AbortSignal.timeout(2000)])
+                  AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
                 )
               } catch {
                 checkDeadline()
