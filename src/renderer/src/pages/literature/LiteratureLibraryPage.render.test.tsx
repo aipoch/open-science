@@ -44,6 +44,8 @@ import { LiteratureSearchInput } from './list/LiteratureSearchInput'
 const { render } = createLiteratureTestRenderer(literatureRendererHost)
 
 describe('literature search highlights', () => {
+  afterEach(cleanup)
+
   it('marks visible matches without changing the rendered text', () => {
     const { container } = render(
       <LiteratureSearchHighlight text="Methods and methods" query="methods" />
