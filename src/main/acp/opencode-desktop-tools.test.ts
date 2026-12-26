@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs/promises'
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -26,6 +27,10 @@ import { AcpOpenCodeNotebook, type OpenCodeNotebookScope } from './opencode-sess
 import { OpenCodeDesktopTools } from './opencode-desktop-tools'
 import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 import { notebookRpcToolsForEnvironment } from '../notebook/mcp-server'
+
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>())
+}))
 
 it('checks each shared Session mount against the plugin catalog without native MCP registration', async () => {
   const host = new AgentMcpHttpHost()
@@ -155,17 +160,64 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     expect(Boolean(host.desktopTools)).toBe(!dedicated)
     expect(Boolean(host.openCodeNotebookRoute)).toBe(!dedicated)
     const abort = new AbortController()
-    gateway.bind('A', [], abort.signal)
+    const pdf = 'inputs/测试 paper-123.pdf'
+    gateway.bind('A', [], abort.signal, { cwd, paths: [pdf] })
     gateway.bind('B', [], new AbortController().signal)
     const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
-      (
-        await fetch(gateway.endpoint + '/prepare', {
-          method: 'POST',
-          headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
-          body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
-        })
-      ).status
-    expect(await prepare('unknown', 'local')).toBe(403)
+      await fetch(gateway.endpoint + '/prepare', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
+        body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
+      })
+    expect((await prepare('unknown', 'local')).status).toBe(403)
+    const denied = await prepare('A', pdf, 'relative')
+    expect(denied.status).toBe(422)
+    expect(await denied.json()).toEqual({ error: 'notebook-pdf' })
+    const absoluteDenied = await prepare('A', join(cwd, pdf), 'absolute')
+    expect(absoluteDenied.status).toBe(422)
+    expect(await absoluteDenied.json()).toEqual({ error: 'notebook-pdf' })
+    const caseStatus = process.platform === 'win32' || process.platform === 'darwin' ? 422 : 204
+    for (const [id, path] of [
+      ['mixed-case', 'INPUTS/测试 Paper-123.PDF'],
+      ['absolute-case', join(cwd, pdf).toUpperCase()],
+      ['backslash-case', 'INPUTS\\测试 Paper-123.PDF']
+    ]) {
+      expect((await prepare('A', path, id)).status).toBe(caseStatus)
+      if (caseStatus === 422) expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
+    }
+    if (process.platform !== 'win32') {
+      const literal = pdf.replaceAll('/', '\\')
+      await writeFile(join(cwd, literal), 'native file')
+      expect((await prepare('A', literal, 'literal')).status).toBe(204)
+      expect(await gateway.takeRead('A', 'literal', cwd, [])).toMatchObject({
+        local: true,
+        path: await fs.realpath(join(cwd, literal))
+      })
+      expect((await prepare('A', pdf, 'registered')).status).toBe(422)
+    }
+    const variant = 'inputs/测试 PAPER-123.PDF'
+    await mkdir(join(cwd, 'inputs'))
+    await writeFile(join(cwd, variant), 'separate native file')
+    const sameFile = await fs.stat(join(cwd, pdf)).catch(() => undefined)
+    expect((await prepare('A', variant, 'real-volume')).status).toBe(sameFile ? caseStatus : 204)
+    // Model a case-sensitive directory even on a default macOS or Windows volume.
+    const nativeStat = fs.stat
+    const lookup = vi.spyOn(fs, 'stat').mockImplementation(async (path, options) => {
+      if (path === join(cwd, pdf)) throw Object.assign(new Error('Missing'), { code: 'ENOENT' })
+      return nativeStat(path, options)
+    })
+    try {
+      expect((await prepare('A', variant, 'distinct')).status).toBe(204)
+      expect(await gateway.takeRead('A', 'distinct', cwd, [])).toMatchObject({ local: true })
+    } finally {
+      lookup.mockRestore()
+    }
+    expect((await prepare('A', '../' + pdf, 'outside')).status).toBe(204)
+    expect((await prepare('A', 'other/' + pdf, 'different-directory')).status).toBe(204)
+    expect(await gateway.takeRead('A', 'relative', cwd, [])).toBeUndefined()
+    expect(await gateway.takeRead('A', 'absolute', cwd, [])).toBeUndefined()
+    expect((await prepare('B', pdf, 'other-session')).status).toBe(204)
+    expect((await prepare('A', 'inputs/other.pdf', 'other-file')).status).toBe(204)
     const protectedAlias = join(root, 'private')
     await symlink(other, protectedAlias, 'junction')
     const protectedRoots = [join(root, 'not-created'), protectedAlias, join(cwd, 'local')]
@@ -182,22 +234,22 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       join(other, '..config'),
       join(protectedAlias, 'back', 'allowed')
     ]) {
-      expect(await prepare('A', target, target)).toBe(204)
+      expect((await prepare('A', target, target)).status).toBe(204)
       expect(await gateway.takeRead('A', target, cwd, protectedRoots)).toBeUndefined()
       expect(await gateway.takeRead('A', target, cwd, [])).toBeUndefined()
     }
     await writeFile(join(cwd, 'external'), 'safe')
-    expect(await prepare('A', 'external', 'retarget')).toBe(204)
+    expect((await prepare('A', 'external', 'retarget')).status).toBe(204)
     const retarget = await gateway.takeRead('A', 'retarget', cwd, protectedRoots)
     expect(await retarget?.isCurrent()).toBe(true)
     await unlink(protectedAlias)
     await symlink(cwd, protectedAlias, 'junction')
     expect(await retarget?.isCurrent()).toBe(false)
-    expect(await prepare('A', 'local')).toBe(204)
-    expect(await prepare('B', join('link', 'external'))).toBe(204)
+    expect((await prepare('A', 'local')).status).toBe(204)
+    expect((await prepare('B', join('link', 'external'))).status).toBe(204)
     expect(await gateway.takeRead('A', 'same', cwd, [])).toMatchObject({ local: true })
     expect(await gateway.takeRead('A', 'same', cwd, [])).toBeUndefined()
-    expect(await prepare('A', 'local')).toBe(403)
+    expect((await prepare('A', 'local')).status).toBe(403)
     const read = await gateway.takeRead('B', 'same', cwd, [])
     expect(read).toMatchObject({ local: false, path: await realpath(join(other, 'external')) })
     expect(await read?.isCurrent()).toBe(true)
@@ -205,11 +257,11 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     await symlink(cwd, join(cwd, 'link'), 'junction')
     await writeFile(join(cwd, 'external'), 'replacement')
     expect(await read?.isCurrent()).toBe(false)
-    expect(await prepare('B', 'local', 'pending')).toBe(204)
+    expect((await prepare('B', 'local', 'pending')).status).toBe(204)
     const pending = await gateway.takeRead('B', 'pending', cwd, [])
     gateway.bind('B', [], new AbortController().signal)
     expect(await pending?.isCurrent()).toBe(false)
-    expect(await prepare('A', 'local', 'later')).toBe(204)
+    expect((await prepare('A', 'local', 'later')).status).toBe(204)
     abort.abort()
     expect(await gateway.takeRead('A', 'later', cwd, [])).toBeUndefined()
   } finally {

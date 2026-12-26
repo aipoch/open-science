@@ -25,7 +25,7 @@ import {
 } from '../local-rpc-transport'
 import { resolveProjectId } from '../../shared/project-scope'
 import type { ProjectIdScope } from '../../shared/project-scope'
-import type { ShellRuntimeBinding } from '../../shared/notebook'
+import type { NotebookExecutionRpcMethod, ShellRuntimeBinding } from '../../shared/notebook'
 import {
   defaultShellRuntimeBinding,
   shellCommandGuidance,
@@ -68,8 +68,24 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '</open_science_notebook_instructions>'
 ].join('\n')
 
+export const notebookExecutionProofMetaKey = 'open-science-execution-proof'
+export const notebookReceiptUnknownMetaKey = 'open-science-receipt-unknown'
+export const notebookExecutionProofHeader = 'x-open-science-execution-proof'
+
+export type ManagedNotebookApproval = {
+  method: NotebookExecutionRpcMethod
+  toolCallId: string
+  executionInvocationId: string
+  executionInput?: unknown
+}
+export type ManagedNotebookTurn = {
+  grant(input: ManagedNotebookApproval): { proof: string; release(): void } | undefined
+  close(): void
+}
+
 type NotebookRpcConnection = LocalRpcTransport & {
   token: string
+  bindManagedTurn?: (promptMessageId: string) => ManagedNotebookTurn
   // Optional owner-scoped cleanup for provisional startup connections. Releasing an older connection
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
@@ -324,21 +340,29 @@ const createNotebookMcpEnvironmentFromProcess = (
 // Sends a tool request to the app-local notebook RPC server and returns its raw result payload.
 const terminationNotices = new WeakMap<object, string>()
 
+class UnknownNotebookReceipt extends Error {}
+
 const callNotebookRpc = async (
   environment: NotebookMcpEnvironment,
   method: string,
   params: unknown = {},
   fetchRpc: typeof fetchLocalRpc = resolveNotebookRpcFetch(method),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  executionProof?: string
 ): Promise<unknown> => {
   const projectId = resolveProjectId(environment)
+  const receiptFailure = (error: unknown): never => {
+    if (executionProof) throw new UnknownNotebookReceipt()
+    throw error
+  }
   const response = await fetchRpc(
     environment,
     {
       method: 'POST',
       headers: {
         authorization: `Bearer ${environment.token}`,
-        'content-type': 'application/json'
+        'content-type': 'application/json',
+        ...(executionProof ? { [notebookExecutionProofHeader]: executionProof } : {})
       },
       body: JSON.stringify({
         method,
@@ -361,9 +385,15 @@ const callNotebookRpc = async (
       signal: notebookRpcSignal(method, signal)
     },
     'Notebook RPC'
-  )
+  ).catch(receiptFailure)
 
-  const payload = (await response.json()) as RpcResponse
+  const payload = (await response.json().catch(receiptFailure)) as RpcResponse
+  // A server error can follow a committed side effect. Only explicit stops
+  // carry a definitive disposition without a run receipt.
+  if (executionProof && response.status >= 500 && !notebookExecutionStop(payload?.error))
+    throw new UnknownNotebookReceipt()
+  if (executionProof && response.ok && !payload?.error && !asRecord(payload?.result))
+    throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
     ? 'User manually requested kernel termination. Comments are user-provided feedback. Account for this before recreating kernels.\n' +
       JSON.stringify(payload.manualKernelTerminations)
@@ -385,23 +415,33 @@ const callNotebookRpc = async (
   return payload.result
 }
 
-// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
-// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
-const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+const notebookExecutionStop = (error: unknown): 'declined' | 'blocked' | undefined => {
   const detail = asRecord(error)
   const code = typeof error === 'string' ? error.split(':', 1)[0] : detail?.code
   if (
     typeof error === 'string' &&
     (error.startsWith('Notebook execution declined:') ||
       error.startsWith('Notebook runtime selection declined'))
-  ) {
-    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
-  }
+  )
+    return 'declined'
   if (
     code === 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION' ||
     code === 'NOTEBOOK_MEMORY_PRESSURE' ||
     code === 'NOTEBOOK_MEMORY_UNAVAILABLE'
-  ) {
+  )
+    return 'blocked'
+  return undefined
+}
+
+// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
+// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
+const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+  const detail = asRecord(error)
+  const stop = notebookExecutionStop(error)
+  if (stop === 'declined') {
+    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
+  }
+  if (stop === 'blocked') {
     if (detail?.recovery) return undefined
     return 'Notebook work is stopped. Do not retry, change tools, language, environment or Session, or delegate it. After resolving the cause, ask the user to send a new message in the original conversation.'
   }
@@ -1026,6 +1066,7 @@ const compactStateRun = (
   return {
     ...pickDefined(record, [
       'runId',
+      'executionInvocationId',
       'cellId',
       'kernelKind',
       'kernelDispatched',
@@ -1272,6 +1313,7 @@ const registerNotebookRpcTool = (
       ...(definition.outputSchema ? { outputSchema: definition.outputSchema } : {})
     },
     async (input, extra) => {
+      const executionProof = extra._meta?.[notebookExecutionProofMetaKey]
       const rpcInput =
         definition.method === 'requestUserInput'
           ? { ...input, _appToolRequestId: String(extra.requestId) }
@@ -1303,7 +1345,8 @@ const registerNotebookRpcTool = (
           rpcMethod,
           rpcInput,
           resolveNotebookRpcFetch(rpcMethod),
-          extra.signal
+          extra.signal,
+          typeof executionProof === 'string' ? executionProof : undefined
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'
@@ -1316,6 +1359,15 @@ const registerNotebookRpcTool = (
           content: buildNotebookToolContent(raw, definition, input),
           ...(structured ? { structuredContent: structured } : {}),
           ...(rejected || notebookRunFailed(rpcMethod, input, raw) ? { isError: true } : {})
+        }
+      } catch (error) {
+        if (!(error instanceof UnknownNotebookReceipt)) throw error
+        // The SDK turns thrown errors into ordinary tool failures. Preserve the
+        // distinction so the host can recover using its original invocation ID.
+        return {
+          isError: true,
+          _meta: { [notebookReceiptUnknownMetaKey]: true },
+          content: [{ type: 'text' as const, text: 'Notebook result unknown. Do not replay.' }]
         }
       } finally {
         if (heartbeat) clearInterval(heartbeat)

@@ -224,6 +224,24 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
   const elsewhere = new NotebookKernelExecutor({ processSandbox: owner })
   const cleanupEntered = Promise.withResolvers<void>()
   const releaseCleanup = Promise.withResolvers<void>()
+  // Keep the real Shell deadline paused through cold Python startup. Trigger the
+  // timeout path only after verifying that both processes are alive together.
+  const pythonReady = Promise.withResolvers<void>()
+  const wrapProcess = owner.wrap.bind(owner)
+  const shellDeadline = vi.spyOn(owner, 'wrap').mockImplementation(async (invocation) => {
+    const launch = await wrapProcess(invocation)
+    if (invocation.runtime !== 'bash') return launch
+    return {
+      ...launch,
+      beginExecution: (execution) => {
+        const end = launch.beginExecution!(execution)
+        const wait = execution!.onNetworkWaitChange!
+        wait(true)
+        void pythonReady.promise.then(() => wait(false))
+        return end
+      }
+    }
+  })
   const marker = join(workspace, 'marker.txt')
   let shellProof: string | undefined
   let shellProxy: URL | undefined
@@ -296,7 +314,7 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
   const workload = shell.execute({
     ...shellRequest(workspace),
     runtimeRoot,
-    timeoutMs: 10_000,
+    timeoutMs: 1_000,
     command: `[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'marker.txt'), [string]$PID)
 while (!(Test-Path -LiteralPath (Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'release-shell'))) { Start-Sleep -Milliseconds 50 }`
   })
@@ -319,6 +337,7 @@ while (!(Test-Path -LiteralPath (Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'releas
       stdout: expect.stringMatching(/^\d+\n$/)
     })
     expect(windowsProcessStartTicks(shellPid)).toBe(shellBirth)
+    pythonReady.resolve()
 
     await Promise.race([
       cleanupEntered.promise,
@@ -406,6 +425,8 @@ print(os.getpid(), access)`,
       })
     ).resolves.toMatchObject({ status: 'completed', stdout: `${crossProjectPid} new\n` })
   } finally {
+    pythonReady.resolve()
+    shellDeadline.mockRestore()
     releaseCleanup.resolve()
     // Release the real workload even if an assertion fails before its command deadline.
     await writeFile(join(workspace, 'release-shell'), '')

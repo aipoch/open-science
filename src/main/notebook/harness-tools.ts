@@ -39,6 +39,23 @@ export const foregroundHarnessDescription = (
   )
 }
 
+// Snapshot only RPC data. Connection lifecycle and managed approval callbacks belong to the host.
+export function snapshotHarnessEnvironment(
+  environment: NotebookMcpEnvironment
+): NotebookMcpEnvironment {
+  return structuredClone({
+    endpoint: environment.endpoint,
+    socketPath: environment.socketPath,
+    token: environment.token,
+    projectId: environment.projectId,
+    sessionId: environment.sessionId,
+    workspaceCwd: environment.workspaceCwd,
+    memoryTools: environment.memoryTools,
+    shellRuntime: environment.shellRuntime,
+    wslSetupTools: environment.wslSetupTools
+  })
+}
+
 /** Reuses managed schemas/RPC and explicit one-call approval, without exposing routing credentials. */
 export function createHarnessNotebookTools(
   environment: NotebookMcpEnvironment,
@@ -49,12 +66,7 @@ export function createHarnessNotebookTools(
     authority: Pick<NotebookLocalRpcServer, 'authorizeExecution'>
   }
 ): readonly HarnessTool[] {
-  const bound = structuredClone({
-    ...environment,
-    release: undefined,
-    deferExecution: undefined,
-    prepareInitialExecution: undefined
-  })
+  const bound = snapshotHarnessEnvironment(environment)
   const definitions = notebookRpcToolsForEnvironment(bound)
   if (new Set(allowedNames).size !== allowedNames.length) throw new Error('Duplicate harness tool')
   const names = new Set(allowedNames)

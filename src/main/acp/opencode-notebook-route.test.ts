@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { NotebookExecutionIntent } from '../notebook/execution-intent'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import { AgentMcpHttpHost } from './mcp-http-host'
 
 const host = new AgentMcpHttpHost()
@@ -8,6 +10,11 @@ const listTools = async (): Promise<{
   tools: [{ name: 'repl_execute', inputSchema: { type: 'object' as const } }]
 })
 afterEach(() => host.close())
+
+const testManagedTurn = {
+  grant: () => ({ proof: 'invocation', release: () => {} }),
+  close: () => {}
+}
 
 it('dispatches the approved Notebook arguments once in the registered Session and turn', async () => {
   const processRoute = await host.createOpenCodeNotebookRoute()
@@ -27,35 +34,63 @@ it('dispatches the approved Notebook arguments once in the registered Session an
     listTools: async () => ({ tools: [] })
   })
   expect((await post('provider-C', 'absent')).status).toBe(404)
-  const first = processRoute.bindTurn('provider-A', 'app-A', 'one', client)
-  const sibling = processRoute.bindTurn('provider-B', 'app-B', 'one', client)
+  const first = processRoute.bindTurn(
+    'provider-A',
+    'app-A',
+    'one',
+    client,
+    undefined,
+    testManagedTurn
+  )
+  const sibling = processRoute.bindTurn(
+    'provider-B',
+    'app-B',
+    'one',
+    client,
+    undefined,
+    testManagedTurn
+  )
   const a = await (await post('provider-A', 'call')).json()
   const b = await (await post('provider-B', 'call')).json()
   const approval = {
     sessionId: 'app-A',
     promptMessageId: 'one',
-    method: 'executeControl',
+    method: 'executeControl' as const,
     toolCallId: 'call',
     executionInput: { code: '1+1' }
   }
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
-  processRoute.authorize(approval, 'invocation')
+  expect(processRoute.authorizeManaged({ ...approval, sessionId: 'unbound' })).toEqual({
+    status: 'unmanaged'
+  })
+  expect(processRoute.authorizeManaged(approval)).toMatchObject({ status: 'authorized' })
   expect((await post('provider-B', 'call', b.turn)).status).toBe(403)
   expect((await post('provider-A', 'call', a.turn)).status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
-    { name: 'repl_execute', arguments: { code: '1+1' } },
+    {
+      name: 'repl_execute',
+      arguments: { code: '1+1' },
+      _meta: { 'open-science-execution-proof': 'invocation' }
+    },
     undefined,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
   expect((await post('provider-A', 'call')).status).toBe(409)
 
-  const replacement = processRoute.bindTurn('provider-A', 'app-A', 'two', client)
+  const replacement = processRoute.bindTurn(
+    'provider-A',
+    'app-A',
+    'two',
+    client,
+    undefined,
+    testManagedTurn
+  )
   first()
   const next = await (await post('provider-A', 'call')).json()
-  processRoute.authorize(approval, 'old-invocation')
+  expect(processRoute.authorizeManaged(approval)).toEqual({ status: 'rejected' })
   expect((await post('provider-A', 'call', next.turn)).status).toBe(403)
-  processRoute.authorize({ ...approval, promptMessageId: 'two' }, 'new-invocation')
+  processRoute.authorizeManaged({ ...approval, promptMessageId: 'two' })
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
   expect((await post('provider-A', 'call', next.turn)).status).toBe(200)
   replacement()
@@ -82,11 +117,18 @@ it('aborts only the released Session during an in-flight Notebook call', async (
       }
     )
   }
-  const release = route.bindTurn('A', 'app-A', 'one', client)
-  route.bindTurn('B', 'app-B', 'one', {
-    listTools,
-    callTool: async () => ({ content: [{ type: 'text' as const, text: 'survived' }] })
-  })
+  const release = route.bindTurn('A', 'app-A', 'one', client, undefined, testManagedTurn)
+  route.bindTurn(
+    'B',
+    'app-B',
+    'one',
+    {
+      listTools,
+      callTool: async () => ({ content: [{ type: 'text' as const, text: 'survived' }] })
+    },
+    undefined,
+    testManagedTurn
+  )
   const post = (sessionID: string, turn?: string): Promise<Response> =>
     fetch(route.connection.endpoint, {
       method: 'POST',
@@ -96,21 +138,55 @@ it('aborts only the released Session during an in-flight Notebook call', async (
   const a = await (await post('A')).json()
   const b = await (await post('B')).json()
   for (const label of ['A', 'B'])
-    route.authorize(
-      {
-        sessionId: 'app-' + label,
-        promptMessageId: 'one',
-        method: 'executeControl',
-        toolCallId: 'call',
-        executionInput: { code: '1' }
-      },
-      label
-    )
+    route.authorizeManaged({
+      sessionId: 'app-' + label,
+      promptMessageId: 'one',
+      method: 'executeControl' as const,
+      toolCallId: 'call',
+      executionInput: { code: '1' }
+    })
   const running = post('A', a.turn)
   await enter.promise
   release()
   await running
   expect(await (await post('B', b.turn)).json()).toMatchObject({ content: [{ text: 'survived' }] })
+})
+
+it('cancels the pending approval for one page and keeps its siblings available', async () => {
+  const route = await host.createOpenCodeNotebookRoute()
+  const callTool = vi.fn(async () => ({ content: [] }))
+  route.bindTurn(
+    'provider',
+    'session',
+    'prompt',
+    { listTools, callTool },
+    undefined,
+    testManagedTurn
+  )
+  const post = (callID: string, body: Record<string, unknown> = {}): Promise<Response> =>
+    fetch(route.connection.endpoint, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + route.connection.token },
+      body: JSON.stringify({ sessionID: 'provider', callID, ...body })
+    })
+  const pages = [4, 5, 6]
+  const admissions = await Promise.all(pages.map((page) => post('page-' + page)))
+  const { turn } = await admissions[0].json()
+  expect(admissions.map((response) => response.status)).toEqual([200, 200, 200])
+  expect((await post('page-5', { turn, abandon: true })).status).toBe(200)
+  for (const page of pages) {
+    const call = 'page-' + page
+    route.authorizeManaged({
+      sessionId: 'session',
+      promptMessageId: 'prompt',
+      toolCallId: call,
+      method: 'executeControl',
+      executionInput: { code: 'return ' + page }
+    })
+  }
+  const results = await Promise.all(pages.map((page) => post('page-' + page, { turn })))
+  expect(results.map((response) => response.status)).toEqual([200, 403, 200])
+  expect(callTool).toHaveBeenCalledTimes(2)
 })
 
 it('proxies non-REPL Notebook tools through the same Session route', async () => {
@@ -124,7 +200,7 @@ it('proxies non-REPL Notebook tools through the same Session route', async () =>
     }),
     callTool: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'state' }] }))
   }
-  route.bindTurn('provider-A', 'app-A', 'one', client)
+  route.bindTurn('provider-A', 'app-A', 'one', client, undefined, testManagedTurn)
   const response = await fetch(route.connection.endpoint, {
     method: 'POST',
     headers: {
@@ -154,7 +230,7 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
     }),
     callTool: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'executed' }] }))
   }
-  route.bindTurn('provider-A', 'app-A', 'one', client)
+  route.bindTurn('provider-A', 'app-A', 'one', client, undefined, testManagedTurn)
   const post = (body: Record<string, unknown>): Promise<Response> =>
     fetch(route.connection.endpoint, {
       method: 'POST',
@@ -169,16 +245,13 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
   ).json()
   expect(initial.turn).toBeTypeOf('string')
   expect(client.callTool).not.toHaveBeenCalled()
-  route.authorize(
-    {
-      sessionId: 'app-A',
-      promptMessageId: 'one',
-      method: 'execute',
-      toolCallId: 'exec-call',
-      executionInput: { code: '1+1' }
-    },
-    'invocation'
-  )
+  route.authorizeManaged({
+    sessionId: 'app-A',
+    promptMessageId: 'one',
+    method: 'execute',
+    toolCallId: 'exec-call',
+    executionInput: { code: '1+1' }
+  })
   const result = await post({
     tool: 'notebook_execute',
     arguments: { code: 'forged' },
@@ -186,8 +259,139 @@ it('requires app authorization before forwarding side-effecting Notebook tools',
   })
   expect(result.status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
-    { name: 'notebook_execute', arguments: { code: '1+1' } },
+    {
+      name: 'notebook_execute',
+      arguments: { code: '1+1' },
+      _meta: { 'open-science-execution-proof': 'invocation' }
+    },
     undefined,
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
+})
+
+const executionMethods = {
+  repl_execute: 'executeControl',
+  notebook_execute: 'execute',
+  bash_execute: 'executeShell'
+} as const
+
+it.each([
+  ['first turn after session adoption', 'repl_execute'],
+  ['A first', 'repl_execute'],
+  ['B first', 'repl_execute'],
+  ['identical input', 'repl_execute'],
+  ['B first', 'notebook_execute'],
+  ['identical input', 'notebook_execute'],
+  ['B first', 'bash_execute'],
+  ['identical input', 'bash_execute'],
+  ['serial', 'repl_execute'],
+  ['different methods', 'repl_execute'],
+  ['different sessions', 'repl_execute']
+] as const)('matches approvals through MCP and RPC: %s (%s)', async (scenario, primaryTool) => {
+  const runs: { sessionId: string; input: string; invocation?: string }[] = []
+  const execute = async (request: {
+    sessionId: string
+    code?: string
+    command?: string
+    executionInvocationId?: string
+  }): Promise<unknown> => {
+    const input = request.code ?? request.command!
+    runs.push({ sessionId: request.sessionId, input, invocation: request.executionInvocationId })
+    return {
+      runId: 'run-' + runs.length,
+      status: 'completed',
+      executionInvocationId: request.executionInvocationId
+    }
+  }
+  const rpc = new NotebookLocalRpcServer(
+    { execute, executeControl: execute, executeShell: execute } as never,
+    { transport: 'tcp' }
+  )
+  const route = await host.createOpenCodeNotebookRoute()
+  const projectId = 'project'
+  const promptMessageId = 'prompt'
+  const secondSession = scenario === 'different sessions' ? 'other' : 'main'
+  const secondInput = scenario === 'identical input' ? 'return 1' : 'return 2'
+  const approve = async (
+    sessionId: string,
+    callID: string,
+    input: string
+  ): Promise<{ invocation: string | undefined; dispatch(): Promise<Response> }> => {
+    const tool = scenario === 'different methods' && callID === 'B' ? 'bash_execute' : primaryTool
+    const args = tool === 'bash_execute' ? { command: input } : { code: input }
+    const post = (turn?: string): Promise<Response> =>
+      fetch(route.connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + route.connection.token,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ sessionID: sessionId, callID, tool, arguments: args, turn })
+      })
+    const initial = await post()
+    expect(initial.status).toBe(200)
+    const { turn, executionInvocationId } = await initial.json()
+    const method = executionMethods[tool]
+    const approval = { sessionId, promptMessageId, toolCallId: callID, method } as const
+    const decision = route.authorizeManaged({
+      ...approval,
+      executionInput: args
+    })
+    if (decision.status !== 'authorized') throw new Error('Expected managed approval')
+    const invocation = decision.executionInvocationId
+    expect(invocation).toBe(executionInvocationId)
+    return { invocation, dispatch: () => post(turn) }
+  }
+  try {
+    for (const sessionId of new Set(['main', secondSession])) {
+      const agentFrameId = 'root-frame-' + sessionId
+      const initialId = scenario === 'first turn after session adoption' ? 'provisional' : sessionId
+      const connection = await rpc.issueSessionConnection(
+        initialId,
+        projectId,
+        'root-frame-' + initialId,
+        true,
+        new NotebookExecutionIntent({ projectId, sessionId })
+      )
+      if (initialId !== sessionId) rpc.registerSessionAlias(initialId, sessionId)
+      rpc.setArtifactTurnBinding(sessionId, {
+        ownerExecutionId: 'owner-' + sessionId,
+        projectId,
+        provenanceContext: {
+          agentFrameId,
+          rootFrameId: agentFrameId,
+          messageBranchId: 'branch',
+          runtimeSegmentId: 'segment',
+          promptMessageId
+        }
+      })
+      host.registerNotebook(sessionId, {
+        ...connection,
+        sessionId,
+        projectId,
+        workspaceCwd: process.cwd()
+      })
+      host.bindOpenCodeNotebookTurn(sessionId, sessionId, sessionId, promptMessageId)
+    }
+    // Hold A's second POST until both approvals exist, except in the serial control.
+    const a = await approve('main', 'A', 'return 1')
+    const serial = scenario === 'serial' ? await a.dispatch() : undefined
+    const b = await approve(secondSession, 'B', secondInput)
+    const reverse = scenario === 'B first'
+    const first = serial ?? (await (reverse ? b : a).dispatch())
+    const second = await (reverse ? a : b).dispatch()
+    const [resultA, resultB] = reverse ? [second, first] : [first, second]
+    expect(resultA.status).toBe(200)
+    expect(resultB.status).toBe(200)
+    expect(a.invocation).toBeTypeOf('string')
+    expect(b.invocation).toBeTypeOf('string')
+    expect(a.invocation).not.toBe(b.invocation)
+    const expected = [
+      { sessionId: 'main', input: 'return 1', invocation: a.invocation },
+      { sessionId: secondSession, input: secondInput, invocation: b.invocation }
+    ]
+    expect(runs).toEqual(reverse ? expected.reverse() : expected)
+  } finally {
+    await rpc.close()
+  }
 })

@@ -194,6 +194,7 @@ type AcpPromptTurnEnvironment = Readonly<{
     signal: AbortSignal
   ) => void | Promise<{ signal: AbortSignal; assertCurrent(): void; commit(): void }>
   observeNotebookExecutionLoop?: (input: {
+    notebookPdfs?: { cwd: string; paths: readonly string[] }
     appSessionId: string
     providerSessionId: string
     request: AcpPromptRequest
@@ -1112,6 +1113,9 @@ class AcpPromptTurnWorkflow {
           onDispatchAttempt: () => {
             if (!everDispatched && send) assertSendCurrent()
             releaseNotebookBranch = env.observeNotebookExecutionLoop?.({
+              ...(readyPrepared.notebookPdfPaths
+                ? { notebookPdfs: { cwd, paths: readyPrepared.notebookPdfPaths } }
+                : {}),
               appSessionId: sessionId,
               providerSessionId: session.sessionId,
               request,

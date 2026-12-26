@@ -1,4 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createServer } from 'node:http'
+import { AgentMcpHttpHost } from '../acp/mcp-http-host'
 import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
@@ -238,15 +240,61 @@ it('keeps trusted route errors and status without disclosing arbitrary responses
 })
 
 it('respects cancellation before correction and during approval', async () => {
-  const invoke = vi.fn().mockResolvedValueOnce(Response.json({ turn: 't' }))
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({}))
   const catalog = await notebookCatalog(invoke)
   const entry = catalog['open_science_notebook_bash_execute']
   const controller = new AbortController()
-  const ctx = { abort: controller.signal, ask: vi.fn(() => controller.abort()) }
+  const ctx = {
+    sessionID: 's',
+    callID: 'c',
+    abort: controller.signal,
+    ask: vi.fn(() => controller.abort())
+  }
   await expect(entry.execute({ command: 'pwd' }, ctx)).rejects.toMatchObject({ name: 'AbortError' })
   await expect(entry.execute({}, ctx)).rejects.toMatchObject({ name: 'AbortError' })
-  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(invoke.mock.calls[1][1].body)).toEqual({
+    sessionID: 's',
+    callID: 'c',
+    turn: 't',
+    abandon: true
+  })
   expect(ctx.ask).toHaveBeenCalledTimes(1)
+})
+
+it('reports an ungranted approval without attributing it to a specific actor', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({}))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  const ctx = {
+    sessionID: 's',
+    callID: 'c',
+    ask: vi
+      .fn()
+      .mockRejectedValue(new Error('The user rejected permission to use this specific tool call.'))
+  }
+  await expect(entry.execute({ code: 'return 5' }, ctx)).rejects.toThrow(
+    'Notebook approval was not granted. Nothing dispatched. Do not retry.'
+  )
+  expect(JSON.parse(invoke.mock.calls[1][1].body)).toMatchObject({ callID: 'c', abandon: true })
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it('reports an uncertain result after a host failure during approved execution', async () => {
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't' }))
+    .mockResolvedValueOnce(Response.json({ error: 'MCP request failed.' }, { status: 500 }))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_repl_execute
+  await expect(
+    entry.execute({ code: 'return 5' }, { sessionID: 's', callID: 'c', ask: vi.fn() })
+  ).rejects.toThrow(/result unknown.*Do not replay/)
+  expect(invoke).toHaveBeenCalledTimes(2)
 })
 
 it('keeps a lost execution result uncertain without replaying the call', async () => {
@@ -265,6 +313,108 @@ it('keeps a lost execution result uncertain without replaying the call', async (
   expect(invoke).toHaveBeenCalledTimes(2)
   expect(ctx.ask).toHaveBeenCalledTimes(1)
 })
+
+it.each([
+  [true, 'background_run with submissionIdentity'],
+  [false, 'notebook_state for executionInvocationId']
+] as const)('identifies the correct lost receipt (background: %s)', async (background, lookup) => {
+  const submission = 'ab2546ab-0717-4379-b416-6a945b454d12'
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ turn: 't', executionInvocationId: submission }))
+    .mockRejectedValueOnce(new Error('connection closed'))
+  const entry = (await notebookCatalog(invoke)).open_science_notebook_bash_execute
+  const result = entry.execute(
+    { command: 'pwd', background },
+    { sessionID: 's', callID: 'a', ask: vi.fn() }
+  )
+  await expect(result).rejects.toThrow(`${lookup} ${submission}`)
+  expect(invoke).toHaveBeenCalledTimes(2)
+})
+
+it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed', 'refused'])(
+  'distinguishes lost receipts from known failures through managed MCP (%s)',
+  async (callID) => {
+    const host = new AgentMcpHttpHost()
+    let requests = 0
+    const rpc = createServer((request, response) => {
+      request.resume()
+      requests++
+      if (callID === 'decode') return response.end('private truncated response')
+      if (callID === 'disconnect') return response.destroy()
+      if (callID === 'missing') return response.end('{}')
+      if (callID === 'server-error')
+        return response.writeHead(500).end(JSON.stringify({ error: 'private server error' }))
+      if (callID === 'declined')
+        return response
+          .writeHead(500)
+          .end(JSON.stringify({ error: 'Notebook execution declined: approval required' }))
+      if (callID === 'failed') return response.end(JSON.stringify({ result: { status: 'failed' } }))
+      return response.writeHead(403).end(JSON.stringify({ error: 'approval expired' }))
+    })
+    await new Promise<void>((resolve) => rpc.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = rpc.address()
+      if (!address || typeof address === 'string') throw new Error('Missing test RPC port')
+      const route = await host.createOpenCodeNotebookRoute()
+      host.registerNotebook('s', {
+        sessionId: 's',
+        projectId: 'p',
+        workspaceCwd: process.cwd(),
+        endpoint: 'http://127.0.0.1:' + address.port,
+        token: 'fixture',
+        bindManagedTurn: () => ({
+          grant: () => ({ proof: 'private-proof', release: () => {} }),
+          close: () => {}
+        })
+      })
+      host.bindOpenCodeNotebookTurn('s', 's', 's', 'prompt')
+      const invoke = vi.fn((_: string, init: RequestInit) =>
+        fetch(route.connection.endpoint, {
+          ...init,
+          headers: { ...init.headers, authorization: 'Bearer ' + route.connection.token }
+        })
+      )
+      const entry = (await notebookCatalog(invoke)).open_science_notebook_bash_execute
+      const input = { command: 'pwd', background: callID === 'disconnect' }
+      let id: string | undefined
+      const result = entry.execute(input, {
+        sessionID: 's',
+        callID,
+        ask: () => {
+          const approval = route.authorizeManaged({
+            sessionId: 's',
+            promptMessageId: 'prompt',
+            toolCallId: callID,
+            method: 'executeShell',
+            executionInput: input
+          })
+          if (approval.status === 'authorized') id = approval.executionInvocationId
+        }
+      })
+      await expect(result).rejects.not.toThrow(/private/)
+      expect(id).toBeTypeOf('string')
+      if (callID === 'declined') {
+        await expect(result).rejects.toThrow(/Notebook approval was not granted/)
+      } else if (callID === 'failed' || callID === 'refused') {
+        await expect(result).rejects.toThrow(callID === 'failed' ? /failed/ : /approval expired/)
+        await expect(result).rejects.not.toThrow(/result unknown/)
+      } else {
+        const lookup = input.background
+          ? 'background_run with submissionIdentity'
+          : 'notebook_state for executionInvocationId'
+        await expect(result).rejects.toThrow(
+          new RegExp('result unknown.*Do not replay.*' + lookup + ' ' + id)
+        )
+      }
+      expect(requests).toBe(1)
+    } finally {
+      await host.close()
+      rpc.closeAllConnections()
+      await new Promise<void>((resolve) => rpc.close(() => resolve()))
+    }
+  }
+)
 
 it('identifies an unreadable successful response without leaking or replaying it', async () => {
   const invoke = vi.fn().mockResolvedValue(new Response('private response'))

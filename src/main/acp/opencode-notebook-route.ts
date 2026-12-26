@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import {
+  notebookExecutionProofMetaKey,
+  notebookReceiptUnknownMetaKey,
+  type ManagedNotebookTurn,
+  type ManagedNotebookApproval
+} from '../notebook/mcp-server'
 import { z } from 'zod'
 import {
   LOCAL_RESOURCE_BUDGETS,
@@ -37,7 +43,8 @@ const invocation = z
     callID: z.string().min(1),
     tool: z.string().min(1).optional(),
     arguments: z.record(z.string(), z.unknown()).optional(),
-    turn: z.string().optional()
+    turn: z.string().optional(),
+    abandon: z.literal(true).optional()
   })
   .strict()
 
@@ -46,8 +53,14 @@ type Turn = {
   sessionId: string
   promptMessageId: string
   client: Pick<Client, 'callTool' | 'listTools'>
+  managed?: ManagedNotebookTurn
   catalog?: Promise<Set<string>>
-  pending: Map<string, { tool: string; arguments: Record<string, unknown> } | 'waiting' | 'spent'>
+  pending: Map<
+    string,
+    | { tool: string; arguments: Record<string, unknown>; proof?: string; release?: () => void }
+    | { executionInvocationId: string; tool: string }
+    | 'spent'
+  >
   lifetime: AbortController
 }
 
@@ -82,7 +95,8 @@ export class OpenCodeNotebookRoute {
     sessionId: string,
     promptMessageId: string,
     endpoint: string,
-    hostToken: string
+    hostToken: string,
+    managed?: ManagedNotebookTurn
   ): () => void {
     const lifetime = new AbortController()
     const connect = async (): Promise<Client> => {
@@ -125,7 +139,8 @@ export class OpenCodeNotebookRoute {
         listTools: async (...args) => (await client()).listTools(...args),
         callTool: async (...args) => (await client()).callTool(...args)
       },
-      () => lifetime.abort()
+      () => lifetime.abort(),
+      managed
     )
   }
 
@@ -134,7 +149,8 @@ export class OpenCodeNotebookRoute {
     sessionId: string,
     promptMessageId: string,
     client: Pick<Client, 'callTool' | 'listTools'>,
-    onRelease?: () => void
+    onRelease?: () => void,
+    managed?: ManagedNotebookTurn
   ): () => void {
     for (const [providerId, previous] of this.turns) {
       if (providerId === providerSessionId || previous.sessionId === sessionId) {
@@ -148,8 +164,11 @@ export class OpenCodeNotebookRoute {
       promptMessageId,
       client,
       pending: new Map(),
+      managed,
       lifetime: new AbortController()
     }
+    if (managed)
+      turn.lifetime.signal.addEventListener('abort', () => managed.close(), { once: true })
     if (onRelease) turn.lifetime.signal.addEventListener('abort', onRelease, { once: true })
     this.turns.set(providerSessionId, turn)
     return () => {
@@ -158,34 +177,39 @@ export class OpenCodeNotebookRoute {
     }
   }
 
-  authorize(
-    approval: {
+  authorizeManaged(
+    approval: Omit<ManagedNotebookApproval, 'executionInvocationId'> & {
       sessionId: string
       promptMessageId: string
-      toolCallId: string
-      method: string
-      executionInput?: unknown
-    },
-    invocationId: string | undefined
-  ): void {
-    if (!invocationId || !['executeControl', 'execute', 'executeShell'].includes(approval.method))
-      return
+    }
+  ):
+    | { status: 'unmanaged' }
+    | { status: 'rejected' }
+    | { status: 'authorized'; executionInvocationId: string } {
     const turn = Array.from(this.turns.values()).find(
       (candidate) => candidate.sessionId === approval.sessionId
     )
-    const pending = turn?.pending.get(approval.toolCallId)
-    if (!turn || turn.promptMessageId !== approval.promptMessageId || !pending) return
-    const tool =
-      approval.method === 'executeControl'
-        ? 'repl_execute'
-        : approval.method === 'execute'
-          ? 'notebook_execute'
-          : approval.method === 'executeShell'
-            ? 'bash_execute'
-            : undefined
-    if (!tool) return
+    if (!turn) return { status: 'unmanaged' }
+    const pending = turn.pending.get(approval.toolCallId)
+    if (
+      turn.promptMessageId !== approval.promptMessageId ||
+      !pending ||
+      typeof pending !== 'object' ||
+      !('executionInvocationId' in pending)
+    )
+      return { status: 'rejected' }
+    const tool = {
+      executeControl: 'repl_execute',
+      execute: 'notebook_execute',
+      executeShell: 'bash_execute'
+    }[approval.method]
     const input = notebookArguments.safeParse(approval.executionInput)
-    if (input.success) turn.pending.set(approval.toolCallId, { tool, arguments: input.data })
+    if (pending.tool !== tool || !input.success) return { status: 'rejected' }
+    const executionInvocationId = pending.executionInvocationId
+    const grant = turn.managed?.grant({ ...approval, executionInvocationId })
+    if (!grant) return { status: 'rejected' }
+    turn.pending.set(approval.toolCallId, { tool, arguments: input.data, ...grant })
+    return { status: 'authorized', executionInvocationId }
   }
 
   close(): void {
@@ -215,6 +239,16 @@ export class OpenCodeNotebookRoute {
     } = parsed.data
     const turn = this.turns.get(sessionID)
     if (!turn) return reply(response, 404, { error: 'Notebook turn unavailable.' })
+    if (parsed.data.abandon) {
+      if (turn.id !== expectedTurn)
+        return reply(response, 403, { error: 'No current approval for this call.' })
+      const pending = turn.pending.get(callID)
+      if (pending && pending !== 'spent') {
+        turn.pending.set(callID, 'spent')
+        if (typeof pending === 'object' && 'release' in pending) pending.release?.()
+      }
+      return reply(response, 200, {})
+    }
     if (expectedTurn === undefined) {
       // Only a tool actually mounted for this Session can enter desktop approval.
       turn.catalog ??= notebookToolCatalog(turn).catch(() => {
@@ -232,18 +266,26 @@ export class OpenCodeNotebookRoute {
           return reply(response, 409, { error: 'Call already pending.' })
         const argumentsResult = notebookArguments.safeParse(input)
         if (!argumentsResult.success) return reply(response, 400, { error: 'Invalid arguments.' })
+        const executionInvocationId = notebookProviderAuthorizationTools.has(tool)
+          ? randomUUID()
+          : undefined
         turn.pending.set(
           callID,
-          notebookProviderAuthorizationTools.has(tool)
-            ? 'waiting'
+          executionInvocationId
+            ? { executionInvocationId, tool }
             : { tool, arguments: argumentsResult.data }
         )
-        return reply(response, 200, { turn: turn.id })
+        return reply(response, 200, { turn: turn.id, executionInvocationId })
       }
       return this.callTool(turn, response, callID, tool, input)
     }
     const approved = turn.pending.get(callID)
-    if (expectedTurn !== turn.id || typeof approved !== 'object' || approved.tool !== tool)
+    if (
+      expectedTurn !== turn.id ||
+      typeof approved !== 'object' ||
+      !('arguments' in approved) ||
+      approved.tool !== tool
+    )
       return reply(response, 403, { error: 'No current approval for this call.' })
     turn.pending.set(callID, 'spent')
     const disconnected = new AbortController()
@@ -251,16 +293,18 @@ export class OpenCodeNotebookRoute {
     response.once('close', onClose)
     try {
       if (response.destroyed) return
-      return this.callTool(
+      return await this.callTool(
         turn,
         response,
         callID,
         approved.tool,
         approved.arguments,
-        disconnected.signal
+        disconnected.signal,
+        approved.proof
       )
     } finally {
       response.off('close', onClose)
+      approved.release?.()
     }
   }
 
@@ -270,15 +314,17 @@ export class OpenCodeNotebookRoute {
     callId: string,
     name: string,
     arguments_: Record<string, unknown>,
-    disconnectedSignal?: AbortSignal
+    disconnectedSignal?: AbortSignal,
+    executionProof?: string
   ): Promise<void> {
     if (response.destroyed) return
     const result = await turn.client.callTool(
       {
         name,
         arguments:
-          name === 'ask_user_question' ? { ...arguments_, _appToolRequestId: callId } : arguments_
-      },
+          name === 'ask_user_question' ? { ...arguments_, _appToolRequestId: callId } : arguments_,
+        ...(executionProof ? { _meta: { [notebookExecutionProofMetaKey]: executionProof } } : {})
+      } as Parameters<Client['callTool']>[0],
       undefined,
       {
         signal: AbortSignal.any(
@@ -292,6 +338,14 @@ export class OpenCodeNotebookRoute {
         resetTimeoutOnProgress: true
       }
     )
+    if (
+      executionProof &&
+      result.isError &&
+      result._meta?.[notebookReceiptUnknownMetaKey] === true
+    ) {
+      reply(response, 502, { error: 'Notebook receipt unavailable.' })
+      return
+    }
     reply(response, 200, { content: result.content, isError: result.isError === true })
   }
 }

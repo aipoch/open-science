@@ -287,12 +287,13 @@ describe('notebook local RPC server', () => {
     }
   })
 
-  it.each(
-    (['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
+  it.each([
+    ...(['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
       (method) =>
         (['ended', 'replaced', 'activated', 'active'] as const).map((turn) => ({ method, turn }))
-    )
-  )('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
+    ),
+    { method: 'execute', turn: 'managed-close' } as const
+  ])('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
       memoryPolicy: healthyNotebookMemoryPolicy(),
@@ -324,6 +325,7 @@ describe('notebook local RPC server', () => {
       }
     }
     server.setArtifactTurnBinding('session-1', binding)
+    const managed = turn === 'managed-close' ? connection.bindManagedTurn!('prompt-1') : undefined
     // Observe Node's existing HTTP request event, as the partial-body shutdown tests do.
     const underlying = (server as unknown as { server?: Server }).server
     if (!underlying) throw new Error('Expected the local RPC server to be listening.')
@@ -364,6 +366,7 @@ describe('notebook local RPC server', () => {
     try {
       request.write(payload.slice(0, -1))
       await accepted
+      managed?.close()
       if (turn === 'activated') {
         const activation = connection.prepareInitialExecution?.(
           service.createExecutionIntent({
@@ -1839,6 +1842,91 @@ describe('notebook local RPC server', () => {
       expect(execute).not.toHaveBeenCalled()
     } finally {
       connection.release?.()
+      await server.close()
+    }
+  })
+
+  it('joins a managed execution once using the proof from its active connection', async () => {
+    const execute = vi.fn(async () => ({ status: 'completed' }))
+    const server = new NotebookLocalRpcServer({ execute } as never)
+    const scope = { projectId: 'project', sessionId: 'session' }
+    server.setArtifactTurnBinding(scope.sessionId, {
+      ownerExecutionId: 'owner',
+      projectId: scope.projectId,
+      provenanceContext: {
+        rootFrameId: 'root',
+        agentFrameId: 'root',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment',
+        promptMessageId: 'prompt'
+      }
+    })
+    try {
+      const connection = await server.issueSessionConnection(
+        scope.sessionId,
+        scope.projectId,
+        'root',
+        true,
+        new NotebookExecutionIntent(scope)
+      )
+      const turn = connection.bindManagedTurn!('prompt')
+      const approved = {
+        method: 'execute' as const,
+        toolCallId: 'call',
+        executionInvocationId: 'submission',
+        executionInput: { code: 'print(1)' }
+      }
+      const grant = turn.grant(approved)!
+      expect(grant.proof).not.toEqual(approved.executionInvocationId)
+      const post = (proof?: string, code = 'print(1)'): Promise<Response> =>
+        fetchLocalRpc(
+          connection,
+          {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + connection.token,
+              'content-type': 'application/json',
+              ...(proof ? { 'x-open-science-execution-proof': proof } : {})
+            },
+            body: JSON.stringify({
+              method: 'execute',
+              params: { code, workspaceCwd: '/workspace' }
+            })
+          },
+          'Managed execution contract'
+        )
+      expect((await post()).status).toBe(403)
+      expect((await post(approved.executionInvocationId)).status).toBe(403)
+      expect((await post(grant.proof, 'print(2)')).status).toBe(403)
+      expect(execute).not.toHaveBeenCalled()
+      expect((await post(grant.proof)).status).toBe(200)
+      expect((await post(grant.proof)).status).toBe(403)
+      expect(execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ executionInvocationId: 'submission' }),
+        expect.any(AbortSignal)
+      )
+      const successor = connection.bindManagedTurn!('prompt')
+      const pending = successor.grant(approved)!
+      turn.close()
+      expect(turn.grant(approved)).toBeUndefined()
+      expect((await post()).status).toBe(403)
+      successor.close()
+      const legacy = server.authorizeExecution({
+        sessionId: scope.sessionId,
+        promptMessageId: 'prompt',
+        method: 'execute',
+        toolCallId: 'ordinary-call',
+        rawInput: approved.executionInput
+      })
+      expect(legacy).toEqual(expect.any(String))
+      expect((await post(pending.proof)).status).toBe(403)
+      expect((await post()).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenLastCalledWith(
+        expect.objectContaining({ executionInvocationId: legacy }),
+        expect.any(AbortSignal)
+      )
+    } finally {
       await server.close()
     }
   })

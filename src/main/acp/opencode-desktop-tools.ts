@@ -113,8 +113,44 @@ async function withClient<T>(
   }
 }
 
+// Notebook aliases can be virtual. For a case variant that actually exists, let
+// the filesystem distinguish it from a separate file on case-sensitive volumes.
+async function matchesNotebookPdf(
+  pdfs: NonNullable<Turn['notebookPdfs']>,
+  path: string
+): Promise<boolean> {
+  const absolute = (value: string): string => resolve(pdfs.cwd, value.replaceAll('\\', '/'))
+  // On POSIX a backslash can be part of a native filename. Only try the
+  // Windows-style virtual alias when that literal path is absent.
+  if (sep === '/' && path.includes('\\')) {
+    try {
+      await stat(resolve(pdfs.cwd, path))
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+  }
+  const requested = absolute(path)
+  const aliases = pdfs.paths.map(absolute)
+  if (aliases.includes(requested)) return true
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return false
+  const key = requested.normalize('NFC').toLowerCase()
+  const alias = aliases.find((candidate) => candidate.normalize('NFC').toLowerCase() === key)
+  if (!alias) return false
+  const target = await stat(requested, { bigint: true }).catch(() => undefined)
+  if (!target) return true
+  try {
+    const registered = await stat(alias, { bigint: true })
+    return registered.dev === target.dev && registered.ino === target.ino
+  } catch (error) {
+    // Only a confirmed missing alias distinguishes a native-only file on this volume.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
 // Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
 type Turn = {
+  notebookPdfs?: { cwd: string; paths: readonly string[] }
   lifetime: AbortController
   mounts: ReadonlyMap<string, Mount>
   calls: Map<string, string | undefined>
@@ -281,11 +317,17 @@ export class OpenCodeDesktopTools {
     }
   }
 
-  bind(nativeId: string, servers: readonly McpServer[], signal: AbortSignal): () => void {
+  bind(
+    nativeId: string,
+    servers: readonly McpServer[],
+    signal: AbortSignal,
+    notebookPdfs?: Turn['notebookPdfs']
+  ): () => void {
     const desktopServers = servers.filter(
       (server) => canonicalAppMcpServerName(server.name) !== 'open-science-notebook'
     )
     const turn: Turn = {
+      notebookPdfs,
       lifetime: new AbortController(),
       mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
       calls: new Map()
@@ -375,6 +417,18 @@ export class OpenCodeDesktopTools {
       if (tool === 'read') {
         const path = body.filePath
         if (typeof path !== 'string' || !path || path.includes('\0')) return reject(400)
+        // A Notebook alias resolves against a different cwd in native read. Stop before
+        // OpenCode asks for permission and misreports a cancelled lookup as a user denial.
+        const pdfs = turn.notebookPdfs
+        turn.calls.set(callID, undefined)
+        const matches = pdfs && (await matchesNotebookPdf(pdfs, path))
+        if (turn.lifetime.signal.aborted) return reject(403)
+        if (matches) {
+          response
+            .writeHead(422, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: 'notebook-pdf' }))
+          return
+        }
         turn.calls.set(callID, path)
         response.writeHead(204).end()
         return
