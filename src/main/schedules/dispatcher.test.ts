@@ -196,6 +196,101 @@ it.each([false, true])(
   }
 )
 
+it.each([
+  ['fresh', 'succeeded', 1, 1],
+  ['admitted', 'succeeded', 1, 0],
+  ['failed', 'failed', 1, 0],
+  ['waiting', 'succeeded', 2, 0],
+  ['pause', 'skipped', 1, 0],
+  ['new-attempt', 'succeeded', 2, 1],
+  ['authorized', 'interrupted', 2, 0]
+] as const)(
+  'consumes a slow journal read only on a matching later scan (%s)',
+  async (scenario, outcome, reads, dispatches) => {
+    const root = await mkdtemp(join(tmpdir(), 'schedule-late-read-'))
+    const db = await createMigratedDatabase(root)
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const admitted = ['admitted', 'failed', 'waiting'].includes(scenario)
+    let waiting = scenario === 'waiting'
+    const inspect = vi.fn<ScheduleExecution['inspect']>(async () => {
+      started.resolve()
+      await gate.promise
+      if (scenario === 'failed') return { kind: 'failed', reason: 'failed' }
+      if (waiting) {
+        waiting = false
+        return { kind: 'running', waiting: true }
+      }
+      return { kind: admitted ? 'succeeded' : 'missing' }
+    })
+    const dispatch = vi.fn<ScheduleExecution['dispatch']>(async (_work, authorize) => {
+      await authorize()
+      return { kind: 'succeeded' }
+    })
+    const owner = new ScheduleDispatcher(async () => db, { inspect, dispatch })
+    try {
+      const at = Date.now() + 60000
+      const task = await new ScheduleRepository(async () => db).create({
+        target: { projectId: 'p', sessionId: 's', agentFrameId: 'f', messageBranchId: 'b' },
+        requestId: 'late',
+        draft: {
+          name: 'Late journal',
+          action: { kind: 'send_session_message', message: 'Check' },
+          rule: { kind: 'once', at, timeZone: 'UTC' }
+        }
+      })
+      const work = await db.scheduleOccurrence.create({
+        data: {
+          id: 'late-work',
+          scheduleId: task.id,
+          scheduleRevision: task.revision,
+          scheduledAt: new Date(at),
+          actionSnapshot: JSON.stringify(task.draft.action),
+          phase: admitted ? 'admitted' : 'dispatching',
+          dispatchAuthorizedAt: admitted ? new Date(at) : null,
+          admittedAt: admitted ? new Date(at) : null,
+          promptMessageId: 'prompt'
+        }
+      })
+      const now = at + 65000
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const first = owner.tick(now)
+      await started.promise
+      await vi.advanceTimersByTimeAsync(10001)
+      vi.useRealTimers()
+      await first
+      const where = { id: work.id }
+      await vi.waitFor(async () =>
+        expect(await db.scheduleOccurrence.findUniqueOrThrow({ where })).toMatchObject({
+          nextAttemptAt: new Date(now + 15000),
+          outcome: null
+        })
+      )
+      if (scenario === 'pause')
+        await db.sessionSchedule.update({ where: { id: task.id }, data: { pausedAt: new Date() } })
+      if (scenario === 'new-attempt')
+        await db.scheduleOccurrence.update({ where, data: { attemptCount: { increment: 1 } } })
+      if (scenario === 'authorized')
+        await db.scheduleOccurrence.update({ where, data: { dispatchAuthorizedAt: new Date() } })
+      gate.resolve()
+      expect((await db.scheduleOccurrence.findUniqueOrThrow({ where })).outcome).toBeNull()
+      expect(dispatch).not.toHaveBeenCalled()
+      await owner.tick(now + 15000)
+      await vi.waitFor(async () =>
+        expect((await db.scheduleOccurrence.findUniqueOrThrow({ where })).outcome).toBe(outcome)
+      )
+      expect(inspect).toHaveBeenCalledTimes(reads)
+      expect(dispatch).toHaveBeenCalledTimes(dispatches)
+    } finally {
+      vi.useRealTimers()
+      gate.resolve()
+      await owner.dispose()
+      await db.$disconnect()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
+
 it('bounds background executions across scans and restart while allowing permission waits', async () => {
   const root = await mkdtemp(join(tmpdir(), 'schedule-capacity-'))
   const db = await createMigratedDatabase(root)
