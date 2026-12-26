@@ -750,6 +750,42 @@ describe('standalone session capability journeys', () => {
     await session.dispose()
   })
 
+  it('retries a read-only tool despite an unresolved deferred invocation', async () => {
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('lost tool acknowledgement'))
+      .mockResolvedValueOnce({ content: text('document contents') })
+    const recoverDeferredTool = vi.fn()
+    const work = tool({ readOnly: true, execute })
+    const session = await openAgentSession(
+      options({
+        tools: [work],
+        model: model(() => [call()]),
+        recoverDeferredTool
+      })
+    )
+
+    await expect(session.prompt(text('read document'))).rejects.toThrow('lost tool acknowledgement')
+    const [unknown] = (await session.inspect()).pending
+    expect(unknown).toBeDefined()
+    await session.defer(unknown.invocationId)
+
+    session.configure({
+      tools: [work],
+      model: model((_request, index) => (index === 0 ? [call()] : [done()]))
+    })
+    await expect(session.prompt(text('read it again'))).resolves.toBe('complete')
+
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(recoverDeferredTool).not.toHaveBeenCalled()
+    const toolMessages = (await session.snapshot()).messages.filter(
+      (message) => message.role === 'tool'
+    )
+    expect(toolMessages.at(-1)).toMatchObject({ content: text('document contents') })
+    expect(toolMessages.at(-1)?.isError).toBeUndefined()
+    await session.dispose()
+  })
+
   it('automatically compacts a long turn, meters the tool-free summary and reloads its projection', async () => {
     const store = createMemoryAgentStore()
     const seed = await openAgentSession(options({ store }))

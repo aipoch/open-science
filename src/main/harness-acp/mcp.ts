@@ -218,6 +218,7 @@ export async function connectHarnessMcp(input: {
             })
           return {
             parameters,
+            readOnly: definition.annotations?.readOnlyHint === true,
             ...(schedule
               ? {
                   description:

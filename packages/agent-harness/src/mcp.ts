@@ -7,6 +7,9 @@ export type McpToolDefinition = {
   description?: string
   inputSchema: Json
   outputSchema?: Json
+  annotations?: {
+    readOnlyHint?: boolean
+  }
 }
 
 /** The host owns the SDK client, connection, credentials, cancellation and remote drain. */
@@ -19,6 +22,8 @@ export type McpToolBinding = Pick<AgentTool, 'validate' | 'authorize'> & {
   parameters?: Json
   description?: string
   scheduling?: AgentTool['scheduling']
+  /** Host-verified projection of the server's read-only annotation. */
+  readOnly?: boolean
   /** Required when a server declares an output schema; use the host's JSON Schema validator. */
   validateOutput?: (value: Json) => void
 }
@@ -169,11 +174,15 @@ export async function loadMcpTools(options: {
       names.add(source.name)
       json(source.inputSchema)
       if (source.outputSchema !== undefined) json(source.outputSchema)
+      const annotations = source.annotations === undefined ? undefined : record(source.annotations)
+      if (annotations?.readOnlyHint !== undefined && typeof annotations.readOnlyHint !== 'boolean')
+        throw new Error('Invalid MCP read-only annotation')
       const descriptor: Readonly<McpToolDefinition> = frozen({
         name: source.name,
         inputSchema: source.inputSchema,
         ...(source.description !== undefined ? { description: source.description } : {}),
-        ...(source.outputSchema !== undefined ? { outputSchema: source.outputSchema } : {})
+        ...(source.outputSchema !== undefined ? { outputSchema: source.outputSchema } : {}),
+        ...(annotations?.readOnlyHint === true ? { annotations: { readOnlyHint: true } } : {})
       })
       const binding = options.bind(descriptor)
       if (!binding) continue
@@ -199,6 +208,7 @@ export async function loadMcpTools(options: {
           description,
           parameters: frozen(parameters),
           scheduling: binding.scheduling ?? 'exclusive',
+          readOnly: binding.readOnly === true,
           validate,
           authorize,
           async execute(args: Json, context: ToolContext) {
