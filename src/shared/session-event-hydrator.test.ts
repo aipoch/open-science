@@ -57,6 +57,57 @@ it('holds later events until a complete Session has been resolved, preserving ev
   expect(onFailure).not.toHaveBeenCalled()
 })
 
+it('reads each covered revision once per backlog, retaining origins, callbacks and order', async () => {
+  const first = deferred<unknown>()
+  const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(session(5))
+  const deliver = vi.fn()
+  const onFailure = vi.fn()
+  const ack = vi.fn()
+  const owner = createSessionEventHydrator({ load, deliver, onFailure })
+  owner.receive(notice(1, 'a'), 100, ack)
+  owner.receive({ channel: 'acp:event', payload: [] }, 100, ack)
+  owner.receive(notice(2, 'b'), 100, ack)
+  owner.receive(notice(3, 'c'), 100, ack)
+  first.resolve(session(4))
+  await new Promise<void>((done) => owner.whenIdle(done))
+  expect(load).toHaveBeenCalledOnce()
+  expect(ack).toHaveBeenCalledTimes(4)
+  expect(deliver.mock.calls.map(([e]) => e.payload.originClientId)).toEqual([
+    'a',
+    undefined,
+    'b',
+    'c'
+  ])
+  owner.receive(notice(4), 100)
+  await new Promise<void>((done) => owner.whenIdle(done))
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(deliver.mock.calls.at(-1)?.[0].payload.session.revision).toBe(5)
+  expect(onFailure).not.toHaveBeenCalled()
+})
+
+it.each(['inline', 'unversioned'] as const)(
+  'requires a fresh read after an %s update in the same backlog',
+  async (kind) => {
+    const first = deferred<unknown>()
+    const load = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(session(5))
+    const deliver = vi.fn()
+    const onFailure = vi.fn()
+    const owner = createSessionEventHydrator({ load, deliver, onFailure })
+    owner.receive(notice(1, 'a'), 100)
+    if (kind === 'inline') {
+      owner.receive({ channel: 'session:updated', payload: { session: session(4) } }, 100)
+      owner.receive(notice(4, 'b'), 100)
+    } else {
+      owner.receive(notice(0, 'b'), 100)
+    }
+    first.resolve(session(4))
+    await new Promise<void>((done) => owner.whenIdle(done))
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(deliver.mock.calls.at(-1)?.[0].payload.session.revision).toBe(5)
+    expect(onFailure).not.toHaveBeenCalled()
+  }
+)
+
 it.each(['session:deleted', 'project:deleted'])(
   'does not resurrect a Session deleted during its read (%s)',
   async (channel) => {
