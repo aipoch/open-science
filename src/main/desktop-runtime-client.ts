@@ -18,6 +18,7 @@ import {
   DesktopRuntimeWriteNotSubmittedError
 } from '../shared/desktop-runtime-recovery'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { desktopRuntimeInfoSchema, type DesktopRuntimeInfo } from './desktop-runtime-info'
 import { waitForRuntimeStopped } from './runtime-stop-confirmation'
 import type { RuntimeDirectoryLease } from './runtime-ownership'
@@ -254,6 +255,8 @@ export async function connectDesktopRuntime(options: {
     if (closed) return
     closed = true
     disconnectCause = error
+    eventHydrator.dispose()
+    eventController.abort()
     if (reason !== 'client-close')
       logger[
         quitting &&
@@ -362,7 +365,13 @@ export async function connectDesktopRuntime(options: {
         : response
     )
     try {
-      send({ ...frame, id }, undefined, continuation || frame.channel === 'sessions:save-session')
+      send(
+        { ...frame, id },
+        undefined,
+        continuation ||
+          frame.kind === 'session-event-read' ||
+          frame.channel === 'sessions:save-session'
+      )
     } catch (error) {
       pending.delete(id)
       throw error
@@ -515,21 +524,30 @@ export async function connectDesktopRuntime(options: {
     decode: parseRpcJson,
     signal: () => eventController.signal
   })
+  const loadSessionForEvent: DesktopRuntimeClient['loadSessionForEvent'] = async (request) => {
+    const read = (): Promise<unknown> =>
+      invokePayload(eventPayloadClient, 'sessions:load-one', [request])
+    try {
+      return await read()
+    } catch (error) {
+      // A failed hydration retires the entire event stream. Reopen just this read once,
+      // after the payload client has released any partial snapshot.
+      if (
+        !(error instanceof ApplicationCommandError) ||
+        (error.code !== 'payload-capacity-busy' && error.code !== 'payload-expired')
+      )
+        throw error
+      await delay(100, undefined, { signal: eventController.signal })
+      return read()
+    }
+  }
   const eventHydrator = createSessionEventHydrator({
-    load: (request) => invokePayload(eventPayloadClient, 'sessions:load-one', [request]),
+    load: loadSessionForEvent,
     deliver: (event) => deliver({ kind: 'event' }, () => options.onEvent(event)),
     onFailure: () =>
       deliver({ kind: 'event' }, () => {
         throw new Error('Session event projection requires reload.')
       })
-  })
-  socket.once('close', () => {
-    eventController.abort()
-    eventHydrator.dispose()
-  })
-  socket.once('error', () => {
-    eventController.abort()
-    eventHydrator.dispose()
   })
   socket.on('message', (bytes, binary) => {
     if (closed) return
@@ -1067,8 +1085,7 @@ export async function connectDesktopRuntime(options: {
     notificationAction: (token, action) => {
       if (!closed) send({ kind: 'notification-action', token, action })
     },
-    loadSessionForEvent: (request) =>
-      invokePayload(eventPayloadClient, 'sessions:load-one', [request]),
+    loadSessionForEvent,
     invokeHost: async (channel, args = [], signal) => {
       const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
         channel,
