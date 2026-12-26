@@ -30,6 +30,7 @@ import {
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
 import { searchTitleRank } from '../../shared/search-text'
+import { normalizeLiteratureSearchTextV1 } from '../../shared/literature-search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -2027,6 +2028,38 @@ describe('LiteratureCatalog', () => {
     expect(new Set(page.entries.map((entry) => 'id' in entry && entry.id))).toEqual(
       new Set([paper.id, collection.id])
     )
+  })
+
+  it('matches legacy collections whose stored name uses full-width characters', async () => {
+    const catalog = await setup()
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Legacy' })
+    await client!.literatureCollection.update({
+      where: { id: collection.id },
+      data: {
+        name: 'ＡＢＣ',
+        nameKey: 'ａｂｃ',
+        description: 'ＦｏｏＢａｒ',
+        normalizedName: normalizeLiteratureSearchTextV1('ＡＢＣ'),
+        normalizedDescription: normalizeLiteratureSearchTextV1('ＦｏｏＢａｒ')
+      }
+    })
+
+    for (const query of ['ABC', 'ＡＢＣ']) {
+      expect(
+        await catalog.search({ scope: 'global-search', entryKind: 'collection', query })
+      ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+      expect(await catalog.search({ scope: 'collections', query })).toMatchObject({
+        totalCount: 1,
+        entries: [{ id: collection.id, name: 'ＡＢＣ' }]
+      })
+    }
+    expect(
+      await catalog.search({ scope: 'global-search', entryKind: 'collection', query: 'foo' })
+    ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+    expect(await catalog.search({ scope: 'collections', query: 'foo' })).toMatchObject({
+      totalCount: 0,
+      entries: []
+    })
   })
 
   it('excludes deleted project membership from item views and counts', async () => {

@@ -103,10 +103,11 @@ describe('Compute Job remote cleanup migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ],
       from: '0025_managed_file_version_foundation',
-      to: '0061_team_literature_links'
+      to: '0062_literature_collection_search'
     })
     await expect(
       client.$queryRawUnsafe<Array<{ remoteCleanupDisposition: string }>>(

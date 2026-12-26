@@ -38,7 +38,7 @@ it('upgrades the prior translation schema without changing its saved records and
   )
   expect(await migrateApplicationDatabase(client)).toMatchObject({
     from: '0049_pascalcase_table_names',
-    to: '0061_team_literature_links',
+    to: '0062_literature_collection_search',
     applied: [
       '0050_literature_translation',
       '0051_literature_reading_status',
@@ -51,7 +51,8 @@ it('upgrades the prior translation schema without changing its saved records and
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
-      '0061_team_literature_links'
+      '0061_team_literature_links',
+      '0062_literature_collection_search'
     ]
   })
   expect(

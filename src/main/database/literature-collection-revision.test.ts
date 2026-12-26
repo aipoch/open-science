@@ -16,12 +16,10 @@ it('backfills collection revisions without changing existing values or hierarchy
   root = await mkdtemp(join(tmpdir(), 'collection-revision-'))
   client = createProjectDbClient(root)
   await createDatabaseAtReleasedManifest(client)
-  await client.literatureCollection.create({
-    data: { id: 'parent', name: 'Parent', nameKey: 'parent', description: 'Saved description' }
-  })
-  await client.literatureCollection.create({
-    data: { id: 'child', name: 'Child', nameKey: 'child', parentId: 'parent' }
-  })
+  await client.$executeRaw`INSERT INTO "LiteratureCollection" (id, name, "nameKey", description, "createdAt", "updatedAt")
+    VALUES ('parent', 'Parent', 'parent', 'Saved description', 1700000000000, 1700000000000)`
+  await client.$executeRaw`INSERT INTO "LiteratureCollection" (id, name, "nameKey", "parentId", "createdAt", "updatedAt")
+    VALUES ('child', 'Child', 'child', 'parent', 1700000000000, 1700000000000)`
   const sql =
     'SELECT "id", "name", "description", "parentId", "createdAt", "updatedAt" FROM "LiteratureCollection" ORDER BY "id"'
   const before = await client.$queryRawUnsafe(sql)
@@ -54,7 +52,8 @@ it('backfills collection revisions without changing existing values or hierarchy
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
-      '0061_team_literature_links'
+      '0061_team_literature_links',
+      '0062_literature_collection_search'
     ]
   })
   expect(await client.$queryRawUnsafe(sql)).toEqual(before)

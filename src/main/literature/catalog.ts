@@ -115,6 +115,15 @@ type LiteratureCatalogClient = Pick<
   | 'pdfAnnotation'
 >
 
+type LiteratureCollectionSearchRow = Prisma.LiteratureCollectionGetPayload<{
+  include: {
+    smart: true
+    _count: {
+      select: { items: { where: { item: { deletedAt: null; mergedIntoItemId: null } } } }
+    }
+  }
+}>
+
 // Kept in the main-process preview snapshot, never accepted from the renderer.
 export type CollectedReferenceInspection = CollectedIdentity & { reviewedTargets: string[] }
 
@@ -863,6 +872,7 @@ class LiteratureCatalog {
     if (request.scope === 'collections') {
       const where = {
         ...(request.parentId ? { parentId: request.parentId } : {}),
+        ...(query ? { normalizedName: { contains: normalizeSearchText(query) } } : {}),
         ...(request.itemId || request.projectId
           ? {
               OR: [
@@ -885,11 +895,9 @@ class LiteratureCatalog {
                 }
               ]
             }
-          : {}),
-        ...(query ? { name: { contains: query } } : {})
+          : {})
       }
-      const [totalCount, rows] = await Promise.all([
-        client.literatureCollection.count({ where }),
+      const findCollections = (paginate: boolean): Promise<LiteratureCollectionSearchRow[]> =>
         client.literatureCollection.findMany({
           where,
           include: {
@@ -899,10 +907,14 @@ class LiteratureCatalog {
             }
           },
           orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-          skip: offset,
-          take: limit + 1
+          ...(paginate ? { skip: offset, take: limit + 1 } : {})
         })
+      const result = await Promise.all([
+        client.literatureCollection.count({ where }),
+        findCollections(true)
       ])
+      const totalCount = result[0]
+      const rows = result[1]
       return {
         entries: await Promise.all(
           rows.slice(0, limit).map(async (row): Promise<LiteratureCollectionView> => {
@@ -1014,6 +1026,7 @@ class LiteratureCatalog {
     const limit = Math.min(100, Math.max(1, request.limit ?? 50))
     const filter = request.filter
     const query = normalizeSpace(request.query ?? '')
+    const normalizedQuery = normalizeSearchText(query)
     const predicates: Prisma.Sql[] = [
       request.lifecycle === 'deleted'
         ? Prisma.sql`i."deletedAt" IS NOT NULL`
@@ -1126,9 +1139,12 @@ class LiteratureCatalog {
       // Search normalization lower-cases and folds the final sigma. Paper titles are already
       // normalized; collection names persist only a lower-cased comparison key.
       const paperTitle = Prisma.sql`replace(i."normalizedTitle", 'ς', 'σ')`
-      const collectionTitle = Prisma.sql`replace(c."nameKey", 'ς', 'σ')`
       const collectionPredicates: Prisma.Sql[] = []
       if (includeCollections) {
+        if (normalizedQuery)
+          collectionPredicates.push(
+            Prisma.sql`(instr(c."normalizedName", ${normalizedQuery}) > 0 OR instr(c."normalizedDescription", ${normalizedQuery}) > 0)`
+          )
         if (request.updatedAfter !== undefined)
           collectionPredicates.push(Prisma.sql`c."updatedAt" >= ${new Date(request.updatedAfter)}`)
         if (request.projectId) {
@@ -1150,14 +1166,11 @@ class LiteratureCatalog {
             AND NOT EXISTS (SELECT 1 FROM "ProjectDeletionIntent" d WHERE d."projectId" = project.id)
         ))`)
         }
-        if (query)
-          collectionPredicates.push(
-            Prisma.sql`(c.name LIKE ${`%${query}%`} OR c.description LIKE ${`%${query}%`})`
-          )
       }
       const collectionWhere = collectionPredicates.length
         ? Prisma.join(collectionPredicates, ' AND ')
         : Prisma.sql`1 = 1`
+      const collectionRankName = Prisma.sql`replace(c."normalizedName", 'ς', 'σ')`
       // Search stored annotation text only; PDF bytes/rendering are never needed here.
       const quote = Prisma.sql`COALESCE(json_extract(a."selectorJson", '$.selector.exact'), json_extract(a."selectorJson", '$.selector.text'), '')`
       const needle = query.toLowerCase()
@@ -1219,7 +1232,7 @@ class LiteratureCatalog {
             : [],
           includeCollections && !request.countOnly
             ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
-                SELECT c.id, c."updatedAt", ${titleRank(collectionTitle)} AS score
+                SELECT c.id, c."updatedAt", ${titleRank(collectionRankName)} AS score
                 FROM "LiteratureCollection" c WHERE ${collectionWhere}
                 ORDER BY score DESC, c."updatedAt" DESC, c.id ASC LIMIT ${candidateLimit}`)
             : [],
@@ -2235,7 +2248,13 @@ class LiteratureCatalog {
             const collection: { id: string } =
               existing ??
               (await tx.literatureCollection.create({
-                data: { name, nameKey, parentId },
+                data: {
+                  name,
+                  nameKey,
+                  normalizedName: normalizeSearchText(name),
+                  normalizedDescription: '',
+                  parentId
+                },
                 select: { id: true }
               }))
             parentId = collection.id
@@ -2679,7 +2698,12 @@ class LiteratureCatalog {
       createCollection: async (input) =>
         (
           await transaction.literatureCollection.create({
-            data: { ...input, nameKey: input.name.toLowerCase() },
+            data: {
+              ...input,
+              nameKey: input.name.toLowerCase(),
+              normalizedName: normalizeSearchText(input.name),
+              normalizedDescription: normalizeSearchText(input.description ?? '')
+            },
             select: { id: true }
           })
         ).id,
@@ -2687,7 +2711,13 @@ class LiteratureCatalog {
         (
           await transaction.literatureCollection.updateMany({
             where: { id, revision },
-            data: { ...input, nameKey: input.name.toLowerCase(), revision: { increment: 1 } }
+            data: {
+              ...input,
+              nameKey: input.name.toLowerCase(),
+              normalizedName: normalizeSearchText(input.name),
+              normalizedDescription: normalizeSearchText(input.description ?? ''),
+              revision: { increment: 1 }
+            }
           })
         ).count,
       scopeAvailable: async (scope) =>

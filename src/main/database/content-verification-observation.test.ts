@@ -56,7 +56,8 @@ it('adds unknown verification observations without changing historical content o
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
-      '0061_team_literature_links'
+      '0061_team_literature_links',
+      '0062_literature_collection_search'
     ]
   })
   expect(await client.contentBlob.findUnique({ where: { id: 'old' } })).toMatchObject({

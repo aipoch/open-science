@@ -2,11 +2,90 @@ import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { Prisma } from '@prisma/client'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { performance } from 'node:perf_hooks'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { LiteratureCatalog } from './catalog'
+
+it.runIf(process.env.LITERATURE_COLLECTION_SCALE_PROFILE === '10000')(
+  'measures search cost across 10000 collections',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'literature-collection-scale-'))
+    const client = createProjectDbClient(root)
+    const collectionCount = 10_000
+    try {
+      await migrateApplicationDatabase(client)
+      const catalog = new LiteratureCatalog(async () => client)
+      await client.$executeRaw`
+        WITH RECURSIVE rows(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM rows LIMIT ${collectionCount})
+        INSERT INTO "LiteratureCollection" ("id", "name", "nameKey", "description", "normalizedName", "normalizedDescription", "sortOrder", "createdAt", "updatedAt")
+        SELECT
+          'collection-scale-' || rows.i,
+          'Benchmark collection ' || rows.i,
+          'benchmark collection ' || rows.i,
+          'Benchmark description ' || rows.i,
+          'benchmark collection ' || rows.i,
+          'benchmark description ' || rows.i,
+          rows.i,
+          CURRENT_TIMESTAMP,
+          CURRENT_TIMESTAMP
+        FROM rows
+      `
+
+      const query = 'benchmark'
+      const measure = async <T>(
+        run: () => Promise<T>
+      ): Promise<{ result: T; durationMs: number }> => {
+        const started = performance.now()
+        const result = await run()
+        return { result, durationMs: performance.now() - started }
+      }
+      const globalPage = await measure(() =>
+        catalog.search({ scope: 'global-search', query, entryKind: 'collection', limit: 25 })
+      )
+      const globalCount = await measure(() =>
+        catalog.search({
+          scope: 'global-search',
+          query,
+          entryKind: 'collection',
+          countOnly: true,
+          limit: 25
+        })
+      )
+      const collectionPage = await measure(() =>
+        catalog.search({ scope: 'collections', query, limit: 25 })
+      )
+
+      expect(globalPage.result.totalCount).toBe(collectionCount)
+      expect(globalPage.result.entries).toHaveLength(25)
+      expect(globalPage.result.entries[0]).toMatchObject({ name: 'Benchmark collection 0' })
+      expect(globalCount.result).toEqual({ entries: [], totalCount: collectionCount })
+      expect(collectionPage.result.totalCount).toBe(collectionCount)
+      expect(collectionPage.result.entries).toHaveLength(25)
+      expect(collectionPage.result.entries[0]).toMatchObject({ name: 'Benchmark collection 0' })
+
+      console.info(
+        JSON.stringify({
+          literatureCollectionBenchmark: {
+            records: collectionCount,
+            query,
+            globalPageMs: Math.round(globalPage.durationMs),
+            globalCountOnlyMs: Math.round(globalCount.durationMs),
+            collectionPageMs: Math.round(collectionPage.durationMs),
+            heapUsedMiB: Math.round((process.memoryUsage().heapUsed / 2 ** 20) * 10) / 10,
+            rssMiB: Math.round((process.memoryUsage().rss / 2 ** 20) * 10) / 10
+          }
+        })
+      )
+    } finally {
+      await client.$disconnect()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  120_000
+)
 
 it('allows a small catalog write while a large library search is running', async () => {
   const root = await mkdtemp(join(tmpdir(), 'literature-capacity-'))
