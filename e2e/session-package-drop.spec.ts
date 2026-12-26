@@ -90,6 +90,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(firstImport).toHaveCount(1)
   const firstImportId = await firstImport.getAttribute('data-session-id')
 
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
   await page.getByRole('button', { name: 'All projects', exact: true }).click()
   const home = page.getByRole('main')
   const homeCdp = await page.context().newCDPSession(page)
@@ -123,7 +124,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
     expect(await overlay.boundingBox()).toEqual(homeBox)
     const frame = overlay.getByRole('status')
     await expect(frame).toHaveCSS('border-style', 'dashed')
-    await expect(frame.locator('svg')).toHaveAttribute('viewBox', '0 0 116 96')
+    await expect(frame.locator('.lucide-science-package')).toBeVisible()
     await expect(frame).not.toContainText('Destination project')
     expect(await frame.boundingBox()).toEqual({
       x: homeBox.x + 10,

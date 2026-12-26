@@ -49,6 +49,15 @@ const SIDEBAR_TOGGLE_RIGHT_INSET = 38
 const PREVIEW_PANEL_DEFAULT_SIZE = 40
 const PREVIEW_PANEL_DEFAULT_SIZE_CSS = `${PREVIEW_PANEL_DEFAULT_SIZE}%`
 const PREVIEW_PANEL_MIN_OPEN_SIZE = 30
+
+function availablePanelWidth(group: HTMLElement): number {
+  // Dividers occupy space outside the percentage-based panel allocation.
+  return Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
+    (sum, child) => sum + child.getBoundingClientRect().width,
+    0
+  )
+}
+
 const useNotebookOutputDragWidth = (
   separatorRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean
@@ -127,6 +136,7 @@ type AnimatedResizablePanelOptions = {
 }
 
 type AnimatedResizablePanel = {
+  animatePanelSize: (percentage: number, direction: PanelAnimationDirection) => void
   animationTarget: number | null
   panelRef: React.RefObject<PanelImperativeHandle | null>
   separatorRef: React.RefObject<HTMLDivElement | null>
@@ -354,6 +364,7 @@ const useAnimatedResizablePanel = ({
   )
 
   return {
+    animatePanelSize,
     panelRef,
     separatorRef,
     animationTarget,
@@ -399,6 +410,8 @@ type PreviewPanelLayoutPort = {
 const useWorkspacePanelLayout = (
   previewPort: PreviewPanelLayoutPort,
   mobileSidebarDialogRef: React.RefObject<HTMLDivElement | null>,
+  projectId: string,
+  tabs: WorkspaceTabs,
   sidebarOpenRequest?: number
 ): WorkspacePanelLayout => {
   const { t } = useTranslation()
@@ -512,16 +525,32 @@ const useWorkspacePanelLayout = (
     collapseFocusTargetRef: previewToggleRef
   })
 
+  const request = useWorkspaceTabs((state) => state.panelRequest)
+  const applyPanelRequest = useEffectEvent(() => {
+    if (!request || useWorkspaceTabs.getState().panelRequest !== request) return
+    useWorkspaceTabs.setState({ panelRequest: undefined })
+    if (isMobile || projectId !== request.projectId) return
+    if (request.action === 'collapse-sidebar') {
+      if (tabs.conversation.active === request.tab)
+        sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
+      return
+    }
+    if (tabs.preview.active !== request.tab || previewPort.state !== 'open') return
+    const group = preview.separatorRef.current?.parentElement
+    const available = group && availablePanelWidth(group)
+    if (available)
+      preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
+  })
+  useLayoutEffect(() => {
+    applyPanelRequest()
+  }, [request])
+
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return
     const group = preview.separatorRef.current?.parentElement
     const panel = group?.querySelector<HTMLElement>(':scope > #right-panel-resizable')
     if (!group || !panel) return
-    // Separators take space outside the percentage-based panel allocation.
-    const available = Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
-      (sum, child) => sum + child.getBoundingClientRect().width,
-      0
-    )
+    const available = availablePanelWidth(group)
     const width = (available * preview.animationTarget) / 100
     if (!width) return
     panel.style.setProperty('--notebook-opening-extra-width', `calc(${width}px - 100cqw)`)
@@ -776,6 +805,8 @@ const WorkspacePanelLayout = ({
   const { groupRef, isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
     previewPort,
     mobileSidebarDialogRef,
+    projectId,
+    tabs,
     sidebarOpenRequest
   )
   useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)
