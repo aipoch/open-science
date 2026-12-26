@@ -804,7 +804,14 @@ export type AcpContinueNotebookExecutionRequest = AcpPromptRequest & {
   refusalId: string
 }
 
+export type PackageRetryTarget = {
+  language: 'python' | 'r'
+  runtimeId: string
+}
+
 export type AcpPromptRequest = {
+  /** Restricts this user-confirmed retry to the selected interpreter for this turn. */
+  packageRetryTarget?: PackageRetryTarget
   // Electron's ordinary composer send may recover a rolled-back preparation.
   recoverPreparation?: true
   sendAttempt?: import('./send-attempt-diagnostics').SendAttemptIdentity

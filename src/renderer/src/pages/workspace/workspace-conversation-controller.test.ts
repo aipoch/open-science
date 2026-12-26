@@ -680,6 +680,40 @@ describe('workspace conversation controller', () => {
     }
   )
 
+  it.each([
+    ['session-a', 'hello', 'exact request'],
+    ['session-b', 'hello', undefined],
+    ['session-a', 'edited', undefined]
+  ])(
+    'only sends package instructions for the original draft in %s (%s)',
+    async (sessionId, text, expected) => {
+      const input = options()
+      const hook = renderController(input)
+      mounted.push(hook)
+      await act(async () =>
+        hook.result.current.actions.submit.draft({
+          forcedSkillIds: [],
+          packageDraft: {
+            sessionId,
+            text,
+            instructions: 'exact request',
+            target: { language: 'python', runtimeId: 'chosen' }
+          }
+        })
+      )
+      const sent = vi.mocked(input.runtime.sendMessage).mock.calls[0][0]
+      expect(sent.text).toBe('hello')
+      expect(sent.packageInstructions).toEqual(
+        expected
+          ? {
+              text: expected,
+              target: { language: 'python', runtimeId: 'chosen' }
+            }
+          : undefined
+      )
+    }
+  )
+
   it('admits and sends a structured annotation without message text', async () => {
     const annotation = {
       id: 'annotation-1',

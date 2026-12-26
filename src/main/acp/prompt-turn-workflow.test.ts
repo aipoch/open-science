@@ -159,6 +159,7 @@ const createHarness = (
     notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
     assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
+    artifactPublicationPrompt?: AcpPromptTurnWorkflowOptions['environment']['artifactPublicationPrompt']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -358,6 +359,7 @@ const createHarness = (
     assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
       connection: input.connection,
+      artifactPublicationPrompt: input.artifactPublicationPrompt,
       authorizedDirectories: input.authorizedDirectories,
       backend: () => runtimeBackend,
       tooling: () => ({ artifacts: true, notebook: true, skillImport: true }),
@@ -954,7 +956,8 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.artifacts.open).toHaveBeenCalledWith(
       's1',
       expect.any(String),
-      admittedProvenance
+      admittedProvenance,
+      expect.any(Object)
     )
     expect(activeInteractionProvenance).toEqual(admittedProvenance)
   })
@@ -972,6 +975,37 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.owner.current('s1')).toBeUndefined()
     expect(harness.executor).not.toHaveBeenCalled()
     expect(harness.journal).not.toContain('start')
+  })
+
+  it('preserves the package retry target when reopening for artifact publication', async () => {
+    const packageRetryTarget = { language: 'python' as const, runtimeId: 'python-1' }
+    const harness = createHarness({
+      artifactPublicationPrompt: () => 'Publish report.csv',
+      execute: async (input) => {
+        await input.beforeDispatch()
+        await input.onAccepted()
+        input.routeNotification({
+          sessionId: 'provider-1',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'notebook-1',
+            title: 'open_science_notebook_run_code',
+            status: 'completed',
+            rawOutput: { workingFiles: [{ relativePath: 'report.csv' }] }
+          }
+        })
+        input.captureStop({ stopReason: 'end_turn' })
+        return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
+      }
+    })
+    harness.artifacts.sealForPublication.mockResolvedValue('empty')
+
+    await harness.workflow.run({ ...request(), packageRetryTarget }, { kind: 'user' })
+
+    expect(harness.artifacts.open).toHaveBeenCalledTimes(2)
+    const [initial, reopened] = harness.artifacts.open.mock.calls
+    expect(initial[3]?.packageRetryTarget).toEqual(packageRetryTarget)
+    expect(reopened[3]).toBe(initial[3])
   })
 
   it('activates a framework-owned current Session before provider dispatch', async () => {
@@ -1427,9 +1461,14 @@ describe('AcpPromptTurnWorkflow', () => {
       stopReason: 'cancelled'
     })
 
-    expect(harness.artifacts.open).toHaveBeenCalledWith('s1', expect.any(String), {
-      promptMessageId: 'message-1'
-    })
+    expect(harness.artifacts.open).toHaveBeenCalledWith(
+      's1',
+      expect.any(String),
+      {
+        promptMessageId: 'message-1'
+      },
+      expect.any(Object)
+    )
     expect(harness.preparation).not.toHaveBeenCalled()
     expect(harness.executor).not.toHaveBeenCalled()
     const [handles, outcome] = harness.finalizer.mock.calls[0]

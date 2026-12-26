@@ -139,7 +139,6 @@ test('Windows Notebook executes in the same lane while legacy cleanup is unconfi
     await page.screenshot({ path: testInfo.outputPath('degraded.png'), fullPage: true })
 
     // Wait for a scan to finish without proof before publishing the result outside the ledger.
-    await expect.poll(() => readFile(proof.requestPath, 'utf8').catch(() => '')).toBe(proof.token)
     await expect
       .poll(async () => {
         const path = await app.captureMainLog('windows-kernel-recovery.log')
@@ -152,6 +151,7 @@ test('Windows Notebook executes in the same lane while legacy cleanup is unconfi
         )
       })
       .toBe(true)
+    await expect(readFile(proof.requestPath)).rejects.toMatchObject({ code: 'ENOENT' })
     await writeFile(
       proof.path,
       JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })

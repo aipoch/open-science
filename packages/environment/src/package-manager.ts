@@ -100,6 +100,9 @@ export type InstallRequest<Context = unknown> = {
 // fallback) — useful to verify the path taken, especially when conda falls back.
 export type InstallResult = {
   ok: boolean
+  reason?: 'kernel_in_use' | 'kernel_cleanup_unverified' | 'kernel_record_unreadable'
+  installerStarted?: false
+  failureStage?: 'verification'
   needsRestart: boolean
   log: string
   // Stable user-facing target name resolved from the session binding. Unlike prefix, this is safe to

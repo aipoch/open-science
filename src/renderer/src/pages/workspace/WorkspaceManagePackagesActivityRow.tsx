@@ -2,6 +2,8 @@
  * structure: result-led package ledger · states: loading · warning · error · success
  * contrast: pass · pre-emit critique: P5 H5 E5 S5 R5 V5
  */
+import { PackageRecovery } from './PackageRecovery'
+import { Alert } from '@/components/ui/alert'
 import type { ToolActivity } from '@/stores/session-store-contract'
 import { cn } from '@/lib/utils'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -111,6 +113,7 @@ const WorkspaceManagePackagesActivityRow = ({
 }: WorkspaceManagePackagesActivityRowProps): React.JSX.Element => {
   const { t } = useTranslation()
   const [now, setNow] = useState(() => Date.now())
+  const [dismissed, setDismissed] = useState<string>()
   const input = managePackagesInput(activity)
   const requestedPackages = Array.isArray(input?.packages)
     ? input.packages.filter((value): value is string => typeof value === 'string')
@@ -119,13 +122,32 @@ const WorkspaceManagePackagesActivityRow = ({
   const isRemoving = input?.operation === 'uninstall'
   const isActive = phase === 'executing'
   const result = parseManagePackagesResult(activity)
-  const isFailed = phase === 'failed' || result?.ok === false
-  const failureMessage =
-    typeof result?.error === 'string' && result.error.trim()
+  const fallback = result ? undefined : getManagePackagesFallbackText(activity)
+  const legacy =
+    result?.ok !== true &&
+    result?.reason === undefined &&
+    result?.installerStarted === undefined &&
+    (result?.error ?? fallback) ===
+      'Notebook processes using this environment could not be stopped.'
+  const unconfirmed = phase === 'completed' && result?.ok !== true && result?.ok !== false
+  const isFailed = phase === 'failed' || result?.ok === false || unconfirmed
+  const checking = isActive && !isRemoving && result?.installerStarted === false
+  const refusal = legacy
+    ? 'kernel_cleanup_unverified'
+    : result?.ok === false &&
+        result.installerStarted === false &&
+        result.needsRestart === false &&
+        (result.reason === 'kernel_cleanup_unverified' ||
+          result.reason === 'kernel_record_unreadable' ||
+          result.reason === 'kernel_in_use')
+      ? result.reason
+      : undefined
+  const target = result?.target as Record<string, unknown> | undefined
+  const failureMessage = refusal
+    ? null
+    : typeof result?.error === 'string' && result.error.trim()
       ? result.error.trim()
-      : result
-        ? null
-        : getManagePackagesFallbackText(activity)
+      : fallback
   const needsRestart = result?.needsRestart === true
   const packageChanges = Array.isArray(result?.packageChanges)
     ? result.packageChanges.filter(
@@ -189,7 +211,11 @@ const WorkspaceManagePackagesActivityRow = ({
     })
     return change
       ? detailFromChange(change)
-      : { name, identity: normalizePackageIdentityPart(name) }
+      : {
+          name,
+          identity: normalizePackageIdentityPart(name),
+          version: refusal ? spec.match(/==([\w.+-]+)$/u)?.[1] : undefined
+        }
   })
   for (const change of requestedChanges) {
     const detail = detailFromChange(change)
@@ -213,55 +239,77 @@ const WorkspaceManagePackagesActivityRow = ({
     !result.method &&
     packageChanges.length > 0 &&
     packageChanges.every((change) => change.change === 'unchanged')
-  const installer = noInstallerNeeded
-    ? null
-    : typeof result?.method === 'string' && result.method.trim()
-      ? result.method === 'biocmanager'
-        ? t('Bioconductor')
-        : result.method === 'github'
-          ? 'GitHub'
-          : result.method.trim()
-      : input?.installer === 'biocmanager'
-        ? t('Bioconductor')
-        : input?.installer === 'github'
-          ? 'GitHub'
-          : input?.usePip === true
-            ? 'pip'
-            : 'conda'
+  const installer =
+    refusal || noInstallerNeeded || checking || (isFailed && !result?.method)
+      ? null
+      : typeof result?.method === 'string' && result.method.trim()
+        ? result.method === 'biocmanager'
+          ? t('Bioconductor')
+          : result.method === 'github'
+            ? 'GitHub'
+            : result.method.trim()
+        : input?.installer === 'biocmanager'
+          ? t('Bioconductor')
+          : input?.installer === 'github'
+            ? 'GitHub'
+            : input?.usePip === true
+              ? 'pip'
+              : 'conda'
   const environmentName =
     typeof result?.environmentName === 'string' && result.environmentName.trim()
       ? result.environmentName.trim()
-      : null
-  const useActionLabel = isActive || isFailed
+      : typeof target?.environmentName === 'string'
+        ? target.environmentName
+        : typeof target?.label === 'string'
+          ? target.label
+          : null
   const elapsedUntil = isActive ? now : activity.updatedAt
   const showDetails = isActive || isExpanded
-  const actionLabel = isRemoving
-    ? useActionLabel
-      ? count > 0
-        ? t('Removing {{count}} packages', {
-            count,
-            defaultValue_one: 'Removing {{count}} package'
-          })
-        : t('Removing packages')
-      : count > 0
-        ? t('Removed {{count}} packages', {
-            count,
-            defaultValue_one: 'Removed {{count}} package'
-          })
-        : t('Removed packages')
-    : useActionLabel
-      ? count > 0
-        ? t('Installing {{count}} packages', {
-            count,
-            defaultValue_one: 'Installing {{count}} package'
-          })
-        : t('Installing packages')
-      : count > 0
-        ? t('Installed {{count}} packages', {
-            count,
-            defaultValue_one: 'Installed {{count}} package'
-          })
-        : t('Installed packages')
+  const verificationFailed =
+    result?.failureStage === 'verification' ||
+    (result?.verification as { result?: string } | undefined)?.result === 'failure'
+  const installerFailed =
+    Array.isArray(result?.attempts) &&
+    result.attempts.some((attempt) => attempt?.status === 'failed')
+  const operationLabel = (): string => {
+    if (refusal)
+      return isRemoving ? t('Removal has not started') : t('Installation has not started')
+    if (unconfirmed) return isRemoving ? t('Removal unconfirmed') : t('Installation unconfirmed')
+    if (checking) return t('Checking environment…')
+    if (isFailed) {
+      if (verificationFailed) return t('Package verification failed')
+      if (isRemoving) return t('Removal failed')
+      return installerFailed ? t('Installer failed') : t('Installation failed')
+    }
+    return isRemoving
+      ? isActive
+        ? count > 0
+          ? t('Removing {{count}} packages', {
+              count,
+              defaultValue_one: 'Removing {{count}} package'
+            })
+          : t('Removing packages')
+        : count > 0
+          ? t('Removed {{count}} packages', {
+              count,
+              defaultValue_one: 'Removed {{count}} package'
+            })
+          : t('Removed packages')
+      : isActive
+        ? count > 0
+          ? t('Installing {{count}} packages', {
+              count,
+              defaultValue_one: 'Installing {{count}} package'
+            })
+          : t('Installing packages')
+        : count > 0
+          ? t('Installed {{count}} packages', {
+              count,
+              defaultValue_one: 'Installed {{count}} package'
+            })
+          : t('Installed packages')
+  }
+  const actionLabel = operationLabel()
 
   useEffect(() => {
     if (!isActive) return undefined
@@ -349,6 +397,26 @@ const WorkspaceManagePackagesActivityRow = ({
           ›
         </span>
       </button>
+      {refusal && dismissed !== refusal && (
+        <Alert
+          level="warning"
+          onDismiss={() => setDismissed(refusal)}
+          description={
+            refusal === 'kernel_record_unreadable'
+              ? t('The kernel record could not be read.')
+              : refusal === 'kernel_in_use'
+                ? t('A task is using this environment. Check again when it finishes.')
+                : t('Could not verify whether the kernel released this environment.')
+          }
+        >
+          <PackageRecovery
+            key={JSON.stringify([activity.id, refusal, target, input])}
+            reason={refusal}
+            input={input}
+            target={target}
+          />
+        </Alert>
+      )}
       <WorkspaceCollapsiblePanel isOpen={showDetails && packageDetails.length > 0}>
         <div className="ml-[26px] border-y border-border-200" data-testid="manage-packages-details">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 border-b border-border-200 px-2.5 py-1.5 text-[11px] font-medium text-text-200 sm:grid-cols-[minmax(0,1fr)_minmax(76px,auto)_minmax(88px,auto)]">
@@ -358,21 +426,26 @@ const WorkspaceManagePackagesActivityRow = ({
           </div>
           <div className="divide-y divide-border-200">
             {packageDetails.map((detail, index) => {
-              const changeLabel = isActive
-                ? isRemoving
-                  ? t('Removing…')
-                  : t('Installing…')
-                : detail.change === 'updated'
-                  ? t('Updated')
-                  : detail.change === 'removed'
-                    ? t('Removed')
-                    : detail.change === 'unchanged'
-                      ? t('Unchanged')
-                      : detail.change === 'installed'
-                        ? t('Installed')
-                        : isFailed
-                          ? t('Failed')
-                          : t('Installed')
+              const changeLabel =
+                refusal || unconfirmed
+                  ? actionLabel
+                  : checking
+                    ? t('Checking…')
+                    : isActive
+                      ? isRemoving
+                        ? t('Removing…')
+                        : t('Installing…')
+                      : detail.change === 'updated'
+                        ? t('Updated')
+                        : detail.change === 'removed'
+                          ? t('Removed')
+                          : detail.change === 'unchanged'
+                            ? t('Unchanged')
+                            : detail.change === 'installed'
+                              ? t('Installed')
+                              : isFailed
+                                ? t('Failed')
+                                : t('Installed')
 
               return (
                 <div
@@ -498,7 +571,7 @@ const WorkspaceManagePackagesActivityRow = ({
               <div className="flex items-center justify-between gap-3 text-[11px] text-text-100">
                 <span>{t('This can take several minutes')}</span>
                 <span className="shrink-0 text-status-info-foreground dark:text-status-info-dark-foreground">
-                  {isRemoving ? t('Removing…') : t('Installing…')}
+                  {checking ? t('Checking…') : isRemoving ? t('Removing…') : t('Installing…')}
                 </span>
               </div>
               <div
@@ -508,7 +581,7 @@ const WorkspaceManagePackagesActivityRow = ({
                 <div className="install-progress-indeterminate h-full w-1/3 rounded-full bg-status-info-foreground motion-reduce:animate-none dark:bg-status-info-dark-foreground" />
               </div>
             </>
-          ) : isFailed ? (
+          ) : isFailed && !refusal ? (
             annotateTerminalText(
               <p
                 className="line-clamp-2 break-words text-[12px] text-status-failure-foreground dark:text-status-failure-dark-foreground"
