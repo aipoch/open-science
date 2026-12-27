@@ -695,7 +695,7 @@ test('previews a speech service without enabling it and explicitly selects a TTS
       expect((await narrowPreview.boundingBox())!.height).toBe(idleHeight)
       await web.screenshot({ path: testInfo.outputPath('web-speech.png') })
       await expect(settings.getByText(/Reading aloud sends the AI answer text/)).toBeVisible()
-      // Exercise both bridges against the loopback service, including lease continuity.
+      // The Web bridge reuses the completed answer cached by the desktop request.
       for (const surface of [page, web]) {
         const result = await surface.evaluate(async () => {
           const requestId = crypto.randomUUID()
@@ -720,11 +720,10 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     } finally {
       await web.close()
     }
-    expect(requests).toHaveLength(9)
-    for (const offset of [5, 7]) {
-      expect(requests[offset]).toMatchObject({ body: { input: 'A 组 p < 0.05，B 组 p > 0.10。' } })
-      expect(requests[offset + 1]).toMatchObject({ body: { input: 'b'.repeat(475) } })
-    }
+    expect(requests.slice(5)).toMatchObject([
+      { body: { input: 'A 组 p < 0.05，B 组 p > 0.10。' } },
+      { body: { input: 'b'.repeat(475) } }
+    ])
     expect(requests[1]).toEqual(requests[0])
     expect(requests[2]).toMatchObject({ path: '/v1/audio/speech', body: { voice: 'second' } })
     expect(requests[3]).toEqual(requests[0])

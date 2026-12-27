@@ -2116,7 +2116,8 @@ test('opens duplicate image names and a large linked image from the copied promp
     .locator('input[webkitdirectory]')
     .setInputFiles(root)
   await expect(dialog.getByTitle('large.png')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
+  const help = dialog.getByRole('button', { name: 'Help for introduction.html' })
+  await help.click()
   await page.getByRole('button', { name: 'Copy prompt', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
   const copied = await app.readClipboardText()
@@ -2153,7 +2154,10 @@ test('opens duplicate image names and a large linked image from the copied promp
     )
     .join('<br>')
   await page.keyboard.press('Escape')
-  await fillSource(dialog.getByRole('textbox', { name: 'introduction.html' }), html)
+  await expect(help).toBeFocused()
+  const editor = dialog.getByRole('textbox', { name: 'introduction.html' })
+  await fillSource(editor, html)
+  await expect.poll(() => visibleSource(editor)).toBe(html)
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
@@ -4752,7 +4756,8 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
     // Read the shared base color instead of a hover color left by the upload interaction.
     await filesTab.hover()
-    const colors = await fileUpload.evaluate((element) => {
+    const colors = await fileUpload.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
       const { backgroundColor, color } = getComputedStyle(element)
       return { backgroundColor, color }
     })
@@ -5207,23 +5212,28 @@ test('validates local resources and exports selected session resources flat', as
   const linkedRows = [
     {
       name: dataName,
-      firstControl: dialog.getByRole('button', { name: `Remove attachment ${dataName}` })
+      controls: [
+        filesPanel.getByRole('button', { name: 'Preview', exact: true }),
+        filesPanel.getByRole('button', { name: `Remove attachment ${dataName}` })
+      ]
     },
     {
       name: 'package-methods',
-      firstControl: skills.getByRole('checkbox', { name: 'package-methods' })
+      controls: [skills.getByRole('checkbox', { name: 'package-methods' })]
     }
   ]
   for (const activation of ['pointer', 'keyboard']) {
-    for (const { name, firstControl } of linkedRows) {
+    for (const { name, controls } of linkedRows) {
       const link = notePreview.getByRole('link', { name, exact: true })
       if (activation === 'pointer') await link.click()
       else await link.press('Enter')
 
       const row = dialog.locator('[data-package-note-row]').filter({ hasText: name })
       await expect(row).toBeFocused()
-      await page.keyboard.press('Tab')
-      await expect(firstControl).toBeFocused()
+      for (const control of controls) {
+        await page.keyboard.press('Tab')
+        await expect(control).toBeFocused()
+      }
     }
   }
 
