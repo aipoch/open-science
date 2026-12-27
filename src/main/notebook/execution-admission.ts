@@ -198,12 +198,21 @@ export const createNotebookExecutionAdmission = (options: {
       let state: MemoryPolicyObservation
       try {
         policy = await options.policy()
-        state = await policy.getState({
-          signal: options.signal,
-          executionScope: options.executionScope,
-          force: options.force === true,
-          ...(options.freshAfterPending ? { freshAfterPending: true } : {})
-        })
+        const read = (force: boolean): Promise<MemoryPolicyObservation> =>
+          policy!.getState({
+            signal: options.signal,
+            executionScope: options.executionScope,
+            force: force || options.force === true,
+            ...(force || options.freshAfterPending ? { freshAfterPending: true } : {})
+          })
+        state = await read(false)
+        if (state.status === 'unavailable' && state.reason.code === 'sample-expired') {
+          // A sample can expire while it is being collected (for example when the event loop
+          // was blocked). That is a transient observation-authority miss, not a memory
+          // verdict. Take one fresh sample before refusing; the retry is bounded and the
+          // new sample still has to pass the same freshness, suspend and pressure rules.
+          state = await read(true)
+        }
       } catch (error) {
         options.signal?.throwIfAborted()
         if (error instanceof NotebookExecutionAdmissionError) throw error
