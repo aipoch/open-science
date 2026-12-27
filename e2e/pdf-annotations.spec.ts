@@ -156,12 +156,15 @@ test('imports external notes, preserves provenance through undo, and persists an
   const toolbar = page.getByRole('tablist', { name: 'PDF reading mode' })
   // Exercise the production split controls in Electron, including the PDF-specific hover pin.
   const markTrigger = page.getByRole('button', { name: 'Mark style', exact: true })
+  // Hidden Electron windows default to reduced motion, which disables the presence animation.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await markTrigger.hover()
   const splitPanel = page.locator('[data-split-panel][data-state="open"]')
   await expect(splitPanel).toBeVisible()
   await expect(splitPanel).toHaveAttribute('data-connected', 'true')
   await expect(splitPanel).toHaveCSS('animation-name', 'split-button-present')
   await expect(splitPanel).toHaveCSS('transform', 'none')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await markTrigger.click()
   await page.mouse.move(10, 700)
   await expect(splitPanel).toBeVisible()
