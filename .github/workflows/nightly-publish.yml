@@ -306,7 +306,7 @@ jobs:
 
       - name: Publish nightly pre-release
         if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           tag_name: nightly
           target_commitish: ${{ env.SOURCE_SHA }}
