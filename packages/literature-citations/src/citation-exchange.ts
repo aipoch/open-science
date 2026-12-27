@@ -70,6 +70,23 @@ export const exportRisFields = (item: CslItem): string => {
   return fields.map(([tag, value]) => `${tag}  - ${lineValue(value)}\n`).join('')
 }
 
+// Y2 is the RIS access date. citeme-engine-wasm 0.3.8 reads it as a publication date that replaces
+// PY, Y1 and an earlier DA, so the engine must not see it; importRisFields maps it instead.
+export const withoutRisAccessDate = (record: string): string =>
+  record.replace(/^[ \t]*Y2[ \t]+-.*(?:\r?\n|$)/gmu, '')
+
+// Exporters may append a time or trailing separators. Unusable access dates are ignored because
+// they must not reject the reference.
+const risAccessDate = (value: string): number[] | undefined => {
+  const match = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?!\d)/u.exec(value)
+  if (!match) return undefined
+  const [year, month, day] = match.slice(1).map(Number) as [number, number, number]
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getTime() >= 0 && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? [year, month, day]
+    : undefined
+}
+
 export const importRisFields = (
   input: string,
   entry: Record<string, unknown>
@@ -108,6 +125,9 @@ export const importRisFields = (
           // Unrecognized notes never override the ordinary RIS creator fields.
         }
       }
+    } else if (tag === 'Y2') {
+      const accessed = risAccessDate(value)
+      if (accessed) result.accessed = { 'date-parts': [accessed] }
     } else if (tag === 'ET') result.edition = value
     else if (tag === 'J2') result['container-title-short'] = value
     else if (tag === 'A4' || tag === 'ED' || tag === editorTag) {
