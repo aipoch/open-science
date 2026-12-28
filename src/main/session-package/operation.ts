@@ -14,6 +14,7 @@ import { ApplicationCommandError } from '../../shared/application-command-contra
 import type { PackageFileSelection } from '../../shared/session-package'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { pendingPreviewMetadata } from '../uploads/package-attachment-pending'
 import { withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
@@ -55,6 +56,7 @@ type AttachmentRemoval =
 export class PackageExportBlockedError extends Error {}
 
 type ExportSelection = PackageFileSelection & {
+  desktopCallerId?: string
   packageAttachments?: PackageSelectionSummary['packageAttachments']
 }
 
@@ -345,6 +347,7 @@ export class SessionPackageOperation {
   ): void {
     if (!this.current) return
     const { introduction, introductionPages } = draft
+    const operationId = this.current.id
     let htmlDraftId = format === 'html' ? this.current.htmlDraftId : undefined
     if (format === 'html' && introductionPages !== undefined)
       throw new Error('Package description pages require Markdown.')
@@ -368,6 +371,18 @@ export class SessionPackageOperation {
       htmlDraftId,
       packageAttachmentDraft: {
         ...draft,
+        // Reconstruct preview metadata from the host-owned transfer for renderer recovery.
+        files: draft.files.map((row) => {
+          const pendingPreview =
+            row.pendingId &&
+            !isPackageIntroductionFilename(row.originalName) &&
+            pendingPreviewMetadata(operationId, row.pendingId)
+          if (pendingPreview) return { ...row, pendingPreview }
+          if (!row.pendingPreview) return row
+          const file = { ...row }
+          delete file.pendingPreview
+          return file
+        }),
         introductionFormat:
           draft.introductionFormat ??
           (introduction !== undefined || introductionPages ? format : undefined),
@@ -515,7 +530,10 @@ export class SessionPackageOperation {
     return selected
   }
 
-  respond(request: PackageOperationRequest): PackageOperationSnapshot | null {
+  respond(
+    request: PackageOperationRequest,
+    desktopCallerId?: string
+  ): PackageOperationSnapshot | null {
     if (request.action === 'snapshot') return this.snapshot
     if (
       request.action === 'agent-export' ||
@@ -636,6 +654,7 @@ export class SessionPackageOperation {
         exportDestination: request.destination ?? 'local'
       }
       this.selection({
+        ...(desktopCallerId ? { desktopCallerId } : {}),
         excludedStorageKeys: [...keys],
         includePdfNotes: request.includePdfNotes === true,
         ...(packageAttachments ? { packageAttachments } : {}),

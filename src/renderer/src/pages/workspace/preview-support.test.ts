@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getPreviewFormat,
   getPreviewFormatForFile,
+  hasPreviewRenderer,
   getPreviewThumbnailReadEncoding
 } from './preview-support'
 
@@ -105,6 +106,9 @@ describe('preview support format detection', () => {
   })
 
   it('derives the preview format from source-neutral file metadata', () => {
+    expect(hasPreviewRenderer({ name: 'data', mimeType: 'text/csv' })).toBe(true)
+    expect(hasPreviewRenderer({ name: 'plot.constructor' })).toBe(false)
+    expect(hasPreviewRenderer({ name: 'example.zip' })).toBe(false)
     expect(getPreviewFormatForFile({ name: 'results.csv', mimeType: 'text/plain' })).toBe('csv')
     expect(getPreviewFormatForFile({ name: 'analysis.treefile' })).toBe('text')
     expect(getPreviewFormatForFile({ name: 'analysis.R' })).toBe('code')

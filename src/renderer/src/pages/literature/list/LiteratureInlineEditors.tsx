@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils'
 import type { LiteratureItemType } from '@aipoch/literature-citations/contracts'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
+import { LiteratureSearchHighlight } from './LiteratureSearchHighlight'
 
 export function LiteratureRatingControl({
   value,
@@ -127,11 +128,13 @@ export function LiteratureTypeControl({
 
 export function LiteratureNoteControl({
   entry,
+  query,
   disabled = false,
   onCommit
 }: Readonly<{
   disabled?: boolean
   entry: LiteratureItemView
+  query?: string
   onCommit: (
     base: LiteratureItemView,
     note: string,
@@ -142,6 +145,7 @@ export function LiteratureNoteControl({
   const [edit, setEdit] = useState<{ base: LiteratureItemView; draft: string }>()
   const [isSaving, setIsSaving] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [focused, setFocused] = useState(false)
   const savingRef = useRef(false)
   const recoveryRef = useRef<
     { note: string; reload: () => Promise<LiteratureItemView> } | undefined
@@ -151,6 +155,8 @@ export function LiteratureNoteControl({
   // A dirty draft keeps its original full item and revision, including across rating refreshes.
   const base = dirty ? edit.base : entry
   const draft = dirty ? edit.draft : (entry.item.personalNote ?? '')
+  const searchQuery = query ?? ''
+  const showSearchPreview = !disabled && !focused && Boolean(draft) && searchQuery.trim().length > 0
 
   const commitNote = async (): Promise<void> => {
     if (cancelNextBlurRef.current) {
@@ -197,7 +203,15 @@ export function LiteratureNoteControl({
   }
 
   return (
-    <div>
+    <div className="relative">
+      {showSearchPreview ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center overflow-hidden px-2 text-xs whitespace-pre"
+        >
+          <LiteratureSearchHighlight text={draft} query={searchQuery} />
+        </div>
+      ) : null}
       <Input
         value={draft}
         readOnly={isSaving || disabled}
@@ -205,9 +219,10 @@ export function LiteratureNoteControl({
         aria-busy={isSaving}
         aria-invalid={failed || undefined}
         placeholder={t('Add a note…')}
-        className="h-8 border-transparent bg-transparent px-2 text-xs hover:border-border hover:bg-bg-100 focus-visible:border-border focus-visible:bg-bg-000"
+        className={`h-8 border-transparent bg-transparent px-2 text-xs hover:border-border hover:bg-bg-100 focus-visible:border-border focus-visible:bg-bg-000 ${showSearchPreview ? 'text-transparent caret-transparent' : ''}`}
         onFocus={() => {
           if (disabled) return
+          setFocused(true)
           if (!dirty) setEdit({ base: entry, draft: entry.item.personalNote ?? '' })
         }}
         onChange={(event) => setEdit({ base, draft: event.currentTarget.value })}
@@ -222,6 +237,7 @@ export function LiteratureNoteControl({
           }
         }}
         onBlur={() => {
+          setFocused(false)
           if (!disabled) void commitNote()
         }}
       />

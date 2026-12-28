@@ -1848,6 +1848,9 @@ describe('WorkspaceSidebar accessible render', () => {
       expect(clearButton?.className).toContain('text-text-100')
       expect(clearButton?.className).toContain('hover:bg-bg-200')
       expect(clearButton?.className).toContain('focus-visible:keyboard-focus')
+      expect(clearButton?.className).toContain('inset-y-0')
+      expect(clearButton?.className).toContain('my-auto')
+      expect(clearButton?.className).not.toContain('-translate-y-1/2')
 
       const mouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
       await act(async () => {

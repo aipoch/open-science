@@ -36,10 +36,86 @@ import type { OverviewBatch } from '../../../../shared/literature-overview-batch
 import type { LiteratureCatalogSearchPage } from '../../../../shared/literature'
 import type { Project } from '../../../../shared/projects'
 import { LiteratureLibraryPage } from './LiteratureLibraryPage'
+import { LiteratureNoteControl } from './list/LiteratureInlineEditors'
+import { LiteratureSearchHighlight } from './list/LiteratureSearchHighlight'
 import { LiteratureSearchInput } from './list/LiteratureSearchInput'
 
 // Integration: exercise the real navigation, project and preview adapters.
 const { render } = createLiteratureTestRenderer(literatureRendererHost)
+
+describe('literature search highlights', () => {
+  afterEach(cleanup)
+
+  it('marks visible matches without changing the rendered text', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text="Methods and methods" query="methods" />
+    )
+
+    expect(container.textContent).toBe('Methods and methods')
+    expect(container.querySelectorAll('[data-literature-search-match]')).toHaveLength(2)
+  })
+
+  it('leaves text unmarked when the query is absent', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text="A paper about cells" query="genome" />
+    )
+
+    expect(container.textContent).toBe('A paper about cells')
+    expect(container.querySelector('[data-literature-search-match]')).toBeNull()
+  })
+
+  it('keeps a read-only note visible when focused during search', () => {
+    const noted = {
+      ...libraryItem,
+      item: { ...libraryItem.item, personalNote: 'Methods and analysis' }
+    }
+    const { container } = render(
+      <LiteratureNoteControl disabled entry={noted} query="methods" onCommit={vi.fn()} />
+    )
+
+    const note = screen.getByRole('textbox', {
+      name: `Note for ${noted.item.title}`
+    }) as HTMLInputElement
+    fireEvent.focus(note)
+
+    expect(note.value).toBe('Methods and analysis')
+    expect(note.className).not.toContain('text-transparent')
+    expect(note.className).not.toContain('caret-transparent')
+    expect(container.querySelector('[data-literature-search-match]')).toBeNull()
+  })
+
+  it('highlights matches across line breaks and repeated spaces', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text={'Deep\n  learning model'} query="deep learning" />
+    )
+
+    expect(container.textContent).toBe('Deep\n  learning model')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe(
+      'Deep\n  learning'
+    )
+  })
+
+  it('highlights Greek final sigma using whole-string case folding', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ΟΣ" query="ος" />)
+
+    expect(container.textContent).toBe('ΟΣ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ΟΣ')
+  })
+
+  it('highlights substring matches inside compatibility graphemes', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ﬃ" query="f" />)
+
+    expect(container.textContent).toBe('ﬃ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ﬃ')
+  })
+
+  it('preserves UTF-16 offsets after astral characters', () => {
+    const { container } = render(<LiteratureSearchHighlight text="😀 study" query="study" />)
+
+    expect(container.textContent).toBe('😀 study')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('study')
+  })
+})
 
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = (): void => undefined
@@ -9067,6 +9143,53 @@ describe('LiteratureLibraryPage', () => {
       (screen.getByRole('textbox', { name: `Note for ${saved.item.title}` }) as HTMLInputElement)
         .value
     ).toBe('Important new unsaved analysis')
+  })
+
+  it('highlights the note preview, restores editing text on focus, and follows the search query', async () => {
+    window.localStorage.setItem(
+      'open-science:literature-table-preferences',
+      JSON.stringify({ visible: ['notes'] })
+    )
+    const noted = {
+      ...libraryItem,
+      item: { ...libraryItem.item, personalNote: 'Methods and analysis' }
+    }
+    search.mockImplementation((request: LiteratureCatalogSearchRequest) =>
+      Promise.resolve({ entries: request.scope === 'library' ? [noted] : [] })
+    )
+
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByRole('textbox', { name: `Note for ${noted.item.title}` })
+    const searchInput = screen.getByLabelText('Search references')
+    const currentNoteCell = (): HTMLTableCellElement =>
+      screen.getByRole('textbox', { name: `Note for ${noted.item.title}` }).closest('td')!
+
+    fireEvent.change(searchInput, { target: { value: 'methods' } })
+    await waitFor(() =>
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'methods' }))
+    )
+    await waitFor(() =>
+      expect(currentNoteCell().querySelectorAll('[data-literature-search-match]')).toHaveLength(1)
+    )
+
+    const currentNote = screen.getByRole('textbox', {
+      name: `Note for ${noted.item.title}`
+    }) as HTMLInputElement
+    fireEvent.focus(currentNote)
+    expect(currentNoteCell().querySelector('[data-literature-search-match]')).toBeNull()
+    expect(currentNote.value).toBe('Methods and analysis')
+    fireEvent.blur(currentNote)
+
+    fireEvent.change(searchInput, { target: { value: 'analysis' } })
+    await waitFor(() =>
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'analysis' }))
+    )
+    await waitFor(() =>
+      expect(currentNoteCell().querySelector('[data-literature-search-match]')?.textContent).toBe(
+        'analysis'
+      )
+    )
   })
 
   it.each([false, true])(

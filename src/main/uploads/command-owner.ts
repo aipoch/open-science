@@ -187,7 +187,7 @@ const createUploadCommandOwner = (
         await repository.abortTransfer({ transferId }).catch(() => undefined)
         const attachment = writer.attachment ?? (await writer.ready?.catch(() => undefined))
         if (attachment) {
-          forgetPackageAttachmentTransfer(transferId, attachment.id)
+          await forgetPackageAttachmentTransfer(transferId, attachment.id)
           await repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
         }
       } finally {
@@ -471,7 +471,7 @@ const createUploadCommandOwner = (
       } catch (error) {
         await repository.abortTransfer(request).catch(() => undefined)
         if (attachment) {
-          forgetPackageAttachmentTransfer(request.transferId, attachment.id)
+          await forgetPackageAttachmentTransfer(request.transferId, attachment.id)
           await repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
         }
         throw error

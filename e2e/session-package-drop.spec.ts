@@ -124,7 +124,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
     expect(await overlay.boundingBox()).toEqual(homeBox)
     const frame = overlay.getByRole('status')
     await expect(frame).toHaveCSS('border-style', 'dashed')
-    await expect(frame.locator('.lucide-science-package')).toBeVisible()
+    await expect(frame.locator('svg.lucide-science-package')).toBeVisible()
     await expect(frame).not.toContainText('Destination project')
     expect(await frame.boundingBox()).toEqual({
       x: homeBox.x + 10,

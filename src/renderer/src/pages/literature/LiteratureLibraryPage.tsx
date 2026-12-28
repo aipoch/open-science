@@ -2685,6 +2685,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       <LiteratureInboxList
                         selectionStore={selectionStore}
                         candidates={candidates}
+                        query={query}
                         isBatching={isBatching}
                         pendingCandidateId={pendingCandidateId}
                         clearSelection={clearSelection}
@@ -2744,6 +2745,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       selectedCollection={selectedCollection}
                       smartTableBlocked={selectionBlocked}
                       items={items}
+                      query={query}
                       selectionStore={selectionStore}
                       visibleOrderedTableColumns={visibleOrderedTableColumns}
                       tableColumnLabels={tableColumnLabels}

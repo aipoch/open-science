@@ -91,7 +91,8 @@ export type DesktopFileInteraction = Readonly<{
   ): Promise<{ canceled: boolean; filePaths: string[] }>
   chooseSavePath(
     options: z.infer<typeof desktopSaveOptionsSchema>,
-    callerId?: string
+    callerId?: string,
+    signal?: AbortSignal
   ): Promise<{ canceled: boolean; filePath?: string }>
   confirm(
     options: z.infer<typeof desktopMessageOptionsSchema>,
@@ -141,8 +142,8 @@ export function createRemoteDesktopFileInteraction(
         canceled: boolean
         filePaths: string[]
       },
-    chooseSavePath: async (options, callerId) =>
-      (await request({ operation: 'save-dialog', options }, callerId)) as {
+    chooseSavePath: async (options, callerId, signal) =>
+      (await request({ operation: 'save-dialog', options }, callerId, signal)) as {
         canceled: boolean
         filePath?: string
       },
