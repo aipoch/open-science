@@ -343,6 +343,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       webToolOperationFor: (sessionId, identity) =>
         base.sessionCapabilities.webToolOperationFor(sessionId, identity),
       piPermissionContextFor,
+      blocksPackageRecovery: options.notebook?.blocksPackageRecovery,
       authorizeRuntimeBindingAdmission: options.notebook?.authorizeRuntimeBindingAdmission,
       canOwnRuntimeBindingDecision: options.notebook?.canOwnRuntimeBindingDecision,
       shellRuntimeBindingFor: (sessionId) =>

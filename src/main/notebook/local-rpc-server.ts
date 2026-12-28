@@ -1,3 +1,6 @@
+import type { PackageTurnState } from './package-turn-state'
+import { resolveEnvName } from '@aipoch/environment'
+import { normalizeKernelEnvironment } from './kernel-process-lifecycle.windows-posix'
 import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
 import { extractPdfTextPages } from '../uploads/pdf-text-extraction'
 import { renderPdfPagePreviews } from '../uploads/attachment-media'
@@ -506,6 +509,7 @@ type NotebookExecutionAuthorization = Readonly<{
 }>
 
 type ActiveArtifactTurnBinding = Readonly<{
+  packageState?: PackageTurnState
   artifactRunId?: string
   ownerExecutionId: string
   projectId: string
@@ -533,7 +537,77 @@ type DelegatedNotebookConnection = NotebookRpcConnection & {
   revoke(): Promise<void>
 }
 
+const installRequestKey = (params: Record<string, unknown>): string =>
+  JSON.stringify([
+    params.language,
+    params.environment,
+    params.packages,
+    params.operation ?? 'install',
+    params.usePip === true,
+    params.installer,
+    params.channels ?? []
+  ])
+
+// A changed version or uninstall invalidates only requests for the affected packages.
+// Switching a binding changes the implicit target, leaving explicitly named environments alone.
+const recordPackageMutation = (
+  state: PackageTurnState,
+  method: string,
+  params: Record<string, unknown>
+): void => {
+  const bindingChanged = method === 'bindRuntime' || method === 'switchRuntime'
+  if (!bindingChanged && method !== 'managePackages') return
+  const target = JSON.stringify([params.language, params.environment])
+  const packages = Array.isArray(params.packages)
+    ? params.packages.map((spec: string) => {
+        const unqualified = spec.trim().split('::').at(-1) ?? spec
+        const name = unqualified.match(/^[A-Za-z0-9_./-]+/u)?.[0] ?? unqualified
+        return params.language === 'python' ? name.toLowerCase().replace(/[-_.]+/gu, '-') : name
+      })
+    : []
+  state.successfulInstalls ??= new Map()
+  const installs = state.successfulInstalls
+  for (const [key, previous] of installs) {
+    if (previous.target !== target) continue
+    if (bindingChanged || previous.packages.some((name) => packages.includes(name))) {
+      installs.delete(key)
+    }
+  }
+  if (!bindingChanged && params.operation !== 'uninstall') {
+    installs.set(installRequestKey(params), { target, packages })
+  }
+}
+
+// A kernel refusal ends automatic recovery for this language until the next user turn.
+const blockedByPackageRefusal = (
+  turn: PackageTurnState | undefined,
+  method: string,
+  params: Record<string, unknown>
+): boolean => {
+  const refused = turn?.refusedPackageLanguages
+  if (!refused) return false
+  if (
+    method === 'restart' &&
+    (params.language === 'python' || params.language === 'r') &&
+    typeof params.environment === 'string'
+  ) {
+    const blocked = refused.get(params.language)
+    if (blocked) {
+      const requested = resolveEnvName(params.language, params.environment)
+      return normalizeKernelEnvironment(requested) === normalizeKernelEnvironment(blocked)
+    }
+  }
+  if (method === 'shutdown') return true
+  if (method === 'restart' && params.kernel !== 'repl' && !params.language) return true
+  return (
+    ['restart', 'managePackages', 'switchRuntime', 'bindRuntime'].includes(method) &&
+    typeof params.language === 'string' &&
+    refused.has(params.language)
+  )
+}
+
 type BoundArtifactTurn = ActiveArtifactTurnBinding & {
+  packageState: PackageTurnState
   pendingRequests: Map<Promise<void>, string>
   stopFailure?: NotebookExecutionStopError
   // Keep every failure identity: a newer epoch must not hide an older unresolved process.
@@ -2218,7 +2292,11 @@ class NotebookLocalRpcServer {
       this.claimedDurableExecutionAuthorizations.delete(sessionId)
       this.consumedExecutionToolCalls.delete(sessionId)
     }
-    const boundTurn: BoundArtifactTurn = { ...binding, pendingRequests: new Map() }
+    const boundTurn: BoundArtifactTurn = {
+      ...binding,
+      packageState: binding.packageState ?? {},
+      pendingRequests: new Map()
+    }
     let ownedTurns = this.artifactTurnBindingsByExecution.get(sessionId)
     if (!ownedTurns) {
       ownedTurns = new Map()
@@ -2241,6 +2319,24 @@ class NotebookLocalRpcServer {
         }
       }
     }
+  }
+
+  blocksPackageRecovery(sessionId: string, tool: string, args: Record<string, unknown>): boolean {
+    const turn = this.activeArtifactTurnBindings.get(
+      this.sessionAliases.get(sessionId) ?? sessionId
+    )
+    const methods: Record<string, string> = {
+      notebook_restart: 'restart',
+      notebook_shutdown: 'shutdown',
+      manage_packages: 'managePackages',
+      notebook_switch_runtime: 'switchRuntime',
+      notebook_bind_runtime: 'bindRuntime'
+    }
+    return (
+      blockedByPackageRefusal(turn?.packageState, methods[tool], args) ||
+      (tool === 'manage_packages' &&
+        turn?.packageState.successfulInstalls?.has(installRequestKey(args)) === true)
+    )
   }
 
   /** Read-only identity for an embedded harness borrowing this turn's execution capability. */
@@ -2766,6 +2862,7 @@ class NotebookLocalRpcServer {
       return events?.length ? { manualKernelTerminations: events } : {}
     }
     let writeProducerSignal: AbortSignal | undefined
+    let releasePackageRequest: (() => void) | undefined
     let removeProducerCancellation: (() => void) | undefined
     let artifactAdmission: ReturnType<PendingRequestBudget['acquire']> | undefined
     let settle!: () => void
@@ -3450,6 +3547,50 @@ class NotebookLocalRpcServer {
         writeJson(response, 200, { result, ...terminationMetadata() })
         return
       }
+      const packageTurn =
+        authenticatedBinding &&
+        !authenticatedBinding.delegatedNotebook &&
+        authenticatedBinding.delegatedWorkRole !== 'delegate'
+          ? initialTurn?.packageState
+          : undefined
+      if (blockedByPackageRefusal(packageTurn, method, resolvedParams)) {
+        throw new RpcHttpError(
+          409,
+          'Package operation stopped before installation. Wait for a new user request. Do not retry or reset the kernel.'
+        )
+      }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        packageTurn.successfulInstalls?.has(installRequestKey(resolvedParams))
+      ) {
+        throw new RpcHttpError(
+          409,
+          'This install already succeeded in this turn. Verify with inspect_packages or notebook_execute.'
+        )
+      }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        typeof resolvedParams.language === 'string'
+      ) {
+        const language = resolvedParams.language
+        const target = packageTurn.packageRetryTarget
+        if (target) {
+          if (language !== target.language)
+            throw new RpcHttpError(409, 'Package retry language changed.')
+          resolvedParams.expectedRuntimeId = target.runtimeId
+        }
+        const pending = (packageTurn.pendingPackageLanguages ??= new Set())
+        if (pending.has(language)) {
+          throw new RpcHttpError(
+            409,
+            'A package operation is already in progress. Wait for its result.'
+          )
+        }
+        pending.add(language)
+        releasePackageRequest = () => pending.delete(language)
+      }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
@@ -3494,6 +3635,29 @@ class NotebookLocalRpcServer {
                   : undefined
               )
 
+      if (packageTurn && isRecord(result) && result.ok === true) {
+        recordPackageMutation(packageTurn, method, resolvedParams)
+      }
+      if (
+        packageTurn &&
+        method === 'managePackages' &&
+        isRecord(result) &&
+        result.ok === false &&
+        result.installerStarted === false &&
+        (result.reason === 'kernel_cleanup_unverified' ||
+          result.reason === 'kernel_record_unreadable' ||
+          result.reason === 'kernel_in_use') &&
+        typeof resolvedParams.language === 'string'
+      ) {
+        packageTurn.refusedPackageLanguages ??= new Map()
+        const environment =
+          isRecord(result.target) &&
+          result.target.runtimeSource === 'managed' &&
+          typeof result.target.environmentName === 'string'
+            ? result.target.environmentName
+            : undefined
+        packageTurn.refusedPackageLanguages.set(resolvedParams.language, environment)
+      }
       writeJson(response, 200, { result, ...terminationMetadata() })
     } catch (error) {
       recordStopFailure(error)
@@ -3584,6 +3748,7 @@ class NotebookLocalRpcServer {
         }
       )
     } finally {
+      releasePackageRequest?.()
       removeProducerCancellation?.()
       request.off('aborted', abortDisconnectedRequest)
       response.off('close', abortDisconnectedResponse)

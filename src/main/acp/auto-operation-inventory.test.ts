@@ -232,8 +232,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
         // and environment listing retain their existing RPC methods and Auto classifications.
+        // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
+        // Only the compact result exposes installer state, reason and verification failure stage.
         'notebook/mcp-server.ts':
-          'e6980b51a833b2306494ebf4fc8a85f4b955aee8f0f5d969a53a6389d1152c36',
+          '14001d83f35adccc7419d180149e92434653b2a0dbec16b38bc411fe67a16268',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

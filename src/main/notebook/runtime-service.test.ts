@@ -12458,6 +12458,7 @@ describe('notebook runtime service', () => {
 
       expect(result).toMatchObject({
         ok: false,
+        failureStage: 'verification',
         needsRestart: true,
         method: 'conda'
       })
