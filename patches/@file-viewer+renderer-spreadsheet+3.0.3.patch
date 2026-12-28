@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..e190157 100644
+index 02d3607..57e969d 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,33 @@ const seriesDashArray = (series) => {
@@ -394,7 +394,7 @@ index 02d3607..e190157 100644
 +};
 +const cleanExcelFormat = (formatCode) => formatCode
 +    .replace(/\\([\\\"_*?])/g, '$1')
-+    .replace(/\[\$([^\]-]+)(?:-[^\]]+)?\]/g, '$1')
++    .replace(/\[\$([^\]-]*)(?:-[^\]]+)?\]/g, '$1')
 +    .replace(/\[(?:Black|Blue|Cyan|Green|Magenta|Red|White|Yellow|Color\d+|[<>=]+[^\]]+)\]/gi, '')
 +    .replace(/_./g, '')
 +    .replace(/\*./g, '')

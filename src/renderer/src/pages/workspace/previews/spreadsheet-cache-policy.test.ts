@@ -889,6 +889,21 @@ describe('spreadsheet chart fidelity', () => {
     })
     expect(date1900LeapBug.textContent).toContain('1900-02-29')
 
+    const localeDate = renderSpreadsheetChart(document, {
+      id: 'locale-date-categories',
+      type: 'line',
+      categoryAxisFormatCode: '[$-409]m/d/yy',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Date', categories: [46000], values: [1] }]
+    })
+    expect(localeDate.textContent).toContain('12/9/25')
+
     const minuteSecond = renderSpreadsheetChart(document, {
       id: 'minute-second-categories',
       type: 'line',
