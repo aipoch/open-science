@@ -333,6 +333,10 @@ it.each([
 })
 
 const managedReceiptCases = [
+  'shell-success',
+  'shell-error',
+  'shell-null',
+  'shell-background',
   'decode',
   'disconnect',
   'missing',
@@ -355,6 +359,11 @@ it.each(managedReceiptCases)(
     const rpc = createServer((request, response) => {
       request.resume()
       requests++
+      if (callID.startsWith('shell-')) {
+        const exitCode = callID === 'shell-null' ? null : callID === 'shell-error' ? 2 : 0
+        const result = { runId: 'shell-run', stdout: 'shell-output', stderr: '', exitCode }
+        return response.end(JSON.stringify({ result }))
+      }
       if (callID === 'decode') return response.end('private truncated response')
       if (callID === 'disconnect') return response.destroy()
       if (callID === 'missing') return response.end('{}')
@@ -416,6 +425,12 @@ it.each(managedReceiptCases)(
           if (approval.status === 'authorized') id = approval.executionInvocationId
         }
       })
+      if (callID === 'shell-success' || callID === 'shell-error') {
+        if (callID === 'shell-success') await expect(result).resolves.toContain('shell-output')
+        else await expect(result).rejects.toThrow(/shell-output/)
+        expect(requests).toBe(1)
+        return
+      }
       if (callID === 'queued-background') {
         await expect(result).resolves.toContain('queued-123')
         expect(requests).toBe(1)

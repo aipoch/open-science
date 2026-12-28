@@ -343,7 +343,7 @@ const terminationNotices = new WeakMap<object, string>()
 
 class UnknownNotebookReceipt extends Error {}
 
-const hasExecutionReceipt = (raw: unknown, params: unknown): boolean => {
+const hasExecutionReceipt = (method: string, raw: unknown, params: unknown): boolean => {
   const run = asRecord(raw)
   if (!run) return false
   const background = asRecord(params)?.background === true
@@ -352,6 +352,13 @@ const hasExecutionReceipt = (raw: unknown, params: unknown): boolean => {
   // A foreground failure is definitive even if no Run was created.
   if (!background && failed) return true
   if (typeof runId !== 'string' || !runId.trim()) return false
+  // publicShellResult omits status for ordinary foreground exits, including nonzero ones.
+  if (method === 'executeShell' && !background && status === undefined)
+    return (
+      Number.isInteger(run.exitCode) &&
+      typeof run.stdout === 'string' &&
+      typeof run.stderr === 'string'
+    )
   if (status === 'completed' || status === 'cancelled') return true
   return background && (status === 'queued' || status === 'running' || failed)
 }
@@ -410,7 +417,7 @@ const callNotebookRpc = async (
     executionProof &&
     response.ok &&
     !payload?.error &&
-    !hasExecutionReceipt(payload?.result, params)
+    !hasExecutionReceipt(method, payload?.result, params)
   )
     throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
