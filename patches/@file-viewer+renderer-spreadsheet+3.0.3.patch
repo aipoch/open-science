@@ -282,8 +282,569 @@ index 30a62b9..71bec74 100644
                  if (signal === null || signal === void 0 ? void 0 : signal.aborted) {
                      throw signal.reason;
                  }
+diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
+index 02d3607..28e3619 100644
+--- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
++++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
+@@ -50,6 +50,9 @@ const seriesDashArray = (series) => {
+             return undefined;
+     }
+ };
++const seriesChartType = (chart, series) => series.chartType || chart.type;
++const isLineChartType = (type) => type === 'line' || type === 'area' || type === 'scatter' || type === 'radar';
++const isPieChartType = (type) => type === 'pie' || type === 'doughnut';
+ const showsSeriesLine = (chart, series) => {
+     var _a;
+     if (series.lineVisible === false) {
+@@ -157,17 +160,23 @@ const categoryLabels = (chart) => {
+     return labels.length ? labels : Array.from({ length: valueCount }, (_, index) => `${index + 1}`);
+ };
+ const valueDomain = (chart) => {
+-    let min = 0;
+-    let max = 0;
++    let dataMin = Infinity;
++    let dataMax = -Infinity;
+     chart.series.forEach((series) => {
+         series.values.forEach((value) => {
+             if (!Number.isFinite(value)) {
+                 return;
+             }
+-            min = Math.min(min, value);
+-            max = Math.max(max, value);
++            dataMin = Math.min(dataMin, value);
++            dataMax = Math.max(dataMax, value);
+         });
+     });
++    const min = Number.isFinite(chart.valueAxisMin)
++        ? chart.valueAxisMin
++        : Math.min(0, Number.isFinite(dataMin) ? dataMin : 0);
++    const max = Number.isFinite(chart.valueAxisMax)
++        ? chart.valueAxisMax
++        : Math.max(0, Number.isFinite(dataMax) ? dataMax : 1);
+     if (min === max) {
+         return { min: 0, max: Math.max(1, max), span: Math.max(1, max) };
+     }
+@@ -189,12 +198,16 @@ const createPlot = (chart) => {
+         bottom
+     };
+ };
+-const drawValueGrid = (documentRef, svg, plot, domain) => {
++const drawValueGrid = (documentRef, svg, chart, plot, domain) => {
+     const tickCount = 5;
+     for (let index = 0; index <= tickCount; index += 1) {
+         const ratio = index / tickCount;
+         const y = plot.bottom - ratio * plot.height;
+         const value = domain.min + ratio * domain.span;
++        const formatCode = chart.valueAxisFormatCode || '';
++        const formattedValue = /%/.test(formatCode)
++            ? `${(value * 100).toFixed(formatCode.includes('.0') ? 1 : 0)}%`
++            : Number.isInteger(value) ? `${value}` : value.toFixed(1);
+         svg.appendChild(svgElement(documentRef, 'line', {
+             x1: plot.left,
+             y1: y,
+@@ -203,7 +216,7 @@ const drawValueGrid = (documentRef, svg, plot, domain) => {
+             stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
+             'stroke-width': 1
+         }));
+-        svg.appendChild(svgText(documentRef, Number.isInteger(value) ? `${value}` : value.toFixed(1), plot.left - 8, y + 4, {
++        svg.appendChild(svgText(documentRef, formattedValue, plot.left - 8, y + 4, {
+             anchor: 'end',
+             size: 10
+         }));
+@@ -235,17 +248,24 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+         svg.appendChild(labelElement);
+     });
+ };
+-const drawColumnChart = (documentRef, svg, chart, plot) => {
++const drawColumnChart = (documentRef, svg, chart, plot, options = {}) => {
+     const domain = valueDomain(chart);
+     const categories = categoryLabels(chart);
+     const categoryCount = Math.max(categories.length, chart.series.reduce((count, series) => Math.max(count, series.values.length), 0), 1);
+     const groupWidth = plot.width / categoryCount;
+-    const seriesCount = Math.max(chart.series.length, 1);
++    const seriesList = options.series || chart.series;
++    const seriesCount = Math.max(seriesList.length, 1);
+     const slotWidth = (groupWidth * 0.76) / seriesCount;
+     const zeroY = plot.bottom - ((0 - domain.min) / domain.span) * plot.height;
+-    drawValueGrid(documentRef, svg, plot, domain);
+-    chart.series.forEach((series, seriesIndex) => {
++    if (options.drawGrid !== false) {
++        drawValueGrid(documentRef, svg, chart, plot, domain);
++    }
++    seriesList.forEach((series, seriesIndex) => {
++        const colorIndex = chart.series.indexOf(series);
+         series.values.forEach((value, valueIndex) => {
++            if (!Number.isFinite(value)) {
++                return;
++            }
+             const valueY = plot.bottom - ((value - domain.min) / domain.span) * plot.height;
+             const x = plot.left + valueIndex * groupWidth + groupWidth * 0.12 + seriesIndex * slotWidth;
+             const y = Math.min(zeroY, valueY);
+@@ -254,7 +274,7 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
+                 y,
+                 width: Math.max(1, slotWidth - 2),
+                 height: Math.max(1, Math.abs(zeroY - valueY)),
+-                fill: seriesColor(series, seriesIndex),
++                fill: seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex),
+                 rx: 1
+             });
+             const title = svgElement(documentRef, 'title');
+@@ -263,14 +283,17 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
+             svg.appendChild(rect);
+         });
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot);
++    if (options.drawLabels !== false) {
++        drawCategoryLabels(documentRef, svg, chart, plot);
++    }
+ };
+-const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
++const drawHorizontalBarChart = (documentRef, svg, chart, plot, options = {}) => {
+     const domain = valueDomain(chart);
+     const categories = categoryLabels(chart);
+     const categoryCount = Math.max(categories.length, chart.series.reduce((count, series) => Math.max(count, series.values.length), 0), 1);
+     const groupHeight = plot.height / categoryCount;
+-    const seriesCount = Math.max(chart.series.length, 1);
++    const seriesList = options.series || chart.series;
++    const seriesCount = Math.max(seriesList.length, 1);
+     const slotHeight = (groupHeight * 0.76) / seriesCount;
+     const zeroX = plot.left + ((0 - domain.min) / domain.span) * plot.width;
+     for (let index = 0; index <= 5; index += 1) {
+@@ -285,8 +308,12 @@ const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
+             'stroke-width': 1
+         }));
+     }
+-    chart.series.forEach((series, seriesIndex) => {
++    seriesList.forEach((series, seriesIndex) => {
++        const colorIndex = chart.series.indexOf(series);
+         series.values.forEach((value, valueIndex) => {
++            if (!Number.isFinite(value)) {
++                return;
++            }
+             const valueX = plot.left + ((value - domain.min) / domain.span) * plot.width;
+             const y = plot.top + valueIndex * groupHeight + groupHeight * 0.12 + seriesIndex * slotHeight;
+             svg.appendChild(svgElement(documentRef, 'rect', {
+@@ -294,7 +321,7 @@ const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
+                 y,
+                 width: Math.max(1, Math.abs(valueX - zeroX)),
+                 height: Math.max(1, slotHeight - 2),
+-                fill: seriesColor(series, seriesIndex),
++                fill: seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex),
+                 rx: 1
+             }));
+         });
+@@ -306,57 +333,81 @@ const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
+         }));
+     });
+ };
+-const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
++const drawLineChart = (documentRef, svg, chart, plot, fillArea, options = {}) => {
+     const domain = valueDomain(chart);
+-    const count = Math.max(chart.series.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
++    const seriesList = options.series || chart.series;
++    const count = Math.max(seriesList.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
+     const step = count > 1 ? plot.width / (count - 1) : plot.width;
+-    drawValueGrid(documentRef, svg, plot, domain);
+-    chart.series.forEach((series, seriesIndex) => {
++    if (options.drawGrid !== false) {
++        drawValueGrid(documentRef, svg, chart, plot, domain);
++    }
++    seriesList.forEach((series, seriesIndex) => {
++        const colorIndex = chart.series.indexOf(series);
+         const pointIndexes = extremaPointIndexes(series.values, Math.max(64, Math.floor(plot.width * MAX_LINE_POINTS_PER_PIXEL)));
+         const points = pointIndexes.map((index) => {
+             var _a, _b;
+             const value = series.values[index];
++            if (!Number.isFinite(value)) {
++                return undefined;
++            }
+             const sourceIndex = (_b = (_a = series.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
+             return {
+                 x: plot.left + (count > 1 ? sourceIndex * step : plot.width / 2),
+                 y: plot.bottom - ((value - domain.min) / domain.span) * plot.height
+             };
+         });
+-        if (!points.length) {
++        if (!points.some(Boolean)) {
+             return;
+         }
+-        const pathData = points
+-            .map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`)
+-            .join(' ');
+-        if (fillArea && points.length > 1) {
+-            svg.appendChild(svgElement(documentRef, 'path', {
+-                d: `${pathData} L${points[points.length - 1].x},${plot.bottom} L${points[0].x},${plot.bottom} Z`,
+-                fill: seriesColor(series, seriesIndex),
+-                opacity: 0.2
+-            }));
+-        }
+-        const color = seriesColor(series, seriesIndex);
++        const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex);
+         const dashArray = seriesDashArray(series);
+-        if (showsSeriesLine(chart, series)) {
+-            svg.appendChild(svgElement(documentRef, 'path', {
+-                class: 'excel-chart-series-line',
+-                'data-source-point-count': series.sourcePointCount || series.values.length,
+-                'data-transferred-point-count': series.values.length,
+-                'data-rendered-point-count': points.length,
+-                d: pathData,
+-                fill: 'none',
+-                stroke: color,
+-                'stroke-width': seriesStrokeWidth(series),
+-                ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
+-                'stroke-linejoin': 'round',
+-                'stroke-linecap': 'round'
+-            }));
+-        }
+-        if (showsSeriesMarker(chart, series)) {
+-            points.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
+-        }
++        let segment = [];
++        const drawSegment = () => {
++            if (!segment.length) {
++                return;
++            }
++            const pathData = segment
++                .map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`)
++                .join(' ');
++            if (fillArea && segment.length > 1) {
++                svg.appendChild(svgElement(documentRef, 'path', {
++                    d: `${pathData} L${segment[segment.length - 1].x},${plot.bottom} L${segment[0].x},${plot.bottom} Z`,
++                    fill: color,
++                    opacity: 0.2
++                }));
++            }
++            if (showsSeriesLine(chart, series)) {
++                svg.appendChild(svgElement(documentRef, 'path', {
++                    class: 'excel-chart-series-line',
++                    'data-source-point-count': series.sourcePointCount || series.values.length,
++                    'data-transferred-point-count': series.values.length,
++                    'data-rendered-point-count': segment.length,
++                    d: pathData,
++                    fill: 'none',
++                    stroke: color,
++                    'stroke-width': seriesStrokeWidth(series),
++                    ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
++                    'stroke-linejoin': 'round',
++                    'stroke-linecap': 'round'
++                }));
++            }
++            if (showsSeriesMarker(chart, series)) {
++                segment.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
++            }
++            segment = [];
++        };
++        points.forEach((point) => {
++            if (!point) {
++                drawSegment();
++                return;
++            }
++            segment.push(point);
++        });
++        drawSegment();
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    if (options.drawLabels !== false) {
++        drawCategoryLabels(documentRef, svg, chart, plot, true);
++    }
+ };
+ const polarPoint = (cx, cy, radius, angle) => {
+     const radians = ((angle - 90) * Math.PI) / 180;
+@@ -380,13 +431,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+     const series = chart.series[0];
+     const values = (series === null || series === void 0 ? void 0 : series.values) || [];
+     const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
+-    const total = values.reduce((sum, value) => sum + Math.max(0, value), 0) || 1;
++    const total = values.reduce((sum, value) => sum + (Number.isFinite(value) ? Math.max(0, value) : 0), 0) || 1;
+     const cx = chart.legendPosition === 'right' ? 260 : 320;
+     const cy = chart.title ? 180 : 170;
+     const radius = 120;
+     let angle = 0;
+     values.forEach((value, index) => {
+-        const nextAngle = angle + (Math.max(0, value) / total) * 360;
++        const safeValue = Number.isFinite(value) ? Math.max(0, value) : 0;
++        const nextAngle = angle + (safeValue / total) * 360;
+         const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
+         const path = svgElement(documentRef, 'path', {
+             d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
+@@ -398,6 +450,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+         title.textContent = `${categories[index] || index + 1}: ${value}`;
+         path.appendChild(title);
+         svg.appendChild(path);
++        if (safeValue > 0) {
++            const midpoint = polarPoint(cx, cy, radius * 0.62, angle + (nextAngle - angle) / 2);
++            const label = svgText(documentRef, `${Math.round((safeValue / total) * 100)}%`, midpoint.x, midpoint.y + 4, {
++                anchor: 'middle',
++                size: 11,
++                weight: '600',
++                fill: '#111827'
++            });
++            label.classList.add('excel-chart-pie-label');
++            svg.appendChild(label);
++        }
+         angle = nextAngle;
+     });
+ };
+@@ -406,11 +469,26 @@ const drawLegend = (documentRef, svg, chart) => {
+         return;
+     }
+     const right = chart.legendPosition === 'right';
+-    chart.series.slice(0, 8).forEach((series, index) => {
+-        const x = right ? 510 : 76 + (index % 4) * 136;
+-        const y = right ? 72 + index * 28 : 342 - Math.floor(index / 4) * 20;
+-        const color = seriesColor(series, index);
+-        const lineLike = chart.type === 'line' || chart.type === 'scatter' || chart.type === 'radar';
++    const pieLegend = isPieChartType(chart.type)
++        ? (chart.series[0]?.categories || []).map((name, index) => ({
++            name: name || `${chart.series[0]?.name || 'Series'} ${index + 1}`,
++            color: DEFAULT_COLORS[index % DEFAULT_COLORS.length],
++            series: undefined,
++            index
++        }))
++        : chart.series.slice(0, 8).map((series, index) => ({
++            name: series.name,
++            color: seriesColor(series, index),
++            series,
++            index
++        }));
++    pieLegend.forEach((entry, legendIndex) => {
++        const series = entry.series;
++        const index = entry.index;
++        const x = right ? 510 : 76 + (legendIndex % 4) * 136;
++        const y = right ? 72 + legendIndex * 28 : 342 - Math.floor(legendIndex / 4) * 20;
++        const color = entry.color;
++        const lineLike = series ? isLineChartType(seriesChartType(chart, series)) : false;
+         if (lineLike) {
+             if (showsSeriesLine(chart, series)) {
+                 const dashArray = seriesDashArray(series);
+@@ -437,7 +515,7 @@ const drawLegend = (documentRef, svg, chart) => {
+                 fill: color
+             }));
+         }
+-        const label = series.name.length > 16 ? `${series.name.slice(0, 15)}…` : series.name;
++        const label = entry.name.length > 16 ? `${entry.name.slice(0, 15)}…` : entry.name;
+         svg.appendChild(svgText(documentRef, label, x + 18, y, { size: 10 }));
+     });
+ };
+@@ -490,7 +568,20 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+             break;
+         case 'bar':
+         default:
+-            if (chart.barDirection === 'bar') {
++            if (chart.series.some((series) => isLineChartType(seriesChartType(chart, series)))
++                && chart.series.some((series) => seriesChartType(chart, series) === 'bar')) {
++                const barSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'bar');
++                const lineSeries = chart.series.filter((series) => isLineChartType(seriesChartType(chart, series)));
++                drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart));
++                if (barSeries.some((series) => (series.barDirection || chart.barDirection) === 'bar')) {
++                    drawHorizontalBarChart(documentRef, svg, chart, plot, { series: barSeries });
++                }
++                else {
++                    drawColumnChart(documentRef, svg, chart, plot, { series: barSeries, drawGrid: false, drawLabels: false });
++                }
++                drawLineChart(documentRef, svg, chart, plot, false, { series: lineSeries, drawGrid: false });
++            }
++            else if (chart.barDirection === 'bar') {
+                 drawHorizontalBarChart(documentRef, svg, chart, plot);
+             }
+             else {
+diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
+index d22dea2..51b8b24 100644
+--- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
++++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
+@@ -1,6 +1,11 @@
+ export const MAX_TRANSFERRED_LINE_CHART_POINTS = 4096;
+ export const extremaPointIndexes = (values, maxPoints) => {
+     const pointLimit = Math.max(2, Math.floor(maxPoints));
++    // A missing Excel point is a real category gap. Keep every index so the
++    // renderer can break the line at the gap instead of shifting later points.
++    if (values.some((value) => !Number.isFinite(value))) {
++        return values.map((_, index) => index);
++    }
+     if (values.length <= pointLimit) {
+         return values.map((_, index) => index);
+     }
+diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
+index e9f2179..4cbb185 100644
+--- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
++++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
+@@ -524,6 +524,11 @@ class SheetJsModel {
+                 grouping: chart.grouping,
+                 scatterStyle: chart.scatterStyle,
+                 legendPosition: chart.legendPosition,
++                categoryAxisType: chart.categoryAxisType,
++                categoryAxisFormatCode: chart.categoryAxisFormatCode,
++                valueAxisFormatCode: chart.valueAxisFormatCode,
++                valueAxisMin: chart.valueAxisMin,
++                valueAxisMax: chart.valueAxisMax,
+                 series: chart.series,
+                 left: Math.max(0, left),
+                 top: Math.max(0, top),
+diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
+index 7798a11..bdb5cae 100644
+--- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
++++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
+@@ -219,7 +219,7 @@ const parseFormulaRange = (formula) => {
+         }
+     };
+ };
+-const resolveFormulaValues = (formula, workbook, formatted) => {
++const resolveFormulaValues = (formula, workbook, formatted, plotVisibleOnly = false) => {
+     var _a;
+     const range = parseFormulaRange(formula);
+     const worksheet = range && ((_a = workbook === null || workbook === void 0 ? void 0 : workbook.Sheets) === null || _a === void 0 ? void 0 : _a[range.sheetName]);
+@@ -229,6 +229,11 @@ const resolveFormulaValues = (formula, workbook, formatted) => {
+     const values = [];
+     for (let row = range.start.row; row <= range.end.row; row += 1) {
+         for (let col = range.start.col; col <= range.end.col; col += 1) {
++            const hiddenRow = Boolean(worksheet['!rows']?.[row]?.hidden);
++            const hiddenColumn = Boolean(worksheet['!cols']?.[col]?.hidden);
++            if (plotVisibleOnly && (hiddenRow || hiddenColumn)) {
++                continue;
++            }
+             const cell = getWorksheetCell(worksheet, row, col);
+             const value = formatted && (cell === null || cell === void 0 ? void 0 : cell.w) !== undefined ? cell.w : cell === null || cell === void 0 ? void 0 : cell.v;
+             values.push(value === undefined || value === null ? '' : `${value}`);
+@@ -236,22 +241,31 @@ const resolveFormulaValues = (formula, workbook, formatted) => {
+     }
+     return values;
+ };
+-const parsePointValues = (element, workbook, formatted = true) => {
++const parsePointValues = (element, workbook, formatted = true, plotVisibleOnly = false) => {
+     if (!element) {
+         return [];
+     }
+-    const cachedValues = elementsByLocal(element, 'pt')
+-        .map((point) => ({
+-        index: Number(point.getAttribute('idx')) || 0,
++    const formula = textContent(firstByLocal(element, 'f'));
++    if (formula) {
++        const resolvedValues = resolveFormulaValues(formula, workbook, formatted, plotVisibleOnly);
++        if (resolvedValues.length && (formatted || plotVisibleOnly || resolvedValues.some((value) => value !== ''))) {
++            return resolvedValues;
++        }
++    }
++    const points = elementsByLocal(element, 'pt').map((point) => ({
++        index: Number(point.getAttribute('idx')),
+         value: textContent(firstChildByLocal(point, 'v')) || textContent(firstByLocal(point, 'v'))
+-    }))
+-        .sort((left, right) => left.index - right.index)
+-        .map((point) => point.value);
+-    if (cachedValues.length) {
+-        return cachedValues;
++    })).filter((point) => Number.isInteger(point.index) && point.index >= 0);
++    if (points.length) {
++        const pointCount = Number(firstChildByLocal(element, 'ptCount')?.getAttribute('val'));
++        const length = Math.max(Number.isInteger(pointCount) && pointCount >= 0 ? pointCount : 0, ...points.map((point) => point.index + 1));
++        const values = Array.from({ length }, () => '');
++        points.forEach((point) => {
++            values[point.index] = point.value;
++        });
++        return values;
+     }
+-    const formula = textContent(firstByLocal(element, 'f'));
+-    return formula ? resolveFormulaValues(formula, workbook, formatted) : [];
++    return formula ? resolveFormulaValues(formula, workbook, formatted, plotVisibleOnly) : [];
+ };
+ const chartText = (element, workbook) => {
+     if (!element) {
+@@ -302,8 +316,11 @@ const parseSeriesMarker = (series) => {
+         size: Number.isFinite(sizeValue) && sizeValue > 0 ? sizeValue : undefined
+     };
+ };
+-const parseSeries = (chartNode, workbook) => {
++const parseSeries = (chartNode, workbook, plotVisibleOnly) => {
+     const chartType = CHART_TYPE_MAP[localName(chartNode)];
++    const barDirection = firstChildByLocal(chartNode, 'barDir')?.getAttribute('val') === 'bar'
++        ? 'bar'
++        : 'column';
+     const compactLineSeries = chartType === 'line'
+         || chartType === 'area'
+         || chartType === 'scatter'
+@@ -312,14 +329,22 @@ const parseSeries = (chartNode, workbook) => {
+         const tx = firstChildByLocal(series, 'tx');
+         const category = firstChildByLocal(series, 'cat') || firstChildByLocal(series, 'xVal');
+         const value = firstChildByLocal(series, 'val') || firstChildByLocal(series, 'yVal');
+-        const categories = parsePointValues(category, workbook);
+-        const values = parsePointValues(value, workbook, false).map(Number).filter(Number.isFinite);
++        const categories = parsePointValues(category, workbook, true, plotVisibleOnly);
++        const values = parsePointValues(value, workbook, false, plotVisibleOnly).map((rawValue) => {
++            if (rawValue === '' || rawValue === undefined || rawValue === null) {
++                return Number.NaN;
++            }
++            const number = Number(rawValue);
++            return Number.isFinite(number) ? number : Number.NaN;
++        });
+         const result = {
+             name: chartText(tx, workbook) || `Series ${index + 1}`,
+             categories: categories.length
+                 ? categories
+                 : values.map((_, valueIndex) => `${valueIndex + 1}`),
+             values,
++            chartType,
++            barDirection,
+             color: parseSeriesColor(series),
+             ...parseSeriesLine(series),
+             marker: parseSeriesMarker(series)
+@@ -340,24 +365,37 @@ const parseSeries = (chartNode, workbook) => {
+         };
+     });
+ };
++const parseAxisNumber = (axis, name) => {
++    const scaling = firstChildByLocal(axis, 'scaling');
++    const value = Number(firstChildByLocal(scaling, name)?.getAttribute('val'));
++    return Number.isFinite(value) ? value : undefined;
++};
++const parseAxisFormatCode = (axis) => firstChildByLocal(axis, 'numFmt')?.getAttribute('formatCode') || undefined;
+ const parseChart = (document, workbook) => {
+-    var _a, _b, _c, _d;
++    var _a, _b, _c, _d, _e;
+     const root = document.documentElement;
+     const chart = firstByLocal(root, 'chart');
+     const plotArea = firstChildByLocal(chart, 'plotArea') || firstByLocal(chart, 'plotArea');
+-    const chartEntry = childElements(plotArea)
++    const chartEntries = childElements(plotArea)
+         .map((element) => ({ element, type: CHART_TYPE_MAP[localName(element)] }))
+-        .find((entry) => entry.type);
++        .filter((entry) => entry.type);
++    const chartEntry = chartEntries[0];
+     if (!chartEntry) {
+         return null;
+     }
+     const legend = firstChildByLocal(chart, 'legend');
+     const legendPositionValue = ((_a = firstChildByLocal(legend, 'legendPos')) === null || _a === void 0 ? void 0 : _a.getAttribute('val')) || '';
+-    const categoryAxis = firstChildByLocal(plotArea, 'catAx');
+-    const valueAxis = firstChildByLocal(plotArea, 'valAx');
++    const plotVisibleOnly = ((_b = firstChildByLocal(chart, 'plotVisOnly')) === null || _b === void 0 ? void 0 : _b.getAttribute('val')) !== '0';
++    const axes = childElements(plotArea).filter((element) => ['catAx', 'dateAx', 'valAx'].includes(localName(element)));
++    const categoryAxis = axes.find((axis) => localName(axis) === 'catAx' || localName(axis) === 'dateAx')
++        || (chartEntry.type === 'scatter'
++            ? axes.find((axis) => localName(axis) === 'valAx' && ['b', 't'].includes(firstChildByLocal(axis, 'axPos')?.getAttribute('val') || ''))
++            : undefined);
++    const valueAxis = axes.find((axis) => axis !== categoryAxis && localName(axis) === 'valAx');
+     const barDirection = ((_b = firstChildByLocal(chartEntry.element, 'barDir')) === null || _b === void 0 ? void 0 : _b.getAttribute('val')) === 'bar'
+         ? 'bar'
+         : 'column';
++    const categoryAxisType = categoryAxis ? (localName(categoryAxis) === 'dateAx' ? 'date' : chartEntry.type === 'scatter' ? 'value' : 'category') : undefined;
+     return {
+         type: chartEntry.type,
+         title: chartText(firstChildByLocal(chart, 'title'), workbook) || undefined,
+@@ -367,7 +405,12 @@ const parseChart = (document, workbook) => {
+         grouping: ((_c = firstChildByLocal(chartEntry.element, 'grouping')) === null || _c === void 0 ? void 0 : _c.getAttribute('val')) || undefined,
+         scatterStyle: ((_d = firstChildByLocal(chartEntry.element, 'scatterStyle')) === null || _d === void 0 ? void 0 : _d.getAttribute('val')) || undefined,
+         legendPosition: legend ? LEGEND_POSITION_MAP[legendPositionValue] || 'bottom' : undefined,
+-        series: parseSeries(chartEntry.element, workbook)
++        categoryAxisType,
++        categoryAxisFormatCode: parseAxisFormatCode(categoryAxis),
++        valueAxisFormatCode: parseAxisFormatCode(valueAxis),
++        valueAxisMin: parseAxisNumber(valueAxis, 'min'),
++        valueAxisMax: parseAxisNumber(valueAxis, 'max'),
++        series: chartEntries.flatMap((entry) => parseSeries(entry.element, workbook, plotVisibleOnly))
+     };
+ };
+ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js
-index 76cd22e..325d175 100644
+index 76cd22e..e118a8b 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js
 @@ -247,19 +247,16 @@ const parseSheets = (context) => {
@@ -309,7 +870,7 @@ index 76cd22e..325d175 100644
          });
          return result;
      }, []);
-@@ -396,6 +393,9 @@ export const searchSpreadsheetWorkbook = (context, query, options = {}) => {
+@@ -399,6 +396,9 @@ export const searchSpreadsheetWorkbook = (context, query, options = {}) => {
      const expression = createSpreadsheetSearchRegExp(normalizedQuery, options);
      const matches = [];
      for (const sheet of context.sheets) {
@@ -319,3 +880,29 @@ index 76cd22e..325d175 100644
          const worksheet = context.workbook.Sheets[sheet.name];
          if (!worksheet) {
              continue;
+diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
+index 58c79eb..b742081 100644
+--- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
++++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
+@@ -49,6 +49,9 @@ export interface SheetChartSeries {
+     name: string;
+     categories: string[];
+     values: number[];
++    /** The chart primitive that owns this series. Mixed charts contain more than one. */
++    chartType?: SheetChartType;
++    barDirection?: 'column' | 'bar';
+     sourcePointCount?: number;
+     sourcePointIndexes?: number[];
+     color?: string;
+@@ -70,6 +73,11 @@ export interface SheetChartDefinition {
+     grouping?: string;
+     scatterStyle?: string;
+     legendPosition?: 'top' | 'right' | 'bottom' | 'left';
++    categoryAxisType?: 'category' | 'date' | 'value';
++    categoryAxisFormatCode?: string;
++    valueAxisFormatCode?: string;
++    valueAxisMin?: number;
++    valueAxisMax?: number;
+     series: SheetChartSeries[];
+     from: SheetDrawingMarker;
+     to?: SheetDrawingMarker;

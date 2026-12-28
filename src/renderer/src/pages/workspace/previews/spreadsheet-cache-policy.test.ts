@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import JSZip from 'jszip'
+import { parseSpreadsheetCharts } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js'
+import { renderSpreadsheetChart } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js'
 
 const tableHarness = {
   instances: [] as Array<{
@@ -330,5 +333,135 @@ describe('patched spreadsheet window cache', () => {
     expect(SpreadsheetWorker.maxPendingRequests).toBeLessThanOrEqual(6)
 
     await disposeSpreadsheet(instance)
+  })
+})
+
+const chartPart = (kind: 'combo' | 'date'): string => {
+  const categories =
+    '<c:cat><c:numRef><c:f>Data!$A$2:$A$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>46000</c:v></c:pt><c:pt idx="1"><c:v>46001</c:v></c:pt><c:pt idx="2"><c:v>46002</c:v></c:pt></c:numCache></c:numRef></c:cat>'
+  const values = (column: string): string =>
+    `<c:val><c:numRef><c:f>Data!$${column}$2:$${column}$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val>`
+  const plot =
+    kind === 'combo'
+      ? `<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Bars</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:ser><c:tx><c:v>Line</c:v></c:tx>${categories}${values('C')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+      : `<c:lineChart><c:ser><c:tx><c:v>Date series</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+  const axes =
+    kind === 'date'
+      ? '<c:dateAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="yyyy-mm-dd"/></c:dateAx><c:valAx><c:axId val="2"/><c:scaling><c:min val="36"/><c:max val="38"/></c:scaling><c:numFmt formatCode="0.0"/></c:valAx>'
+      : '<c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>'
+  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>${plot}${axes}</c:plotArea><c:legend><c:legendPos val="r"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>`
+}
+
+const createChartWorkbook = async (): Promise<{
+  bytes: ArrayBuffer
+  workbook: { SheetNames: string[]; Sheets: Record<string, unknown> }
+}> => {
+  const zip = new JSZip()
+  zip.file(
+    'xl/workbook.xml',
+    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" r:id="rId1"/></sheets></workbook>'
+  )
+  zip.file(
+    'xl/_rels/workbook.xml.rels',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+  )
+  zip.file(
+    'xl/worksheets/_rels/sheet1.xml.rels',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>'
+  )
+  zip.file(
+    'xl/drawings/drawing1.xml',
+    '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>6</xdr:row></xdr:from><xdr:to><xdr:col>5</xdr:col><xdr:row>20</xdr:row></xdr:to><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr name="Combo"/></xdr:nvGraphicFramePr><xdr:graphic><xdr:graphicData><c:chart r:id="rId1"/></xdr:graphicData></xdr:graphic></xdr:graphicFrame></xdr:twoCellAnchor><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:row>22</xdr:row></xdr:from><xdr:to><xdr:col>5</xdr:col><xdr:row>36</xdr:row></xdr:to><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr name="Date"/></xdr:nvGraphicFramePr><xdr:graphic><xdr:graphicData><c:chart r:id="rId2"/></xdr:graphicData></xdr:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>'
+  )
+  zip.file(
+    'xl/drawings/_rels/drawing1.xml.rels',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart2.xml"/></Relationships>'
+  )
+  zip.file('xl/charts/chart1.xml', chartPart('combo'))
+  zip.file('xl/charts/chart2.xml', chartPart('date'))
+  const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+  const workbook = {
+    SheetNames: ['Data'],
+    Sheets: {
+      Data: {
+        '!data': [
+          [
+            { v: 'Date', w: 'Date' },
+            { v: 'Bars', w: 'Bars' },
+            { v: 'Line', w: 'Line' }
+          ],
+          [
+            { v: 46000, w: '2025-12-09' },
+            { v: 1, w: '1' },
+            { v: 4, w: '4' }
+          ],
+          [
+            { v: 46001, w: '2025-12-10' },
+            { v: 2, w: '2' },
+            { v: 5, w: '5' }
+          ],
+          [
+            { v: 46002, w: '2025-12-11' },
+            { v: 3, w: '3' },
+            { v: 6, w: '6' }
+          ]
+        ],
+        '!rows': [undefined, undefined, { hidden: true }]
+      }
+    }
+  }
+  return { bytes, workbook }
+}
+
+describe('spreadsheet chart fidelity', () => {
+  it('keeps mixed series aligned, omits hidden rows, and preserves date and value axes', async () => {
+    const { bytes, workbook } = await createChartWorkbook()
+    const charts = await parseSpreadsheetCharts(bytes, workbook as never)
+    expect(charts.Data).toHaveLength(2)
+    const [combo, date] = charts.Data!
+    expect(combo.series.map((series) => [series.name, series.chartType, series.values])).toEqual([
+      ['Bars', 'bar', [1, 3]],
+      ['Line', 'line', [4, 6]]
+    ])
+    expect(combo.series[0]?.categories).toEqual(['2025-12-09', '2025-12-11'])
+    expect(date.categoryAxisType).toBe('date')
+    expect(date.categoryAxisFormatCode).toBe('yyyy-mm-dd')
+    expect(date.valueAxisMin).toBe(36)
+    expect(date.valueAxisMax).toBe(38)
+  })
+
+  it('renders pie legends by category and breaks a line at missing points', async () => {
+    const pie = renderSpreadsheetChart(document, {
+      id: 'pie',
+      type: 'pie',
+      title: 'Distribution',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Completed', categories: ['North', 'South'], values: [35, 15] }]
+    })
+    expect(pie.textContent).toContain('North')
+    expect(pie.textContent).toContain('South')
+    expect(pie.textContent).toContain('70%')
+    expect(pie.textContent).toContain('30%')
+
+    const line = renderSpreadsheetChart(document, {
+      id: 'gap',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Visits', categories: ['Mon', 'Tue', 'Wed'], values: [12, Number.NaN, 20] }]
+    })
+    expect(line.querySelectorAll('.excel-chart-series-line')).toHaveLength(2)
+    expect(line.textContent).toContain('Tue')
   })
 })
