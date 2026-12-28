@@ -682,6 +682,55 @@ describe('spreadsheet chart fidelity', () => {
     ).toEqual(['2025-12-09', '2025-12-10'])
   })
 
+  it('preserves text categories under General formatting and renders 24-hour times', () => {
+    const general = renderSpreadsheetChart(document, {
+      id: 'general-categories',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'IDs', categories: ['001', '1.2345'], values: [1, 2] }]
+    })
+    expect(
+      [...general.querySelectorAll('.excel-chart-category-label')].map((label) => label.textContent)
+    ).toEqual(['001', '1.2345'])
+
+    const horizontal = renderSpreadsheetChart(document, {
+      id: 'general-horizontal-categories',
+      type: 'bar',
+      barDirection: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'IDs', categories: ['001', '1.2345'], values: [1, 2] }]
+    })
+    expect(horizontal.textContent).toContain('001')
+    expect(horizontal.textContent).toContain('1.2345')
+
+    const time = renderSpreadsheetChart(document, {
+      id: 'time-categories',
+      type: 'line',
+      categoryAxisFormatCode: 'hh:mm',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
+    })
+    expect(time.textContent).toContain('18:30')
+  })
+
   it('keeps every pie legend entry within the SVG viewport', () => {
     const categories = Array.from({ length: 24 }, (_, index) => `Category ${index + 1}`)
     const chart = renderSpreadsheetChart(document, {
