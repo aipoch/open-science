@@ -337,20 +337,25 @@ describe('patched spreadsheet window cache', () => {
   })
 })
 
-const chartPart = (kind: 'combo' | 'date'): string => {
+const chartPart = (kind: 'combo' | 'date' | 'dual'): string => {
   const categories =
     '<c:cat><c:numRef><c:f>Data!$A$2:$A$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>46000</c:v></c:pt><c:pt idx="1"><c:v>46001</c:v></c:pt><c:pt idx="2"><c:v>46002</c:v></c:pt></c:numCache></c:numRef></c:cat>'
   const values = (column: string): string =>
     `<c:val><c:numRef><c:f>Data!$${column}$2:$${column}$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:val>`
   const plot =
-    kind === 'combo'
-      ? `<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Bars</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:ser><c:tx><c:v>Line</c:v></c:tx>${categories}${values('C')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
-      : `<c:lineChart><c:ser><c:tx><c:v>Date series</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+    kind === 'dual'
+      ? `<c:lineChart><c:ser><c:tx><c:v>Primary</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:lineChart><c:ser><c:tx><c:v>Secondary</c:v></c:tx>${categories}${values('C')}</c:ser><c:axId val="1"/><c:axId val="3"/></c:lineChart>`
+      : kind === 'combo'
+        ? `<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Bars</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:ser><c:tx><c:v>Line</c:v></c:tx>${categories}${values('C')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+        : `<c:lineChart><c:ser><c:tx><c:v>Date series</c:v></c:tx>${categories}${values('B')}</c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>`
   const axes =
-    kind === 'date'
-      ? '<c:dateAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="yyyy-mm-dd"/></c:dateAx><c:valAx><c:axId val="2"/><c:scaling><c:min val="36"/><c:max val="38"/></c:scaling><c:numFmt formatCode="0.0"/></c:valAx>'
-      : '<c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>'
-  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>${plot}${axes}</c:plotArea><c:legend><c:legendPos val="r"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>`
+    kind === 'dual'
+      ? '<c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:min val="0"/><c:max val="10"/></c:scaling><c:numFmt formatCode="0"/></c:valAx><c:valAx><c:axId val="3"/><c:scaling><c:min val="0"/><c:max val="100"/></c:scaling><c:numFmt formatCode="0"/></c:valAx>'
+      : kind === 'date'
+        ? '<c:dateAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="yyyy-mm-dd"/></c:dateAx><c:valAx><c:axId val="2"/><c:scaling><c:min val="36"/><c:max val="38"/></c:scaling><c:numFmt formatCode="0.0"/></c:valAx>'
+        : '<c:catAx><c:axId val="1"/><c:axPos val="b"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>'
+  const plotVisOnly = kind === 'dual' ? 'false' : '1'
+  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>${plot}${axes}</c:plotArea><c:legend><c:legendPos val="r"/></c:legend><c:plotVisOnly val="${plotVisOnly}"/></c:chart></c:chartSpace>`
 }
 
 const createChartWorkbook = async (): Promise<{
@@ -429,6 +434,35 @@ describe('spreadsheet chart fidelity', () => {
     expect(date.categoryAxisFormatCode).toBe('yyyy-mm-dd')
     expect(date.valueAxisMin).toBe(36)
     expect(date.valueAxisMax).toBe(38)
+
+    const hiddenFalseZip = await JSZip.loadAsync(bytes)
+    const comboXml = await hiddenFalseZip.file('xl/charts/chart1.xml')!.async('text')
+    hiddenFalseZip.file(
+      'xl/charts/chart1.xml',
+      comboXml.replace('<c:plotVisOnly val="1"/>', '<c:plotVisOnly val="false"/>')
+    )
+    const hiddenFalseCharts = await parseSpreadsheetCharts(
+      await hiddenFalseZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    expect(hiddenFalseCharts.Data?.[0]?.series[0]?.values).toEqual([1, 2, 3])
+
+    const dualAxisZip = await JSZip.loadAsync(bytes)
+    dualAxisZip.file('xl/charts/chart1.xml', chartPart('dual'))
+    const dualCharts = await parseSpreadsheetCharts(
+      await dualAxisZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    const dual = dualCharts.Data?.[0]
+    expect(dual?.valueAxisId).toBe('2')
+    expect(dual?.valueAxes).toEqual([
+      { id: '2', type: 'valAx', formatCode: '0', min: 0, max: 10 },
+      { id: '3', type: 'valAx', formatCode: '0', min: 0, max: 100 }
+    ])
+    expect(dual?.series.map((series) => [series.name, series.valueAxisId])).toEqual([
+      ['Primary', '2'],
+      ['Secondary', '3']
+    ])
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {
@@ -507,6 +541,35 @@ describe('spreadsheet chart fidelity', () => {
       expect(top).toBeGreaterThanOrEqual(24)
       expect(bottom).toBeLessThanOrEqual(326)
     }
+  })
+
+  it('renders dual-axis series against the axis referenced by each chart primitive', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'dual-axis',
+      type: 'line',
+      legendPosition: 'right',
+      valueAxisId: '2',
+      valueAxes: [
+        { id: '2', type: 'valAx', min: 0, max: 10 },
+        { id: '3', type: 'valAx', min: 0, max: 100 }
+      ],
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Primary', valueAxisId: '2', categories: ['A'], values: [1] },
+        { name: 'Secondary', valueAxisId: '3', categories: ['A'], values: [90] }
+      ]
+    })
+    const paths = [...chart.querySelectorAll('.excel-chart-series-line')].map(
+      (path) => path.getAttribute('d') || ''
+    )
+    expect(paths).toHaveLength(2)
+    expect(Number(paths[0]?.match(/,([\d.]+)/)?.[1])).toBeCloseTo(295.8, 1)
+    expect(Number(paths[1]?.match(/,([\d.]+)/)?.[1])).toBeCloseTo(54.2, 1)
   })
 
   it('uses category rows for horizontal mixed line series and preserves area fills', () => {
