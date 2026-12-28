@@ -632,6 +632,8 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "name" TEXT NOT NULL,
     "nameKey" TEXT NOT NULL,
     "description" TEXT NOT NULL DEFAULT '',
+    "normalizedName" TEXT NOT NULL DEFAULT '',
+    "normalizedDescription" TEXT NOT NULL DEFAULT '',
     "parentId" TEXT,
     "sortOrder" INTEGER NOT NULL DEFAULT 0,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -53,7 +53,8 @@ describe('application database (integration)', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
     expect((await readLedger()).slice(0, before.length)).toEqual(before)
@@ -88,8 +89,8 @@ describe('application database (integration)', () => {
     const before = await tables()
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       from: '0060_image_models',
-      to: '0061_team_literature_links',
-      applied: ['0061_team_literature_links']
+      to: '0062_literature_collection_search',
+      applied: ['0061_team_literature_links', '0062_literature_collection_search']
     })
     expect(await tables()).toEqual(before)
     const remote = { teamScopeKey: 'team-one', remoteItemId: 'remote-paper' }
@@ -259,7 +260,8 @@ describe('application database (integration)', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
 
@@ -1295,7 +1297,8 @@ describe('application database (integration)', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
 

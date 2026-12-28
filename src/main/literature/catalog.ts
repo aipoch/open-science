@@ -861,51 +861,82 @@ class LiteratureCatalog {
       }
     }
     if (request.scope === 'collections') {
-      const where = {
-        ...(request.parentId ? { parentId: request.parentId } : {}),
-        ...(request.itemId || request.projectId
-          ? {
-              OR: [
-                {
-                  id: {
-                    in:
-                      (await this.smart?.matchingCollections(request.itemId, request.projectId)) ??
-                      []
-                  }
-                },
-                {
-                  items: {
-                    some: {
-                      ...(request.itemId ? { itemId: request.itemId } : {}),
-                      ...(request.projectId
-                        ? { item: { projects: { some: { projectId: request.projectId } } } }
-                        : {})
-                    }
-                  }
-                }
-              ]
-            }
-          : {}),
-        ...(query ? { name: { contains: query } } : {})
+      const predicates: Prisma.Sql[] = []
+      if (request.parentId) predicates.push(Prisma.sql`c."parentId" = ${request.parentId}`)
+      if (query)
+        predicates.push(Prisma.sql`instr(c."normalizedName", ${normalizeSearchText(query)}) > 0`)
+      if (request.itemId || request.projectId) {
+        const smartIds =
+          (await this.smart?.matchingCollections(request.itemId, request.projectId)) ?? []
+        predicates.push(Prisma.sql`(
+          ${
+            smartIds.length
+              ? Prisma.sql`c.id IN (SELECT value FROM json_each(${JSON.stringify(smartIds)}))`
+              : Prisma.sql`0 = 1`
+          }
+          OR EXISTS (
+            SELECT 1 FROM "LiteratureCollectionItem" collectionItem
+            JOIN "LiteratureItem" item ON item.id = collectionItem."itemId"
+            WHERE collectionItem."collectionId" = c.id
+              ${request.itemId ? Prisma.sql`AND item.id = ${request.itemId}` : Prisma.empty}
+              ${
+                request.projectId
+                  ? Prisma.sql`AND EXISTS (
+                    SELECT 1 FROM "ProjectLiterature" link
+                    WHERE link."itemId" = item.id AND link."projectId" = ${request.projectId}
+                  )`
+                  : Prisma.empty
+              }
+          )
+        )`)
       }
-      const [totalCount, rows] = await Promise.all([
-        client.literatureCollection.count({ where }),
-        client.literatureCollection.findMany({
-          where,
-          include: {
-            smart: true,
-            _count: {
-              select: { items: { where: { item: { deletedAt: null, mergedIntoItemId: null } } } }
-            }
-          },
-          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-          skip: offset,
-          take: limit + 1
-        })
+      const where = predicates.length
+        ? Prisma.sql`WHERE ${Prisma.join(predicates, ' AND ')}`
+        : Prisma.empty
+      const [countRows, idRows] = await Promise.all([
+        client.$queryRaw<{ total: bigint }[]>(
+          Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureCollection" c ${where}`
+        ),
+        request.countOnly
+          ? Promise.resolve([] as { id: string }[])
+          : client.$queryRaw<{ id: string }[]>(Prisma.sql`
+              SELECT c.id FROM "LiteratureCollection" c ${where}
+              ORDER BY c."sortOrder" ASC, c.name ASC
+              LIMIT ${limit + 1} OFFSET ${offset}`)
       ])
+      const totalCount = Number(countRows[0]?.total ?? 0)
+      const rows = idRows.length
+        ? await client.literatureCollection.findMany({
+            where: { id: { in: idRows.map((row) => row.id) } },
+            include: {
+              smart: true,
+              _count: {
+                select: {
+                  items: { where: { item: { deletedAt: null, mergedIntoItemId: null } } }
+                }
+              }
+            }
+          })
+        : []
+      const rowById = new Map(rows.map((row) => [row.id, row]))
+      const pageRows = idRows
+        .slice(0, limit)
+        .map(({ id }) => rowById.get(id))
+        .filter((row): row is (typeof rows)[number] => row !== undefined)
+      const hasHydratedLookahead =
+        idRows.length > limit && idRows[limit] !== undefined && rowById.has(idRows[limit].id)
+      const hasNextPage =
+        hasHydratedLookahead ||
+        (idRows.length > limit &&
+          (
+            await client.$queryRaw<{ id: string }[]>(Prisma.sql`
+              SELECT c.id FROM "LiteratureCollection" c ${where}
+              ORDER BY c."sortOrder" ASC, c.name ASC
+              LIMIT 1 OFFSET ${offset + pageRows.length}`)
+          ).length > 0)
       return {
         entries: await Promise.all(
-          rows.slice(0, limit).map(async (row): Promise<LiteratureCollectionView> => {
+          pageRows.map(async (row): Promise<LiteratureCollectionView> => {
             const members = row.smart ? await this.smart?.members(row.id) : undefined
             return {
               id: row.id,
@@ -931,7 +962,7 @@ class LiteratureCatalog {
           })
         ),
         totalCount,
-        nextOffset: rows.length > limit ? offset + limit : undefined
+        nextOffset: hasNextPage ? offset + pageRows.length : undefined
       }
     }
     if (request.scope === 'inbox') {
@@ -1014,6 +1045,7 @@ class LiteratureCatalog {
     const limit = Math.min(100, Math.max(1, request.limit ?? 50))
     const filter = request.filter
     const query = normalizeSpace(request.query ?? '')
+    const normalizedQuery = normalizeSearchText(query)
     const predicates: Prisma.Sql[] = [
       request.lifecycle === 'deleted'
         ? Prisma.sql`i."deletedAt" IS NOT NULL`
@@ -1123,12 +1155,15 @@ class LiteratureCatalog {
           WHEN ${normalizedTitle} = ${rankNeedle} THEN 3
           WHEN instr(${normalizedTitle}, ${rankNeedle}) = 1 THEN 2
           WHEN instr(${normalizedTitle}, ${rankNeedle}) > 0 THEN 1 ELSE 0 END`
-      // Search normalization lower-cases and folds the final sigma. Paper titles are already
-      // normalized; collection names persist only a lower-cased comparison key.
+      // Search normalization lower-cases and folds the final sigma. Paper titles and collection
+      // names persist normalized comparison keys.
       const paperTitle = Prisma.sql`replace(i."normalizedTitle", 'ς', 'σ')`
-      const collectionTitle = Prisma.sql`replace(c."nameKey", 'ς', 'σ')`
       const collectionPredicates: Prisma.Sql[] = []
       if (includeCollections) {
+        if (normalizedQuery)
+          collectionPredicates.push(
+            Prisma.sql`(instr(c."normalizedName", ${normalizedQuery}) > 0 OR instr(c."normalizedDescription", ${normalizedQuery}) > 0)`
+          )
         if (request.updatedAfter !== undefined)
           collectionPredicates.push(Prisma.sql`c."updatedAt" >= ${new Date(request.updatedAfter)}`)
         if (request.projectId) {
@@ -1150,14 +1185,11 @@ class LiteratureCatalog {
             AND NOT EXISTS (SELECT 1 FROM "ProjectDeletionIntent" d WHERE d."projectId" = project.id)
         ))`)
         }
-        if (query)
-          collectionPredicates.push(
-            Prisma.sql`(c.name LIKE ${`%${query}%`} OR c.description LIKE ${`%${query}%`})`
-          )
       }
       const collectionWhere = collectionPredicates.length
         ? Prisma.join(collectionPredicates, ' AND ')
         : Prisma.sql`1 = 1`
+      const collectionRankName = Prisma.sql`replace(c."normalizedName", 'ς', 'σ')`
       // Search stored annotation text only; PDF bytes/rendering are never needed here.
       const quote = Prisma.sql`COALESCE(json_extract(a."selectorJson", '$.selector.exact'), json_extract(a."selectorJson", '$.selector.text'), '')`
       const needle = query.toLowerCase()
@@ -1219,7 +1251,7 @@ class LiteratureCatalog {
             : [],
           includeCollections && !request.countOnly
             ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
-                SELECT c.id, c."updatedAt", ${titleRank(collectionTitle)} AS score
+                SELECT c.id, c."updatedAt", ${titleRank(collectionRankName)} AS score
                 FROM "LiteratureCollection" c WHERE ${collectionWhere}
                 ORDER BY score DESC, c."updatedAt" DESC, c.id ASC LIMIT ${candidateLimit}`)
             : [],
@@ -2235,7 +2267,13 @@ class LiteratureCatalog {
             const collection: { id: string } =
               existing ??
               (await tx.literatureCollection.create({
-                data: { name, nameKey, parentId },
+                data: {
+                  name,
+                  nameKey,
+                  normalizedName: normalizeSearchText(name),
+                  normalizedDescription: '',
+                  parentId
+                },
                 select: { id: true }
               }))
             parentId = collection.id
@@ -2679,7 +2717,12 @@ class LiteratureCatalog {
       createCollection: async (input) =>
         (
           await transaction.literatureCollection.create({
-            data: { ...input, nameKey: input.name.toLowerCase() },
+            data: {
+              ...input,
+              nameKey: input.name.toLowerCase(),
+              normalizedName: normalizeSearchText(input.name),
+              normalizedDescription: normalizeSearchText(input.description ?? '')
+            },
             select: { id: true }
           })
         ).id,
@@ -2687,7 +2730,13 @@ class LiteratureCatalog {
         (
           await transaction.literatureCollection.updateMany({
             where: { id, revision },
-            data: { ...input, nameKey: input.name.toLowerCase(), revision: { increment: 1 } }
+            data: {
+              ...input,
+              nameKey: input.name.toLowerCase(),
+              normalizedName: normalizeSearchText(input.name),
+              normalizedDescription: normalizeSearchText(input.description ?? ''),
+              revision: { increment: 1 }
+            }
           })
         ).count,
       scopeAvailable: async (scope) =>
