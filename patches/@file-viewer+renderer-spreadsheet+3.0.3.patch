@@ -1,5 +1,5 @@
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
-index 30a62b9..daad7c3 100644
+index 30a62b9..bbc6478 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
 @@ -5,6 +5,8 @@ import { buildRows, clampWindowStart, collectWindowStarts, createEmptyVirtualSta
@@ -100,8 +100,8 @@ index 30a62b9..daad7c3 100644
 +        if (virtualState.loadedWindows.has(windowStart)) {
 +            virtualState.loadedWindows.delete(windowStart);
 +            virtualState.loadedWindows.add(windowStart);
-+            return;
-+        }
+             return;
+         }
 +        if (virtualState.loadingWindows.has(windowStart)) {
 +            return;
 +        }
@@ -113,8 +113,8 @@ index 30a62b9..daad7c3 100644
 +                    startRow: windowStart,
 +                };
 +            }
-             return;
-         }
++            return;
++        }
 +        if (!silent && queuedInitialWindowRequest?.sessionId === sheetSessionId) {
 +            queuedInitialWindowRequest = null;
 +        }
@@ -213,7 +213,7 @@ index 30a62b9..daad7c3 100644
          cached.loadingWindows.clear();
          virtualState = cached;
          errorMessage = '';
-@@ -1858,20 +1946,34 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+@@ -1858,20 +1946,36 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
          sheets = list;
          resolveWorkbookReady === null || resolveWorkbookReady === void 0 ? void 0 : resolveWorkbookReady();
          resolveWorkbookReady = null;
@@ -237,8 +237,8 @@ index 30a62b9..daad7c3 100644
 +            context?.onProgressiveRender?.();
              return;
          }
--        sheetInitializing = false;
--        loadingState = false;
+         sheetInitializing = false;
+         loadingState = false;
 +        sheetIndex = firstSheet.id;
          renderChrome();
 +        startSheetSession();
@@ -255,7 +255,7 @@ index 30a62b9..daad7c3 100644
              return;
          }
          applyVirtualWindow(ws);
-@@ -1879,7 +1981,16 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+@@ -1879,7 +1983,16 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
      controller.onWorkerEvent('parseError', ({ sessionId, startRow, message }) => {
          resolveWorkbookReady === null || resolveWorkbookReady === void 0 ? void 0 : resolveWorkbookReady();
          resolveWorkbookReady = null;
@@ -272,7 +272,7 @@ index 30a62b9..daad7c3 100644
              return;
          }
          sheetInitializing = false;
-@@ -1900,6 +2011,8 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+@@ -1900,6 +2013,8 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
          renderChrome();
      });
      controller.onWorkerError((event) => {
@@ -281,7 +281,7 @@ index 30a62b9..daad7c3 100644
          sheetInitializing = false;
          loadingState = false;
          errorMessage = event.message || t('spreadsheet.error.workerFailed');
-@@ -1911,7 +2024,7 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+@@ -1911,7 +2026,7 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
      });
      (_k = context === null || context === void 0 ? void 0 : context.registerThumbnailAdapter) === null || _k === void 0 ? void 0 : _k.call(context, {
          beforeCapture: async ({ signal }) => {
@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..cbec36c 100644
+index 02d3607..a7b5aa5 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,33 @@ const seriesDashArray = (series) => {
@@ -370,7 +370,7 @@ index 02d3607..cbec36c 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +228,239 @@ const createPlot = (chart) => {
+@@ -189,26 +228,244 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -416,6 +416,11 @@ index 02d3607..cbec36c 100644
 +    if (Number.isNaN(date.getTime())) {
 +        return `${value}`;
 +    }
++    const isExcelLeapYearBugDate = !date1904 && Math.floor(value) === 60;
++    const year = isExcelLeapYearBugDate ? 1900 : date.getUTCFullYear();
++    const month = isExcelLeapYearBugDate ? 1 : date.getUTCMonth();
++    const day = isExcelLeapYearBugDate ? 29 : date.getUTCDate();
++    const weekday = isExcelLeapYearBugDate ? 4 : date.getUTCDay();
 +    const format = cleanExcelFormat(formatCode);
 +    const hasSeconds = /s/i.test(format);
 +    const uses12HourClock = /am\/pm|a\/p/i.test(format);
@@ -433,34 +438,34 @@ index 02d3607..cbec36c 100644
 +        const lower = token.toLowerCase();
 +        switch (lower) {
 +            case 'yyyy':
-+                output += `${date.getUTCFullYear()}`.padStart(4, '0');
++                output += `${year}`.padStart(4, '0');
 +                break;
 +            case 'yy':
-+                output += `${date.getUTCFullYear() % 100}`.padStart(2, '0');
++                output += `${year % 100}`.padStart(2, '0');
 +                break;
 +            case 'mmmm':
-+                output += excelMonthNames[date.getUTCMonth()];
++                output += excelMonthNames[month];
 +                break;
 +            case 'mmm':
-+                output += excelMonthShortNames[date.getUTCMonth()];
++                output += excelMonthShortNames[month];
 +                break;
 +            case 'mm':
-+                output += `${isMinuteToken(match.index, token.length) ? minute : date.getUTCMonth() + 1}`.padStart(2, '0');
++                output += `${isMinuteToken(match.index, token.length) ? minute : month + 1}`.padStart(2, '0');
 +                break;
 +            case 'm':
-+                output += `${isMinuteToken(match.index, token.length) ? minute : date.getUTCMonth() + 1}`;
++                output += `${isMinuteToken(match.index, token.length) ? minute : month + 1}`;
 +                break;
 +            case 'dddd':
-+                output += excelWeekdayNames[date.getUTCDay()];
++                output += excelWeekdayNames[weekday];
 +                break;
 +            case 'ddd':
-+                output += excelWeekdayShortNames[date.getUTCDay()];
++                output += excelWeekdayShortNames[weekday];
 +                break;
 +            case 'dd':
-+                output += `${date.getUTCDate()}`.padStart(2, '0');
++                output += `${day}`.padStart(2, '0');
 +                break;
 +            case 'd':
-+                output += `${date.getUTCDate()}`;
++                output += `${day}`;
 +                break;
 +            case 'hh':
 +                output += `${uses12HourClock ? hour % 12 || 12 : hour}`.padStart(2, '0');
@@ -620,7 +625,7 @@ index 02d3607..cbec36c 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -219,7 +471,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +476,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -629,7 +634,7 @@ index 02d3607..cbec36c 100644
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +487,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +492,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -836,7 +841,7 @@ index 02d3607..cbec36c 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +618,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +623,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1011,7 +1016,7 @@ index 02d3607..cbec36c 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +807,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +812,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1028,7 +1033,7 @@ index 02d3607..cbec36c 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +826,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +831,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1046,7 +1051,7 @@ index 02d3607..cbec36c 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +845,40 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +850,40 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1092,7 +1097,7 @@ index 02d3607..cbec36c 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +905,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +910,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1105,7 +1110,7 @@ index 02d3607..cbec36c 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +943,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +948,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
@@ -1318,7 +1323,7 @@ index e9f2179..fb0e356 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..d92f3ee 100644
+index 7798a11..9160795 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -81,6 +81,12 @@ const textContent = (element) => {
@@ -1334,7 +1339,7 @@ index 7798a11..d92f3ee 100644
  export const relationshipId = (element) => {
      if (!element) {
          return '';
-@@ -219,7 +225,7 @@ const parseFormulaRange = (formula) => {
+@@ -219,16 +225,21 @@ const parseFormulaRange = (formula) => {
          }
      };
  };
@@ -1343,7 +1348,10 @@ index 7798a11..d92f3ee 100644
      var _a;
      const range = parseFormulaRange(formula);
      const worksheet = range && ((_a = workbook === null || workbook === void 0 ? void 0 : workbook.Sheets) === null || _a === void 0 ? void 0 : _a[range.sheetName]);
-@@ -229,6 +235,11 @@ const resolveFormulaValues = (formula, workbook, formatted) => {
+     if (!range || !worksheet) {
+-        return [];
++        return null;
+     }
      const values = [];
      for (let row = range.start.row; row <= range.end.row; row += 1) {
          for (let col = range.start.col; col <= range.end.col; col += 1) {
@@ -1355,7 +1363,7 @@ index 7798a11..d92f3ee 100644
              const cell = getWorksheetCell(worksheet, row, col);
              const value = formatted && (cell === null || cell === void 0 ? void 0 : cell.w) !== undefined ? cell.w : cell === null || cell === void 0 ? void 0 : cell.v;
              values.push(value === undefined || value === null ? '' : `${value}`);
-@@ -236,22 +247,31 @@ const resolveFormulaValues = (formula, workbook, formatted) => {
+@@ -236,22 +247,34 @@ const resolveFormulaValues = (formula, workbook, formatted) => {
      }
      return values;
  };
@@ -1370,7 +1378,10 @@ index 7798a11..d92f3ee 100644
 +    const formula = textContent(firstByLocal(element, 'f'));
 +    if (formula) {
 +        const resolvedValues = resolveFormulaValues(formula, workbook, formatted, plotVisibleOnly);
-+        if (resolvedValues.length && (formatted || plotVisibleOnly || resolvedValues.some((value) => value !== ''))) {
++        if (resolvedValues !== null && plotVisibleOnly) {
++            return resolvedValues;
++        }
++        if (resolvedValues !== null && resolvedValues.length && (formatted || resolvedValues.some((value) => value !== ''))) {
 +            return resolvedValues;
 +        }
 +    }
@@ -1394,11 +1405,11 @@ index 7798a11..d92f3ee 100644
      }
 -    const formula = textContent(firstByLocal(element, 'f'));
 -    return formula ? resolveFormulaValues(formula, workbook, formatted) : [];
-+    return formula ? resolveFormulaValues(formula, workbook, formatted, plotVisibleOnly) : [];
++    return formula ? (resolveFormulaValues(formula, workbook, formatted, plotVisibleOnly) || []) : [];
  };
  const chartText = (element, workbook) => {
      if (!element) {
-@@ -302,8 +322,11 @@ const parseSeriesMarker = (series) => {
+@@ -302,8 +325,11 @@ const parseSeriesMarker = (series) => {
          size: Number.isFinite(sizeValue) && sizeValue > 0 ? sizeValue : undefined
      };
  };
@@ -1411,7 +1422,7 @@ index 7798a11..d92f3ee 100644
      const compactLineSeries = chartType === 'line'
          || chartType === 'area'
          || chartType === 'scatter'
-@@ -312,14 +335,23 @@ const parseSeries = (chartNode, workbook) => {
+@@ -312,14 +338,23 @@ const parseSeries = (chartNode, workbook) => {
          const tx = firstChildByLocal(series, 'tx');
          const category = firstChildByLocal(series, 'cat') || firstChildByLocal(series, 'xVal');
          const value = firstChildByLocal(series, 'val') || firstChildByLocal(series, 'yVal');
@@ -1437,7 +1448,7 @@ index 7798a11..d92f3ee 100644
              color: parseSeriesColor(series),
              ...parseSeriesLine(series),
              marker: parseSeriesMarker(series)
-@@ -340,24 +372,61 @@ const parseSeries = (chartNode, workbook) => {
+@@ -340,24 +375,61 @@ const parseSeries = (chartNode, workbook) => {
          };
      });
  };
@@ -1504,7 +1515,7 @@ index 7798a11..d92f3ee 100644
      return {
          type: chartEntry.type,
          title: chartText(firstChildByLocal(chart, 'title'), workbook) || undefined,
-@@ -367,10 +436,18 @@ const parseChart = (document, workbook) => {
+@@ -367,10 +439,18 @@ const parseChart = (document, workbook) => {
          grouping: ((_c = firstChildByLocal(chartEntry.element, 'grouping')) === null || _c === void 0 ? void 0 : _c.getAttribute('val')) || undefined,
          scatterStyle: ((_d = firstChildByLocal(chartEntry.element, 'scatterStyle')) === null || _d === void 0 ? void 0 : _d.getAttribute('val')) || undefined,
          legendPosition: legend ? LEGEND_POSITION_MAP[legendPositionValue] || 'bottom' : undefined,
@@ -1525,7 +1536,7 @@ index 7798a11..d92f3ee 100644
      const [document, relationships] = await Promise.all([
          loadXml(zip, drawingPart),
          loadRelationships(zip, drawingPart)
-@@ -387,7 +464,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+@@ -387,7 +467,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
              return null;
          }
          const chartDocument = await loadXml(zip, chartRelationship.target);
@@ -1534,7 +1545,7 @@ index 7798a11..d92f3ee 100644
          if (!chart || !chart.series.length || chart.series.every((series) => !series.values.length)) {
              return null;
          }
-@@ -426,6 +503,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -426,6 +506,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
      if (!workbookDocument) {
          return result;
      }
@@ -1542,7 +1553,7 @@ index 7798a11..d92f3ee 100644
      for (const sheet of elementsByLocal(workbookDocument.documentElement, 'sheet')) {
          const name = sheet.getAttribute('name') || '';
          const worksheetRelationship = relationById(workbookRelationships, relationshipId(sheet));
-@@ -441,7 +519,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -441,7 +522,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
          const drawingParts = Array.from(new Set(worksheetRelationships
              .filter((relationship) => relationship.type.endsWith(DRAWING_RELATIONSHIP_SUFFIX))
              .map((relationship) => relationship.target)));

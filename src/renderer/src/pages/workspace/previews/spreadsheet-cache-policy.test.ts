@@ -469,6 +469,19 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(hiddenFalseCharts.Data?.[0]?.series[0]?.values).toEqual([1, 2, 3])
 
+    const hiddenAllWorkbook = {
+      ...workbook,
+      Sheets: {
+        ...workbook.Sheets,
+        Data: {
+          ...workbook.Sheets.Data,
+          '!rows': Array.from({ length: 4 }, () => ({ hidden: true }))
+        }
+      }
+    }
+    const hiddenAllCharts = await parseSpreadsheetCharts(bytes, hiddenAllWorkbook as never)
+    expect(hiddenAllCharts.Data?.[0]?.series[0]?.values ?? []).toEqual([])
+
     const dualAxisZip = await JSZip.loadAsync(bytes)
     dualAxisZip.file('xl/charts/chart1.xml', chartPart('dual'))
     const dualCharts = await parseSpreadsheetCharts(
@@ -841,6 +854,21 @@ describe('spreadsheet chart fidelity', () => {
       series: [{ name: 'Date', categories: ['1'], values: [1] }]
     })
     expect(date1900Early.textContent).toContain('1900-01-01')
+
+    const date1900LeapBug = renderSpreadsheetChart(document, {
+      id: 'date-1900-leap-bug',
+      type: 'line',
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Date', categories: ['60'], values: [1] }]
+    })
+    expect(date1900LeapBug.textContent).toContain('1900-02-29')
 
     const minuteSecond = renderSpreadsheetChart(document, {
       id: 'minute-second-categories',
