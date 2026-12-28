@@ -10,7 +10,7 @@ import type { ArtifactProducerInputScope } from '../managed-file-versions/read-p
 import type { ImageModelBinding } from '../../shared/image-model-settings'
 import type { AuthorizedDirectoriesSnapshot } from '../local-fs/authorized-directories'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute, relative } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import {
   NotebookExecutionStopError,
@@ -3899,12 +3899,14 @@ class NotebookLocalRpcServer {
       throw new Error('Registered Notebook inputs are unavailable.')
     // REPL path.resolve() expands an attachment alias against the bound execution directory.
     // Keep traversal visible to the registry, which opens only registered immutable versions.
-    const notebookPath =
-      request.executionCwd &&
-      isAbsolute(request.path) &&
-      !request.path.replaceAll('\\', '/').split('/').includes('..')
-        ? relative(request.executionCwd, request.path).replaceAll('\\', '/')
-        : request.path
+    let notebookPath = request.path
+    if (request.executionCwd && isAbsolute(request.path)) {
+      const segments = request.path.replaceAll(sep, '/').split('/')
+      const alias = relative(request.executionCwd, request.path).replaceAll(sep, '/')
+      // The registry accepts portable aliases. Leave ambiguous POSIX filenames
+      // absolute so a literal backslash cannot select a different registered file.
+      if (!segments.includes('..') && !alias.includes('\\')) notebookPath = alias
+    }
     const lease = await this.inputRegistry.openRetainedInput(
       request.projectId,
       request.sessionId,
