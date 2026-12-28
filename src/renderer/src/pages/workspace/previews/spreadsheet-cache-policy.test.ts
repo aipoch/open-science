@@ -445,6 +445,18 @@ describe('spreadsheet chart fidelity', () => {
     expect(date.valueAxisMax).toBe(38)
     expect(date.series[0]?.categories).toEqual(['46000', '46002'])
 
+    const date1904Zip = await JSZip.loadAsync(bytes)
+    const workbookXml = await date1904Zip.file('xl/workbook.xml')!.async('text')
+    date1904Zip.file(
+      'xl/workbook.xml',
+      workbookXml.replace('<sheets>', '<workbookPr date1904="1"/><sheets>')
+    )
+    const date1904Charts = await parseSpreadsheetCharts(
+      await date1904Zip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    expect(date1904Charts.Data?.[1]?.date1904).toBe(true)
+
     const hiddenFalseZip = await JSZip.loadAsync(bytes)
     const comboXml = await hiddenFalseZip.file('xl/charts/chart1.xml')!.async('text')
     hiddenFalseZip.file(
@@ -798,6 +810,37 @@ describe('spreadsheet chart fidelity', () => {
       series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
     })
     expect(time.textContent).toContain('18:30')
+
+    const date1904 = renderSpreadsheetChart(document, {
+      id: 'date-1904-categories',
+      type: 'line',
+      date1904: true,
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Date', categories: ['0'], values: [1] }]
+    })
+    expect(date1904.textContent).toContain('1904-01-01')
+
+    const date1900Early = renderSpreadsheetChart(document, {
+      id: 'date-1900-early',
+      type: 'line',
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Date', categories: ['1'], values: [1] }]
+    })
+    expect(date1900Early.textContent).toContain('1900-01-01')
 
     const minuteSecond = renderSpreadsheetChart(document, {
       id: 'minute-second-categories',

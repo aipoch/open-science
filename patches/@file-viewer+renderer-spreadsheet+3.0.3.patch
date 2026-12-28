@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..e5e7b59 100644
+index 02d3607..cbec36c 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,33 @@ const seriesDashArray = (series) => {
@@ -370,7 +370,7 @@ index 02d3607..e5e7b59 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +228,234 @@ const createPlot = (chart) => {
+@@ -189,26 +228,239 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -403,12 +403,16 @@ index 02d3607..e5e7b59 100644
 +    const normalized = cleanExcelFormat(formatCode).replace(/\[[^\]]+\]/g, '').toLowerCase();
 +    return /(^|[^a-z])(y{2,4}|d{1,4}|h{1,2}|s{1,2}|am\/pm|a\/p|mmm)([^a-z]|$)/.test(normalized);
 +};
-+const excelSerialDate = (value) => {
-+    const milliseconds = Math.round((value - Math.floor(value)) * 24 * 60 * 60 * 1000);
-+    return new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 24 * 60 * 60 * 1000 + milliseconds);
++const excelSerialDate = (value, date1904 = false) => {
++    const day = 24 * 60 * 60 * 1000;
++    const wholeDays = Math.floor(value);
++    const milliseconds = Math.round((value - wholeDays) * day);
++    const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 31);
++    const leapYearBugAdjustment = !date1904 && wholeDays >= 60 ? -day : 0;
++    return new Date(epoch + wholeDays * day + leapYearBugAdjustment + milliseconds);
 +};
-+const formatExcelDate = (value, formatCode) => {
-+    const date = excelSerialDate(value);
++const formatExcelDate = (value, formatCode, date1904 = false) => {
++    const date = excelSerialDate(value, date1904);
 +    if (Number.isNaN(date.getTime())) {
 +        return `${value}`;
 +    }
@@ -515,7 +519,7 @@ index 02d3607..e5e7b59 100644
 +    const negativePrefix = value < 0 && !prefix.includes('-') && !/[()]/.test(prefix + suffix) ? '-' : '';
 +    return `${negativePrefix}${prefix}${rendered}${suffix}`;
 +};
-+const formatAxisValue = (value, formatCode = '') => {
++const formatAxisValue = (value, formatCode = '', date1904 = false) => {
 +    if (!formatCode && typeof value === 'string') {
 +        return value;
 +    }
@@ -528,7 +532,7 @@ index 02d3607..e5e7b59 100644
 +    }
 +    const section = excelFormatSection(formatCode, numericValue);
 +    return isExcelDateFormat(section)
-+        ? formatExcelDate(numericValue, section)
++        ? formatExcelDate(numericValue, section, date1904)
 +        : formatExcelNumber(numericValue, section);
 +};
 +const drawValueGrid = (documentRef, svg, chart, plot, domain, formatCode = chart.valueAxisFormatCode, options = {}) => {
@@ -557,7 +561,7 @@ index 02d3607..e5e7b59 100644
 +            }));
 +        }
 +        const labelX = labelSide === 'right' ? plot.left + plot.width + 8 : plot.left - 8;
-+        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode || ''), labelX, y + 4, {
++        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode || '', chart.date1904), labelX, y + 4, {
 +            anchor: labelSide === 'right' ? 'start' : 'end',
 +            size: 10
          }));
@@ -584,7 +588,7 @@ index 02d3607..e5e7b59 100644
 +            }));
 +        }
 +        const labelY = labelSide === 'top' ? plot.top - 6 : plot.bottom + 17;
-+        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode), x, labelY, {
++        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode, options.date1904), x, labelY, {
 +            anchor: 'middle',
              size: 10
          }));
@@ -600,6 +604,7 @@ index 02d3607..e5e7b59 100644
 +        const domain = valueDomain(chart, group.series, group.axis);
 +        if (horizontal) {
 +            drawHorizontalValueGrid(documentRef, svg, plot, domain, group.axis.formatCode, {
++                date1904: chart.date1904,
 +                drawGrid: false,
 +                labelSide: 'top'
 +            });
@@ -615,16 +620,16 @@ index 02d3607..e5e7b59 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -219,7 +466,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +471,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
 -        const category = categories[index];
-+        const category = formatAxisValue(categories[index], chart.categoryAxisFormatCode || '');
++        const category = formatAxisValue(categories[index], chart.categoryAxisFormatCode || '', chart.date1904);
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +482,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +487,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -722,7 +727,7 @@ index 02d3607..e5e7b59 100644
 +    if (options.drawGrid !== false) {
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
-+        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, { date1904: chart.date1904 });
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
      }
 -    chart.series.forEach((series, seriesIndex) => {
@@ -784,7 +789,7 @@ index 02d3607..e5e7b59 100644
 -            };
 +    if (options.drawLabels !== false) {
 +        categories.forEach((category, index) => {
-+            const label = formatAxisValue(category, chart.categoryAxisFormatCode || '');
++            const label = formatAxisValue(category, chart.categoryAxisFormatCode || '', chart.date1904);
 +            const labelElement = svgText(documentRef, label, plot.left - 8, plot.top + (index + 0.5) * groupHeight + 4, {
 +                anchor: 'end',
 +                size: 10
@@ -831,7 +836,7 @@ index 02d3607..e5e7b59 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +613,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +618,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -961,7 +966,7 @@ index 02d3607..e5e7b59 100644
 +    const primarySeries = primaryAxisSeries(chart, chart.series);
 +    const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +    if (horizontal) {
-+        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, { date1904: chart.date1904 });
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
 +        drawHorizontalBarChart(documentRef, svg, chart, plot, {
 +            series: barSeries,
@@ -1006,7 +1011,7 @@ index 02d3607..e5e7b59 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +802,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +807,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1023,7 +1028,7 @@ index 02d3607..e5e7b59 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +821,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +826,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1041,7 +1046,7 @@ index 02d3607..e5e7b59 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +840,40 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +845,40 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1087,7 +1092,7 @@ index 02d3607..e5e7b59 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +900,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +905,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1100,7 +1105,7 @@ index 02d3607..e5e7b59 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +938,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +943,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
@@ -1294,10 +1299,10 @@ index d22dea2..ccfb38b 100644
 +    return Array.from(new Set([...selectedFinite, ...selectedGaps])).sort((left, right) => left - right).slice(0, pointLimit);
  };
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
-index e9f2179..2c1d264 100644
+index e9f2179..fb0e356 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
-@@ -524,6 +524,13 @@ class SheetJsModel {
+@@ -524,6 +524,14 @@ class SheetJsModel {
                  grouping: chart.grouping,
                  scatterStyle: chart.scatterStyle,
                  legendPosition: chart.legendPosition,
@@ -1308,11 +1313,12 @@ index e9f2179..2c1d264 100644
 +                valueAxisMax: chart.valueAxisMax,
 +                valueAxisId: chart.valueAxisId,
 +                valueAxes: chart.valueAxes,
++                date1904: chart.date1904,
                  series: chart.series,
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..c67131e 100644
+index 7798a11..d92f3ee 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -81,6 +81,12 @@ const textContent = (element) => {
@@ -1435,6 +1441,7 @@ index 7798a11..c67131e 100644
          };
      });
  };
+-const parseChart = (document, workbook) => {
 +const parseAxisNumber = (axis, name) => {
 +    const scaling = firstChildByLocal(axis, 'scaling');
 +    const value = Number(firstChildByLocal(scaling, name)?.getAttribute('val'));
@@ -1453,7 +1460,7 @@ index 7798a11..c67131e 100644
 +const chartAxisIds = (chartNode) => childrenByLocal(chartNode, 'axId')
 +    .map((axis) => axis.getAttribute('val') || '')
 +    .filter(Boolean);
- const parseChart = (document, workbook) => {
++const parseChart = (document, workbook, date1904 = false) => {
      var _a, _b, _c, _d;
      const root = document.documentElement;
      const chart = firstByLocal(root, 'chart');
@@ -1497,7 +1504,7 @@ index 7798a11..c67131e 100644
      return {
          type: chartEntry.type,
          title: chartText(firstChildByLocal(chart, 'title'), workbook) || undefined,
-@@ -367,7 +436,14 @@ const parseChart = (document, workbook) => {
+@@ -367,10 +436,18 @@ const parseChart = (document, workbook) => {
          grouping: ((_c = firstChildByLocal(chartEntry.element, 'grouping')) === null || _c === void 0 ? void 0 : _c.getAttribute('val')) || undefined,
          scatterStyle: ((_d = firstChildByLocal(chartEntry.element, 'scatterStyle')) === null || _d === void 0 ? void 0 : _d.getAttribute('val')) || undefined,
          legendPosition: legend ? LEGEND_POSITION_MAP[legendPositionValue] || 'bottom' : undefined,
@@ -1509,10 +1516,41 @@ index 7798a11..c67131e 100644
 +        valueAxisMax: parseAxisNumber(valueAxis, 'max'),
 +        valueAxisId: parseAxisId(valueAxis),
 +        valueAxes,
++        date1904,
 +        series: chartEntries.flatMap((entry) => parseSeries(entry.element, workbook, plotVisibleOnly, parseAxisId(valueAxisForEntry(entry)), parseAxisFormatCode(categoryAxis)))
      };
  };
- const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+-const parseDrawingCharts = async (zip, drawingPart, workbook) => {
++const parseDrawingCharts = async (zip, drawingPart, workbook, date1904 = false) => {
+     const [document, relationships] = await Promise.all([
+         loadXml(zip, drawingPart),
+         loadRelationships(zip, drawingPart)
+@@ -387,7 +464,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+             return null;
+         }
+         const chartDocument = await loadXml(zip, chartRelationship.target);
+-        const chart = chartDocument ? parseChart(chartDocument, workbook) : null;
++        const chart = chartDocument ? parseChart(chartDocument, workbook, date1904) : null;
+         if (!chart || !chart.series.length || chart.series.every((series) => !series.values.length)) {
+             return null;
+         }
+@@ -426,6 +503,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+     if (!workbookDocument) {
+         return result;
+     }
++    const date1904 = parseXmlBoolean(firstChildByLocal(workbookDocument.documentElement, 'workbookPr')?.getAttribute('date1904'), false);
+     for (const sheet of elementsByLocal(workbookDocument.documentElement, 'sheet')) {
+         const name = sheet.getAttribute('name') || '';
+         const worksheetRelationship = relationById(workbookRelationships, relationshipId(sheet));
+@@ -441,7 +519,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+         const drawingParts = Array.from(new Set(worksheetRelationships
+             .filter((relationship) => relationship.type.endsWith(DRAWING_RELATIONSHIP_SUFFIX))
+             .map((relationship) => relationship.target)));
+-        const charts = (await Promise.all(drawingParts.map((part) => parseDrawingCharts(zip, part, workbook)))).flat();
++        const charts = (await Promise.all(drawingParts.map((part) => parseDrawingCharts(zip, part, workbook, date1904)))).flat();
+         if (charts.length) {
+             result[name] = charts;
+         }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js
 index 76cd22e..e118a8b 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/parser.js
@@ -1551,7 +1589,7 @@ index 76cd22e..e118a8b 100644
          if (!worksheet) {
              continue;
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
-index 58c79eb..9b3a65b 100644
+index 58c79eb..b591ceb 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 @@ -49,6 +49,11 @@ export interface SheetChartSeries {
@@ -1566,7 +1604,7 @@ index 58c79eb..9b3a65b 100644
      sourcePointCount?: number;
      sourcePointIndexes?: number[];
      color?: string;
-@@ -70,6 +75,20 @@ export interface SheetChartDefinition {
+@@ -70,6 +75,21 @@ export interface SheetChartDefinition {
      grouping?: string;
      scatterStyle?: string;
      legendPosition?: 'top' | 'right' | 'bottom' | 'left';
@@ -1576,6 +1614,7 @@ index 58c79eb..9b3a65b 100644
 +    valueAxisMin?: number;
 +    valueAxisMax?: number;
 +    valueAxisId?: string;
++    date1904?: boolean;
 +    valueAxes?: Array<{
 +        id: string;
 +        type: 'valAx';
