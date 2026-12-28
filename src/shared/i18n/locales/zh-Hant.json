@@ -9826,9 +9826,7 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "找出本週專案對話和工作中反覆出現、穩定且有效的工作。可行時重用現有能力，否則建立並儲存新的個人能力，然後回報其名稱、使用情境和可重複使用的指令。",
     "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}",
     "Local Kokoro": "本機 Kokoro",
-    "Select an available voice for AI answers.": "請為 AI 回覆選擇可用的語音。",
-    "Update the local model to use more languages for AI answers.": "更新本機模型，即可用更多語言朗讀 AI 回覆。",
     "Local preview failed. Check the model and try again.": "無法試聽本機語音。請檢查模型後再試一次。",
-    "Local research film narration is in English. Installing it does not change the selected voice.": "研究短片的本機旁白僅提供英語。安裝不會變更目前選用的語音。"
+        "Installing the local model does not change the selected voice.": "安裝本機模型不會變更目前選用的語音。"
   }
 }

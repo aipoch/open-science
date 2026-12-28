@@ -70,27 +70,27 @@ it.each(['', 'pt-BR'])(
     })
   }
 )
-it('stores the local Kokoro language for AI answers without changing research-film defaults', async () => {
+it('stores the local Kokoro language as the shared default', async () => {
   const owner = new SpeechModelOwner(repo)
   const before = await owner.snapshot()
-  expect(before.localAnswer).toBeUndefined()
+  expect(before.defaultLocalLanguage).toBeUndefined()
   expect(await owner.resolve('assistant')).toEqual({
     kind: 'local',
     language: 'en',
     voice: 'af_heart'
   })
   const after = await owner.mutate({
-    kind: 'set-local-language',
+    kind: 'set-default-local-language',
     language: 'zh',
     revision: before.revision
   })
-  expect(after.localAnswer).toBe('zh')
+  expect(after.defaultLocalLanguage).toBe('zh')
   expect(await owner.resolve('assistant')).toMatchObject({
     kind: 'local',
     language: 'zh',
     voice: 'zm_yunyang'
   })
-  expect(await owner.resolve('film')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'local', language: 'zh' })
 })
 
 it('reads old choices as English and distinguishes languages on the same voice', async () => {
@@ -138,7 +138,7 @@ it('preserves legacy film-only consent across unrelated settings writes, migrati
   await repo.setLocalePreference('en')
   const owner = new SpeechModelOwner(new SettingsRepository(dir))
   expect(await owner.snapshot()).toMatchObject({ defaultBinding: null, filmBinding: binding })
-  expect(await owner.selection('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.selection('assistant')).toEqual({ kind: 'local', language: 'en' })
   expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local' })
   expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
   const updated = await owner.mutate({ ...save, revision: saved.revision, key: 'keep' })
@@ -147,8 +147,9 @@ it('preserves legacy film-only consent across unrelated settings writes, migrati
   expect(stored).not.toHaveProperty('filmSpeech')
   expect(stored).not.toHaveProperty('speechDefaultBinding')
   await owner.mutate({ kind: 'bind', target: 'film', revision: updated.revision })
-  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toEqual({
-    kind: 'local'
+  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toMatchObject({
+    kind: 'local',
+    language: 'en'
   })
 })
 
@@ -202,7 +203,7 @@ it('never posts answers with film-only consent, even without Kokoro, until the u
   expect(await models.resolve('film')).toMatchObject({ kind: 'external' })
   await models.mutate({ kind: 'remove', id: service.id, revision: disabled.revision })
   const reopened = new SpeechModelOwner(new SettingsRepository(dir))
-  expect(await reopened.resolve('film')).toEqual({ kind: 'local' })
+  expect(await reopened.resolve('film')).toMatchObject({ kind: 'local', language: 'en' })
   expect(await reopened.resolve('assistant')).toMatchObject({ kind: 'local' })
   await owner.close()
 })
@@ -223,7 +224,7 @@ it('does not restore a mirrored legacy alias when clearing an explicit shared vo
   expect(await owner.resolve('assistant')).toMatchObject({ kind: 'external' })
   await owner.mutate({ kind: 'bind', target: 'default', revision: saved.revision })
   expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local' })
-  expect(await owner.resolve('film')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'local', language: 'en' })
 })
 
 it('keeps AI answer and research film bindings independent with a shared default', async () => {
@@ -310,7 +311,7 @@ afterEach(async () => {
 })
 it('requires explicit binding and isolates revisions, destinations and credentials', async () => {
   const owner = new SpeechModelOwner(repo)
-  expect(await owner.resolve()).toEqual({ kind: 'local' })
+  expect(await owner.resolve()).toMatchObject({ kind: 'local', language: 'en' })
   const saved = await owner.mutate(save)
   expect(saved.binding).toBeUndefined()
   expect(JSON.stringify(saved)).not.toMatch(/keyRef|private-credential/)
@@ -655,7 +656,7 @@ it.each([
   expect(speechBaseUrl.safeParse(url).success).toBe(false)
 })
 
-it('keeps a local answer override private across restart, default changes and downgrade', async () => {
+it('keeps the shared local default across restart and downgrade', async () => {
   const owner = new SpeechModelOwner(repo)
   const saved = await owner.mutate(save)
   const cloud = await owner.mutate({
@@ -665,11 +666,12 @@ it('keeps a local answer override private across restart, default changes and do
     revision: saved.revision
   })
   const local = await owner.mutate({
-    kind: 'set-local-language',
+    kind: 'set-default-local-language',
     language: 'zh',
     revision: cloud.revision
   })
-  expect(local.defaultBinding).toEqual(binding)
+  expect(local.defaultBinding).toBeNull()
+  expect(local.defaultLocalLanguage).toBe('zh')
   await repo.setLocalePreference('en')
   const fresh = new SpeechModelOwner(new SettingsRepository(dir))
   expect(await fresh.resolve('assistant')).toEqual({
@@ -677,15 +679,16 @@ it('keeps a local answer override private across restart, default changes and do
     language: 'zh',
     voice: 'zm_yunyang'
   })
-  expect(await fresh.resolve('film')).toMatchObject({ kind: 'external' })
+  expect(await fresh.resolve('film')).toMatchObject({ kind: 'local', language: 'zh' })
   const path = join(dir, 'settings.json')
   const stored = JSON.parse(await readFile(path, 'utf8'))
   expect(stored).not.toHaveProperty('speechDefaultBinding')
+  expect(stored.speechDefaultLocalLanguage).toBe('zh')
   expect(stored).not.toHaveProperty('speechAssistantBinding')
-  stored.speechLocalAnswer.language = 'unsupported'
+  stored.speechDefaultLocalLanguage = 'unsupported'
   await writeFile(path, JSON.stringify(stored))
   expect(await fresh.resolve('assistant')).toEqual({ kind: 'unavailable' })
-  await fresh.mutate({ kind: 'bind', target: 'assistant', revision: local.revision })
+  await fresh.mutate({ kind: 'bind', target: 'assistant', binding, revision: local.revision })
   expect(await fresh.resolve('assistant')).toMatchObject({ kind: 'external' })
 })
 it('migrates a previous non-English preference only for local answers', async () => {

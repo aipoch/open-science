@@ -9824,9 +9824,7 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "이번 주 프로젝트 대화와 작업에서 반복적이고 안정적이며 효과적인 업무를 찾으세요. 가능하면 기존 기능을 재사용하고, 그렇지 않으면 새로운 개인 기능을 만들어 저장한 뒤 이름, 사용 사례와 재사용 가능한 명령을 보고하세요.",
     "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}",
     "Local Kokoro": "로컬 Kokoro",
-    "Select an available voice for AI answers.": "AI 답변에 사용할 수 있는 음성을 선택하세요.",
-    "Update the local model to use more languages for AI answers.": "로컬 모델을 업데이트하면 더 많은 언어로 AI 답변을 읽을 수 있습니다.",
     "Local preview failed. Check the model and try again.": "로컬 음성 미리보기에 실패했습니다. 모델을 확인한 후 다시 시도하세요.",
-    "Local research film narration is in English. Installing it does not change the selected voice.": "연구 영상의 로컬 내레이션은 영어로 제공됩니다. 설치해도 선택한 음성은 변경되지 않습니다."
+        "Installing the local model does not change the selected voice.": "로컬 모델을 설치해도 선택한 음성은 변경되지 않습니다."
   }
 }

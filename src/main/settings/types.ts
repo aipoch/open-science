@@ -276,11 +276,13 @@ export type StoredSettings = {
   classification?: StoredClassificationSettings
   speechServices?: StoredSpeechService[]
   speechRevision?: string
-  // Keep an external default inside the local override so older builds fail closed on downgrade.
+  // Legacy local-answer preference. New writes use speechDefaultLocalLanguage instead.
   speechLocalAnswer?: {
     language: import('../../shared/speech-model-settings').LocalSpeechLanguage | 'unavailable'
     defaultBinding?: import('../../shared/speech-model-settings').SpeechBinding
   }
+  speechDefaultLocalLanguage?:
+    import('../../shared/speech-model-settings').LocalSpeechLanguage | 'unavailable'
   speechDefaultBinding?: import('../../shared/speech-model-settings').SpeechBinding
   speechAssistantBinding?: import('../../shared/speech-model-settings').SpeechBinding
   speechFilmBinding?: import('../../shared/speech-model-settings').SpeechBinding

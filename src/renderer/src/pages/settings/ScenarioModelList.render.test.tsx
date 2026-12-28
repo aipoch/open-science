@@ -130,7 +130,7 @@ describe('ScenarioModelList', () => {
         target === 'default' ? 'Voice lab' : 'Local Kokoro'
       )
       expect(document.body.textContent?.includes('Reading aloud sends the AI answer text')).toBe(
-        target !== 'legacy'
+        target === 'assistant'
       )
       expect(document.querySelector('[aria-label="Research film voice"]')?.textContent).toContain(
         target === 'legacy' ? 'Voice lab' : 'Same as default voice'
@@ -139,51 +139,31 @@ describe('ScenarioModelList', () => {
     }
   )
 
-  it('shows the local language only in the answer selector even with an external default', async () => {
-    const binding = { serviceId: 'service', choiceId: 'voice' }
-    const readAnswerSegment = vi.fn(() => new Promise(() => {}))
-    const cancelReadAnswer = vi.fn(async () => {})
+  it('shows local languages in the default selector and only inheritance or external voices in scenarios', async () => {
     vi.stubGlobal('api', {
       settings: {
         ...window.api.settings,
         getSpeechModels: async () => ({
-          services: [
-            {
-              id: 'service',
-              name: 'Lab',
-              configured: true,
-              choices: [{ id: 'voice', modelId: 'example', voiceId: 'voice', language: 'en' }]
-            }
-          ],
-          defaultBinding: binding,
-          localAnswer: 'zh',
+          services: [],
+          defaultLocalLanguage: 'zh',
           availableLocalLanguages: ['en', 'zh', 'ja', 'es', 'fr']
         })
       },
-      speech: { readAnswerSegment, cancelReadAnswer },
       localModels: {
         getSnapshot: async () => ({ availability: 'ready', recommendedRevision: 'current' })
       }
     })
     const root = renderList(vi.fn())
     await act(async () => rowButton('Text to speech')!.click())
-    expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain('Lab')
+    expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain('Chinese')
     expect(document.querySelector('[aria-label="AI answer voice"]')?.textContent).toContain(
-      'Chinese'
+      'Same as default voice'
     )
     expect(document.querySelector('[aria-label="Research film voice"]')?.textContent).toContain(
       'Same as default voice'
     )
-    expect(document.body.textContent).not.toContain('Reading aloud sends the AI answer text')
-    const preview = [...document.querySelectorAll('button')].find(
-      (b) => b.textContent === 'Test voice'
-    )!
-    await act(async () => preview.click())
-    expect(readAnswerSegment).toHaveBeenCalledWith(
-      expect.objectContaining({ localPreviewLanguage: 'zh', content: '' })
-    )
+    expect(document.body.textContent).not.toContain('Test voice')
     act(() => root.unmount())
-    expect(cancelReadAnswer).toHaveBeenCalledOnce()
   })
 
   it('does not fall back to Kokoro when an external binding is missing', async () => {

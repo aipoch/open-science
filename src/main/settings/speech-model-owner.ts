@@ -55,9 +55,9 @@ const filmOverride = (settings: StoredSettings): SpeechBinding | undefined =>
 export const availableLocalLanguages = (): readonly LocalSpeechLanguage[] =>
   runtimeMetadataIfConfigured()?.packaged ? ['en'] : localSpeechLanguages
 const defaultFor = (settings: StoredSettings): SpeechBinding | undefined =>
-  settings.speechLocalAnswer?.defaultBinding ?? settings.speechDefaultBinding
+  settings.speechDefaultBinding ?? settings.speechLocalAnswer?.defaultBinding
 const localFor = (settings: StoredSettings): LocalSpeechLanguage | 'unavailable' | undefined => {
-  const code = settings.speechLocalAnswer?.language
+  const code = settings.speechDefaultLocalLanguage ?? settings.speechLocalAnswer?.language
   return !code || (code !== 'unavailable' && availableLocalLanguages().includes(code))
     ? code
     : 'unavailable'
@@ -66,15 +66,13 @@ const bindingFor = (
   settings: StoredSettings,
   target: 'assistant' | 'film'
 ): SpeechBinding | undefined =>
-  target === 'assistant' && settings.speechLocalAnswer
-    ? undefined
-    : ((target === 'assistant' ? settings.speechAssistantBinding : filmOverride(settings)) ??
-      defaultFor(settings))
+  (target === 'assistant' ? settings.speechAssistantBinding : filmOverride(settings)) ??
+  defaultFor(settings)
 
 const snapshot = (settings: StoredSettings): SpeechSnapshot => ({
   revision: settings.speechRevision ?? 'initial',
   availableLocalLanguages: availableLocalLanguages(),
-  localAnswer: localFor(settings),
+  defaultLocalLanguage: localFor(settings),
   services: (settings.speechServices ?? []).map((service) => ({
     id: service.id,
     ...(service.vendorId && { vendorId: service.vendorId }),
@@ -163,10 +161,10 @@ export class SpeechModelOwner {
   ): Promise<import('../../shared/research-video-presentation').NarrationSelection> {
     const current = await this.repository.getSettings()
     const binding = bindingFor(current, scope)
-    if (!binding)
-      return scope === 'assistant' && localFor(current) === 'unavailable'
-        ? { kind: 'unavailable' }
-        : { kind: 'local' }
+    if (!binding) {
+      const language = localFor(current) ?? 'en'
+      return language === 'unavailable' ? { kind: 'unavailable' } : { kind: 'local', language }
+    }
     const service = current.speechServices?.find((s) => s.id === binding.serviceId)
     const resolved = service && speechChoice(service, binding.choiceId)
     if (!resolved || !current.speechRevision) return { kind: 'unavailable' }
@@ -183,7 +181,6 @@ export class SpeechModelOwner {
     const current = await this.repository.getSettings()
     const binding = bindingFor(current, scope)
     if (!binding) {
-      if (scope === 'film') return { kind: 'local' }
       const language = localFor(current) ?? 'en'
       if (language === 'unavailable') return { kind: 'unavailable' }
       return { kind: 'local', language, voice: localKokoroVoice(language) }
@@ -203,14 +200,14 @@ export class SpeechModelOwner {
         if (request.revision !== (current.speechRevision ?? 'initial'))
           throw new Error('Speech settings changed.')
         let services = current.speechServices ?? []
-        let localLanguage = current.speechLocalAnswer?.language
+        let localLanguage = localFor(current)
         let defaultBinding = defaultFor(current)
         let assistantBinding = current.speechAssistantBinding
         let filmBinding = filmOverride(current)
-        if (request.kind === 'set-local-language') {
+        if (request.kind === 'set-default-local-language') {
           if (!availableLocalLanguages().includes(request.language))
             throw new Error('Unsupported local language.')
-          assistantBinding = undefined
+          defaultBinding = undefined
           localLanguage = request.language
         } else if (request.kind === 'bind') {
           const target = request.target ?? 'film'
@@ -220,17 +217,17 @@ export class SpeechModelOwner {
             if (!service || !resolve(service, binding.choiceId))
               throw new Error('Speech service unavailable.')
           }
-          if (target === 'default') defaultBinding = binding
-          else if (target === 'assistant') {
+          if (target === 'default') {
+            defaultBinding = binding
+            if (binding) localLanguage = undefined
+          } else if (target === 'assistant') {
             assistantBinding = binding
-            localLanguage = undefined
           } else filmBinding = binding
         } else if (request.kind === 'remove') {
           services = services.filter((s) => s.id !== request.id)
           if (defaultBinding?.serviceId === request.id) defaultBinding = undefined
           if (assistantBinding?.serviceId === request.id) {
             assistantBinding = undefined
-            if (defaultBinding) localLanguage = 'unavailable'
           }
           if (filmBinding?.serviceId === request.id) filmBinding = undefined
         } else {
@@ -249,7 +246,6 @@ export class SpeechModelOwner {
           if (invalidates(defaultBinding)) defaultBinding = undefined
           if (invalidates(assistantBinding)) {
             assistantBinding = undefined
-            if (defaultBinding) localLanguage = 'unavailable'
           }
           if (invalidates(filmBinding)) filmBinding = undefined
           services = old ? services.map((s) => (s === old ? next : s)) : [...services, next]
@@ -258,7 +254,7 @@ export class SpeechModelOwner {
           speechServices: services,
           speechRevision: randomUUID(),
           ...(localLanguage
-            ? { speechLocalAnswer: { language: localLanguage, defaultBinding } }
+            ? { speechDefaultLocalLanguage: localLanguage }
             : defaultBinding
               ? { speechDefaultBinding: defaultBinding }
               : {}),

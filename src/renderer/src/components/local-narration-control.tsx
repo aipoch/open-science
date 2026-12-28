@@ -250,9 +250,7 @@ export function LocalNarrationControl({
       )}
       {capability === 'research-narration' && (
         <p className="border-t border-border pt-4 text-sm text-muted-foreground">
-          {t(
-            'Local research film narration is in English. Installing it does not change the selected voice.'
-          )}
+          {t('Installing the local model does not change the selected voice.')}
         </p>
       )}
       {failed || snapshot?.error ? (

@@ -26,10 +26,15 @@ import {
 export { ResearchVideoSpeechCleanupError } from './speech-client.js'
 
 export type NarrationInput =
-  | { modelDirectory: string; speech?: undefined }
+  | {
+      modelDirectory: string
+      speech?: undefined
+      localVoice?: import('@aipoch/speech/contracts').KokoroVoice
+    }
   | { modelDirectory?: string; speech: RemoteSpeechConfig }
 
 export type ResearchVideoGenerationInput = NarrationInput & {
+  localVoice?: import('@aipoch/speech/contracts').KokoroVoice
   languagePlan?: VideoSpec['languagePlan']
   mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
   retainNarration?: boolean
@@ -330,7 +335,8 @@ export const createResearchVideoGenerator = (options: {
                   threads: Math.max(
                     1,
                     Math.floor(Math.min(4, availableParallelism()) / speechConcurrency)
-                  )
+                  ),
+                  voice: input.localVoice
                 }
               })
             } catch (error) {

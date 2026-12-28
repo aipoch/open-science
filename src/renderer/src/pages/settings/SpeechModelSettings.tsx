@@ -50,7 +50,6 @@ import {
   localSpeechLanguageSchema
 } from '../../../../shared/speech-model-settings'
 import { SettingsFormFooter, SettingsListAddAction, SettingsIconAction } from './SettingsLayout'
-import { LocalSpeechPreview } from './SpeechPreviewAudio'
 import { useSpeechPreview } from './SpeechServiceTest'
 import { editorModels, nextChoiceDefaults, voicesFor } from './speech-voice-presets'
 import { ProviderPicker, SelectedProviderCard } from './ProviderKindPicker'
@@ -74,11 +73,11 @@ export function SpeechSelector({
   const { t } = useTranslation()
   const { snapshot, run, busy, notice, choiceLabel } = state
   const optionKey = (binding?: SpeechBinding): string =>
-    binding ? `${binding.serviceId}:${binding.choiceId}` : 'local'
+    binding ? `${binding.serviceId}:${binding.choiceId}` : 'local:en'
   const defaultBinding = snapshot?.defaultBinding ?? undefined
   const filmBinding = resolveSpeechFilmOverride(snapshot)
-  const localAnswer = snapshot?.localAnswer
-  const assistantBinding = localAnswer ? undefined : (snapshot?.assistantBinding ?? defaultBinding)
+  const defaultLocalLanguage = snapshot?.defaultLocalLanguage ?? 'en'
+  const assistantBinding = snapshot?.assistantBinding
   const localLabel = (language: LocalSpeechLanguage): string =>
     `${t('Local Kokoro')} · ${filmLanguageName(language, t)}`
   const options =
@@ -93,39 +92,45 @@ export function SpeechSelector({
           !speechLanguageSchema.safeParse(c.language).success
       }))
     ) ?? []
-  const selectOptions = (
-    includeSameAsDefault: boolean
-  ): Array<{
+  const externalOptions: Array<{
     id: string
     label: string
     binding?: SpeechBinding
     disabled?: boolean
-  }> => [
-    ...(includeSameAsDefault
-      ? [{ id: 'default', label: t('Same as default voice'), binding: undefined }]
-      : [
-          {
-            id: 'local',
-            label: localLabel('en'),
-            binding: undefined
-          }
-        ]),
-    ...options
+  }> = options
+  const languages: LocalSpeechLanguage[] = snapshot?.availableLocalLanguages
+    ? [...snapshot.availableLocalLanguages]
+    : ['en']
+  const defaultOptions = [
+    ...(defaultLocalLanguage === 'unavailable'
+      ? [{ id: 'local:unavailable', label: t('Unavailable'), binding: undefined, disabled: true }]
+      : []),
+    ...languages.map((language) => ({
+      id: `local:${language}`,
+      label: localLabel(language),
+      binding: undefined,
+      disabled: false
+    })),
+    ...externalOptions
+  ]
+  const scenarioOptions = [
+    { id: 'default', label: t('Same as default voice'), binding: undefined, disabled: false },
+    ...externalOptions
   ]
   const saveBinding = (target: SpeechBindingTarget, value: string): void => {
     if (!snapshot) return
-    if (target === 'assistant' && value.startsWith('local:')) {
+    if (target === 'default' && value.startsWith('local:')) {
       const language = localSpeechLanguageSchema.safeParse(value.slice(6))
       if (language.success)
         void run({
-          kind: 'set-local-language',
+          kind: 'set-default-local-language',
           language: language.data,
           revision: snapshot.revision
         })
       return
     }
     const option = options.find((o) => o.id === value)
-    if (value !== 'default' && value !== 'local' && (!option || option.disabled)) return
+    if (value !== 'default' && (!option || option.disabled)) return
     void run({
       kind: 'bind',
       target,
@@ -133,23 +138,11 @@ export function SpeechSelector({
       binding: option?.binding
     })
   }
-  const value = optionKey(defaultBinding)
+  const value = defaultBinding ? optionKey(defaultBinding) : `local:${defaultLocalLanguage}`
   const filmValue = filmBinding ? optionKey(filmBinding) : 'default'
-  const assistantValue = localAnswer
-    ? `local:${localAnswer}`
-    : snapshot?.assistantBinding
-      ? optionKey(assistantBinding)
-      : 'default'
+  const assistantValue = assistantBinding ? optionKey(assistantBinding) : 'default'
   const local = !!snapshot && !defaultBinding
-  const canSelectLocal = !!snapshot?.availableLocalLanguages?.length
-  const model = useVoiceModelSnapshot(
-    active && (local || localAnswer || canSelectLocal) ? 'research-narration' : undefined
-  )
-  const ready = model.snapshot?.availability === 'ready' && !model.failed
-  const languages = snapshot?.availableLocalLanguages ?? ['en']
-  const selectedLocal: LocalSpeechLanguage | 'unavailable' | undefined = assistantBinding
-    ? undefined
-    : (localAnswer ?? languages[0])
+  const model = useVoiceModelSnapshot(active && local ? 'research-narration' : undefined)
   const status = narrationStatus(t, model.snapshot, model.failed)
   return (
     <div className="space-y-3 py-3">
@@ -177,7 +170,7 @@ export function SpeechSelector({
             )}
           </SelectTrigger>
           <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-            {selectOptions(false).map((o) => (
+            {defaultOptions.map((o) => (
               <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                 <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
               </SelectItem>
@@ -235,60 +228,13 @@ export function SpeechSelector({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-                {localAnswer === 'unavailable' && (
-                  <SelectItem value="local:unavailable" disabled>
-                    {t('Unavailable')}
-                  </SelectItem>
-                )}
-                {languages.map((language) => (
-                  <SelectItem
-                    key={language}
-                    value={`local:${language}`}
-                    disabled={language !== 'en' && (!ready || model.snapshot?.updateAvailable)}
-                  >
-                    {localLabel(language)}
-                  </SelectItem>
-                ))}
-                {selectOptions(true).map((o) => (
+                {scenarioOptions.map((o) => (
                   <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                     <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {!local &&
-              (selectedLocal ||
-                (canSelectLocal && (!ready || model.snapshot?.updateAvailable))) && (
-                <Button
-                  variant="link"
-                  size="xs"
-                  className="h-auto w-fit whitespace-normal px-0"
-                  disabled={busy}
-                  onClick={() => onManage('local')}
-                >
-                  {t('Manage local model')} · {status.label} <ArrowRight aria-hidden="true" />
-                </Button>
-              )}
-            {selectedLocal === 'unavailable' ? (
-              <Alert
-                level="warning"
-                variant="inline"
-                description={t('Select an available voice for AI answers.')}
-              />
-            ) : (
-              selectedLocal &&
-              active &&
-              ready &&
-              (selectedLocal === 'en' || !model.snapshot?.updateAvailable) &&
-              typeof window.api?.speech?.readAnswerSegment === 'function' && (
-                <LocalSpeechPreview key={selectedLocal} language={selectedLocal} />
-              )
-            )}
-            {languages.length > 1 && model.snapshot?.updateAvailable && (
-              <p className="text-xs text-muted-foreground">
-                {t('Update the local model to use more languages for AI answers.')}
-              </p>
-            )}
             {assistantBinding && (
               <p className="text-xs text-muted-foreground">
                 {t(
@@ -308,7 +254,7 @@ export function SpeechSelector({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-                {selectOptions(true).map((o) => (
+                {scenarioOptions.map((o) => (
                   <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                     <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
                   </SelectItem>

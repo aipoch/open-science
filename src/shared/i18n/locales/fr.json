@@ -10228,9 +10228,7 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Trouvez le travail récurrent, stable et efficace dans les conversations et les tâches du projet cette semaine. Réutilisez une capacité existante si possible, sinon créez et enregistrez une nouvelle capacité personnelle, puis indiquez son nom, ses cas d’usage et une commande réutilisable.",
     "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}",
     "Local Kokoro": "Kokoro local",
-    "Select an available voice for AI answers.": "Choisissez une voix disponible pour les réponses de l’IA.",
-    "Update the local model to use more languages for AI answers.": "Mettez à jour le modèle local pour lire les réponses de l’IA dans d’autres langues.",
     "Local preview failed. Check the model and try again.": "Échec de l’aperçu local. Vérifiez le modèle et réessayez.",
-    "Local research film narration is in English. Installing it does not change the selected voice.": "La narration locale des films de recherche est en anglais. L’installation ne modifie pas la voix sélectionnée."
+        "Installing the local model does not change the selected voice.": "L’installation du modèle local ne modifie pas la voix sélectionnée."
   }
 }

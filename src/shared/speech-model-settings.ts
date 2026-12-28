@@ -124,7 +124,7 @@ const draft = z.strictObject({
 export const speechMutationSchema = z.discriminatedUnion('kind', [
   draft.extend({ kind: z.literal('save') }),
   z.strictObject({
-    kind: z.literal('set-local-language'),
+    kind: z.literal('set-default-local-language'),
     language: localSpeechLanguageSchema,
     revision: z.string().max(64)
   }),
@@ -143,7 +143,7 @@ export type SpeechMutation = z.infer<typeof speechMutationSchema>
 export type SpeechTest = z.infer<typeof speechTestSchema>
 export type SpeechSnapshot = {
   revision: string
-  localAnswer?: LocalSpeechLanguage | 'unavailable'
+  defaultLocalLanguage?: LocalSpeechLanguage | 'unavailable'
   availableLocalLanguages?: readonly LocalSpeechLanguage[]
   services: Array<SpeechServiceRecord & { maskedKey?: string; configured: boolean }>
   // Explicit null keeps a local default stable across JSON IPC serialization.

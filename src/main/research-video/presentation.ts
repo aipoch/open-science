@@ -47,6 +47,7 @@ import {
   type ResearchVideoGenerate
 } from '@aipoch/research-film'
 import { SCENE_VIDEO_ALIGNMENT_ENGINE } from '@aipoch/research-film'
+import { localKokoroVoice, type KokoroVoice } from '@aipoch/speech/contracts'
 import {
   filmLog as log,
   filmFailureFields,
@@ -356,7 +357,7 @@ export function createResearchVideoPresentationOwner(options: {
           .catch(() => ({ kind: 'unavailable' as const })))
       if (!block && state.narration.kind !== 'unavailable')
         state.languagePlan = (activeMatches && active?.languagePlan) || {
-          spoken: state.narration.kind === 'external' ? (state.narration.language ?? 'en') : 'en'
+          spoken: state.narration.language ?? 'en'
         }
     }
 
@@ -733,6 +734,8 @@ export function createResearchVideoPresentationOwner(options: {
       })
     }
     let external: import('@aipoch/research-film').RemoteSpeechConfig | undefined
+    let localVoice: KokoroVoice | undefined
+    let narrationLanguage: import('@aipoch/research-film').FilmLanguage = 'en'
     let narrationIdentity: string | undefined
     let admitted = false
     let lease: Awaited<ReturnType<LocalModelOwner['acquireUse']>> | undefined
@@ -939,6 +942,7 @@ export function createResearchVideoPresentationOwner(options: {
           throw new Error(SPEECH_CHANGED)
         if (target.kind === 'external') {
           external = target.speech
+          narrationLanguage = external.language ?? 'en'
           narrationIdentity = remoteSpeechIdentity(external)
           if (active?.key === key)
             active.narration = {
@@ -948,7 +952,11 @@ export function createResearchVideoPresentationOwner(options: {
               revision: target.revision,
               identity: narrationIdentity
             }
-        } else if (active?.key === key) active.narration = { kind: 'local' }
+        } else {
+          narrationLanguage = target.language ?? 'en'
+          localVoice = target.voice ?? localKokoroVoice(target.language ?? 'en')
+          if (active?.key === key) active.narration = { kind: 'local', language: narrationLanguage }
+        }
         // Never send a previously authored draft to a different endpoint or voice on resume.
         if (
           resume &&
@@ -963,8 +971,8 @@ export function createResearchVideoPresentationOwner(options: {
           ? resumable.version === 2
             ? resumable.languagePlan
             : undefined
-          : { spoken: external?.language ?? 'en' }
-        if ((plan?.spoken ?? 'en') !== (external?.language ?? 'en')) throw new Error(SPEECH_CHANGED)
+          : { spoken: narrationLanguage }
+        if ((plan?.spoken ?? 'en') !== narrationLanguage) throw new Error(SPEECH_CHANGED)
         if (plan) source.languagePlan = plan
         const subtitleLocale = resumable
           ? resumable.version === 2
@@ -1319,7 +1327,11 @@ export function createResearchVideoPresentationOwner(options: {
             reviewPlayer,
             ...(external
               ? { speech: external, modelRevision: narrationIdentity! }
-              : { modelDirectory: dirname(model!.path), modelRevision: lease!.revision }),
+              : {
+                  modelDirectory: dirname(model!.path),
+                  modelRevision: lease!.revision,
+                  localVoice
+                }),
             engineDirectory: options.engineDirectory,
             onProgress: report
           })

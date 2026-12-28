@@ -72,7 +72,7 @@ export const researchFilmAnimationFailureSchema = z.strictObject({
   syntaxMessage: z.string().max(400)
 })
 export type NarrationSelection =
-  | { kind: 'local' }
+  | { kind: 'local'; language?: FilmLanguage }
   | { kind: 'unavailable' }
   | { kind: 'external'; label: string; revision: string; identity: string; language?: FilmLanguage }
 export const SPEECH_UNAVAILABLE = 'Check the speech service and API key in Settings.'

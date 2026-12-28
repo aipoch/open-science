@@ -94,7 +94,11 @@ if ('kind' in input && input.kind === 'speech') {
     (_, lane) => ({
       proportionalTiming: Boolean(generation.speechIdentity),
       identity:
-        generation.speechIdentity ?? kokoroIdentity(generation.mode === 'scene-video' ? 1.2 : 1),
+        generation.speechIdentity ??
+        kokoroIdentity(
+          generation.mode === 'scene-video' ? 1.2 : 1,
+          generation.localVoice ?? 'af_heart'
+        ),
       measureDuration(text) {
         return new Promise((resolve) => {
           pendingDurations.set(lane, resolve)
