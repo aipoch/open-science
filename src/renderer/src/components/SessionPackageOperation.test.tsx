@@ -3063,6 +3063,7 @@ it.each([
 
 it.each([
   'inline',
+  'loading',
   'other selected',
   'visible',
   'collapsed',
@@ -3074,6 +3075,8 @@ it.each([
   async (state) => {
     const list = prepareImport()
     const inline = state === 'inline' || state === 'other selected'
+    const loading = Promise.withResolvers<PackageAttachmentGroup[]>()
+    if (state === 'loading') list.mockReturnValue(loading.promise)
     if (inline) list.mockResolvedValue([])
     const navigate = vi
       .spyOn(useNavigationStore.getState(), 'openSession')
@@ -3098,7 +3101,8 @@ it.each([
     const pane = state === 'moved' ? 'conversation' : 'preview'
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
     const calls = list.mock.calls.length
-    if (!inline) expect(tabs().preview.active).toBe(guideKey)
+    if (state === 'loading') expect(tabs().preview.active).toBeUndefined()
+    else if (!inline) expect(tabs().preview.active).toBe(guideKey)
     else expect(button('View replay')).toBeDefined()
     if (state === 'other selected') {
       openWorkspaceTab('target', sessionTab('other'), 'preview')
@@ -3126,8 +3130,11 @@ it.each([
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledTimes(calls)
     if (state === 'inline') return
+    if (state === 'loading') await act(async () => loading.resolve([study]))
     expect(tabs()[pane].active).toBe(guideKey)
-    expect(tabs()[pane].tabs).toEqual(state === 'closed' ? [guideKey] : before[pane].tabs)
+    expect(tabs()[pane].tabs).toEqual(
+      state === 'closed' || state === 'loading' ? [guideKey] : before[pane].tabs
+    )
     if (pane === 'preview') expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
     if (state === 'visible') expect(tabs()).toBe(before)
   }

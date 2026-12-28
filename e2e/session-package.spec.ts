@@ -2341,11 +2341,11 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 })
 
 // Use the small checked-in archive so reading a guide never depends on installing resources.
-type GuideContents = 'markdown' | 'empty' | 'resources' | 'files'
+type GuideContents = 'html' | 'markdown' | 'empty' | 'resources' | 'files'
 async function guideFixture(
   app: ElectronApp,
   testInfo: TestInfo,
-  existingPage?: Page
+  options: { page?: Page; newProject?: boolean } = {}
 ): Promise<{
   page: Page
   main: Locator
@@ -2354,14 +2354,17 @@ async function guideFixture(
   startImport: (title: string, kind: GuideContents) => Promise<Locator>
   widths: () => Promise<number[]>
 }> {
-  const page = existingPage ?? (await app.completeOnboarding())
-  await createProjectViaUi(page, 'Guide study')
-  const project = (): Promise<string | undefined> =>
-    page.evaluate(
-      async () => (await window.api.projects.list()).find((p) => p.name === 'Guide study')?.id
-    )
-  await expect.poll(project).toBeTruthy()
-  const projectId = (await project())!
+  const page = options.page ?? (await app.completeOnboarding())
+  let projectId: string | undefined
+  if (!options.newProject) {
+    await createProjectViaUi(page, 'Guide study')
+    const project = (): Promise<string | undefined> =>
+      page.evaluate(
+        async () => (await window.api.projects.list()).find((p) => p.name === 'Guide study')?.id
+      )
+    await expect.poll(project).toBeTruthy()
+    projectId = await project()
+  }
   const archive = await app.configureSessionPackageDialogs()
   const main = page.locator('#main-content')
   const right = page.locator('#right-panel')
@@ -2392,8 +2395,11 @@ async function guideFixture(
         categories: [{ id: 'cat_data', name: 'Data', createdAt: addedAt }],
         files: []
       }
+      if (kind === 'html') index.introductionFormat = 'html'
       for (const [name, content] of [
-        ['introduction.md', '[Read data](./measurements.txt)'],
+        kind === 'html'
+          ? ['introduction.html', '<h1>Study overview</h1>']
+          : ['introduction.md', '[Read data](./measurements.txt)'],
         ['measurements.txt', 'Station measurements'],
         ['plain.txt', 'Notes'],
         ['extra.txt', 'More notes']
@@ -2408,7 +2414,11 @@ async function guideFixture(
           categoryId: name === 'measurements.txt' ? 'cat_data' : null,
           size: Buffer.byteLength(content),
           sha256: createHash('sha256').update(content).digest('hex'),
-          mimeType: name.endsWith('.md') ? 'text/markdown' : 'text/plain'
+          mimeType: name.endsWith('.html')
+            ? 'text/html'
+            : name.endsWith('.md')
+              ? 'text/markdown'
+              : 'text/plain'
         })
       }
       if (kind === 'resources')
@@ -2433,10 +2443,15 @@ async function guideFixture(
     await writePackageArchive(directory, path)
     await copyFile(path, archive)
     await page.evaluate(
-      (projectId) => void window.api.sessions.importPackage({ projectId }),
+      (projectId) => void window.api.sessions.importPackage(projectId ? { projectId } : {}),
       projectId
     )
     const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+    if (options.newProject) {
+      await dialog.getByRole('button', { name: 'New project', exact: true }).click()
+      await dialog.getByLabel('Project name', { exact: true }).fill('Guide study')
+      await dialog.getByRole('button', { name: 'Continue', exact: true }).click()
+    }
     await dialog.getByRole('button', { name: 'Import', exact: true }).click()
     return dialog
   }
@@ -2463,16 +2478,39 @@ async function guideFixture(
   return { page, main, right, importStudy, startImport, widths }
 }
 
-test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
-  const { page, importStudy, widths } = await guideFixture(app, testInfo)
-  await app.setMainWindowSize(1440, 900)
-  await expect(page.locator('#left-panel')).toBeVisible()
-  await importStudy('Station measurements', 'files')
+async function expectFirstImportLayout(
+  widths: () => Promise<number[]>
+): Promise<{ available: number; preview: number }> {
   const available = (await widths()).reduce((sum, width) => sum + width, 0)
   const preview = available * 0.3 + 1
   await expect
     .poll(widths, { timeout: 5000 })
     .toEqual([0, expect.closeTo(available - preview, 1), expect.closeTo(preview, 1)])
+  return { available, preview }
+}
+
+test('first package import from Home into a new project adjusts the workspace split', async ({
+  app
+}, testInfo) => {
+  const { page, main, importStudy, widths } = await guideFixture(app, testInfo, {
+    newProject: true
+  })
+  await app.setMainWindowSize(1250, 906)
+  await importStudy('Station measurements', 'html')
+  const frame = main
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(frame.getByRole('heading', { name: 'Study overview' })).toBeVisible()
+  await expectFirstImportLayout(widths)
+  await page.screenshot({ path: testInfo.outputPath('new-project-import.png'), scale: 'css' })
+})
+
+test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
+  const { page, importStudy, widths } = await guideFixture(app, testInfo)
+  await app.setMainWindowSize(1440, 900)
+  await expect(page.locator('#left-panel')).toBeVisible()
+  await importStudy('Station measurements', 'files')
+  const { available, preview } = await expectFirstImportLayout(widths)
 
   await page.screenshot({ path: testInfo.outputPath('first-import.png'), scale: 'css' })
   await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
@@ -2491,11 +2529,9 @@ for (const decision of ['approve', 'cancel'] as const) {
     app
   }, testInfo) => {
     await app.completeOnboarding()
-    const { page, main, right, startImport, widths } = await guideFixture(
-      app,
-      testInfo,
-      await app.configureFakeAgent()
-    )
+    const { page, main, right, startImport, widths } = await guideFixture(app, testInfo, {
+      page: await app.configureFakeAgent()
+    })
     await app.setMainWindowSize(1440, 900)
     await page.locator('input[type="file"][multiple]').setInputFiles({
       name: 'notes.md',

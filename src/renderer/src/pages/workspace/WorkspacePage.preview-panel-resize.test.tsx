@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as React from 'react'
@@ -11,6 +11,7 @@ import {
   type PreviewFileItem,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
+import { openWorkspaceTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { previewLeaveGuards } from '@/stores/preview-leave-guard'
 import {
@@ -579,6 +580,30 @@ describe('WorkspacePage preview panel resize sync', () => {
     expect(rightHandle?.className).toContain('shadow-[1px_0_3px_rgba(30,28,24,0.08)]')
     expect(leftHandle?.className).not.toContain('bg-border')
     expect(leftHandle?.className).not.toContain('shadow-[1px_0_3px_rgba(30,28,24,0.08)]')
+  })
+
+  it('keeps the first import sidebar collapse through StrictMode mount replay', async () => {
+    selectSession('imported', 'new-project')
+    const tab = sessionTab('imported')
+    openWorkspaceTab('new-project', tab, 'conversation')
+    useWorkspaceTabs.setState({
+      panelRequest: { projectId: 'new-project', tab, action: 'collapse-sidebar' }
+    })
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <WorkspacePage
+            isSessionPersistenceHydrated={true}
+            isSessionPersistenceReady={true}
+            canDeleteConversations={true}
+          />
+        </StrictMode>
+      )
+    })
+    expect(workspacePageHarness.sidebarPanelDefaultSize).toBe('0%')
+    expect(workspacePageHarness.sidebarSize).toBe(0)
+    expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('animates the sidebar to zero and restores its last open size', async () => {

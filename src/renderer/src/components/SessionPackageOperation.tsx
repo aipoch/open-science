@@ -147,17 +147,19 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     }
     // The imported conversation owns the first fresh read, including any retry.
     invalidateImportedAttachments(projectId)
-    const open = (): void => {
+    const isCurrent = (): boolean => {
       const current = useWorkspaceTabs.getState().projects[projectId]
-      if (
-        !initial ||
-        current?.conversation !== initial.conversation ||
-        current.preview !== initial.preview ||
-        current.conversationCollapsed !== initial.conversationCollapsed ||
-        usePreviewWorkbenchStore.getState().panelState !== panel ||
-        !stillSelected()
+      return (
+        !!initial &&
+        current?.conversation === initial.conversation &&
+        current.preview === initial.preview &&
+        current.conversationCollapsed === initial.conversationCollapsed &&
+        usePreviewWorkbenchStore.getState().panelState === panel &&
+        stillSelected()
       )
-        return
+    }
+    const open = (): void => {
+      if (!isCurrent()) return
       const source = initial.conversation
       const guide = previewTab(packageGuideId(projectId, sessionId))
       const onActivated = (): void => {
@@ -191,7 +193,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       }
       openPackageGuide(projectId, sessionId, onReady, firstImport ? onActivated : undefined)
     }
-    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, open } })
+    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, isCurrent, open } })
   })
 }
 
@@ -1193,6 +1195,16 @@ export const SessionPackageOperation = ({
           layout?.conversation.active === sessionTab(imported.sessionId) &&
           !layout.conversationCollapsed
         ) {
+          // A second navigation while the workspace mounts would replace the first import's guide.
+          const pending = usePackageOperationStore.getState().pendingGuide
+          if (
+            pending?.projectId === imported.projectId &&
+            pending.sessionId === imported.sessionId &&
+            pending.isCurrent()
+          ) {
+            dismiss()
+            return
+          }
           const hasAttachments = hasImportedAttachments(imported.projectId, imported.sessionId)
           if (hasAttachments !== undefined) {
             if (hasAttachments) openPackageGuide(imported.projectId, imported.sessionId)

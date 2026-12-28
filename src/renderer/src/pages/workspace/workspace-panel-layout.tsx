@@ -415,10 +415,22 @@ const useWorkspacePanelLayout = (
   sidebarOpenRequest?: number
 ): WorkspacePanelLayout => {
   const { t } = useTranslation()
-  const [sidebarState, setSidebarState] = useState<ResizablePanelState>('open')
   const sidebarToggleRef = useRef<HTMLButtonElement | null>(null)
   const previewToggleRef = useRef<HTMLButtonElement | null>(null)
   const isMobile = useMediaQuery('(max-width: 767px)')
+  const request = useWorkspaceTabs((state) => state.panelRequest)
+  const collapseSidebar =
+    !isMobile &&
+    request?.action === 'collapse-sidebar' &&
+    request.projectId === projectId &&
+    request.tab === tabs.conversation.active
+  // A newly mounted workspace must not rely on an animation that StrictMode can cancel.
+  const [sidebarState, setSidebarState] = useState<ResizablePanelState>(
+    collapseSidebar ? 'collapsed' : 'open'
+  )
+  const [initialSidebarDefaultSize] = useState(() =>
+    sidebarState === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : SIDEBAR_PANEL_DEFAULT_SIZE_CSS
+  )
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
   const mobileSidebarReturnFocusRef = useRef<HTMLElement | null>(null)
   const mobileSidebarWasOpenRef = useRef(false)
@@ -525,13 +537,12 @@ const useWorkspacePanelLayout = (
     collapseFocusTargetRef: previewToggleRef
   })
 
-  const request = useWorkspaceTabs((state) => state.panelRequest)
   const applyPanelRequest = useEffectEvent(() => {
     if (!request || useWorkspaceTabs.getState().panelRequest !== request) return
     useWorkspaceTabs.setState({ panelRequest: undefined })
     if (isMobile || projectId !== request.projectId) return
     if (request.action === 'collapse-sidebar') {
-      if (tabs.conversation.active === request.tab)
+      if (collapseSidebar && sidebarState !== 'collapsed')
         sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
       return
     }
@@ -670,7 +681,7 @@ const useWorkspacePanelLayout = (
     sidebar: {
       ...sidebar,
       state: sidebarState,
-      defaultSize: SIDEBAR_PANEL_DEFAULT_SIZE_CSS,
+      defaultSize: initialSidebarDefaultSize,
       toggle: toggleSidebar,
       toggleRef: sidebarToggleRef,
       renderToggle: (inStrip) => (
