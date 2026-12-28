@@ -1,3 +1,4 @@
+import { sessionSecrets } from '../session-secrets'
 import { traceMainSendWait } from '../send-attempt-diagnostics'
 import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -2269,6 +2270,7 @@ class SessionRepository {
     if (diagnostic.status === 'unreadable') {
       throw new Error('Cannot delete a Session whose durable JSON is unreadable.')
     }
+    sessionSecrets?.clearSession({ projectId: safeProjectId, sessionId: safeSessionId })
     await this.removeBindingRepairBackups(safeProjectId, safeSessionId)
     const revisionKey = `${safeProjectId}:${safeSessionId}`
     if (!this.projectionWritesSuspended) {

@@ -397,6 +397,7 @@
         "src/main/update/electron-updater-strategy.ts",
         "src/main/wsl/**",
         "src/main/session-persistence/**",
+        "src/main/session-secrets.ts",
         "src/main/file-save.ts",
         "src/main/specialist/repository.ts",
         "src/preload/**/*windows*.ts",

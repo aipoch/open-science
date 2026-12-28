@@ -24,7 +24,8 @@
     "src/renderer/src/stores/settings-write-coordinator.ts",
     "src/renderer/src/lib/read-with-deadline.ts",
     "src/renderer/src/stores/image-model-settings-store.ts",
-    "src/renderer/src/stores/image-model-settings-store.test.ts"
+    "src/renderer/src/stores/image-model-settings-store.test.ts",
+    "src/renderer/src/stores/session-secrets.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/lib/provider-display-name.ts",

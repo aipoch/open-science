@@ -1,3 +1,4 @@
+import { selectedSecrets, maskSecretOutput, assertCurrentSessionSecrets } from '../session-secrets'
 import { compilePowerShellCommand } from './powershell-native-capture'
 import { releaseNotebookResources, type NotebookOwnedResource } from './owned-resources'
 import { NotebookExecutionAdmissionError } from './execution-admission'
@@ -652,6 +653,7 @@ const runShellCommand = (
     processSandbox?: NotebookProcessSandbox
     claimProcess?: (child: ChildProcess, platform: NodeJS.Platform) => () => void
     prepareProcessOwnership?: (options: { hosted: boolean }) => ShellProcessLaunchOwnership
+    sessionEnv?: Record<string, string>
     preparedLaunch?: PreparedShellLaunch
     terminateTree?: (process: ChildProcess) => Promise<ProcessTreeKillResult>
     previewAvailable?: () => boolean
@@ -812,6 +814,7 @@ const runShellCommand = (
       await options.executionAdmission?.prepare('create')
       options.signal?.throwIfAborted()
       options.executionAdmission?.assertCurrent('create')
+      assertCurrentSessionSecrets(options, options.sessionEnv)
       spawnAdmission = sandboxed?.beginSpawn?.()
       processTreeOwnership = createPosixProcessTreeOwnership(sandboxed?.env ?? baseEnv, platform)
       const executable = ownershipHost
@@ -831,9 +834,11 @@ const runShellCommand = (
         : (sandboxed?.args ?? invocation.args)
       const spawnOptions = {
         cwd: options.cwd,
-        env: ownershipHost
-          ? { ...processTreeOwnership.env, ...nodeRuntimeEnvironment() }
-          : processTreeOwnership.env,
+        env: {
+          ...processTreeOwnership.env,
+          ...(ownershipHost ? nodeRuntimeEnvironment() : {}),
+          ...options.sessionEnv
+        },
         windowsHide: true
       }
       if (windowsJobName) {
@@ -1622,7 +1627,11 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
       ...request,
       runtimeBinding: request.runtimeBinding ?? defaultShellRuntimeBinding(this.platform)
     }
-    const key = this.sessionKey(request)
+    // Keep the same sandbox, admission and cleanup pipeline. Never reuse a
+    // shell that inherited a credential for another command.
+    const env = selectedSecrets(request)
+    const scoped = Object.keys(env).length > 0
+    const key = scoped ? randomUUID() : this.sessionKey(request)
     let session = this.sessions.get(key)
     if (!session) {
       session = new ShellCellSession(
@@ -1664,6 +1673,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
               onCleanupRetry: (retry) => {
                 retryCleanup = retry
               },
+              sessionEnv: env,
               ...this.ownershipClaim(cell)
             }),
             beginExecution: (request, onNetworkWaitChange) => {
@@ -1717,7 +1727,18 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
       )
       this.sessions.set(key, session)
     }
-    return session.execute(request)
+    if (!scoped) return session.execute(request)
+    let result: NotebookShellResult
+    let reaped = false
+    try {
+      result = await session.execute(request)
+    } finally {
+      reaped = (await session.shutdown({ requestTermination: true })).reaped
+      if (reaped) this.sessions.delete(key)
+    }
+    if (!reaped) throw new Error(SHELL_CLEANUP_INCOMPLETE_MESSAGE)
+    const { stdout, stderr } = result
+    return { ...result, ...maskSecretOutput({ stdout, stderr }, env) }
   }
 
   async shutdown(

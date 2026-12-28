@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Session credential request": "세션 자격 증명 요청",
+    "Session credentials": "세션 자격 증명",
+    "Enter at least 4 characters": "4자 이상 입력하세요",
+    "Encrypted locally. The credential store is excluded from exports.": "기기에 암호화하여 저장하며 자격 증명 저장소는 내보내지 않습니다.",
+    "Kept in memory only. Re-enter after restart.": "메모리에만 저장합니다. 다시 시작하면 재입력이 필요합니다.",
+    "Could not update session credentials. Try again.": "세션 자격 증명을 업데이트할 수 없습니다. 다시 시도하세요.",
+    "Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.": "모델에 전송된 메시지에 키가 포함되었을 수 있습니다. 가능한 한 빨리 모델 제공업체 사이트에서 해당 키를 폐기하고 새 키를 만드세요.",
     "Fetching models…": "모델 가져오는 중…",
     "Could not fetch the model list.": "모델 목록을 가져올 수 없습니다.",
     "You can still add models manually.": "모델을 직접 추가할 수 있습니다.",

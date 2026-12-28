@@ -211,11 +211,13 @@ export function framePythonRequest(
   protectedDirs?: readonly string[],
   pythonRandomState?: import('@aipoch/reproducibility/execution-context').NotebookExecutionContext['before']['pythonRandomState'],
   replPublisher?: string,
-  controlInvocationNonce?: string
+  controlInvocationNonce?: string,
+  sessionEnv?: Record<string, string>
 ): string {
   return `${JSON.stringify({
     req_id: reqId,
     code,
+    ...(sessionEnv && Object.keys(sessionEnv).length ? { session_env: sessionEnv } : {}),
     ...(controlInvocationId ? { control_invocation_id: controlInvocationId } : {}),
     ...(controlInvocationNonce ? { control_invocation_nonce: controlInvocationNonce } : {}),
     ...(protectedDirs?.length ? { protected_dirs: protectedDirs } : {}),
@@ -235,7 +237,14 @@ export function framePythonNamespaceRequest(reqId: string, includePrivate: boole
 // R length-prefixed frame: a "<reqId> <codeByteLength>\n" header followed by the exact UTF-8 code
 // bytes. The byte length (not JS string length) lets the R side read a precise number of bytes for
 // multibyte code.
-export function frameRRequest(reqId: string, code: string): Buffer {
+export function frameRRequest(
+  reqId: string,
+  code: string,
+  sessionEnv?: Record<string, string>
+): Buffer {
+  if (sessionEnv && Object.keys(sessionEnv).length) {
+    return frameRBody(reqId, JSON.stringify({ code, sessionEnv }), 'execute_scoped')
+  }
   return frameRBody(reqId, code)
 }
 

@@ -163,6 +163,7 @@ type AcpPromptPreparationInput = Readonly<{
   role?: SessionCapabilityPolicy['role']
   specialistPrefix?: string
   sessionSetupPromptPrefix?: string
+  sessionCredentials?: string
   projectId: string
   fallbackPromptMessageId?: string
   classificationEnabled?: boolean
@@ -863,6 +864,15 @@ class AcpPromptPreparationOwner {
           notebookInputs,
           historyUploads.length
         )
+
+      // Keep user text ranges and the provider's stable prompt prefix intact.
+      if (input.sessionCredentials) {
+        const blocks: ContentBlock[] =
+          typeof providerContent === 'string'
+            ? [{ type: 'text', text: providerContent }]
+            : providerContent
+        providerContent = [...blocks, { type: 'text', text: input.sessionCredentials }]
+      }
 
       contextTurn = this.options.contextUsage.beginTurn(input.request.sessionId)
       const contextEstimateCurrent = await this.recordContextEstimate(

@@ -12,7 +12,7 @@ import {
   MAX_ENVIRONMENT_RESULTS,
   buildShellExecuteToolSchema
 } from './mcp-inputs'
-import { executionRecoveryContext } from './execution-recovery'
+import { executionRecoveryContext, notebookRunFailed } from './execution-recovery'
 import { notebookDiagnosticPreview } from './content-limits'
 import type { NotebookExecutionIntent } from './execution-intent'
 
@@ -49,6 +49,7 @@ const NOTEBOOK_TOOL_REJECTION_GUIDANCE = 'After refusal, wait for a new user mes
 // guidance concise; the prompt and complete MCP schema share the tested static context budget.
 const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '<open_science_notebook_instructions>',
+  'Never solicit secrets in chat, hardcode or print them. Foreground requiredEnvVars: needed grants only.',
   'Guidance only applies when using open-science-notebook tools.',
   'For materially different interpretations, use app-owned `ask_user_question` first; do not inspect or use other tools first. Send all 1-3 known questions in one call. Infer reversible details.',
   'Notebook preview is for code/results; keep explanations and diagnosis in chat.',
@@ -206,6 +207,7 @@ type RpcRequest = {
 }
 
 type RpcResponse = {
+  credentialNotice?: string
   manualKernelTerminations?: import('../../shared/notebook-process-monitor').ManualKernelTermination[]
   result?: unknown
   error?: unknown
@@ -322,7 +324,7 @@ const createNotebookMcpEnvironmentFromProcess = (
 }
 
 // Sends a tool request to the app-local notebook RPC server and returns its raw result payload.
-const terminationNotices = new WeakMap<object, string>()
+const toolNotices = new WeakMap<object, string[]>()
 
 const callNotebookRpc = async (
   environment: NotebookMcpEnvironment,
@@ -377,11 +379,16 @@ const callNotebookRpc = async (
           ? payload.error
           : JSON.stringify(payload.error)
     const guidance = notebookRpcErrorGuidance(response.status, payload.error)
-    throw new Error([message, guidance, terminationNotice].filter(Boolean).join('\n'))
+    throw new Error(
+      [message, guidance, terminationNotice, payload.credentialNotice].filter(Boolean).join('\n')
+    )
   }
 
-  if (terminationNotice && payload.result && typeof payload.result === 'object')
-    terminationNotices.set(payload.result, terminationNotice)
+  const notices = [terminationNotice, payload.credentialNotice].filter(
+    (text): text is string => !!text
+  )
+  if (notices.length && payload.result && typeof payload.result === 'object')
+    toolNotices.set(payload.result, notices)
   return payload.result
 }
 
@@ -432,6 +439,7 @@ const resolveNotebookRpcFetch = (method: string): typeof fetchLocalRpc =>
   method === 'execute' ||
   method === 'executeControl' ||
   method === 'executeShell' ||
+  method === 'requestSessionSecret' ||
   method === 'requestNetworkAccess' ||
   method === 'managePackages' ||
   method === 'manageEnvironments'
@@ -1191,8 +1199,8 @@ const buildNotebookToolContent = (
       text: serializeNotebookToolResult(result, definition.resultLimitChars)
     }
   ]
-  const terminationNotice = raw && typeof raw === 'object' ? terminationNotices.get(raw) : undefined
-  if (terminationNotice) content.push({ type: 'text', text: terminationNotice })
+  if (raw && typeof raw === 'object')
+    for (const text of toolNotices.get(raw) ?? []) content.push({ type: 'text', text })
   const rawRecord = asRecord(raw)
   if (!definition.includeViewImages || rawRecord?.status !== 'completed') return content
   if (rawRecord.viewImageError === 'evidence-unavailable') {
@@ -1232,29 +1240,6 @@ const buildNotebookToolContent = (
   }
   content.push(...attachments)
   return content
-}
-
-// A submission receipt acknowledges admission. Only foreground results and single-Run queries
-// report terminal failures to the tool caller.
-const notebookRunFailed = (rpcMethod: string, input: unknown, raw: unknown): boolean => {
-  const query = rpcMethod === 'getBackgroundRun'
-  if (
-    !query &&
-    (!['execute', 'executeControl', 'executeShell'].includes(rpcMethod) ||
-      asRecord(input)?.background === true)
-  )
-    return false
-  const run = asRecord(query ? asRecord(raw)?.run : raw)
-  if (!run || run.status === 'cancelled' || run.status === 'running' || run.status === 'queued')
-    return false
-  return (
-    run.status === 'failed' ||
-    run.status === 'timeout' ||
-    run.status === 'interrupted' ||
-    ((query || rpcMethod === 'executeShell') &&
-      typeof run.exitCode === 'number' &&
-      run.exitCode !== 0)
-  )
 }
 
 // Registers one MCP tool that forwards its validated input to a matching notebook RPC method.
@@ -1641,6 +1626,15 @@ const toolInput = (
 
 // Tool definitions stay data-driven so schema, title, and RPC method cannot drift independently.
 const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
+  {
+    ...toolInput('request_session_secret'),
+    title: 'Request a session credential',
+    description:
+      'External runtime only. No examples, providers, connectors or denial retries. Renew on auth failure only. existing-credentials: reuse or repeat for another key.',
+    method: 'requestSessionSecret',
+    mapResult: (raw) => raw,
+    resultLimitChars: NOTEBOOK_MCP_CONTROL_RESULT_LIMIT
+  },
   {
     ...toolInput('ask_user_question'),
     title: 'Ask the user to choose',

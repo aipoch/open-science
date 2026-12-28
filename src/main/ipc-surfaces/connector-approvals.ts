@@ -1,3 +1,5 @@
+import type { SecretCommand } from '../../shared/session-secrets'
+import { sessionSecrets } from '../session-secrets'
 import type {
   ConversationSkillImportApprovalResponse,
   RespondApprovalRequest,
@@ -17,6 +19,10 @@ export const createConnectorApprovalElectronSurface = (
   skillImportApprovalBroker: Pick<SkillImportApprovalBroker, 'respond' | 'replayPending'>
 ): NamedElectronSurfaceAdapter =>
   createElectronSurfaceAdapter('connector-approvals', () => {
+    ipcMainHandle('settings:session-secrets', (_event, command: SecretCommand) => {
+      if (!sessionSecrets) throw new Error('Session credentials unavailable.')
+      return sessionSecrets.command(command)
+    })
     ipcMainHandle('connectors:approval-respond', (_event, request: RespondApprovalRequest) => {
       approvalBroker.respond(request.id, request.decision)
     })

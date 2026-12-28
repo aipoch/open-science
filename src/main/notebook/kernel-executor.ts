@@ -1,3 +1,4 @@
+import { selectedSecrets, maskSecretOutput, assertCurrentSessionSecrets } from '../session-secrets'
 import {
   createNotebookCellPreview,
   type NotebookCellPreview
@@ -758,6 +759,9 @@ class NotebookKernelExecutor implements NotebookExecutor {
     }))
   }
 
+  // A later cell may print a variable captured by a previous one. Redaction
+  // follows the live process, never a saved notebook or a subsequent kernel.
+  private readonly outputMasks = new WeakMap<ProcState, Set<string>>()
   private readonly procs = new Map<ProcessKey, ProcState>()
   private readonly starting = new Set<KernelStartOperation>()
   private lifecycleGeneration = 0
@@ -819,6 +823,38 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   // Sends one cell to the kind's loop and resolves with the mapped execution result.
   async execute(request: NotebookExecutionRequest): Promise<NotebookExecutionResult> {
+    const env = selectedSecrets(request)
+    const masks = new Set(Object.values(env))
+    const result = await this.executeCell(request, env, masks)
+    if (!masks.size) return result
+    // Restrict substitution to payloads. A value such as "completed" must
+    // never change the Run state, MIME keys or file evidence.
+    const { stdout, stderr, traceback, outputs } = result
+    const values = [...masks]
+    const masked = maskSecretOutput({ stdout, stderr, traceback, outputs }, values)
+    // Python and R collect a separate before/after snapshot. A script can copy
+    // an injected value into one of these settings, including across cells.
+    const context = result.environmentOverlay?.executionContext
+    if (context) {
+      for (const observation of [context.before, context.after]) {
+        observation.threadLimits = maskSecretOutput(observation.threadLimits, values, 32)
+        observation.timezone = maskSecretOutput(observation.timezone, values, 256)
+        observation.locale = maskSecretOutput(observation.locale, values, 1024)
+      }
+    }
+    for (const [index, output] of outputs.entries()) {
+      const item = masked.outputs[index]
+      item.type = output.type
+      if (item.type === 'stream' && output.type === 'stream') item.name = output.name
+    }
+    return { ...result, ...masked }
+  }
+
+  private async executeCell(
+    request: NotebookExecutionRequest,
+    sessionEnv: Record<string, string>,
+    masks: Set<string>
+  ): Promise<NotebookExecutionResult> {
     const endObservation = resourceActivity.begin()
     let workingFileObservation: WorkingFileObservation | undefined
     let kernelDispatched = false
@@ -834,6 +870,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
       const proc = await this.ensureProc(key, kind, env, request)
       if (proc.pending) throw new Error('Notebook execution is already running.')
+      for (const value of this.outputMasks.get(proc) ?? []) masks.add(value)
+      if (masks.size) this.outputMasks.set(proc, masks)
       endSandboxExecution = proc.beginSandboxExecution({
         commandText: request.code,
         executionReference: request.runId ?? randomUUID(),
@@ -923,7 +961,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
         () => {
           kernelDispatched = true
         },
-        replBindings
+        replBindings,
+        sessionEnv
       )
       await proc.waitForNetworkApprovals?.()
       const status = cancelled
@@ -1026,7 +1065,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
     const response = await this.sendNamespaceRequest(proc, reqId, request.includePrivate === true)
     if (!response.namespace)
       throw new Error('Notebook kernel returned an invalid namespace snapshot.')
-    return { status: 'available', ...response.namespace }
+    return {
+      status: 'available',
+      ...maskSecretOutput(response.namespace, [...(this.outputMasks.get(proc) ?? [])])
+    }
   }
 
   // Kills every loop, rejects any pending run, and removes the temp figures dir. Returns { reaped }:
@@ -2133,7 +2175,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
     reqId: string,
     request: NotebookExecutionRequest,
     onDispatch: () => void,
-    replBindings?: ReplCellBindings
+    replBindings?: ReplCellBindings,
+    sessionEnv?: Record<string, string>
   ): Promise<{ response: KernelLoopResponse; timedOut: boolean; cancelled: boolean }> {
     if (request.executionAdmission) await request.executionAdmission.prepare('dispatch')
     return new Promise((resolve, reject) => {
@@ -2216,13 +2259,14 @@ class NotebookKernelExecutor implements NotebookExecutor {
         const assertDispatch = (): void => {
           if (request.signal?.aborted) throw new NotebookExecutionCancelledError()
           request.executionAdmission?.assertCurrent('dispatch')
+          assertCurrentSessionSecrets(request, sessionEnv)
           if (!proc.alive || this.procs.get(proc.key) !== proc)
             throw (
               proc.terminationError ?? new Error('Notebook kernel process exited before execution.')
             )
         }
         if (proc.kind === 'r') {
-          const frame = frameRRequest(reqId, request.code)
+          const frame = frameRRequest(reqId, request.code, sessionEnv)
           assertDispatch()
           proc.child.stdin.write(frame)
         } else {
@@ -2237,7 +2281,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
             protectedDirAdditions,
             request.language === 'python' ? request.pythonRandomState : undefined,
             replBindings?.publisher,
-            request.controlInvocationNonce
+            request.controlInvocationNonce,
+            sessionEnv
           )
           assertDispatch()
           proc.child.stdin.write(frame)

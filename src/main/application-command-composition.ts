@@ -214,6 +214,7 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'settings:team-call-points',
   'settings:select-custom-server-template',
   'settings:export-custom-server-template',
+  'settings:session-secrets',
 
   'notifications:get-desktop-availability',
   'notifications:send-test',

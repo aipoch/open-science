@@ -531,6 +531,7 @@ describe('AcpPromptPreparationOwner', () => {
     const handle = await fixture.prepare({
       request: request({ text: userText, historyPreamble: 'replayed history' }),
       markUserPromptText: true,
+      sessionCredentials: '<session_credentials>[]</session_credentials>',
       backend: {
         framework: harnessFramework,
         session: { modelRequired: false },
@@ -549,6 +550,10 @@ describe('AcpPromptPreparationOwner', () => {
       expect(first.text).toContain('Skill guidance')
       const range = first._meta?.[HARNESS_USER_TEXT_RANGE] as [number, number]
       expect(first.text.slice(...range)).toBe(userText)
+      expect(handle.content.at(-1)).toEqual({
+        type: 'text',
+        text: '<session_credentials>[]</session_credentials>'
+      })
       expect(first.text.slice(range[1])).toBe(
         '\n\nAttached files (in upload order)\n[{"name":"data.csv"}]'
       )

@@ -421,6 +421,7 @@ const LIBRARY_READ_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
 ])
 
 const APP_INTERACTION_TOOLS = new Set([
+  'open-science-notebook/request_session_secret',
   'open-science-notebook/ask_user_question',
   'open-science-notebook/request_network_access'
 ])

@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "研究データを転送する前に、アプリケーションの引き継ぎが完了するまでお待ちください。"
   },
   "renderer": {
+    "Session credential request": "セッションの認証情報のリクエスト",
+    "Session credentials": "セッションの認証情報",
+    "Enter at least 4 characters": "4 文字以上入力してください",
+    "Encrypted locally. The credential store is excluded from exports.": "ローカルで暗号化し、認証情報ストアはエクスポートしません。",
+    "Kept in memory only. Re-enter after restart.": "メモリにのみ保持します。再起動後は再入力が必要です。",
+    "Could not update session credentials. Try again.": "セッションの認証情報を更新できませんでした。もう一度お試しください。",
+    "Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.": "モデルに送信されたメッセージにキーが含まれている可能性があります。できるだけ早く提供元のサイトでキーを失効させ、新しいキーを発行してください。",
     "Fetching models…": "モデルを取得中…",
     "Could not fetch the model list.": "モデル一覧を取得できませんでした。",
     "You can still add models manually.": "モデルは手動でも追加できます。",

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { executionRecoveryContext } from './execution-recovery'
+import { executionRecoveryContext, sessionCredentialNotice } from './execution-recovery'
+
+it('keeps credential hints out of cancelled and denied executions even with a literal reference', () => {
+  for (const status of ['cancelled', 'denied', 'rejected']) {
+    expect(
+      sessionCredentialNotice('executeShell', { status, exitCode: 1 }, '$API_KEY', [], ['API_KEY'])
+    ).toBeUndefined()
+  }
+})
 
 describe('execution recovery context', () => {
   it('describes fresh execution and state loss without inferring an OOM', () => {

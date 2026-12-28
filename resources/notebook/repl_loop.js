@@ -3843,9 +3843,19 @@ rl.on('line', (line) => {
         delegationCallSequence: 0
       },
       async () => {
-        const resp = await run(request.code || '', request.repl_publisher)
-        resp.req_id = request.req_id
-        emit(resp)
+        const scoped = request.session_env || {}
+        const previous = new Map(Object.keys(scoped).map((name) => [name, process.env[name]]))
+        try {
+          Object.assign(process.env, scoped)
+          const resp = await run(request.code || '', request.repl_publisher)
+          resp.req_id = request.req_id
+          emit(resp)
+        } finally {
+          for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }
       }
     )
   )

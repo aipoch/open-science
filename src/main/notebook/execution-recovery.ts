@@ -1,3 +1,4 @@
+import { isRecord } from '../value-guards'
 import {
   isNotebookMemoryRejectionCode,
   type NotebookExecutionRecovery
@@ -74,3 +75,61 @@ export const executionRecoveryContext = (
     guidance: `${effects} ${prerequisite}`
   }
 }
+
+// A submission receipt acknowledges admission. Only foreground results and single-Run queries
+// report terminal failures to the tool caller.
+export const notebookRunFailed = (rpcMethod: string, input: unknown, raw: unknown): boolean => {
+  const query = rpcMethod === 'getBackgroundRun'
+  if (
+    !query &&
+    (!['execute', 'executeControl', 'executeShell'].includes(rpcMethod) ||
+      (isRecord(input) && input.background === true))
+  )
+    return false
+  const run = query && isRecord(raw) ? raw.run : raw
+  if (
+    !isRecord(run) ||
+    run.status === 'cancelled' ||
+    run.status === 'running' ||
+    run.status === 'queued'
+  )
+    return false
+  return (
+    run.status === 'failed' ||
+    run.status === 'timeout' ||
+    run.status === 'interrupted' ||
+    ((query || rpcMethod === 'executeShell') &&
+      typeof run.exitCode === 'number' &&
+      run.exitCode !== 0)
+  )
+}
+
+export function sessionCredentialNotice(
+  method: string,
+  result: unknown,
+  source: unknown,
+  selected: readonly string[],
+  available: readonly string[]
+): string | undefined {
+  if (
+    !available.length ||
+    !isRecord(result) ||
+    result.status === 'cancelled' ||
+    result.status === 'denied' ||
+    result.status === 'rejected'
+  )
+    return
+  const names = notebookRunFailed(method, {}, result)
+    ? available
+    : typeof source === 'string'
+      ? available.filter(
+          (name) =>
+            !selected.includes(name) &&
+            new RegExp(`(?<![A-Z0-9_])${name}(?![A-Z0-9_])`).test(source)
+        )
+      : []
+  return names.length ? credentialNoticeFor(names) : undefined
+}
+
+export const credentialNoticeFor = (names: readonly string[]): string =>
+  `Granted session variables (select as needed via requiredEnvVars): ${JSON.stringify(names)}`

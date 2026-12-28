@@ -1,3 +1,5 @@
+import type { SecretCommand, SecretSnapshot } from '../../shared/session-secrets'
+import { sessionSecrets } from '../session-secrets'
 import type { SettingsFileCommands } from './file-commands'
 import type { CredentialRequestBroker } from '../connectors/credential-request-broker'
 import type {
@@ -101,6 +103,11 @@ const settingsIntegrationApplicationCommands = Object.freeze({
     OwnerArgs<SkillIntegrationWorkflows, 'importAgentHomeSkills'>,
     OwnerResult<SkillIntegrationWorkflows, 'importAgentHomeSkills'>
   >('settings:import-agent-home-skills'),
+  sessionSecrets: defineApplicationCommand<
+    'settings:session-secrets',
+    readonly [SecretCommand],
+    SecretSnapshot
+  >('settings:session-secrets'),
   respondConnectorCredential: defineApplicationCommand<
     'connectors:credential-respond',
     readonly [RespondConnectorCredentialRequest],
@@ -367,6 +374,7 @@ const settingsConnectorApplicationCommandGroup = defineApplicationCommandGroup(
 const settingsApprovalApplicationCommandGroup = defineApplicationCommandGroup(
   'settings-approvals',
   [
+    settingsIntegrationApplicationCommands.sessionSecrets,
     settingsIntegrationApplicationCommands.respondConnectorCredential,
     settingsIntegrationApplicationCommands.replayPendingConnectorCredentials,
     settingsIntegrationApplicationCommands.respondConnectorApproval,
@@ -515,6 +523,12 @@ const registerIntegrationSettingsApplicationCommands = (
       }
     })
     scope.registerGroup(settingsApprovalApplicationCommandGroup, {
+      'settings:session-secrets': ({ args, callerContext }) => {
+        requireLocalHumanCaller(callerContext)
+        if (callerContext.surface !== 'electron' || !sessionSecrets)
+          throw new Error('Session credentials require the desktop app.')
+        return sessionSecrets.command(args[0])
+      },
       'connectors:credential-respond': ({ args, callerContext }) => {
         requireLocalHumanCaller(callerContext)
         const request = args[0]

@@ -1,3 +1,4 @@
+import { useSessionSecrets } from '@/stores/session-secrets'
 import { useMemo } from 'react'
 
 import { useComputeStore } from '@/stores/compute-store'
@@ -18,6 +19,7 @@ export const useSessionPendingInteractions = (): ReadonlyMap<
 > => {
   const computeApprovals = useComputeStore((state) => state.pendingApprovals)
   const connectorApprovals = useSettingsStore((state) => state.pendingApprovals)
+  const secrets = useSessionSecrets((state) => state.pending)
   const credentials = useSettingsStore((state) => state.pendingCredentialRequests)
   const skillApprovals = useSkillImportStore((state) => state.pending)
   const closedSkillIds = useSkillImportStore((state) => state.closedIds)
@@ -37,9 +39,10 @@ export const useSessionPendingInteractions = (): ReadonlyMap<
       if (!closedSkillIds.includes(request.id))
         add(request.sessionId, { rootPermissionPending: true })
     }
+    for (const request of secrets) add(request.sessionId, { credentialPending: true })
     for (const request of credentials) {
       if (!request.closed) add(request.sessionId, { credentialPending: true })
     }
     return facts
-  }, [computeApprovals, connectorApprovals, credentials, skillApprovals, closedSkillIds])
+  }, [computeApprovals, connectorApprovals, secrets, credentials, skillApprovals, closedSkillIds])
 }

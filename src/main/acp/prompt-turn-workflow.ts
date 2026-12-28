@@ -3,6 +3,7 @@ import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tr
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
+import type { SessionCredentialsDelivery } from '../session-secrets'
 import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
@@ -131,6 +132,7 @@ type AcpActivatedPromptTurn = Readonly<{
 }>
 
 type AcpPromptTurnEnvironment = Readonly<{
+  prepareSessionCredentials?: SessionCredentialsDelivery['prepare']
   authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
   connection?: () => ClientConnection | undefined
   connectionGeneration?: () => number
@@ -880,17 +882,29 @@ class AcpPromptTurnWorkflow {
             snapshot?.cwd ?? this.options.currentCwd()
           )
         : undefined
+      const projectId = this.options.resolveProjectId(sessionId)
+      const tooling = env.tooling()
+      const role = env.role?.()
+      const credentialBlock =
+        providerContext &&
+        visibleUserPrompt &&
+        request.permissionPrompts !== 'none' &&
+        tooling.notebook &&
+        (role ?? 'primary') === 'primary'
+          ? env.prepareSessionCredentials?.(providerContext, { projectId, sessionId })
+          : undefined
       prepared = await preparation.prepare({
         request: preparationRequest,
         classificationEnabled: visibleUserPrompt,
         markUserPromptText: visibleUserPrompt,
         connectionGeneration: turn.connectionGeneration,
         backend,
-        tooling: env.tooling(),
-        role: env.role?.(),
+        tooling,
+        role,
+        sessionCredentials: credentialBlock?.text,
         specialistPrefix: snapshot?.specialistPrefix,
         sessionSetupPromptPrefix: snapshot?.sessionSetupPromptPrefix,
-        projectId: this.options.resolveProjectId(sessionId),
+        projectId,
         fallbackPromptMessageId: artifacts.promptMessageIdFor(artifact),
         bridgeSkillsAvailable: env.bridgeSkillsAvailable(),
         skillImportEnabled: env.skillImportEnabled(),
@@ -1160,6 +1174,7 @@ class AcpPromptTurnWorkflow {
             // artifact-publication follow-up is a second dispatch of the same turn, so it must not
             // gate acknowledgement of a revision the provider already received.
             localAccessBlock?.commit()
+            credentialBlock?.commit()
             if (publicationPrompt) return
             if (resumeAccepted) {
               const accept = resumeAccepted

@@ -1,3 +1,4 @@
+import { sessionSecrets, withSessionSecrets, validSecretSelection } from '../session-secrets'
 import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
 import { extractPdfTextPages } from '../uploads/pdf-text-extraction'
 import { renderPdfPagePreviews } from '../uploads/attachment-media'
@@ -24,7 +25,11 @@ import {
 } from '../image-model/contract'
 import { z } from 'zod'
 import { NotebookExecutionAdmissionError } from './execution-admission'
-import { executionRecoveryContext } from './execution-recovery'
+import {
+  executionRecoveryContext,
+  sessionCredentialNotice,
+  credentialNoticeFor
+} from './execution-recovery'
 import { markTrustedNotebookBindingPermissionPrompts } from './runtime-binding-admission'
 
 import { computeProbeSnapshot, type ComputeHost, type ComputeHostDetails } from '@aipoch/compute'
@@ -653,6 +658,7 @@ const CONTROL_RPC_METHODS = new Set([
 ])
 const MEMORY_RPC_METHODS = new Set(['memoryListCategories', 'memorySearch', 'memoryRemember'])
 const NOTEBOOK_EXECUTION_METHODS = new Set([
+  'requestSessionSecret',
   'beginCodeCell',
   'execute',
   'runCell',
@@ -681,6 +687,7 @@ const WSL_SETUP_RPC_METHODS = new Set([
 ])
 
 const RPC_METHODS = new Set<string>([
+  'requestSessionSecret',
   ...NOTEBOOK_LOCAL_RPC_METHODS,
   ...CONTROL_RPC_METHODS,
   ...ARTIFACT_RPC_METHODS,
@@ -741,6 +748,7 @@ const notebookExecutionInputFingerprint = (
       JSON.stringify([
         method,
         executable,
+        input?.requiredEnvVars ?? [],
         timeoutMs,
         method === 'execute' && typeof input?.language === 'string'
           ? input.language.toLowerCase()
@@ -2922,7 +2930,14 @@ class NotebookLocalRpcServer {
             !sessionBinding.delegatedNotebook &&
             sessionBinding.delegatedWorkRole !== 'delegate' &&
             params.background !== true &&
-            ['execute', 'runCell', 'executeControl', 'executeShell', 'restart'].includes(method)
+            [
+              'execute',
+              'runCell',
+              'executeControl',
+              'executeShell',
+              'restart',
+              'requestSessionSecret'
+            ].includes(method)
           ) {
             const sessionId =
               this.sessionAliases.get(sessionBinding.sessionId) ?? sessionBinding.sessionId
@@ -3450,11 +3465,67 @@ class NotebookLocalRpcServer {
         writeJson(response, 200, { result, ...terminationMetadata() })
         return
       }
+      const names = resolvedParams.requiredEnvVars
+      delete resolvedParams.requiredEnvVars
+      let scopedWrite = withDataRootWrite
+      const execution =
+        method === 'execute' || method === 'executeControl' || method === 'executeShell'
+      const credentialScope =
+        authenticatedBinding?.projectId &&
+        !authenticatedBinding.allowedMethods &&
+        !authenticatedBinding.isControl &&
+        !authenticatedBinding.delegatedNotebook &&
+        authenticatedBinding.delegatedWorkRole === 'main' &&
+        initialSessionId &&
+        resolvedParams.sessionId === initialSessionId &&
+        initialTurn &&
+        initialTurn.projectId === authenticatedBinding.projectId &&
+        this.activeArtifactTurnBindings.get(initialSessionId) === initialTurn &&
+        resolvedParams.background !== true
+          ? { projectId: authenticatedBinding.projectId, sessionId: initialSessionId }
+          : undefined
+      const availableNames = (): string[] =>
+        credentialScope &&
+        !dispatchSignal.aborted &&
+        this.activeArtifactTurnBindings.get(credentialScope.sessionId) === initialTurn
+          ? (sessionSecrets?.availableGrants(credentialScope).map((g) => g.envVar) ?? [])
+          : []
+      if (method === 'requestSessionSecret' || names !== undefined) {
+        if (!credentialScope || !initialTurn)
+          throw new RpcHttpError(
+            403,
+            'Session credentials require an active foreground Agent turn.'
+          )
+        if (method === 'requestSessionSecret') {
+          const result = sessionSecrets
+            ? await sessionSecrets.request(
+                credentialScope,
+                initialTurn.provenanceContext.promptMessageId,
+                resolvedParams,
+                dispatchSignal
+              )
+            : { status: 'requires-user', reason: 'approval-surface-unavailable' }
+          writeJson(response, 200, { result })
+          return
+        }
+        if (!execution) throw new RpcHttpError(400, 'Invalid credential execution target.')
+        const available = availableNames()
+        if (!validSecretSelection(names) || names.some((name) => !available.includes(name))) {
+          writeJson(response, 400, {
+            error: 'Session credential unavailable. Check requiredEnvVars before execution.',
+            ...(available.length ? { credentialNotice: credentialNoticeFor(available) } : {}),
+            ...terminationMetadata()
+          })
+          return
+        }
+        scopedWrite = (run) =>
+          withSessionSecrets(credentialScope, names, () => withDataRootWrite(run))
+      }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
           : isNotebookLocalRpcMethod(method) && method !== 'requestNetworkAccess'
-            ? await withDataRootWrite(() =>
+            ? await scopedWrite(() =>
                 this.dispatch(
                   method,
                   resolvedParams,
@@ -3494,7 +3565,22 @@ class NotebookLocalRpcServer {
                   : undefined
               )
 
-      writeJson(response, 200, { result, ...terminationMetadata() })
+      // Hints travel only with this authenticated RPC reply, never with a stored Run.
+      const credentialNotice =
+        execution && credentialScope
+          ? sessionCredentialNotice(
+              method,
+              result,
+              resolvedParams[method === 'executeShell' ? 'command' : 'code'],
+              Array.isArray(names) ? names : [],
+              availableNames()
+            )
+          : undefined
+      writeJson(response, 200, {
+        result,
+        ...(credentialNotice ? { credentialNotice } : {}),
+        ...terminationMetadata()
+      })
     } catch (error) {
       recordStopFailure(error)
       // A captured control completion belongs to the approved handoff, not to this legacy RPC

@@ -166,7 +166,8 @@
     "src/main/notebook/memory-admission.windows.integration.test.ts",
     "src/main/notebook/python-lifecycle.macos.integration.test.ts",
     "src/main/notebook/python-lifecycle.windows.integration.test.ts",
-    "src/main/notebook/resource-release-commands.integration.test.ts"
+    "src/main/notebook/resource-release-commands.integration.test.ts",
+    "src/main/notebook/session-secrets.integration.test.ts"
   ],
   "interfacePaths": [
     "src/main/notebook/harness-mcp-turn.ts",
@@ -382,7 +383,8 @@
       "src/main/notebook/memory-admission.windows.integration.test.ts",
       "src/main/notebook/python-lifecycle.macos.integration.test.ts",
       "src/main/notebook/python-lifecycle.windows.integration.test.ts",
-      "src/main/notebook/resource-release-commands.integration.test.ts"
+      "src/main/notebook/resource-release-commands.integration.test.ts",
+      "src/main/notebook/session-secrets.integration.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

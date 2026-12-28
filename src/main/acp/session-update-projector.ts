@@ -101,6 +101,7 @@ const mcpStartupFailure = (
 }
 
 type AcpSessionUpdateProjectorOptions = Readonly<{
+  invalidateSessionCredentials?: (sessionId: string) => void
   webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
   separateProviderNotices?: boolean
   registry: Pick<AcpSessionRegistry, 'lookup'>
@@ -530,6 +531,7 @@ class AcpSessionUpdateProjector {
         emitState()
         break
       case 'provider-compaction-completed':
+        this.options.invalidateSessionCredentials?.(effect.sessionId)
         if (this.options.contextUsage.confirmProviderCompaction(effect.sessionId)) emitState()
         break
       case 'context-refresh':

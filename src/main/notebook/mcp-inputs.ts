@@ -16,7 +16,9 @@ import {
 export const MAX_RUNTIME_RESULTS = 40
 export const MAX_ENVIRONMENT_RESULTS = 30
 
+const requiredEnvVars = z.array(z.string()).max(16).optional()
 const executeToolSchema = {
+  requiredEnvVars,
   code: z.string(),
   background: z
     .boolean()
@@ -36,6 +38,7 @@ const executeToolSchema = {
 }
 
 const replExecuteToolSchema = {
+  requiredEnvVars,
   code: z.string(),
   background: z
     .boolean()
@@ -172,6 +175,7 @@ export const buildShellExecuteToolSchema = (
   const binding = typeof runtime === 'string' ? defaultShellRuntimeBinding(runtime) : runtime
 
   return {
+    requiredEnvVars,
     command: z.string().describe(shellRuntimeAgentContract(binding).commandDescription),
     background: z
       .boolean()
@@ -183,6 +187,12 @@ export const buildShellExecuteToolSchema = (
 
 // Shared by MCP registration and the standalone OpenCode plugin. Keep this module free of handlers.
 export const notebookInputs = {
+  request_session_secret: {
+    envVar: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/),
+    purpose: z.string().min(1).max(300),
+    hostHint: z.string().max(253).optional(),
+    reason: z.enum(['missing', '401', '403', '429'])
+  },
   ask_user_question: requestUserInputToolSchema,
   notebook_execute: executeToolSchema,
   background_run: backgroundRunToolSchema,

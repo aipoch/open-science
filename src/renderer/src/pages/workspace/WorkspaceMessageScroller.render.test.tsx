@@ -418,6 +418,36 @@ describe('WorkspaceMessageScroller Reviewer Correction lifecycle', () => {
     expect(html).not.toContain(correction.content)
   })
 
+  it('adds a rotation reminder only after a normal reply completes without changing the prompt', async () => {
+    const content = 'sk-' + 'X'.repeat(32)
+    const prompt = createMessage({ id: 'prompt', content })
+    const reply = createMessage({
+      id: 'reply',
+      role: 'agent',
+      content: 'Finished',
+      responseToMessageId: prompt.id,
+      createdAt: 1710000001000,
+      completedAt: 1710000001800
+    })
+    const reminder = 'Your message may contain a key'
+    const running = await renderScroller(
+      createSession({ messages: [prompt, { ...reply, status: 'streaming' }] })
+    )
+    expect(running).not.toContain(reminder)
+    const complete = await renderScroller(
+      createSession({
+        status: 'idle',
+        messages: [
+          { ...prompt, turnOutcome: { kind: 'completed', settledAt: 1710000002000 } },
+          reply
+        ]
+      })
+    )
+    expect(complete).toContain(reminder)
+    expect(complete.indexOf(reminder)).toBeGreaterThan(complete.indexOf('Finished'))
+    expect(prompt.content).toBe(content)
+  })
+
   it('marks a correction with a durable Agent response as completed', async () => {
     const html = await renderScroller(
       createSession({

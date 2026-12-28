@@ -1,3 +1,4 @@
+import { pastedSessionKey } from '../../../../shared/session-secrets'
 import { ScheduleMessageCards, SessionScheduleBanner } from './schedules/ScheduleMessageCard'
 import { ImageToolPreviewContext } from './image-tool-preview-context'
 import { LiteratureCandidateSessionContext } from './literature-candidate-session-context'
@@ -2936,6 +2937,20 @@ const WorkspaceMessageScrollerImpl = ({
                               {item.message.responseToMessageId && (
                                 <ScheduleMessageCards promptId={item.message.responseToMessageId} />
                               )}
+                              {promptMessage?.role === 'user' &&
+                                !promptMessage.attribution &&
+                                promptMessage.turnOutcome?.kind === 'completed' &&
+                                item.message.status === 'complete' &&
+                                pastedSessionKey(promptMessage.content) && (
+                                  <Alert
+                                    level="warning"
+                                    variant="inline"
+                                    role="note"
+                                    description={t(
+                                      'Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.'
+                                    )}
+                                  />
+                                )}
                               <WorkspaceAssistantTurnCompletion
                                 message={item.message}
                                 // Only Main conversation opts into explicit turn authority; legacy

@@ -261,6 +261,13 @@
     "Wait for the application handoff to finish before transferring research.": "請等待應用程式交接完成後再傳輸研究內容。"
   },
   "renderer": {
+    "Session credential request": "工作階段憑證請求",
+    "Session credentials": "工作階段憑證",
+    "Enter at least 4 characters": "請輸入至少 4 個字元",
+    "Encrypted locally. The credential store is excluded from exports.": "憑證在本機加密儲存，匯出會話時不含憑證庫。",
+    "Kept in memory only. Re-enter after restart.": "僅暫存於記憶體，重新啟動後需再次輸入。",
+    "Could not update session credentials. Try again.": "無法更新工作階段憑證，請再試一次。",
+    "Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.": "你的訊息可能含有已傳送給模型的金鑰。請儘速至服務供應商網站撤銷這組金鑰並建立新金鑰。",
     "Fetching models…": "取得中…",
     "Could not fetch the model list.": "無法取得模型清單",
     "You can still add models manually.": "你仍可手動新增模型。",

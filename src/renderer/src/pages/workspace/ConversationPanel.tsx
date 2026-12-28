@@ -1,3 +1,5 @@
+import { SessionSecretControls, SessionSecretGrants } from './SessionSecretControls'
+import { useSessionSecrets } from '@/stores/session-secrets'
 import { useContext as useTabContext } from 'react'
 import { TabPresentationContext } from './workspace-tab-presentation'
 import {
@@ -1451,6 +1453,15 @@ const ConversationPanel = ({
 
   const sessionActivities = isImported ? [] : (activeSession?.activities ?? [])
   const pendingCredentialRequest = isImported ? undefined : permissions.credentialRequests[0]
+  const pendingSecret = useSessionSecrets((state) =>
+    isImported
+      ? undefined
+      : state.pending.find(
+          (item) =>
+            item.sessionId === activeSession?.id && item.projectId === activeSession.projectId
+        )
+  )
+  const waitingCredential = pendingSecret ?? pendingCredentialRequest
   const { sessionPendingElicitations, pendingElicitationRequest, elicitationPending } =
     resolveWorkspaceElicitation(activeSession, pendingElicitations)
   const pendingElicitationActivity = pendingElicitationRequest
@@ -1497,10 +1508,10 @@ const ConversationPanel = ({
   const actionability = activeSession
     ? projectSessionActionability(activeSession, {
         rootPermissionPending: presentedRootPermissionPending,
-        credentialPending: pendingCredentialRequest ? true : undefined,
+        credentialPending: waitingCredential ? true : undefined,
         presentedWaitReason: pendingInteractionFacts?.rootPermissionPending
           ? 'waiting-permission'
-          : pendingCredentialRequest
+          : waitingCredential
             ? 'waiting-for-user'
             : undefined,
         elicitationPending,
@@ -1521,7 +1532,7 @@ const ConversationPanel = ({
   const visibleBlockingInteraction =
     rootPermissionRequests.length > 0
       ? 'permission'
-      : pendingCredentialRequest
+      : waitingCredential
         ? 'credential'
         : pendingElicitation
           ? 'elicitation'
@@ -2107,7 +2118,7 @@ const ConversationPanel = ({
           }
           onOpenLibraryMention={layout.onOpenLibraryMention}
           forkSourceContent={forkSourceContent}
-          credentialPending={pendingCredentialRequest !== undefined}
+          credentialPending={waitingCredential !== undefined}
           visiblePermissionPending={!isImported && pendingPermissions.length > 0}
           optimisticMessage={optimisticMessage}
           messageSendRecoveries={messageSendRecoveries}
@@ -2241,7 +2252,7 @@ const ConversationPanel = ({
                 session={activeSession}
                 bindings={sessionTools.menuBindings}
                 createSideChat={sideChatController.createDraft}
-                credentialPending={pendingCredentialRequest !== undefined}
+                credentialPending={waitingCredential !== undefined}
                 rootPermissionPending={presentedRootPermissionPending}
                 disabledReason={openSideChatReason}
                 key={activeSession.id}
@@ -2261,7 +2272,7 @@ const ConversationPanel = ({
                     session={activeSession}
                     bindings={sessionTools.menuBindings}
                     createSideChat={sideChatController.createDraft}
-                    credentialPending={pendingCredentialRequest !== undefined}
+                    credentialPending={waitingCredential !== undefined}
                     rootPermissionPending={presentedRootPermissionPending}
                     disabledReason={openSideChatReason}
                     openResearchExplanation={openResearchExplanation}
@@ -2270,6 +2281,13 @@ const ConversationPanel = ({
                 )}
               />
             ))}
+          {activeSession && !isImported && (
+            <SessionSecretGrants
+              key={activeSession.id}
+              projectId={activeSession.projectId}
+              sessionId={activeSession.id}
+            />
+          )}
           <PackageExportProgressButton />
           <PackageOperationIndicator />
           <NotificationBell className="md:hidden" />
@@ -2640,6 +2658,13 @@ const ConversationPanel = ({
                             }
                           />
                         </ResizablePermissionComposer>
+                      ) : hasPendingCredential && pendingSecret ? (
+                        <ResizableCredentialComposer key={pendingSecret.id}>
+                          <SessionSecretControls
+                            request={pendingSecret}
+                            sessionTitle={activeSession?.title ?? pendingSecret.sessionId}
+                          />
+                        </ResizableCredentialComposer>
                       ) : hasPendingCredential && pendingCredentialRequest ? (
                         <ResizableCredentialComposer key={pendingCredentialRequest.id}>
                           <ConnectorCredentialControls

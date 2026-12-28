@@ -371,6 +371,7 @@ describe('notebook MCP server config', () => {
 
   it('locks the complete Notebook MCP capability inventory', () => {
     expect(NOTEBOOK_RPC_TOOLS.map((tool) => tool.name)).toEqual([
+      'request_session_secret',
       'ask_user_question',
       'notebook_execute',
       'background_run',
@@ -1753,7 +1754,12 @@ describe('repl_execute tool', () => {
     })
     expect(() => schema.parse({})).toThrow()
     // The control-plane repl takes no language/cellId — it is distinct from notebook_execute.
-    expect(Object.keys(tool?.inputSchema ?? {})).toEqual(['code', 'background', 'timeoutMs'])
+    expect(Object.keys(tool?.inputSchema ?? {})).toEqual([
+      'requiredEnvVars',
+      'code',
+      'background',
+      'timeoutMs'
+    ])
     expect(tool?.description).toMatch(/background:true/u)
     expect(tool?.description).toMatch(
       /background:true supports host\.mcp, host\.compute, host\.llm, host\.delegate/u
@@ -2351,7 +2357,12 @@ describe('bash_execute tool', () => {
       background: true
     })
     expect(() => schema.parse({})).toThrow()
-    expect(Object.keys(tool?.inputSchema ?? {})).toEqual(['command', 'background', 'timeoutMs'])
+    expect(Object.keys(tool?.inputSchema ?? {})).toEqual([
+      'requiredEnvVars',
+      'command',
+      'background',
+      'timeoutMs'
+    ])
     expect(tool?.description).toMatch(/cancel with background_run/iu)
     expect(tool?.description).toContain('nohup')
 

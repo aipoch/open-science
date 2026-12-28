@@ -831,7 +831,7 @@ async function startDesktopTestRuntime(
     ...owners
   }
   const moduleRecords: TestModuleRecord[] = []
-  const events = { publish: vi.fn() }
+  const events = { publish: vi.fn(), subscribe: vi.fn(() => vi.fn()) }
   const add = vi.fn(async (input, create) => {
     if (typeof input === 'function') return events
     const module = await create(input)
@@ -845,6 +845,7 @@ async function startDesktopTestRuntime(
     { phase } as unknown as Parameters<typeof createApplicationModules>[2]
   )
   onTestFinished(async () => {
+    await moduleRecords.find(({ name }) => name === 'session-secrets')?.dispose?.()
     await moduleRecords.find(({ name }) => name === 'session-schedules')?.dispose?.()
   })
   return { result, moduleRecords, events, phase }

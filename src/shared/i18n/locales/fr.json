@@ -263,6 +263,13 @@
     "Wait for the application handoff to finish before transferring research.": "Attendez la fin du transfert de l’application avant de transférer des travaux de recherche."
   },
   "renderer": {
+    "Session credential request": "Demande d’identifiant de session",
+    "Session credentials": "Identifiants de session",
+    "Enter at least 4 characters": "Saisissez au moins 4 caractères",
+    "Encrypted locally. The credential store is excluded from exports.": "Chiffrement local. Le coffre d’identifiants est exclu des exports.",
+    "Kept in memory only. Re-enter after restart.": "En mémoire uniquement. À saisir à nouveau après redémarrage.",
+    "Could not update session credentials. Try again.": "Impossible de mettre à jour les identifiants de session. Réessayez.",
+    "Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.": "Votre message contient peut-être une clé envoyée au modèle. Révoquez-la et créez-en une nouvelle sur le site du fournisseur dès que possible.",
     "Fetching models…": "Récupération des modèles…",
     "Could not fetch the model list.": "Impossible de récupérer la liste des modèles.",
     "You can still add models manually.": "Vous pouvez toujours ajouter des modèles manuellement.",

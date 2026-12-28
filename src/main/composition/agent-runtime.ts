@@ -1,3 +1,4 @@
+import { sessionSecrets } from '../session-secrets'
 import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { ReadForkAttachments } from '../acp/session-reference-prompt'
 import type { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
@@ -235,7 +236,8 @@ export async function composeAgentRuntime({
       delegatedWork: delegatedWork.root,
       sideChatRelays: mainPromptSideChatRelay,
       hasPendingCredentialRequest: (sessionId) =>
-        credentialRequestBroker.hasPendingForSession(sessionId),
+        credentialRequestBroker.hasPendingForSession(sessionId) ||
+        Boolean(sessionSecrets?.hasPending(sessionId)),
       imageInputCompatibility,
       memory: memoryService,
       classifySkills: settingsService.classification.selectSkills,
