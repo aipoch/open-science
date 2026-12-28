@@ -10,8 +10,9 @@ const decodeEscapes = (value: string): string =>
 
 export const isPrivatePackageValue = (value: string): boolean => {
   const text = decodeEscapes(value)
-    .trim()
+    .trimStart()
     .replace(/^(?:Bearer|Basic|Digest|Negotiate)\s+/i, '')
+    .trimEnd()
   return text !== '' && text !== '[redacted]'
 }
 
@@ -255,12 +256,17 @@ const assignmentValue = (
     if (/[\w$]\s*=$/.test(prefix) && !/^\w+\s*=$/.test(prefix)) break
     if (prefix && literal[1] !== '`' && !/(?:\|\||&&|\?\?|[+=,([?:]|\b(?:or|else))$/.test(prefix))
       continue
-    if (resemblesCredential(decodeEscapes(literal[2])))
+    const authPayload = /^["'](?:Bearer|Basic|Digest|Negotiate)\s+["']\s*\+$/i.test(prefix)
+    if (
+      authPayload
+        ? isPrivatePackageValue(literal[2])
+        : resemblesCredential(decodeEscapes(literal[2]))
+    )
       return {
         offset: literal.index + 1 + (gap && literal.index > head.length ? gap - 1 : 0),
         length: literal[2].length
       }
-    if (!prefix) break
+    if (!prefix && !/^(?:Bearer|Basic|Digest|Negotiate)\s+$/i.test(literal[2])) break
   }
   // A long quoted credential can outlive the entire streaming overlap.
   if (
@@ -500,17 +506,28 @@ const findPackageTextMatch = (
   const member = findJsonMatch(text, jsonMetadata, inspectEncodedValues)
   if (member) return member
   for (const match of text.matchAll(
-    /(?<![a-z0-9_.-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)\b\s*(?:["']\s*)?:\s*["']?([^"'\r\n}]*)/gi
+    /(?<![a-z0-9_.-])(?:authorization|proxy-authorization|x-api-key|api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)\b\s*(?:["']\s*)?:\s*(?:(\\*)["'])?([^"'\r\n}]*)/gi
   )) {
     if (nonCredentialField(match.index)) continue
-    if (privateValue(match[1], match.index + match[0].length))
+    // Strip only the escape slashes belonging to a matching JSON quote.
+    const [header, escapes, raw] = match
+    const end = match.index + header.length
+    let length = raw.length
+    if (escapes && text[end] === '"' && raw.endsWith(escapes)) length -= escapes.length
+    else if (!complete && end === text.length) {
+      while (length && raw[length - 1] === '\\') length--
+    }
+    if (privateValue(raw.slice(0, length), end))
       return {
         offset: match.index,
-        length: match[0].length,
-        valueOffset: match.index + match[0].indexOf(match[1]),
-        valueLength: match[1].length,
+        length: header.length,
+        valueOffset: end - raw.length,
+        valueLength: length,
         rule: 'assignment',
-        label: match[0].slice(0, match[0].indexOf(match[1])).trim().split(/\s+/)[0]
+        label: header
+          .slice(0, header.length - raw.length)
+          .trim()
+          .split(/\s+/)[0]
       }
   }
   // Match prefixes independently so a harmless outer field cannot hide an inner assignment.
@@ -564,8 +581,9 @@ const findPackageTextMatch = (
       }
     }
   }
+  // Standalone Bearer needs a token start. Keep redaction markers and JSON escapes inspectable.
   for (const match of text.matchAll(
-    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer\s+[^\s"']+|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
+    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer\s+(?=[a-z0-9._~+/-]|\[|\\u)[^\s"']+|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
   )) {
     if (match[0].startsWith('-----BEGIN')) {
       // The body may continue in a later chunk. Never show it in evidence.
