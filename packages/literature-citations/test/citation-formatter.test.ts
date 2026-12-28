@@ -417,6 +417,65 @@ describe('LiteratureCitationFormatter', () => {
     })
   })
 
+  it('preserves leading-zero BibTeX page and article numbers through imports and citations', async () => {
+    const formatter = new LiteratureCitationFormatter()
+    const parsed = await formatter.parseReferences(`
+      @article{page-number,
+        title={A page-number paper},
+        author={Doe, Jane},
+        year={2024},
+        journal={Journal},
+        pages={01234}
+      }
+      @article{article-number,
+        title={An article-number paper},
+        author={Doe, Jane},
+        year={2024},
+        journal={Journal},
+        article-number={00567}
+      }
+      @article{lettered-article-number,
+        title={A lettered article-number paper},
+        author={Doe, Jane},
+        year={2024},
+        journal={Journal},
+        pages={e077310}
+      }
+    `)
+
+    expect(parsed.errors).toEqual([])
+    expect(parsed.items).toMatchObject([
+      { citationKey: 'page-number', typeFields: { pages: '01234' } },
+      { citationKey: 'article-number', typeFields: { pages: '00567' } },
+      { citationKey: 'lettered-article-number', typeFields: { pages: 'e077310' } }
+    ])
+
+    const references = parsed.items.map((item, index) => ({ id: `item-${index}`, item }))
+    const bibtex = await formatter.exportReferences(references, 'bibtex')
+    expect(bibtex).toContain('pages = {01234}')
+    expect(bibtex).toContain('pages = {00567}')
+    expect(bibtex).toContain('pages = {e077310}')
+
+    const ris = await formatter.exportReferences(references, 'ris')
+    expect(ris).toContain('SP  - 01234')
+    expect(ris).toContain('SP  - 00567')
+    expect(ris).toContain('SP  - e077310')
+
+    const formatted = await formatter.formatReferences(
+      [{ id: 'page-number', item: parsed.items[0]! }],
+      'vancouver',
+      'en-US'
+    )
+    expect(formatted[0]?.reference).toContain(':01234.')
+
+    const letteredFormatted = await formatter.formatReferences(
+      [{ id: 'lettered-article-number', item: parsed.items[2]! }],
+      'vancouver',
+      'en-US'
+    )
+    expect(letteredFormatted[0]?.reference).toContain(':e077310.')
+  })
+
   it('parses PubMed NBIB downloads into the Literature model', async () => {
     const formatter = new LiteratureCitationFormatter()
 

@@ -23,7 +23,8 @@ import {
   exportRisFields,
   importRisFields,
   normalizeBibtexEntry,
-  pubmedPublicationItemType
+  pubmedPublicationItemType,
+  restoreBibtexPageFields
 } from './citation-exchange.js'
 import {
   citationResourceDirectory,
@@ -334,7 +335,9 @@ class LiteratureCitationFormatter {
     const engine = await this.engine()
     const result = JSON.parse(
       engine.formatBatchWithOutput(
-        JSON.stringify(references.map(({ id, item }) => toCslItem(id, item))),
+        JSON.stringify(
+          references.map(({ id, item }) => toCslItem(id, item, { preservePageLeadingZeros: true }))
+        ),
         style,
         locale,
         false,
@@ -423,7 +426,9 @@ class LiteratureCitationFormatter {
       parsed = { ...parsed, entries, errors: recordErrors }
     }
     const errors = [...parsed.errors]
-    const items = parsed.entries.flatMap((entry) => {
+    const entries =
+      format === 'bibtex' ? restoreBibtexPageFields(input, parsed.entries) : parsed.entries
+    const items = entries.flatMap((entry) => {
       try {
         return [fromCslItem(format === 'bibtex' ? normalizeBibtexEntry(entry) : entry)]
       } catch (error) {
