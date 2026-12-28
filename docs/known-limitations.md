@@ -160,7 +160,7 @@ established by this review. Release-specific changes belong in the
   its endpoint, region, account policy, and pricing.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.7 release notes](../release-notes/1.4.8/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## An imported session package is material, not authority
 
@@ -197,7 +197,7 @@ established by this review. Release-specific changes belong in the
   any other extension you install, and check the compatibility policy when a package is meant for an
   older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
-  [v1.4.7 release notes](../release-notes/1.4.8/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Extensions and remote work retain their granted authority
 
@@ -372,7 +372,7 @@ established by this review. Release-specific changes belong in the
   access differently once it moves to a project of its own.
 - **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
   [local data and credentials](security.md#local-data-and-credentials), and the
-  [v1.4.7 release notes](../release-notes/1.4.8/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Sharing with a team uploads to the team server
 
@@ -415,7 +415,7 @@ established by this review. Release-specific changes belong in the
   narrowing a folder grant; restarting clears live variables and loaded packages while preserving
   saved files and outputs. Do not rely on revocation alone to stop an active write.
 - **Details:** [Code and Notebook execution](security.md#code-and-notebook-execution) and the
-  [v1.4.7 release notes](../release-notes/1.4.8/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Team announcements and resource notices come from your team server
 
