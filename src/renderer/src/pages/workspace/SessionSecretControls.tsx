@@ -53,7 +53,7 @@ export function SessionSecretControls({
   const { busy, failed, decide } = useDecision()
   const fileMode = useFileCredentialNotice()
   const respond = (allow: boolean): void => {
-    decide({ action: 'respond', id: request.id, ...(allow ? { value } : {}) })
+    decide({ action: 'respond', id: request.id, ...(allow ? { value: value.trim() } : {}) })
     setValue('')
   }
   return (
@@ -63,7 +63,7 @@ export function SessionSecretControls({
       aria-label={t('Session credential request')}
       aria-busy={busy}
     >
-      <div className={dialogHeaderClassName}>
+      <div className={`${dialogHeaderClassName} sticky top-0 z-10 bg-card`}>
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-3">
           <h2 className={dialogTitleClassName}>{t('Session credential request')}</h2>
           <bdi className="truncate text-sm text-muted-foreground" title={sessionTitle}>
@@ -120,7 +120,7 @@ export function SessionSecretControls({
           />
         )}
       </div>
-      <div className={dialogFooterClassName}>
+      <div className={`${dialogFooterClassName} sticky bottom-0 z-10 bg-card`}>
         <Button type="button" variant="outline" disabled={busy} onClick={() => respond(false)}>
           {t('Deny')}
         </Button>
@@ -172,6 +172,7 @@ export function SessionSecretGrants({
               <div className="flex items-center justify-between gap-3 py-1" key={grant.envVar}>
                 <code className="text-sm">{grant.envVar}</code>
                 <Button
+                  size="sm"
                   disabled={busy}
                   variant="outline"
                   onClick={() => decide({ ...grant, action: 'revoke' })}

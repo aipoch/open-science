@@ -4,7 +4,7 @@ import { executionRecoveryContext, sessionCredentialNotice } from './execution-r
 it('keeps credential hints out of cancelled and denied executions even with a literal reference', () => {
   for (const status of ['cancelled', 'denied', 'rejected']) {
     expect(
-      sessionCredentialNotice('executeShell', { status, exitCode: 1 }, '$API_KEY', [], ['API_KEY'])
+      sessionCredentialNotice({ status, exitCode: 1 }, '$API_KEY', [], ['API_KEY'])
     ).toBeUndefined()
   }
 })

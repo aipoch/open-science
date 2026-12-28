@@ -1,4 +1,4 @@
-import { selectedSecrets, maskSecretOutput, assertCurrentSessionSecrets } from '../session-secrets'
+import { maskSecretOutput, type SessionEnvironment } from './session-environment'
 import {
   createNotebookCellPreview,
   type NotebookCellPreview
@@ -823,9 +823,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   // Sends one cell to the kind's loop and resolves with the mapped execution result.
   async execute(request: NotebookExecutionRequest): Promise<NotebookExecutionResult> {
-    const env = selectedSecrets(request)
+    const sessionEnv = request.resolveSessionEnv?.(request)
+    const env = sessionEnv?.values ?? {}
     const masks = new Set(Object.values(env))
-    const result = await this.executeCell(request, env, masks)
+    const result = await this.executeCell(request, sessionEnv, masks)
     if (!masks.size) return result
     // Restrict substitution to payloads. A value such as "completed" must
     // never change the Run state, MIME keys or file evidence.
@@ -852,7 +853,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
 
   private async executeCell(
     request: NotebookExecutionRequest,
-    sessionEnv: Record<string, string>,
+    sessionEnv: SessionEnvironment | undefined,
     masks: Set<string>
   ): Promise<NotebookExecutionResult> {
     const endObservation = resourceActivity.begin()
@@ -2176,7 +2177,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
     request: NotebookExecutionRequest,
     onDispatch: () => void,
     replBindings?: ReplCellBindings,
-    sessionEnv?: Record<string, string>
+    sessionEnv?: SessionEnvironment
   ): Promise<{ response: KernelLoopResponse; timedOut: boolean; cancelled: boolean }> {
     if (request.executionAdmission) await request.executionAdmission.prepare('dispatch')
     return new Promise((resolve, reject) => {
@@ -2259,14 +2260,14 @@ class NotebookKernelExecutor implements NotebookExecutor {
         const assertDispatch = (): void => {
           if (request.signal?.aborted) throw new NotebookExecutionCancelledError()
           request.executionAdmission?.assertCurrent('dispatch')
-          assertCurrentSessionSecrets(request, sessionEnv)
+          sessionEnv?.assertCurrent()
           if (!proc.alive || this.procs.get(proc.key) !== proc)
             throw (
               proc.terminationError ?? new Error('Notebook kernel process exited before execution.')
             )
         }
         if (proc.kind === 'r') {
-          const frame = frameRRequest(reqId, request.code, sessionEnv)
+          const frame = frameRRequest(reqId, request.code, sessionEnv?.values)
           assertDispatch()
           proc.child.stdin.write(frame)
         } else {
@@ -2282,7 +2283,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
             request.language === 'python' ? request.pythonRandomState : undefined,
             replBindings?.publisher,
             request.controlInvocationNonce,
-            sessionEnv
+            sessionEnv?.values
           )
           assertDispatch()
           proc.child.stdin.write(frame)

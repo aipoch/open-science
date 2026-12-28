@@ -1,4 +1,3 @@
-import { sessionSecrets } from '../session-secrets'
 import { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -500,7 +499,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
   })
   const sessionUpdateProjector = new AcpSessionUpdateProjector({
     invalidateSessionCredentials: (sessionId) =>
-      sessionSecrets?.delivery.invalidateSession(sessionId),
+      options.sessionCredentials?.invalidateSession(sessionId),
     webToolOperationFor: (sessionId, identity) =>
       base.sessionCapabilities.webToolOperationFor(sessionId, identity),
     separateProviderNotices: options.separateProviderNotices,

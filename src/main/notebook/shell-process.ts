@@ -1,4 +1,4 @@
-import { selectedSecrets, maskSecretOutput, assertCurrentSessionSecrets } from '../session-secrets'
+import { maskSecretOutput, type SessionEnvironment } from './session-environment'
 import { compilePowerShellCommand } from './powershell-native-capture'
 import { releaseNotebookResources, type NotebookOwnedResource } from './owned-resources'
 import { NotebookExecutionAdmissionError } from './execution-admission'
@@ -653,7 +653,7 @@ const runShellCommand = (
     processSandbox?: NotebookProcessSandbox
     claimProcess?: (child: ChildProcess, platform: NodeJS.Platform) => () => void
     prepareProcessOwnership?: (options: { hosted: boolean }) => ShellProcessLaunchOwnership
-    sessionEnv?: Record<string, string>
+    sessionEnv?: SessionEnvironment
     preparedLaunch?: PreparedShellLaunch
     terminateTree?: (process: ChildProcess) => Promise<ProcessTreeKillResult>
     previewAvailable?: () => boolean
@@ -814,7 +814,7 @@ const runShellCommand = (
       await options.executionAdmission?.prepare('create')
       options.signal?.throwIfAborted()
       options.executionAdmission?.assertCurrent('create')
-      assertCurrentSessionSecrets(options, options.sessionEnv)
+      options.sessionEnv?.assertCurrent()
       spawnAdmission = sandboxed?.beginSpawn?.()
       processTreeOwnership = createPosixProcessTreeOwnership(sandboxed?.env ?? baseEnv, platform)
       const executable = ownershipHost
@@ -837,7 +837,7 @@ const runShellCommand = (
         env: {
           ...processTreeOwnership.env,
           ...(ownershipHost ? nodeRuntimeEnvironment() : {}),
-          ...options.sessionEnv
+          ...options.sessionEnv?.values
         },
         windowsHide: true
       }
@@ -1629,7 +1629,8 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
     }
     // Keep the same sandbox, admission and cleanup pipeline. Never reuse a
     // shell that inherited a credential for another command.
-    const env = selectedSecrets(request)
+    const sessionEnv = request.resolveSessionEnv?.(request)
+    const env = sessionEnv?.values ?? {}
     const scoped = Object.keys(env).length > 0
     const key = scoped ? randomUUID() : this.sessionKey(request)
     let session = this.sessions.get(key)
@@ -1673,7 +1674,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
               onCleanupRetry: (retry) => {
                 retryCleanup = retry
               },
-              sessionEnv: env,
+              sessionEnv,
               ...this.ownershipClaim(cell)
             }),
             beginExecution: (request, onNetworkWaitChange) => {

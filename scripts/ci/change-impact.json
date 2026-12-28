@@ -316,6 +316,7 @@
         "packages/environment/src/external-r-library.ts",
         "src/main/notebook/configured-shell-runtime.ts",
         "src/main/notebook/kernel-executor.ts",
+        "src/main/notebook/session-environment.ts",
         "src/main/notebook/process-monitor.ts",
         "src/main/notebook/kernel-executable-read-root.ts",
         "src/main/notebook/local-rpc-server.ts",

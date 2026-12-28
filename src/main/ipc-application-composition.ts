@@ -1,8 +1,4 @@
-import {
-  installSessionSecrets,
-  SessionSecretRequestBroker,
-  SessionSecretVault
-} from './session-secrets'
+import { SessionSecretRequestBroker, SessionSecretVault } from './session-secrets'
 import { desktopInteraction } from './desktop-interaction'
 import { createSessionJobHistoryReader } from './compute/job-repository'
 import { readImportedComputeJobs, readImportedFilm } from './session-package/stored-origin'
@@ -393,20 +389,20 @@ export const createApplicationModules = async (
     getDelegatedWorkRef: () => delegation.delegatedWorkRef,
     composition
   })
+  const sessionSecrets = new SessionSecretRequestBroker(
+    new SessionSecretVault(sessionAuthority.configRoot),
+    canRequestSessionSecret ??
+      (() => !headless && desktopInteraction('Session credential').hasWindow()),
+    () => applicationEvents.publish('session-secrets:changed', undefined)
+  )
   await modules.add(undefined, () => {
-    const broker = new SessionSecretRequestBroker(
-      new SessionSecretVault(sessionAuthority.configRoot),
-      canRequestSessionSecret ??
-        (() => !headless && desktopInteraction('Session credential').hasWindow()),
-      () => applicationEvents.publish('session-secrets:changed', undefined)
-    )
-    const uninstall = installSessionSecrets(broker)
     const unsubscribe = applicationEvents.subscribe((event) => {
-      if (event.channel === 'project:deleted') broker.clearProject(event.payload.projectId)
+      if (event.channel === 'session:deleted') sessionSecrets.clearSession(event.payload)
+      if (event.channel === 'project:deleted') sessionSecrets.clearProject(event.payload.projectId)
     })
     const dispose = (): void => {
       unsubscribe()
-      uninstall()
+      sessionSecrets.dispose()
     }
     return { name: 'session-secrets', capability: undefined, rollback: dispose, dispose }
   })
@@ -679,6 +675,7 @@ export const createApplicationModules = async (
     mainEntryPath
   })
   const notebookBridge = await composeNotebookBridge({
+    sessionSecrets,
     restrictedInferencePool,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -704,7 +701,8 @@ export const createApplicationModules = async (
     createConnectorApprovalElectronSurface(
       connectors.approvalBroker,
       connectors.credentialRequestBroker,
-      connectors.skillImportApprovalBroker
+      connectors.skillImportApprovalBroker,
+      sessionSecrets
     )
   )
   const connectorRecovery = composeConnectorRecovery({
@@ -734,6 +732,7 @@ export const createApplicationModules = async (
     publishScheduleChange
   )
   const agentRuntime = await composeAgentRuntime({
+    sessionSecrets,
     readForkAttachments: (scope) =>
       sessionPackages.sessionPackageService.packageAttachments.readForkIndex(scope),
     schedules: new ScheduleMcp(schedules),
@@ -1054,6 +1053,7 @@ export const createApplicationModules = async (
     }
   }))
   const commandDependencies = composeCommandDependencies({
+    sessionSecrets,
     schedules,
     imageTasks,
     localeOwner,

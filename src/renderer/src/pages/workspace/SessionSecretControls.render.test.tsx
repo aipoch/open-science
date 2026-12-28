@@ -49,7 +49,7 @@ it('replays pending requests, keeps input masked and sends the value only throug
     expect(container.textContent).toContain(request.hostHint)
     expect(container.textContent).toContain('Kept in memory only')
     const input = container.querySelector('input')!
-    const value = 'test-only-value'
+    const value = '  test-only-value  '
     const paste = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(paste, 'clipboardData', { value: { getData: () => value } })
     act(() => {
@@ -65,7 +65,11 @@ it('replays pending requests, keeps input masked and sends the value only throug
       })
     }
     await click('Allow')
-    expect(commands).toHaveBeenLastCalledWith({ action: 'respond', id: request.id, value })
+    expect(commands).toHaveBeenLastCalledWith({
+      action: 'respond',
+      id: request.id,
+      value: value.trim()
+    })
     expect(container.querySelector('input')).toBeNull()
     await click('Session credentials')
     expect(document.body.textContent).toContain(request.envVar)

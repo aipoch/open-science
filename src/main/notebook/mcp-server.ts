@@ -12,7 +12,7 @@ import {
   MAX_ENVIRONMENT_RESULTS,
   buildShellExecuteToolSchema
 } from './mcp-inputs'
-import { executionRecoveryContext, notebookRunFailed } from './execution-recovery'
+import { executionRecoveryContext } from './execution-recovery'
 import { notebookDiagnosticPreview } from './content-limits'
 import type { NotebookExecutionIntent } from './execution-intent'
 
@@ -1240,6 +1240,29 @@ const buildNotebookToolContent = (
   }
   content.push(...attachments)
   return content
+}
+
+// A submission receipt acknowledges admission. Only foreground results and single-Run queries
+// report terminal failures to the tool caller.
+const notebookRunFailed = (rpcMethod: string, input: unknown, raw: unknown): boolean => {
+  const query = rpcMethod === 'getBackgroundRun'
+  if (
+    !query &&
+    (!['execute', 'executeControl', 'executeShell'].includes(rpcMethod) ||
+      asRecord(input)?.background === true)
+  )
+    return false
+  const run = asRecord(query ? asRecord(raw)?.run : raw)
+  if (!run || run.status === 'cancelled' || run.status === 'running' || run.status === 'queued')
+    return false
+  return (
+    run.status === 'failed' ||
+    run.status === 'timeout' ||
+    run.status === 'interrupted' ||
+    ((query || rpcMethod === 'executeShell') &&
+      typeof run.exitCode === 'number' &&
+      run.exitCode !== 0)
+  )
 }
 
 // Registers one MCP tool that forwards its validated input to a matching notebook RPC method.

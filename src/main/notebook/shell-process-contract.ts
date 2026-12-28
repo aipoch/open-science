@@ -57,6 +57,7 @@ export const retiredShellDispatchResult = (): NotebookShellResult => ({
 })
 
 export type NotebookShellProcessRequest = {
+  resolveSessionEnv?: import('./session-environment').ResolveSessionEnvironment
   executionAdmission?: import('./execution-admission').NotebookExecutionAdmission
   laneKey?: string
   runId?: string

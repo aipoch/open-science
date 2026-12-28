@@ -1,5 +1,4 @@
 import type { SecretCommand, SecretSnapshot } from '../../shared/session-secrets'
-import { sessionSecrets } from '../session-secrets'
 import type { SettingsFileCommands } from './file-commands'
 import type { CredentialRequestBroker } from '../connectors/credential-request-broker'
 import type {
@@ -390,6 +389,7 @@ type IntegrationSettingsApplicationCommandDependencies = Readonly<{
   files: SettingsFileCommands
   connectors: ConnectorIntegrationWorkflows
   snapshotCommits: SettingsSnapshotCommitOwner
+  sessionSecrets?: Pick<import('../session-secrets').SessionSecretRequestBroker, 'command'>
   connectorCredentials: Pick<CredentialRequestBroker, 'respond' | 'replayPending'>
   connectorApprovals: Pick<ApprovalBroker, 'getPending' | 'replayPending' | 'respond'>
   skillImportApprovals: Pick<SkillImportApprovalBroker, 'respond' | 'replayPending'>
@@ -525,9 +525,9 @@ const registerIntegrationSettingsApplicationCommands = (
     scope.registerGroup(settingsApprovalApplicationCommandGroup, {
       'settings:session-secrets': ({ args, callerContext }) => {
         requireLocalHumanCaller(callerContext)
-        if (callerContext.surface !== 'electron' || !sessionSecrets)
+        if (callerContext.surface !== 'electron' || !dependencies.sessionSecrets)
           throw new Error('Session credentials require the desktop app.')
-        return sessionSecrets.command(args[0])
+        return dependencies.sessionSecrets.command(args[0])
       },
       'connectors:credential-respond': ({ args, callerContext }) => {
         requireLocalHumanCaller(callerContext)

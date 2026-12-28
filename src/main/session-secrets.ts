@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -10,7 +10,6 @@ import {
 import type {
   SecretRequest,
   SecretSnapshot,
-  SecretCommand,
   PendingSecret,
   SessionSecretScope
 } from '../shared/session-secrets'
@@ -41,8 +40,7 @@ export const validSecretName = (name: unknown): name is string =>
   typeof name === 'string' &&
   /^[A-Z][A-Z0-9_]{1,63}$/.test(name) &&
   !capturedSettings.has(name) &&
-  !reserved.test(name) &&
-  !(name in process.env)
+  !reserved.test(name)
 
 const validPurpose = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -52,7 +50,28 @@ const validPurpose = (value: unknown): value is string =>
 const validHostHint = (value: unknown): value is string | undefined =>
   value === undefined || (typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value))
 
+const commandSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('list') }).strict(),
+  z
+    .object({
+      action: z.literal('respond'),
+      id: z.string().min(1),
+      value: z.string().trim().min(4).max(8192).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('revoke'),
+      projectId: z.string().min(1),
+      sessionId: z.string().min(1),
+      envVar: z.string().refine(validSecretName)
+    })
+    .strict()
+])
+
 export class SessionSecretVault {
+  // Cache readability only. Execution always obtains the current value from storage.
+  private verified = new WeakMap<Grant, boolean>()
   private grants = new Map<string, Grant>()
   private memory = new Map<string, string>()
   private readonly path: string
@@ -72,7 +91,7 @@ export class SessionSecretVault {
           !item.ciphertextBase64 ||
           typeof item.projectId !== 'string' ||
           typeof item.sessionId !== 'string' ||
-          typeof item.envVar !== 'string' ||
+          !validSecretName(item.envVar) ||
           !validPurpose(item.purpose) ||
           !validHostHint(item.hostHint)
         )
@@ -89,7 +108,9 @@ export class SessionSecretVault {
     }
   }
   get persistent(): boolean {
-    return this.storageReadable && isSecureStorageAvailable(this.cipher)
+    if (this.storageReadable && isSecureStorageAvailable(this.cipher)) return true
+    this.verified = new WeakMap()
+    return false
   }
   private commit(next: Map<string, Grant>): void {
     if (!this.storageReadable) {
@@ -151,23 +172,27 @@ export class SessionSecretVault {
     if (!entry) return
     if (entry.storageMode === 'memory-only') return this.memory.get(key)
     if (!this.persistent) return
-    const record = JSON.parse(
-      this.cipher.decryptString(Buffer.from(entry.ciphertextBase64!, 'base64'))
-    )
-    if (record.key === key && typeof record.value === 'string') return record.value
-    throw new Error('Session credential scope mismatch.')
+    try {
+      const record = JSON.parse(
+        this.cipher.decryptString(Buffer.from(entry.ciphertextBase64!, 'base64'))
+      )
+      if (record.key === key && typeof record.value === 'string' && record.value.length >= 4) {
+        this.verified.set(entry, true)
+        return record.value
+      }
+    } catch {
+      // Corrupt ciphertext cannot authorize a launch.
+    }
+    this.verified.set(entry, false)
+    return undefined
   }
   readable(scope: Scope): AvailableGrant[] {
     const result: AvailableGrant[] = []
     for (const grant of this.grants.values()) {
       if (!sameSession(grant, scope)) continue
       const { envVar, hostHint, purpose } = grant
-      try {
-        // Metadata can survive an unavailable keychain or an unreadable ciphertext.
-        if (!this.read(scope, envVar)) continue
-      } catch {
-        continue
-      }
+      if (grant.storageMode === 'persisted' && !this.persistent) continue
+      if (!(this.verified.get(grant) ?? Boolean(this.read(scope, envVar)))) continue
       result.push({ envVar, ...(hostHint ? { hostHint } : {}), purpose })
     }
     return result.sort((a, b) => a.envVar.localeCompare(b.envVar))
@@ -304,7 +329,10 @@ export class SessionSecretRequestBroker {
       this.changed()
     })
   }
-  command(command: SecretCommand): SecretSnapshot {
+  command(input: unknown): SecretSnapshot {
+    const parsed = commandSchema.safeParse(input)
+    if (!parsed.success) throw new Error('Invalid session credential command.')
+    const command = parsed.data
     if (command.action === 'respond') {
       const item = [...this.pending.values()].find((x) => x.request.id === command.id)
       if (!item) throw new Error('Session credential request expired.')
@@ -317,7 +345,6 @@ export class SessionSecretRequestBroker {
       }
       item.settle(command.value !== undefined)
     } else if (command.action === 'revoke') {
-      if (!command.envVar) throw new Error('Missing credential name.')
       this.vault.remove(command, command.envVar)
       this.remindedMissing.delete(keyOf(command, ''))
       const key = keyOf(command, command.envVar)
@@ -357,82 +384,23 @@ export class SessionSecretRequestBroker {
     }
     return env
   }
-}
-
-export let sessionSecrets: SessionSecretRequestBroker | undefined
-export function installSessionSecrets(owner: SessionSecretRequestBroker): () => void {
-  sessionSecrets = owner
-  return () => {
-    owner.dispose()
-    if (sessionSecrets === owner) sessionSecrets = undefined
+  select(scope: Scope, names: string[]) {
+    if (!validSecretSelection(names)) throw new Error('Invalid session credential selection.')
+    return (target: Partial<Scope>) => {
+      if (scope.projectId !== target.projectId || scope.sessionId !== target.sessionId)
+        throw new Error('Session credential scope mismatch.')
+      const values = this.environment(scope, names)
+      return {
+        values,
+        assertCurrent: () => {
+          const current = this.environment(scope, names)
+          if (names.some((name) => current[name] !== values[name]))
+            throw new Error('Session credential changed before execution.')
+        }
+      }
+    }
   }
 }
 
-// Only a foreground, session-bound Agent call may select variables. The async
-// context contains names, never values, and is not part of any Run snapshot.
-const selection = new AsyncLocalStorage<Scope & { names: string[] }>()
 export const validSecretSelection = (names: unknown): names is string[] =>
   Array.isArray(names) && names.length <= 16 && names.every(validSecretName)
-
-export function withSessionSecrets<T>(scope: Scope, names: unknown, run: () => T): T {
-  if (!validSecretSelection(names)) throw new Error('Invalid session credential selection.')
-  return selection.run({ ...scope, names }, run)
-}
-export function selectedSecrets(scope: Partial<Scope>): Record<string, string> {
-  const active = selection.getStore()
-  if (!active) return {}
-  if (scope.projectId !== active.projectId || scope.sessionId !== active.sessionId)
-    throw new Error('Session credential scope mismatch.')
-  if (!sessionSecrets) throw new Error('Session credentials unavailable.')
-  return sessionSecrets.environment(active, active.names)
-}
-
-// Approval and sandbox setup can block. A grant may be revoked or replaced
-// while a prepared launch is waiting for admission.
-export function assertCurrentSessionSecrets(
-  scope: Partial<Scope>,
-  expected?: Record<string, string>
-): void {
-  if (!expected || !Object.keys(expected).length) return
-  const current = selectedSecrets(scope)
-  for (const [name, value] of Object.entries(expected)) {
-    if (current[name] !== value) throw new Error('Session credential changed before execution.')
-  }
-}
-
-export function maskSecretOutput<T>(
-  result: T,
-  env: Record<string, string> | string[],
-  captureLimit?: number
-): T {
-  const variants = [
-    ...new Set(
-      Object.values(env)
-        .filter((v) => v.length >= 4)
-        .flatMap((v) => [
-          v,
-          encodeURIComponent(v),
-          Buffer.from(v).toString('base64'),
-          JSON.stringify(v).slice(1, -1)
-        ])
-    )
-  ].sort((a, b) => b.length - a.length)
-  if (!variants.length) return result
-  const clean = (v: unknown): unknown => {
-    if (typeof v === 'string') {
-      // Kernel metadata can be clipped before the host receives it.
-      if (
-        captureLimit &&
-        Array.from(v).length === captureLimit &&
-        variants.some((variant) => variant.startsWith(v))
-      )
-        return '[redacted]'
-      return variants.reduce((text, variant) => text.replaceAll(variant, '[redacted]'), v)
-    }
-    if (Array.isArray(v)) return v.map(clean)
-    if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype)
-      return Object.fromEntries(Object.entries(v).map(([k, item]) => [k, clean(item)]))
-    return v
-  }
-  return clean(result) as T
-}

@@ -1,4 +1,5 @@
-import { sessionSecrets, withSessionSecrets, validSecretSelection } from '../session-secrets'
+import type { ResolveSessionEnvironment } from './session-environment'
+import { type SessionSecretRequestBroker, validSecretSelection } from '../session-secrets'
 import { MAX_ACP_MESSAGE_IMAGE_BYTES_PER_MESSAGE } from '../../shared/acp-image-contract'
 import { extractPdfTextPages } from '../uploads/pdf-text-extraction'
 import { renderPdfPagePreviews } from '../uploads/attachment-media'
@@ -25,11 +26,7 @@ import {
 } from '../image-model/contract'
 import { z } from 'zod'
 import { NotebookExecutionAdmissionError } from './execution-admission'
-import {
-  executionRecoveryContext,
-  sessionCredentialNotice,
-  credentialNoticeFor
-} from './execution-recovery'
+import { executionRecoveryContext, sessionCredentialNotice } from './execution-recovery'
 import { markTrustedNotebookBindingPermissionPrompts } from './runtime-binding-admission'
 
 import { computeProbeSnapshot, type ComputeHost, type ComputeHostDetails } from '@aipoch/compute'
@@ -171,6 +168,7 @@ type NotebookLocalRpcServerOptions = {
   host?: string
   requestBytes?: number
   now?: () => number
+  sessionSecrets?: Pick<SessionSecretRequestBroker, 'request' | 'availableGrants' | 'select'>
   authorizedDirectories?: () => Promise<AuthorizedDirectoriesSnapshot>
   onSessionReleased?: (sessionId: string) => void
   isHostSkillsAvailable?: (sessionId: string) => boolean
@@ -780,6 +778,7 @@ const closeRequestAfterResponse = (request: IncomingMessage, response: ServerRes
 // Hosts an authenticated app-local bridge between MCP stdio tools and the runtime service. The wire
 // protocol is HTTP/JSON; Windows carries it over a named pipe instead of loopback TCP.
 class NotebookLocalRpcServer {
+  private readonly sessionSecrets: NotebookLocalRpcServerOptions['sessionSecrets']
   private readonly authorizedDirectories: NotebookLocalRpcServerOptions['authorizedDirectories']
   private readonly token: string
   private readonly host: string
@@ -890,6 +889,7 @@ class NotebookLocalRpcServer {
     private readonly service: NotebookLocalRpcCapability,
     options: NotebookLocalRpcServerOptions = {}
   ) {
+    this.sessionSecrets = options.sessionSecrets
     this.authorizedDirectories = options.authorizedDirectories
     this.token = options.token ?? randomUUID()
     this.host = options.host ?? '127.0.0.1'
@@ -3467,7 +3467,8 @@ class NotebookLocalRpcServer {
       }
       const names = resolvedParams.requiredEnvVars
       delete resolvedParams.requiredEnvVars
-      let scopedWrite = withDataRootWrite
+      const { sessionSecrets } = this
+      let resolveSessionEnv: ResolveSessionEnvironment | undefined
       const execution =
         method === 'execute' || method === 'executeControl' || method === 'executeShell'
       const credentialScope =
@@ -3513,19 +3514,17 @@ class NotebookLocalRpcServer {
         if (!validSecretSelection(names) || names.some((name) => !available.includes(name))) {
           writeJson(response, 400, {
             error: 'Session credential unavailable. Check requiredEnvVars before execution.',
-            ...(available.length ? { credentialNotice: credentialNoticeFor(available) } : {}),
             ...terminationMetadata()
           })
           return
         }
-        scopedWrite = (run) =>
-          withSessionSecrets(credentialScope, names, () => withDataRootWrite(run))
+        if (names.length) resolveSessionEnv = sessionSecrets?.select(credentialScope, names)
       }
       const result =
         method === 'capabilitiesCall'
           ? hostCapabilities
           : isNotebookLocalRpcMethod(method) && method !== 'requestNetworkAccess'
-            ? await scopedWrite(() =>
+            ? await withDataRootWrite(() =>
                 this.dispatch(
                   method,
                   resolvedParams,
@@ -3540,7 +3539,9 @@ class NotebookLocalRpcServer {
                     : method === 'executeShell'
                       ? recordStopFailure
                       : undefined,
-                  artifactCapability
+                  artifactCapability,
+                  undefined,
+                  resolveSessionEnv
                 )
               )
             : await this.dispatch(
@@ -3569,7 +3570,6 @@ class NotebookLocalRpcServer {
       const credentialNotice =
         execution && credentialScope
           ? sessionCredentialNotice(
-              method,
               result,
               resolvedParams[method === 'executeShell' ? 'command' : 'code'],
               Array.isArray(names) ? names : [],
@@ -3816,7 +3816,8 @@ class NotebookLocalRpcServer {
     onArtifactMetadataBytes?: (bytes: number) => void,
     onExecutionSettled?: (error?: unknown) => void,
     artifactCapability?: ArtifactRpcCapability,
-    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt']
+    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt'],
+    resolveSessionEnv?: ResolveSessionEnvironment
   ): Promise<unknown> {
     if (WSL_SETUP_RPC_METHODS.has(method)) {
       if (!this.wslSetup || !this.wslSetupSessions) {
@@ -4858,7 +4859,7 @@ class NotebookLocalRpcServer {
       }
     }
     const handler = parseRpcParams(() =>
-      resolveNotebookLocalRpcHandler(this.service, method, trustedParams)
+      resolveNotebookLocalRpcHandler(this.service, method, trustedParams, resolveSessionEnv)
     )
 
     const projectId =

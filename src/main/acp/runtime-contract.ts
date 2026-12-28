@@ -89,6 +89,10 @@ export type AcpRuntimeOptions = {
   prepareSessionReading?: PrepareSessionReading
   classifySkills?: import('../../shared/classification').ClassifySkills
   classifyReadingRoute?: import('../../shared/classification').ClassifyReadingRoute
+  sessionCredentials?: Pick<
+    import('../session-secrets').SessionCredentialsDelivery,
+    'prepare' | 'invalidateSession'
+  >
   hasPendingCredentialRequest?: (sessionId: string) => boolean
   appVersion: string
   defaultCwd: string

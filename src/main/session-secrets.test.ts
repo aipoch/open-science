@@ -1,20 +1,10 @@
-import { initDataRoot } from './storage-root'
+import { maskSecretOutput } from './notebook/session-environment'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createNodeSecureStorageCipher } from './credential-identity/node-cipher'
-import {
-  SessionSecretVault,
-  SessionSecretRequestBroker,
-  maskSecretOutput,
-  validSecretName,
-  installSessionSecrets,
-  assertCurrentSessionSecrets,
-  withSessionSecrets,
-  selectedSecrets
-} from './session-secrets'
-import { SessionRepository } from './session-persistence/repository'
+import { SessionSecretVault, SessionSecretRequestBroker, validSecretName } from './session-secrets'
 import { pastedSessionKey } from '../shared/session-secrets'
 
 const scope = { projectId: 'project', sessionId: 'session' }
@@ -61,25 +51,14 @@ function setup(
   return { root, cipher, vault, broker, path: join(root, 'session-secrets/grants.json') }
 }
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.useRealTimers()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 it('persists only encrypted values, reloads the grant and removes it with the session', async () => {
   const { root, broker, path, cipher } = setup(true)
-  const dispose = installSessionSecrets(broker)
+  vi.stubEnv(envVar, 'unrelated-host-value')
   try {
-    initDataRoot(root)
-    const repo = new SessionRepository(root)
-    await repo.saveSession({
-      id: scope.sessionId,
-      projectId: scope.projectId,
-      title: 'Test',
-      cwd: '',
-      status: 'idle',
-      messages: [],
-      createdAt: 1,
-      updatedAt: 2
-    })
     const waiting = broker.request(scope, 'user', input, signal)
     const { id } = broker.replayPending().pending[0]
     expect(JSON.stringify(broker.command({ action: 'respond', id, value }))).not.toContain(value)
@@ -92,11 +71,11 @@ it('persists only encrypted values, reloads the grant and removes it with the se
       envVar
     })
     expect(broker.hasPending(scope.sessionId)).toBe(false)
-    await repo.deleteSession(scope.projectId, scope.sessionId)
+    broker.clearSession(scope)
     expect(existsSync(path)).toBe(false)
     expect(broker.replayPending().grants).toEqual([])
   } finally {
-    dispose()
+    broker.dispose()
     cipher.dispose()
   }
 })
@@ -154,20 +133,18 @@ it('isolates refusals and grants, rejects stale responses and never writes a fil
 })
 it('checks live grants again when a queued command reaches dispatch', async () => {
   const { broker } = setup()
-  const dispose = installSessionSecrets(broker)
   try {
     const pending = broker.request(scope, 'user', input, signal)
     broker.command({ action: 'respond', id: broker.replayPending().pending[0].id, value })
     await pending
-    expect(selectedSecrets(scope)).toEqual({})
-    withSessionSecrets(scope, [envVar], () => {
-      const prepared = selectedSecrets(scope)
-      expect(() => selectedSecrets({ ...scope, sessionId: 'another' })).toThrow()
-      broker.command({ ...scope, action: 'revoke', envVar })
-      expect(() => assertCurrentSessionSecrets(scope, prepared)).toThrow()
-    })
+    const resolve = broker.select(scope, [envVar])
+    const prepared = resolve(scope)
+    expect(prepared.values).toEqual({ [envVar]: value })
+    expect(() => resolve({ ...scope, sessionId: 'another' })).toThrow()
+    broker.command({ ...scope, action: 'revoke', envVar })
+    expect(prepared.assertCurrent).toThrow()
   } finally {
-    dispose()
+    broker.dispose()
   }
 })
 it('requires a desktop surface and refuses reserved names before asking', async () => {
@@ -259,6 +236,7 @@ it('delivers only readable scoped metadata, retries unaccepted sends and clears 
     broker.command({ action: 'respond', id: broker.replayPending().pending[0].id, value })
     await grant
     expect(broker.availableGrants({ ...scope, projectId: 'another' })).toEqual([])
+    const decrypt = vi.spyOn(cipher, 'decryptString')
     const first = prepare()!
     expect(first.text).toBe(
       '<session_credentials>[{"envVar":"DEMO_API_TOKEN","hostHint":"example.test"}]</session_credentials>'
@@ -276,6 +254,7 @@ it('delivers only readable scoped metadata, retries unaccepted sends and clears 
     next.commit()
     first.commit()
     expect(prepare()).toBeUndefined()
+    expect(decrypt).toHaveBeenCalledTimes(1)
     const usable = vi.spyOn(cipher, 'isEncryptionAvailable').mockReturnValue(false)
     expect(broker.availableGrants(scope)).toEqual([])
     const empty = prepare()!
@@ -283,11 +262,15 @@ it('delivers only readable scoped metadata, retries unaccepted sends and clears 
     empty.commit()
     broker.delivery.invalidateSession(scope.sessionId)
     expect(prepare()).toBeUndefined()
-    usable.mockRestore()
-    vi.spyOn(cipher, 'decryptString').mockImplementationOnce(() => {
+    usable.mockReturnValue(true)
+    decrypt.mockImplementationOnce(() => {
       throw new Error('Unreadable ciphertext')
     })
     expect(broker.availableGrants(scope)).toEqual([])
+    expect(prepare()).toBeUndefined()
+    usable.mockReturnValue(false)
+    expect(broker.availableGrants(scope)).toEqual([])
+    usable.mockRestore()
     expect(prepare()?.text).toBe(first.text)
     prepare()!.commit()
     broker.command({ action: 'revoke', ...scope, envVar })
@@ -325,4 +308,28 @@ it('suggests existing grants once per new name and resets suggestions on grant c
   expect((await broker.request(scope, 'next', third, signal)).status).toBe('existing-credentials')
   broker.clearSession(scope)
   expect(broker.availableGrants(scope)).toEqual([])
+})
+
+it('rejects malformed desktop commands before dispatch', () => {
+  const { broker } = setup()
+  for (const input of [
+    null,
+    {},
+    { action: 'unknown' },
+    { action: 'respond', id: 1 },
+    { action: 'respond', id: 'x', value: 4 },
+    ...['sessionId', 'projectId', 'envVar'].map((field) => ({
+      ...scope,
+      action: 'revoke',
+      envVar,
+      [field]: 4
+    }))
+  ]) {
+    expect(() => broker.command(input)).toThrow('Invalid session credential command.')
+  }
+})
+it('masks short raw values without masking incidental encoded text', () => {
+  const short = 'ab+c'
+  const forms = [encodeURIComponent(short), Buffer.from(short).toString('base64')]
+  expect(maskSecretOutput([short, ...forms], [short])).toEqual(['[redacted]', ...forms])
 })

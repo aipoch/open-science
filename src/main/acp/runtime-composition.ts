@@ -258,6 +258,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   spawnAgent?: () => ChildProcessWithoutNullStreams
   spawnProcess?: AcpRuntimeOptions['spawnProcess']
   registerOpenCodeStoreRelease?: AcpRuntimeOptions['registerOpenCodeStoreRelease']
+  sessionCredentials?: AcpRuntimeOptions['sessionCredentials']
   hasPendingCredentialRequest?: AcpRuntimeOptions['hasPendingCredentialRequest']
   sideChatRelays?: AcpRuntimeOptions['sideChatRelays']
   imageInputCompatibility?: AcpRuntimeOptions['imageInputCompatibility']
@@ -352,6 +353,7 @@ const createAcpRuntime = ({
   spawnProcess,
   registerOpenCodeStoreRelease,
   sideChatRelays,
+  sessionCredentials,
   hasPendingCredentialRequest,
   imageInputCompatibility,
   resolveComputeExecutionTargetIds,
@@ -1286,6 +1288,7 @@ const createAcpRuntime = ({
                   sessionPersistenceCoordinator
                 ).prepare(request)
             : undefined,
+        sessionCredentials,
         hasPendingCredentialRequest,
         ...(!delegateMode && memory ? { memory } : {}),
         permissionGrantStore,

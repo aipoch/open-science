@@ -1,4 +1,3 @@
-import { sessionSecrets } from '../session-secrets'
 import type { PdfAnnotationAgentTools } from '../pdf-annotations/agent-tools'
 import type { ReadForkAttachments } from '../acp/session-reference-prompt'
 import type { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
@@ -79,6 +78,7 @@ export async function composeAgentRuntime({
   literaturePdfAcquisition,
   taskNotifications,
   conversationSkillImporter,
+  sessionSecrets,
   credentialRequestBroker,
   skillImportApprovalBroker,
   computeIpcModule,
@@ -131,6 +131,10 @@ export async function composeAgentRuntime({
   literaturePdfAcquisition: AgentPdfAcquisition
   taskNotifications: TaskNotificationService
   conversationSkillImporter: import('../skills/conversation-import').ConversationSkillImporter
+  sessionSecrets?: Pick<
+    import('../session-secrets').SessionSecretRequestBroker,
+    'hasPending' | 'delivery'
+  >
   credentialRequestBroker: import('../connectors/credential-request-broker').CredentialRequestBroker
   skillImportApprovalBroker: import('../skills/conversation-import').SkillImportApprovalBroker
   computeIpcModule: ReturnType<typeof createComputeIpcModule>
@@ -235,6 +239,7 @@ export async function composeAgentRuntime({
       literaturePdfAcquisition,
       delegatedWork: delegatedWork.root,
       sideChatRelays: mainPromptSideChatRelay,
+      sessionCredentials: sessionSecrets?.delivery,
       hasPendingCredentialRequest: (sessionId) =>
         credentialRequestBroker.hasPendingForSession(sessionId) ||
         Boolean(sessionSecrets?.hasPending(sessionId)),

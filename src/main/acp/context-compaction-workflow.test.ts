@@ -1,4 +1,3 @@
-import { SessionCredentialsDelivery } from '../session-secrets'
 import type { ActiveSession, PromptResponse, SessionNotification } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -203,17 +202,8 @@ describe('AcpContextCompactionWorkflow', () => {
   it('runs a manual native control turn without projecting its hidden output', async () => {
     const hidden = notification('Compacting conversation history')
     const session = fakeSession([update(hidden), stop('end_turn')])
-    const delivery = new SessionCredentialsDelivery(() => [
-      { envVar: 'API_TOKEN', purpose: 'test' }
-    ])
-    const prepare = (): ReturnType<typeof delivery.prepare> =>
-      delivery.prepare(session, { projectId: 'project', sessionId: 'app-session' })
-    prepare()!.commit()
-    expect(prepare()).toBeUndefined()
-    const harness = createHarness({
-      session,
-      invalidateSessionCredentials: (id) => delivery.invalidateSession(id)
-    })
+    const invalidateSessionCredentials = vi.fn()
+    const harness = createHarness({ session, invalidateSessionCredentials })
     harness.context.reconcileProviderUsage('app-session', { used: 180_000, size: 200_000 })
     const checkpointSession = vi.spyOn(harness.context, 'checkpointSession')
     const resetAfterCompaction = vi.spyOn(harness.context, 'resetAfterCompaction')
@@ -232,7 +222,7 @@ describe('AcpContextCompactionWorkflow', () => {
       200_000
     )
     expect(harness.promptContent.resetSession).toHaveBeenCalledWith('app-session')
-    expect(prepare()?.text).toContain('API_TOKEN')
+    expect(invalidateSessionCredentials).toHaveBeenCalledWith('app-session')
     expect(
       harness.events.map(({ kind, status, compactionReason }) => ({
         kind,

@@ -3136,6 +3136,7 @@
         "src/main/notebook/environment-management.ts",
         "src/main/notebook/environment-operations.ts",
         "src/main/notebook/kernel-executor.ts",
+        "src/main/notebook/session-environment.ts",
         "src/main/notebook/kernel-exit-diagnostics.ts",
         "src/main/notebook/windows-launch-diagnostics.ts",
         "src/main/notebook/kernel-process-lifecycle.windows-posix.ts",

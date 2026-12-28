@@ -1,4 +1,3 @@
-import { sessionSecrets } from '../session-secrets'
 import * as acp from '@agentclientprotocol/sdk'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { randomUUID } from 'node:crypto'
@@ -409,7 +408,7 @@ const composeAcpRuntimePromptOwners = (
   }
   const contextCompactionWorkflow = new AcpContextCompactionWorkflow({
     invalidateSessionCredentials: (sessionId) =>
-      sessionSecrets?.delivery.invalidateSession(sessionId),
+      options.sessionCredentials?.invalidateSession(sessionId),
     sessions: { activeSession, currentFramework },
     interactions: base.sessionInteractions,
     context: base.contextUsageTracker,
@@ -502,7 +501,7 @@ const composeAcpRuntimePromptOwners = (
     environment: {
       authorizedDirectories: options.authorizedDirectories,
       prepareSessionCredentials: (context, scope) =>
-        sessionSecrets?.delivery.prepare(context, scope),
+        options.sessionCredentials?.prepare(context, scope),
       connection: () => base.connectionResources.connection,
       connectionGeneration: () => base.connectionResources.epoch,
       backend: () => base.backendGeneration.current,

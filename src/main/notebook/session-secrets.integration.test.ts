@@ -19,13 +19,7 @@ import {
   pythonBin,
   writeReadyMarker
 } from '@aipoch/environment'
-import { fetchLocalRpc } from '../local-rpc-transport'
-import {
-  SessionSecretVault,
-  SessionSecretRequestBroker,
-  installSessionSecrets,
-  withSessionSecrets
-} from '../session-secrets'
+import { SessionSecretVault, SessionSecretRequestBroker } from '../session-secrets'
 import { NotebookLocalRpcServer } from './local-rpc-server'
 import { NotebookRuntimeService } from './runtime-service'
 import { getRuntimeRoot } from './repository'
@@ -54,7 +48,6 @@ it.skipIf(process.platform === 'win32')(
       () => true,
       () => {}
     )
-    const dispose = installSessionSecrets(broker)
     const runtime = getRuntimeRoot(root)
     const interpreter = pythonBin(envPrefix(runtime, DEFAULT_PY_ENV))
     await mkdir(dirname(interpreter), { recursive: true })
@@ -77,7 +70,7 @@ it.skipIf(process.platform === 'win32')(
           replLoopPath: join(__dirname, '../../../resources/notebook/repl_loop.js')
         })
     })
-    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const rpc = new NotebookLocalRpcServer(service, { sessionSecrets: broker, transport: 'tcp' })
     let hits = 0
     const endpoint = createServer((req, res) => {
       if (req.headers['x-test'] === secret) hits++
@@ -95,24 +88,6 @@ it.skipIf(process.platform === 'win32')(
         true,
         service.createExecutionIntent(scope)
       )
-      const call = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
-        const response = await fetchLocalRpc(
-          conn,
-          {
-            method: 'POST',
-            headers: { authorization: 'Bearer ' + conn.token, 'content-type': 'application/json' },
-            body: JSON.stringify({
-              method,
-              params: { ...params, workspaceCwd: root, sessionId: 'ignored' }
-            })
-          },
-          'Session credential test'
-        )
-        const body = (await response.json()) as { result?: unknown }
-        expect(response.status, JSON.stringify(body)).toBe(200)
-        expect(JSON.stringify(body)).not.toContain(secret)
-        return body.result
-      }
       rpc.setArtifactTurnBinding(scope.sessionId, {
         ownerExecutionId: 'turn',
         projectId: scope.projectId,
@@ -159,13 +134,6 @@ it.skipIf(process.platform === 'win32')(
         expect(missing[0]).toContain('absent')
         expect(missing[1]).toContain('requiredEnvVars')
         expect(missing[1]).toContain(envVar)
-        const explicit = await execute('notebook_execute', {
-          language: 'python',
-          code,
-          requiredEnvVars: [envVar]
-        })
-        expect(explicit).toHaveLength(1)
-        expect(explicit[0]).toContain('[redacted]')
         const unrelated = await execute('repl_execute', {
           code: 'console.log("XDEMO_API_TOKEN DEMO_API_TOKEN_MORE")'
         })
@@ -174,11 +142,12 @@ it.skipIf(process.platform === 'win32')(
           code: 'console.log("not dispatched")',
           requiredEnvVars: ['TYPO_KEY']
         })
-        expect(typo[0]).toContain(envVar)
+        expect(typo[0]).toContain('requiredEnvVars')
+        expect(typo.join('')).not.toContain(envVar)
         expect(typo[0]).not.toContain('not dispatched')
         const failed = await execute('bash_execute', { command: 'false' })
         expect(JSON.parse(failed[0]).exitCode).toBe(1)
-        expect(failed[1]).toContain(envVar)
+        expect(failed).toHaveLength(1)
         const background = await execute('notebook_execute', {
           code,
           background: true,
@@ -195,52 +164,58 @@ it.skipIf(process.platform === 'win32')(
           status: 'existing-credentials',
           availableEnvVars: [{ envVar }]
         })
+        const requiredEnvVars = [envVar]
+        const cases: [string, Record<string, string>][] = [
+          [
+            'repl_execute',
+            {
+              code: `const value = process.env.DEMO_API_TOKEN; await fetch("${url}", { headers: { "X-Test": value } }); console.log(value)`
+            }
+          ],
+          [
+            'notebook_execute',
+            {
+              language: 'python',
+              code: `import urllib.request, os\nvalue = os.environ["DEMO_API_TOKEN"]\nos.environ["OMP_NUM_THREADS"] = value\nurllib.request.urlopen(urllib.request.Request("${url}",headers={"X-Test":value})).read()\nprint(value)`
+            }
+          ],
+          [
+            'bash_execute',
+            {
+              command: `curl -sS -H "X-Test: $DEMO_API_TOKEN" "${url}" && printf '%s' "$DEMO_API_TOKEN"`
+            }
+          ]
+        ]
+        for (const [method, args] of cases) {
+          const result = await execute(method, { ...args, requiredEnvVars })
+          expect(JSON.stringify(result)).toContain('[redacted]')
+        }
+        expect(hits).toBe(3)
+        expect(
+          JSON.stringify(
+            await execute('notebook_execute', {
+              language: 'python',
+              code: 'raise ValueError(value)'
+            })
+          )
+        ).toContain('[redacted]')
+        expect(
+          JSON.stringify(await execute('repl_execute', { code: 'console.log(value)' }))
+        ).toContain('[redacted]')
+        broker.command({ ...scope, action: 'revoke', envVar })
+        for (const [method, args] of [
+          ['repl_execute', { code: 'console.log(process.env.DEMO_API_TOKEN ?? "gone")' }],
+          [
+            'notebook_execute',
+            { language: 'python', code: 'print(os.getenv("DEMO_API_TOKEN","gone"))' }
+          ],
+          ['bash_execute', { command: 'printf "%s" "${DEMO_API_TOKEN-gone}"' }]
+        ] as const)
+          expect(JSON.stringify(await execute(method, args))).toContain('gone')
       } finally {
         await client.close()
         await server.close()
       }
-      const requiredEnvVars = [envVar]
-      const cases: [string, Record<string, string>][] = [
-        [
-          'executeControl',
-          {
-            code: `const value = process.env.DEMO_API_TOKEN; await fetch("${url}", { headers: { "X-Test": value } }); console.log(value)`
-          }
-        ],
-        [
-          'execute',
-          {
-            language: 'python',
-            code: `import urllib.request, os\nvalue = os.environ["DEMO_API_TOKEN"]\nos.environ["OMP_NUM_THREADS"] = value\nurllib.request.urlopen(urllib.request.Request("${url}",headers={"X-Test":value})).read()\nprint(value)`
-          }
-        ],
-        [
-          'executeShell',
-          {
-            command: `curl -sS -H "X-Test: $DEMO_API_TOKEN" "${url}" && printf '%s' "$DEMO_API_TOKEN"`
-          }
-        ]
-      ]
-      for (const [method, args] of cases) {
-        const result = await call(method, { ...args, requiredEnvVars })
-        expect(JSON.stringify(result)).toContain('[redacted]')
-      }
-      expect(hits).toBe(3)
-      expect(
-        JSON.stringify(
-          await call('execute', { language: 'python', code: 'raise ValueError(value)' })
-        )
-      ).toContain('[redacted]')
-      expect(
-        JSON.stringify(await call('executeControl', { code: 'console.log(value)' }))
-      ).toContain('[redacted]')
-      broker.command({ ...scope, action: 'revoke', envVar })
-      for (const [method, args] of [
-        ['executeControl', { code: 'console.log(process.env.DEMO_API_TOKEN ?? "gone")' }],
-        ['execute', { language: 'python', code: 'print(os.getenv("DEMO_API_TOKEN","gone"))' }],
-        ['executeShell', { command: 'printf "%s" "${DEMO_API_TOKEN-gone}"' }]
-      ] as const)
-        expect(JSON.stringify(await call(method, args))).toContain('gone')
       const files = (await readdir(root, { recursive: true })).filter((x) => x.endsWith('.json'))
       expect(files.some((file) => file.endsWith('run.json'))).toBe(true)
       let checkedSnapshot = false
@@ -259,7 +234,7 @@ it.skipIf(process.platform === 'win32')(
       endpoint.close()
       await rpc.close()
       await service.shutdownSession(scope.sessionId)
-      dispose()
+      broker.dispose()
       await rm(root, { force: true, recursive: true, maxRetries: 5 })
     }
   },
@@ -286,7 +261,6 @@ it.skipIf(!process.env.OPEN_SCIENCE_TEST_R_ENV)(
       () => true,
       () => {}
     )
-    const dispose = installSessionSecrets(broker)
     const runtimeRoot = join(root, 'runtime')
     const prefix = envPrefix(runtimeRoot, DEFAULT_R_ENV)
     const executor = new NotebookKernelExecutor({
@@ -313,9 +287,11 @@ it.skipIf(!process.env.OPEN_SCIENCE_TEST_R_ENV)(
       )
       broker.command({ action: 'respond', id: broker.replayPending().pending[0].id, value: secret })
       await pending
-      const output = await withSessionSecrets(scope, [envVar], () =>
-        executor.execute({ ...request, code: 'stop(Sys.getenv("DEMO_API_TOKEN"))' })
-      )
+      const output = await executor.execute({
+        ...request,
+        resolveSessionEnv: broker.select(scope, [envVar]),
+        code: 'stop(Sys.getenv("DEMO_API_TOKEN"))'
+      })
       expect(output.traceback).toContain('[redacted]')
       expect(JSON.stringify(output)).not.toContain(secret)
       const next = await executor.execute({
@@ -324,7 +300,7 @@ it.skipIf(!process.env.OPEN_SCIENCE_TEST_R_ENV)(
       })
       expect(next.stdout).toBe('gone')
     } finally {
-      dispose()
+      broker.dispose()
       await executor.shutdown()
       await rm(root, { recursive: true, force: true, maxRetries: 5 })
     }

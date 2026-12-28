@@ -1,9 +1,5 @@
 import { createNodeSecureStorageCipher } from '../credential-identity/node-cipher'
-import {
-  SessionSecretVault,
-  SessionSecretRequestBroker,
-  installSessionSecrets
-} from '../session-secrets'
+import { SessionSecretVault } from '../session-secrets'
 import { createReproductionRecipes } from '@aipoch/reproducibility'
 import { reproductionRecipes } from '../artifacts/reproducibility-host'
 import { parseArtifactExecutionSnapshot } from '../artifacts/provenance-execution-snapshot-decoder'
@@ -155,13 +151,6 @@ it('keeps session grants out of the archive and never transfers them to a fork',
     }
   )
   const vault = new SessionSecretVault(source.storageRoot, cipher)
-  const dispose = installSessionSecrets(
-    new SessionSecretRequestBroker(
-      vault,
-      () => true,
-      () => {}
-    )
-  )
   const value = 'demo-test-only-8173'
   const envVar = 'DEMO_API_TOKEN'
   try {
@@ -199,7 +188,6 @@ it('keeps session grants out of the archive and never transfers them to a fork',
     expect(vault.read(imported, envVar)).toBeUndefined()
     expect(vault.read(scope, envVar)).toBe(value)
   } finally {
-    dispose()
     cipher.dispose()
     await service.close()
   }

@@ -264,12 +264,12 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
-    "Session credential request": "Запрос учётных данных сеанса",
-    "Session credentials": "Учётные данные сеанса",
+    "Session credential request": "Запрос учётных данных сессии",
+    "Session credentials": "Учётные данные сессии",
     "Enter at least 4 characters": "Введите не менее 4 символов",
     "Encrypted locally. The credential store is excluded from exports.": "Локальное шифрование. Хранилище учётных данных не экспортируется.",
     "Kept in memory only. Re-enter after restart.": "Только в памяти. После перезапуска введите заново.",
-    "Could not update session credentials. Try again.": "Не удалось обновить учётные данные сеанса. Повторите попытку.",
+    "Could not update session credentials. Try again.": "Не удалось обновить учётные данные сессии. Повторите попытку.",
     "Your message may contain a key that was sent to the model. Revoke it and create a new one on the provider’s site as soon as possible.": "Возможно, ваше сообщение содержало ключ, отправленный модели. Как можно скорее отзовите его и создайте новый на сайте поставщика.",
     "Fetching models…": "Загрузка моделей…",
     "Could not fetch the model list.": "Не удалось получить список моделей.",

@@ -1,4 +1,3 @@
-import { SessionCredentialsDelivery } from '../session-secrets'
 import { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { ActiveSession, ClientConnection, PromptResponse } from '@agentclientprotocol/sdk'
 import { rmSync } from 'node:fs'
@@ -1882,12 +1881,11 @@ it('does not dispatch after cancellation is accepted during framework preparatio
 })
 
 it('acknowledges a credential snapshot only when the foreground prompt is accepted', async () => {
-  const delivery = new SessionCredentialsDelivery(() => [
-    { envVar: 'API_TOKEN', purpose: 'private purpose' }
-  ])
+  const commit = vi.fn()
+  const text = 'credential metadata'
   let cancelled = true
   const harness = createHarness({
-    prepareSessionCredentials: (context, scope) => delivery.prepare(context, scope),
+    prepareSessionCredentials: () => ({ text, commit }),
     finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
     execute: async (input) => {
       if (cancelled) return { kind: 'not-dispatched' }
@@ -1900,11 +1898,11 @@ it('acknowledges a credential snapshot only when the foreground prompt is accept
     await harness.workflow.run(request(), { kind: 'user' })
     return harness.preparation.mock.calls.at(-1)?.[0].sessionCredentials
   }
-  const text = '<session_credentials>[{"envVar":"API_TOKEN"}]</session_credentials>'
   expect(await send()).toBe(text)
+  expect(commit).not.toHaveBeenCalled()
   cancelled = false
   expect(await send()).toBe(text)
-  expect(await send()).toBeUndefined()
+  expect(commit).toHaveBeenCalledTimes(1)
 })
 
 describe('local access block delivery', () => {

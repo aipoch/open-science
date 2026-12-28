@@ -76,6 +76,7 @@ export async function composeNotebookBridge({
   sessionPersistenceCoordinator,
   visionEvidenceRepository,
   notebookService,
+  sessionSecrets,
   notebookLocalRpc,
   imageModel,
   grantedRootsRepository,
@@ -114,6 +115,10 @@ export async function composeNotebookBridge({
   visionEvidenceRepository: VisionEvidenceRepository
   notebookService: NotebookRuntimeService
   grantedRootsRepository: GrantedLocalRootsRepository
+  sessionSecrets?: Pick<
+    import('../session-secrets').SessionSecretRequestBroker,
+    'request' | 'availableGrants' | 'select'
+  >
   notebookLocalRpc: ReturnType<typeof createNotebookApplicationModule>['capability']['localRpc']
   imageModel: ImageModelService
   specialistService: SpecialistService
@@ -276,6 +281,7 @@ export async function composeNotebookBridge({
   )
   const notebookRpcServer = await modules.add(
     new NotebookLocalRpcServer(notebookLocalRpc, {
+      sessionSecrets,
       authorizedDirectories: () => grantedRootsRepository.authorizedSnapshot(),
       // The Notebook REPL runs in a process sandbox whose only TCP egress is the approval gateway.
       // Keep its privileged Host SDK channel on an explicitly shared local socket instead.

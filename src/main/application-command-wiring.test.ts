@@ -215,7 +215,7 @@ describe('production application command wiring', () => {
       )
     )
     expect(phase).toContain(
-      'surfaceAdapters.push( createConnectorApprovalElectronSurface( connectors.approvalBroker, connectors.credentialRequestBroker, connectors.skillImportApprovalBroker ) )'
+      'surfaceAdapters.push( createConnectorApprovalElectronSurface( connectors.approvalBroker, connectors.credentialRequestBroker, connectors.skillImportApprovalBroker, sessionSecrets ) )'
     )
     expect(occurrences(ipcSource, 'createConnectorApprovalElectronSurface(')).toBe(1)
     expect(domainCompact('connectors')).toContain(
@@ -798,6 +798,8 @@ import { composeResearchSources } from './composition/research-sources'
 import { createConnectorApprovalElectronSurface } from './desktop-surface-declarations'
 import { CredentialRequestBroker } from './connectors/credential-request-broker'
 import { composeDocumentReading } from './composition/document-reading'
+import { ApplicationEventHub } from './application-events'
+import { composeNotebookBridge } from './composition/notebook-bridge'
 import { composeCommandDependencies } from './composition/command-dependencies'
 import { composeHandoff } from './composition/handoff'
 import { registerReviewerComposition } from './composition/reviewer'
@@ -831,7 +833,8 @@ async function startDesktopTestRuntime(
     ...owners
   }
   const moduleRecords: TestModuleRecord[] = []
-  const events = { publish: vi.fn(), subscribe: vi.fn(() => vi.fn()) }
+  const hub = new ApplicationEventHub()
+  const events = { publish: vi.fn(hub.publish.bind(hub)), subscribe: hub.subscribe.bind(hub) }
   const add = vi.fn(async (input, create) => {
     if (typeof input === 'function') return events
     const module = await create(input)
@@ -1086,7 +1089,8 @@ it('connects committed deletion to the same credential broker used by approval s
     task: {},
     desktop: {}
   }
-  const { result, moduleRecords, phase } = await startDesktopTestRuntime(owners, {
+  const { result, moduleRecords, phase, events } = await startDesktopTestRuntime(owners, {
+    canRequestSessionSecret: () => true,
     localeOwner: { t: (key: string) => key } as IpcRegistrationOptions['localeOwner']
   })
   const recoveryModule = moduleRecords.find(
@@ -1125,10 +1129,24 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(broadcast).toHaveBeenCalledTimes(2)
   broker.respond('credential', true)
   expect(await renewed).toBe(true)
+  const sessionSecrets = vi.mocked(composeNotebookBridge).mock.lastCall![0].sessionSecrets!
+  expect(sessionSecrets).toBe(
+    vi.mocked(composeCommandDependencies).mock.lastCall![0].sessionSecrets
+  )
+  const scope = { projectId: 'project', sessionId: 'session' }
+  const waiting = sessionSecrets.request(
+    scope,
+    'prompt',
+    { envVar: 'DEMO_API_TOKEN', purpose: 'Test', reason: 'missing' },
+    new AbortController().signal
+  )
+  events.publish('session:deleted', scope)
+  await expect(waiting).resolves.toMatchObject({ status: 'denied' })
   expect(createConnectorApprovalElectronSurface).toHaveBeenLastCalledWith(
     owners.approvalBroker,
     broker,
-    owners.skillImportApprovalBroker
+    owners.skillImportApprovalBroker,
+    sessionSecrets
   )
   expect(vi.mocked(composeProjectLifecycle).mock.invocationCallOrder.at(-1)).toBeLessThan(
     vi.mocked(composeConnectors).mock.invocationCallOrder.at(-1)!

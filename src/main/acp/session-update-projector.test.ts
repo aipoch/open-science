@@ -1,4 +1,3 @@
-import { SessionCredentialsDelivery } from '../session-secrets'
 import type { SessionNotification } from '@agentclientprotocol/sdk'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -23,7 +22,7 @@ type TestRouting = Readonly<{
 type RecordedEffect = Readonly<Record<string, unknown> & { kind: string }>
 
 type TestProjector = Readonly<{
-  credentials: SessionCredentialsDelivery
+  invalidateSessionCredentials: ReturnType<typeof vi.fn>
   beginGeneration: (root?: string) => void
   clearGeneration: () => void
   clearSession: (sessionId: string) => void
@@ -60,11 +59,9 @@ const createProjector = (
   const record = (effect: RecordedEffect): void => {
     effects.push(Object.freeze(effect))
   }
-  const credentials = new SessionCredentialsDelivery(() => [
-    { envVar: 'API_TOKEN', purpose: 'test' }
-  ])
+  const invalidateSessionCredentials = vi.fn()
   const owner = new AcpSessionUpdateProjector({
-    invalidateSessionCredentials: (id) => credentials.invalidateSession(id),
+    invalidateSessionCredentials,
     separateProviderNotices,
     webToolOperationFor,
     registry: {
@@ -123,7 +120,7 @@ const createProjector = (
     reportToolFailure: (effect) => record(effect)
   })
   return {
-    credentials,
+    invalidateSessionCredentials,
     beginGeneration: (root?: string) => owner.beginGeneration(root),
     clearGeneration: () => owner.clearGeneration(),
     clearSession: (sessionId: string) => owner.clearSession(sessionId),
@@ -1185,10 +1182,6 @@ describe('AcpSessionUpdateProjector', () => {
     'confirms a structured %s compaction lifecycle before publishing completion',
     (framework) => {
       const projector = createProjector()
-      const prepare = (): ReturnType<SessionCredentialsDelivery['prepare']> =>
-        projector.credentials.prepare(projector, { sessionId: 'session-1', projectId: 'project' })
-      prepare()!.commit()
-      expect(prepare()).toBeUndefined()
       const notification: SessionNotification = {
         sessionId: 'session-1',
         update: {
@@ -1206,9 +1199,7 @@ describe('AcpSessionUpdateProjector', () => {
         mcpServerNames: []
       })
 
-      const refreshed = prepare()!
-      expect(refreshed.text).toContain('API_TOKEN')
-      refreshed.commit()
+      expect(projector.invalidateSessionCredentials).toHaveBeenCalledWith('session-1')
       expect(effects).toMatchObject([
         { kind: 'context-observation' },
         { kind: 'provider-compaction-completed', sessionId: 'session-1' },
@@ -1232,7 +1223,7 @@ describe('AcpSessionUpdateProjector', () => {
           mcpServerNames: []
         })
       ).not.toContainEqual(expect.objectContaining({ kind: 'provider-compaction-completed' }))
-      expect(prepare()).toBeUndefined()
+      expect(projector.invalidateSessionCredentials).toHaveBeenCalledTimes(1)
     }
   )
 
