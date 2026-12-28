@@ -670,16 +670,20 @@ describe('spreadsheet chart fidelity', () => {
     )
     const denseIndexes = extremaPointIndexes(denseMissing, 100)
     expect(denseIndexes.length).toBeLessThanOrEqual(100)
-    let previousFinite: number | undefined
-    for (const index of denseIndexes) {
-      if (!Number.isFinite(denseMissing[index])) {
-        previousFinite = undefined
-        continue
-      }
-      if (previousFinite !== undefined) {
-        expect(denseMissing.slice(previousFinite + 1, index).every(Number.isFinite)).toBe(true)
-      }
-      previousFinite = index
-    }
+    expect(denseIndexes.at(-1)).toBeGreaterThan(9_000)
+
+    const denseChart = renderSpreadsheetChart(document, {
+      id: 'dense-gaps',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Dense gaps', categories: [], values: denseMissing }]
+    })
+    expect(denseChart.querySelectorAll('.excel-chart-series-line').length).toBeGreaterThan(1)
   })
 })
