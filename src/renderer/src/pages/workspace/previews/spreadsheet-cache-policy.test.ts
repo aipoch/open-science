@@ -656,6 +656,55 @@ describe('spreadsheet chart fidelity', () => {
     expect(chart.textContent).toContain('20.00%')
   })
 
+  it('applies Excel value and category axis format codes', () => {
+    const formatted = renderSpreadsheetChart(document, {
+      id: 'formatted-axis',
+      type: 'line',
+      valueAxisFormatCode: '$#,##0.00',
+      valueAxisMin: 0,
+      valueAxisMax: 2,
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Amount', categories: ['46000', '46001'], values: [0.5, 1.5] }]
+    })
+    expect(formatted.textContent).toContain('$0.00')
+    expect(formatted.textContent).toContain('$2.00')
+    expect(
+      [...formatted.querySelectorAll('.excel-chart-category-label')].map(
+        (label) => label.textContent
+      )
+    ).toEqual(['2025-12-09', '2025-12-10'])
+  })
+
+  it('keeps every pie legend entry within the SVG viewport', () => {
+    const categories = Array.from({ length: 12 }, (_, index) => `Category ${index + 1}`)
+    const chart = renderSpreadsheetChart(document, {
+      id: 'large-pie-legend',
+      type: 'pie',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Distribution', categories, values: categories.map(() => 1) }]
+    })
+    const labels = [...chart.querySelectorAll<SVGTextElement>('.excel-chart-legend-label')]
+    expect(labels).toHaveLength(categories.length)
+    expect(labels.map((label) => Number(label.getAttribute('y')))).toEqual(
+      expect.arrayContaining([42, 340])
+    )
+    expect(labels.every((label) => Number(label.getAttribute('y')) <= 340)).toBe(true)
+    expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+  })
+
   it('samples large lines while retaining a missing-point break', () => {
     const values = Array.from({ length: 10_000 }, (_, index) =>
       index === 5_000 ? Number.NaN : index

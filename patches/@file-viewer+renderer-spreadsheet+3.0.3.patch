@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..0a435c3 100644
+index 02d3607..266b983 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,29 @@ const seriesDashArray = (series) => {
@@ -366,17 +366,161 @@ index 02d3607..0a435c3 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +224,84 @@ const createPlot = (chart) => {
+@@ -189,26 +224,228 @@ const createPlot = (chart) => {
          bottom
      };
  };
 -const drawValueGrid = (documentRef, svg, plot, domain) => {
++const excelMonthNames = [
++    'January', 'February', 'March', 'April', 'May', 'June',
++    'July', 'August', 'September', 'October', 'November', 'December'
++];
++const excelMonthShortNames = excelMonthNames.map((month) => month.slice(0, 3));
++const excelWeekdayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
++const excelWeekdayShortNames = excelWeekdayNames.map((day) => day.slice(0, 3));
++const excelFormatSection = (formatCode, value) => {
++    const sections = formatCode.split(';');
++    if (value < 0 && sections[1]) {
++        return sections[1];
++    }
++    if (value === 0 && sections[2]) {
++        return sections[2];
++    }
++    return sections[0] || '';
++};
++const cleanExcelFormat = (formatCode) => formatCode
++    .replace(/\\([\\\"_*?])/g, '$1')
++    .replace(/\[\$([^\]-]+)(?:-[^\]]+)?\]/g, '$1')
++    .replace(/\[(?:Black|Blue|Cyan|Green|Magenta|Red|White|Yellow|Color\d+|[<>=]+[^\]]+)\]/gi, '')
++    .replace(/_./g, '')
++    .replace(/\*./g, '')
++    .replace(/\"([^\"]*)\"/g, '$1');
++const isExcelDateFormat = (formatCode) => {
++    const normalized = cleanExcelFormat(formatCode).replace(/\[[^\]]+\]/g, '').toLowerCase();
++    return /(^|[^a-z])(y{2,4}|d{1,4}|h{1,2}|s{1,2}|am\/pm|a\/p|mmm)([^a-z]|$)/.test(normalized);
++};
++const excelSerialDate = (value) => {
++    const milliseconds = Math.round((value - Math.floor(value)) * 24 * 60 * 60 * 1000);
++    return new Date(Date.UTC(1899, 11, 30) + Math.floor(value) * 24 * 60 * 60 * 1000 + milliseconds);
++};
++const formatExcelDate = (value, formatCode) => {
++    const date = excelSerialDate(value);
++    if (Number.isNaN(date.getTime())) {
++        return `${value}`;
++    }
++    const format = cleanExcelFormat(formatCode);
++    const hasHours = /h/i.test(format);
++    const hasSeconds = /s/i.test(format);
++    const minuteFormat = hasHours || hasSeconds;
++    const hour = date.getUTCHours();
++    const minute = date.getUTCMinutes();
++    const second = date.getUTCSeconds();
++    const tokens = /(?:am\/pm|a\/p|yyyy|mmmm|mmm|dddd|ddd|yy|dd|hh|ss|mm|m|d|h|s|.)/gi;
++    let output = '';
++    let match;
++    while ((match = tokens.exec(format))) {
++        const token = match[0];
++        const lower = token.toLowerCase();
++        switch (lower) {
++            case 'yyyy':
++                output += `${date.getUTCFullYear()}`.padStart(4, '0');
++                break;
++            case 'yy':
++                output += `${date.getUTCFullYear() % 100}`.padStart(2, '0');
++                break;
++            case 'mmmm':
++                output += excelMonthNames[date.getUTCMonth()];
++                break;
++            case 'mmm':
++                output += excelMonthShortNames[date.getUTCMonth()];
++                break;
++            case 'mm':
++                output += `${minuteFormat && /h/i.test(format.slice(0, match.index)) ? minute : date.getUTCMonth() + 1}`.padStart(2, '0');
++                break;
++            case 'm':
++                output += `${minuteFormat && /h/i.test(format.slice(0, match.index)) ? minute : date.getUTCMonth() + 1}`;
++                break;
++            case 'dddd':
++                output += excelWeekdayNames[date.getUTCDay()];
++                break;
++            case 'ddd':
++                output += excelWeekdayShortNames[date.getUTCDay()];
++                break;
++            case 'dd':
++                output += `${date.getUTCDate()}`.padStart(2, '0');
++                break;
++            case 'd':
++                output += `${date.getUTCDate()}`;
++                break;
++            case 'hh':
++                output += `${hour % 12 || 12}`.padStart(2, '0');
++                break;
++            case 'h':
++                output += `${hour % 12 || 12}`;
++                break;
++            case 'ss':
++                output += `${second}`.padStart(2, '0');
++                break;
++            case 's':
++                output += `${second}`;
++                break;
++            case 'am/pm':
++                output += hour >= 12 ? 'PM' : 'AM';
++                break;
++            case 'a/p':
++                output += hour >= 12 ? 'P' : 'A';
++                break;
++            default:
++                output += token;
++        }
++    }
++    return output;
++};
++const formatExcelNumber = (value, formatCode) => {
++    const format = cleanExcelFormat(formatCode);
++    const percent = format.includes('%');
++    const scaledValue = percent ? value * 100 : value;
++    const exponential = format.match(/[Ee]([+-]?)(0+)/);
++    const numberMatch = format.match(/[0#?][0#?,.]*/);
++    if (!numberMatch) {
++        return `${value}`;
++    }
++    const numberPattern = numberMatch[0];
++    const integerPattern = numberPattern.split('.')[0];
++    const fractionPattern = numberPattern.includes('.') ? numberPattern.split('.').at(-1) || '' : '';
++    const minimumFractionDigits = (fractionPattern.match(/0/g) || []).length;
++    const maximumFractionDigits = (fractionPattern.match(/[0#?]/g) || []).length;
++    let rendered;
++    if (exponential) {
++        rendered = Math.abs(scaledValue).toExponential(exponential[2].length).replace('e', exponential[1] === '-' ? 'E-' : 'E+');
++    }
++    else {
++        rendered = new Intl.NumberFormat('en-US', {
++            useGrouping: integerPattern.includes(','),
++            minimumIntegerDigits: Math.max(1, (integerPattern.match(/0/g) || []).length),
++            minimumFractionDigits,
++            maximumFractionDigits
++        }).format(Math.abs(scaledValue));
++    }
++    const firstPlaceholder = format.search(/[0#?]/);
++    const lastPlaceholder = Math.max(...Array.from(format).map((character, index) => /[0#?]/.test(character) ? index : -1));
++    const prefix = firstPlaceholder >= 0 ? format.slice(0, firstPlaceholder) : '';
++    const suffix = lastPlaceholder >= 0 ? format.slice(lastPlaceholder + 1) : '';
++    const negativePrefix = value < 0 && !prefix.includes('-') && !/[()]/.test(prefix + suffix) ? '-' : '';
++    return `${negativePrefix}${prefix}${rendered}${suffix}`;
++};
 +const formatAxisValue = (value, formatCode = '') => {
-+    const percentFormat = formatCode.split(';')[0];
-+    const percentDecimals = percentFormat.match(/[.,]([0#]+)%/)?.[1].length || 0;
-+    return /%/.test(formatCode)
-+        ? `${(value * 100).toFixed(percentDecimals)}%`
-+        : Number.isInteger(value) ? `${value}` : value.toFixed(1);
++    const numericValue = typeof value === 'number' ? value : Number(value);
++    if (!Number.isFinite(numericValue)) {
++        return `${value}`;
++    }
++    if (!formatCode) {
++        return Number.isInteger(numericValue) ? `${numericValue}` : numericValue.toFixed(1);
++    }
++    const section = excelFormatSection(formatCode, numericValue);
++    return isExcelDateFormat(section)
++        ? formatExcelDate(numericValue, section)
++        : formatExcelNumber(numericValue, section);
 +};
 +const drawValueGrid = (documentRef, svg, chart, plot, domain, formatCode = chart.valueAxisFormatCode, options = {}) => {
      const tickCount = 5;
@@ -461,7 +605,16 @@ index 02d3607..0a435c3 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -235,114 +328,123 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +456,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+     const step = plot.width / categories.length;
+     categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
+         var _a, _b;
+-        const category = categories[index];
++        const category = formatAxisValue(categories[index], chart.categoryAxisFormatCode || '');
+         const maxLength = categories.length > 8 ? 8 : 14;
+         const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
+         const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
+@@ -235,114 +472,123 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -664,7 +817,7 @@ index 02d3607..0a435c3 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +455,154 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +599,154 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -677,10 +830,9 @@ index 02d3607..0a435c3 100644
 +        if (!point) {
 +            drawSegment();
 +            return;
-         }
++        }
 +        segment.push(point);
-     });
--    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    });
 +    drawSegment();
 +};
 +const hasMissingPointBetween = (values, start, end) => {
@@ -705,9 +857,10 @@ index 02d3607..0a435c3 100644
 +        else {
 +            const sourceIndex = series.sourcePointIndexes?.[index] ?? index;
 +            points.push(project(value, sourceIndex));
-+        }
+         }
 +        previousIndex = index;
-+    });
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    return points;
 +};
 +const drawLineChart = (documentRef, svg, chart, plot, fillArea, options = {}) => {
@@ -821,7 +974,7 @@ index 02d3607..0a435c3 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +626,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +770,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -838,7 +991,7 @@ index 02d3607..0a435c3 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +645,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +789,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -856,7 +1009,7 @@ index 02d3607..0a435c3 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +664,26 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +808,34 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -878,26 +1031,38 @@ index 02d3607..0a435c3 100644
 +            series,
 +            index
 +        }));
++    const pieLegendLayout = isPieChartType(chart.type);
++    const rightLegendTop = pieLegendLayout ? (chart.title ? 54 : 42) : 72;
++    const rightLegendBottom = pieLegendLayout ? 340 : rightLegendTop + Math.max(0, pieLegend.length - 1) * 28;
++    const rightLegendRowHeight = pieLegend.length > 1
++        ? Math.max(14, Math.min(28, (rightLegendBottom - rightLegendTop) / (pieLegend.length - 1)))
++        : 28;
 +    pieLegend.forEach((entry, legendIndex) => {
 +        const series = entry.series;
 +        const index = entry.index;
 +        const x = right ? 510 : 76 + (legendIndex % 4) * 136;
-+        const y = right ? 72 + legendIndex * 28 : 342 - Math.floor(legendIndex / 4) * 20;
++        const y = right
++            ? rightLegendTop + legendIndex * rightLegendRowHeight
++            : 342 - Math.floor(legendIndex / 4) * 20;
 +        const color = entry.color;
 +        const lineLike = series ? isLineChartType(seriesChartType(chart, series)) : false;
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,7 +710,7 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +862,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
 -        const label = series.name.length > 16 ? `${series.name.slice(0, 15)}…` : series.name;
+-        svg.appendChild(svgText(documentRef, label, x + 18, y, { size: 10 }));
 +        const label = entry.name.length > 16 ? `${entry.name.slice(0, 15)}…` : entry.name;
-         svg.appendChild(svgText(documentRef, label, x + 18, y, { size: 10 }));
++        const labelElement = svgText(documentRef, label, x + 18, y, { size: 10 });
++        labelElement.classList.add('excel-chart-legend-label');
++        svg.appendChild(labelElement);
      });
  };
-@@ -473,30 +746,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +900,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
