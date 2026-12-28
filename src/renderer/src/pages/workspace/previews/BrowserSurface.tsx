@@ -46,7 +46,7 @@ import {
 } from '../../../../../shared/source-preview'
 import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
 import { browserAddress, type BrowserDocument } from '../../../../../shared/browser-navigation'
-import { SourceWebview } from './SourceWebview'
+import { DesktopBrowser } from './DesktopBrowser'
 
 export function BrowserSurface(props: Parameters<typeof BrowserContent>[0]): React.JSX.Element {
   const provider = useContext(ActionMenuProviderContext)
@@ -241,7 +241,7 @@ function BrowserContent({
     const guest = ref.current
     setOperationError(undefined)
     void guest?.loadURL(url).catch(() => {
-      // Electron also rejects loadURL for navigations handled by SourceWebview's
+      // Electron also rejects loadURL for navigations handled by DesktopBrowser's
       // did-fail-load (including cancellations). Only a failed host command needs a notice.
       if (hosted && guest === ref.current) reportFailure()
     })
@@ -597,7 +597,7 @@ function BrowserContent({
               onBrowserEvent={engine === 'file' ? onFileEvent : inactive ? () => {} : onWebEvent}
             />
           ) : (
-            <SourceWebview
+            <DesktopBrowser
               concealed={
                 inactive ||
                 engine !== active ||

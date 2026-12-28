@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActionMenuProvider } from '@/components/action-menu'
 import { SourceWebPreview } from './SourceWebPreview'
-import { SourceWebview } from './SourceWebview'
+import { DesktopBrowser } from './DesktopBrowser'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-store'
 import type { WebviewTag } from 'electron'
 
@@ -56,7 +56,7 @@ describe('source webview lifetime', () => {
     const renderSource = async (concealed: boolean): Promise<void> => {
       await act(async () =>
         root.render(
-          <SourceWebview
+          <DesktopBrowser
             sourceUrl={item.url}
             title={item.title}
             concealed={concealed}

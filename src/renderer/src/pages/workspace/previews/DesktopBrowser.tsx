@@ -26,7 +26,7 @@ const getGuestId = (guest: WebviewTag): number | undefined => {
 
 // Own one connected guest for the lifetime of a source tab. React never writes its src on updates;
 // StrictMode's effect replay only replaces subscriptions, not the DOM node or browsing context.
-export const SourceWebview = ({
+export const DesktopBrowser = ({
   sourceUrl,
   concealed = false,
   title,

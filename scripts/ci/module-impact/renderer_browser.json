@@ -3,6 +3,7 @@
     "src/renderer/src/pages/workspace/previews/BrowserFailure.tsx",
     "src/renderer/src/pages/workspace/previews/BrowserNavigation.tsx",
     "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
+    "src/renderer/src/pages/workspace/previews/DesktopBrowser.tsx",
     "src/renderer/src/pages/workspace/previews/HostedBrowser.tsx",
     "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
     "src/renderer/src/pages/workspace/previews/browser-maintenance.ts",
