@@ -291,10 +291,10 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..57e969d 100644
+index 02d3607..2ab3c41 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-@@ -50,6 +50,33 @@ const seriesDashArray = (series) => {
+@@ -50,6 +50,37 @@ const seriesDashArray = (series) => {
              return undefined;
      }
  };
@@ -320,6 +320,10 @@ index 02d3607..57e969d 100644
 +    });
 +    return groups;
 +};
++const seriesAxisKey = (chart, series) => {
++    const axis = seriesValueAxis(chart, series);
++    return axis?.id || chart.valueAxisId || 'default';
++};
 +const primaryAxisKey = (chart, groups) => chart.valueAxisId || groups[0]?.key || 'default';
 +const primaryAxisSeries = (chart, seriesList) => {
 +    const groups = groupSeriesByAxis(chart, seriesList);
@@ -328,7 +332,7 @@ index 02d3607..57e969d 100644
  const showsSeriesLine = (chart, series) => {
      var _a;
      if (series.lineVisible === false) {
-@@ -156,23 +183,35 @@ const categoryLabels = (chart) => {
+@@ -156,23 +187,38 @@ const categoryLabels = (chart) => {
      const valueCount = chart.series.reduce((count, series) => Math.max(count, series.values.length), 0);
      return labels.length ? labels : Array.from({ length: valueCount }, (_, index) => `${index + 1}`);
  };
@@ -337,9 +341,12 @@ index 02d3607..57e969d 100644
 -    let max = 0;
 -    chart.series.forEach((series) => {
 +const valueDomain = (chart, seriesList = chart.series, axis = seriesValueAxis(chart, seriesList[0])) => {
++    const axisKey = axis?.id || chart.valueAxisId || seriesAxisKey(chart, seriesList[0]);
++    const axisSeries = chart.series.filter((series) => seriesAxisKey(chart, series) === axisKey);
++    const domainSeries = axisSeries.length ? axisSeries : seriesList;
 +    let dataMin = Infinity;
 +    let dataMax = -Infinity;
-+    seriesList.forEach((series) => {
++    domainSeries.forEach((series) => {
          series.values.forEach((value) => {
              if (!Number.isFinite(value)) {
                  return;
@@ -370,7 +377,7 @@ index 02d3607..57e969d 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +228,247 @@ const createPlot = (chart) => {
+@@ -189,26 +235,247 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -628,7 +635,7 @@ index 02d3607..57e969d 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -219,7 +479,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +486,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -637,7 +644,7 @@ index 02d3607..57e969d 100644
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +495,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +502,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -844,7 +851,7 @@ index 02d3607..57e969d 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +626,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +633,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -866,7 +873,7 @@ index 02d3607..57e969d 100644
 +    for (let index = start + 1; index < end; index += 1) {
 +        if (!Number.isFinite(values[index])) {
 +            return true;
-         }
++        }
 +    }
 +    return false;
 +};
@@ -876,7 +883,7 @@ index 02d3607..57e969d 100644
 +    pointIndexes.forEach((index) => {
 +        if (previousIndex !== undefined && index > previousIndex + 1 && hasMissingPointBetween(series.values, previousIndex, index)) {
 +            points.push(undefined);
-+        }
+         }
 +        const value = series.values[index];
 +        if (!Number.isFinite(value)) {
 +            points.push(undefined);
@@ -1019,7 +1026,7 @@ index 02d3607..57e969d 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +815,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +822,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1036,7 +1043,7 @@ index 02d3607..57e969d 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +834,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +841,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1054,7 +1061,7 @@ index 02d3607..57e969d 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +853,40 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +860,40 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1100,7 +1107,7 @@ index 02d3607..57e969d 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +913,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +920,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1113,7 +1120,7 @@ index 02d3607..57e969d 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +951,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +958,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);

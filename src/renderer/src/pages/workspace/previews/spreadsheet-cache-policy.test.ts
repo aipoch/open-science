@@ -573,6 +573,24 @@ describe('spreadsheet chart fidelity', () => {
     })
     expect(mixed.querySelectorAll('.excel-chart-series-line')).toHaveLength(1)
     expect(mixed.querySelectorAll('rect[rx="1"]')).toHaveLength(2)
+
+    const sharedDomain = renderSpreadsheetChart(document, {
+      id: 'mixed-shared-domain',
+      type: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Bars', chartType: 'bar', categories: ['A'], values: [10] },
+        { name: 'Line', chartType: 'line', categories: ['A'], values: [5] }
+      ]
+    })
+    const linePath = sharedDomain.querySelector('.excel-chart-series-line')?.getAttribute('d') || ''
+    expect(Number(linePath.match(/,([\d.]+)/)?.[1])).toBeCloseTo(175, 1)
   })
 
   it('keeps bars inside the plot when the value axis starts above zero', () => {
