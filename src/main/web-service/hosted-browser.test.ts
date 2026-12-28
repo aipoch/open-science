@@ -1,12 +1,51 @@
+import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { HostedProfiles } from './hosted-profiles'
 import { HostedNavigation } from './hosted-navigation'
 import { HostedBrowsers, HostedApplicationResponses } from './hosted-browser'
 
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
+
+// Resolve test installations independently of browsers installed on the runner.
+const { registry } = createRequire(import.meta.url)('playwright-core/lib/coreBundle').registry as {
+  registry: { findExecutable(name: string): { executablePath(): string | undefined } }
+}
+beforeEach(() => {
+  vi.stubEnv('OPEN_SCIENCE_BROWSER_EXECUTABLE', undefined)
+  vi.spyOn(registry, 'findExecutable').mockReturnValue({ executablePath: () => process.execPath })
+  launch.mockReset()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllEnvs()
+})
+
+it('does not start a profile without an installed engine and detects a newly provisioned shell on retry', async () => {
+  const profiles = new HostedProfiles('test')
+  const lookup = vi.mocked(registry.findExecutable)
+  lookup.mockReturnValue({ executablePath: () => undefined })
+  launch.mockRejectedValue(new Error('Browser unavailable'))
+  try {
+    await expect(profiles.context('local')).rejects.toThrow('Browser unavailable')
+    expect(launch).not.toHaveBeenCalled()
+    lookup.mockImplementation((name) => ({
+      executablePath: () => (name === 'chromium-headless-shell' ? process.execPath : undefined)
+    }))
+    const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+    launch.mockResolvedValueOnce(profile)
+    expect(await profiles.context('local')).toBe(profile)
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ channel: undefined, chromiumSandbox: true })
+    )
+  } finally {
+    await profiles.close()
+  }
+})
 
 it('closes a stale popup tab when its callback finished before the client attached', async () => {
   const service = new HostedBrowsers('test')
@@ -107,8 +146,7 @@ it.each([
     }
     try {
       const first = connect()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(page.goto).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(page.goto).toHaveBeenCalledOnce())
       first.emit('message', JSON.stringify({ type: 'text', text: '统计笔记' }), false)
       first.emit('close')
       await vi.advanceTimersByTimeAsync(14999)
@@ -134,8 +172,7 @@ it.each([
       await vi.advanceTimersByTimeAsync(1000)
       expect(profile.close).toHaveBeenCalledOnce()
       connect()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(profile.addCookies).toHaveBeenCalledExactlyOnceWith([session])
+      await vi.waitFor(() => expect(profile.addCookies).toHaveBeenCalledExactlyOnceWith([session]))
     } finally {
       await service.close()
       vi.useRealTimers()
@@ -192,8 +229,8 @@ it('closes both idle profiles after clearing the web and application caches', as
       () => true
     )
     socket.emit('message', JSON.stringify({ type: 'data', action: 'cache', apps: [] }), false)
+    await vi.waitFor(() => expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ tabs: [] })))
     await vi.advanceTimersByTimeAsync(1000)
-    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ tabs: [] }))
     expect(app.close).toHaveBeenCalledOnce()
     expect(web.close).toHaveBeenCalledOnce()
   } finally {

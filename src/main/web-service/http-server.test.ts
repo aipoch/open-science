@@ -8,7 +8,7 @@ import { RemoteSessionPairingManager } from '../remote-access/pairing'
 import { RemoteAccessRepository } from '../remote-access/repository'
 import { requirePairingManager } from '../remote-access/ipc'
 import { remoteAccessApplicationCommandContracts } from '../../shared/remote-access'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import {
   request as httpRequest,
   IncomingMessage,
@@ -7285,7 +7285,15 @@ it('only upgrades authenticated same-origin browser clients and never accepts ra
   const launch = vi.fn().mockRejectedValue(new Error('missing engine'))
   vi.doMock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
   try {
-    for (const attempt of [1, 2]) {
+    const browser = process.platform === 'win32' ? process.execPath : join(staticRoot, 'browser')
+    if (browser !== process.execPath) await symlink(process.execPath, browser)
+    for (const executable of [
+      'relative-browser',
+      staticRoot,
+      join(staticRoot, 'missing'),
+      browser
+    ]) {
+      vi.stubEnv('OPEN_SCIENCE_BROWSER_EXECUTABLE', executable)
       const socket = new WebSocket(endpoint, { headers: { origin, cookie } })
       await new Promise<void>((resolve) => socket.once('open', resolve))
       const observed: string[] = []
@@ -7312,9 +7320,17 @@ it('only upgrades authenticated same-origin browser clients and never accepts ra
       expect(observed.map((data) => JSON.parse(data))).toEqual([
         { type: 'error', reason: 'unavailable' }
       ])
-      expect(launch).toHaveBeenCalledTimes(attempt * 3)
+      if (executable !== browser) expect(launch).not.toHaveBeenCalled()
     }
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({
+        executablePath: await realpath(process.execPath),
+        chromiumSandbox: true
+      })
+    )
   } finally {
+    vi.unstubAllEnvs()
     vi.doUnmock('playwright-core')
   }
 })

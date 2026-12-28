@@ -1,6 +1,8 @@
 import type { BrowserContext, Cookie } from 'playwright-core'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { access, constants, realpath, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { basename, isAbsolute, join } from 'node:path'
 import { compactBrowserId } from '../../shared/source-preview'
 
 const profilePath = (root: string, principal: string): string => {
@@ -9,12 +11,41 @@ const profilePath = (root: string, principal: string): string => {
     ? join(root, 'bp', compactBrowserId(id))
     : join(root, 'browser-profiles', id)
 }
+
+// Only the host operator can pin a binary. A broken pin must not silently
+// switch profiles to another installation. Discovery never installs anything.
+function* browserCandidates(): Generator<{ channel?: string; path?: string }> {
+  const configured = process.env.OPEN_SCIENCE_BROWSER_EXECUTABLE
+  if (configured !== undefined) {
+    yield { path: configured }
+    return
+  }
+  // Use the pinned driver's registry, as Film does, including shell-only installs.
+  const { registry } = createRequire(import.meta.url)('playwright-core/lib/coreBundle')
+    .registry as {
+    registry: { findExecutable(name: string): { executablePath(): string | undefined } }
+  }
+  for (const name of ['chrome', 'msedge', 'chromium-headless-shell', 'chromium']) {
+    yield {
+      channel: name === 'chromium-headless-shell' ? undefined : name,
+      path: registry.findExecutable(name).executablePath()
+    }
+  }
+}
+
 async function launch(root: string, principal: string): Promise<BrowserContext> {
-  const { chromium } = await import('playwright-core')
-  for (const channel of ['chrome', 'msedge', undefined]) {
+  for (const { channel, path } of browserCandidates()) {
+    if (!path || !isAbsolute(path)) continue
+    let profile: BrowserContext | undefined
     try {
-      const profile = await chromium.launchPersistentContext(profilePath(root, principal), {
+      // Chromium on macOS resolves its ICU data relative to the launch path.
+      const executablePath = await realpath(path)
+      if (!(await stat(executablePath)).isFile()) continue
+      await access(executablePath, constants.X_OK)
+      const { chromium } = await import('playwright-core')
+      profile = await chromium.launchPersistentContext(profilePath(root, principal), {
         channel,
+        executablePath,
         headless: true,
         chromiumSandbox: true,
         acceptDownloads: true,
@@ -27,8 +58,10 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // Edge clears session cookies when its last page closes. Keep one blank
       // page until idle shutdown captures the cookies and closes the profile.
       const startup = profile.pages()
+      const isEdge =
+        channel === 'msedge' || /^(msedge(\.exe)?|Microsoft Edge)$/i.test(basename(executablePath))
       const keepAlive =
-        channel === 'msedge' && !principal.startsWith('application:')
+        isEdge && !principal.startsWith('application:')
           ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
           : undefined
       // Do not restore pages left behind by an unclean process exit.
@@ -51,7 +84,7 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       }
       return profile
     } catch {
-      /* Try the next already installed engine. Never install a browser on demand. */
+      await profile?.close().catch(() => {})
     }
   }
   throw new Error('Browser unavailable')

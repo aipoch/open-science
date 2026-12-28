@@ -50,6 +50,16 @@ retains the host's configured permissions and data recipients; absence of a desk
 establish isolation or offline operation. Protect its profile and service credentials, and confirm
 task/job cancellation separately from stopping a client wait.
 
+## Web built-in browser prerequisites
+
+To preview websites and interactive HTML inside the Web UI, install a supported browser **on the machine running the backend**. The standalone package includes the Playwright driver. It does not include a browser binary. Desktop previews use Electron and do not require this setup.
+
+- Install Chrome or Microsoft Edge in its standard location, or provision the Chromium headless shell or full Chromium matching the packaged Playwright version for the service account.
+- For a custom installation, set `OPEN_SCIENCE_BROWSER_EXECUTABLE` to the absolute path of a trusted Chromium executable in the backend's environment. For example, on Linux with Chromium installed at `/usr/bin/chromium`, start the stopped service with `OPEN_SCIENCE_BROWSER_EXECUTABLE=/usr/bin/chromium open-science start --no-open`. Restart the backend after changing its environment. An explicit path takes precedence and disables automatic fallback.
+- Run the backend as an unprivileged account that can execute the browser with its sandbox enabled. To verify the installation, open an interactive HTML file in the Web UI and confirm it renders.
+
+Before opening a new profile, the backend checks the executable and starts a sandboxed browser. If no browser can start, Web shows an installation error for the preview. Other Web and CLI functions remain available. After provisioning the executable, choose **Try again**. Opening a preview never downloads a browser.
+
 ## Install from npm
 
 The published [@aipoch/open-science](https://www.npmjs.com/package/@aipoch/open-science) package
