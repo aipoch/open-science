@@ -238,8 +238,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Auto classifications, accepted inputs and execution permissions are unchanged.
         // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
         // Only the compact result exposes installer state, reason and verification failure stage.
+        // Reviewed: foreground Shell exit receipts are classified after dispatch. bash_execute
+        // still requires the legacy permission decision before the RPC can run.
         'notebook/mcp-server.ts':
-          '0d52e43f6617ad07ef3b619e7bfbacc49423ab5d1ab77d1f920079734c336f3e',
+          '6be6c1ff9acb569315c7b4099ee816fc71d15a5c8bde565b0e84c0e313b9f491',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
