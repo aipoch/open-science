@@ -1323,8 +1323,8 @@ const WorkspaceConversationOwner = ({
       : null
   const visibleActionError =
     activeManualReviewRequest?.error ??
-    attachmentError ??
     sessionController.view.exportError ??
+    attachmentError ??
     (activeSession ? (durablePermissionError ?? activeSessionOperationError) : actionError)
 
   const compactActiveContext = useCallback((): void => {
