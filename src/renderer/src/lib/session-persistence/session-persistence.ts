@@ -2703,14 +2703,15 @@ const createStoreSaver = (
   let previousSessions = initial.sessions
   let previousSelection = initial.selectedSessionId
   let previousStreamingMessages = initial.streamingMessages ?? {}
+  const metadataOf = ({
+    title,
+    pinned
+  }: PersistedChatSession): { title: string; pinned: boolean } => ({
+    title,
+    pinned: pinned === true
+  })
   const acknowledgedMetadata = new Map(
-    initial.sessions.map((session) => [
-      session.id,
-      {
-        title: session.title,
-        pinned: session.pinned === true
-      }
-    ])
+    initial.sessions.map((session) => [session.id, metadataOf(session)])
   )
   const acknowledgedRevisions = new Map(
     initial.sessions
@@ -2722,6 +2723,11 @@ const createStoreSaver = (
       .filter((session) => session.contentLoaded !== false)
       .map((session) => [session.id, toPersistedSession(session)])
   )
+  // Sidebar commands compare against the last confirmed values even after the body is unloaded.
+  const acknowledgeFullSession = (durable: PersistedChatSession): void => {
+    acknowledgedSessions.set(durable.id, durable)
+    acknowledgedMetadata.set(durable.id, metadataOf(durable))
+  }
   // A reconnect can retain local edits. Its synthetic diff baseline does not prove that the
   // same body can be restored. Only a later full read or save receipt can supply that proof.
   const initialDiffBaselines = new WeakSet(acknowledgedSessions.values())
@@ -2801,10 +2807,7 @@ const createStoreSaver = (
       const previousSession = previousById.get(session.id)
       const confirmed = previousSession && confirmedSessionMetadata(previousSession, session)
       if (previousSession && confirmed && !isForced) {
-        const baseline = acknowledgedMetadata.get(session.id) ?? {
-          title: previousSession.title,
-          pinned: previousSession.pinned === true
-        }
+        const baseline = acknowledgedMetadata.get(session.id) ?? metadataOf(previousSession)
         acknowledgedMetadata.set(session.id, { ...baseline, ...confirmed })
         continue
       }
@@ -2957,7 +2960,7 @@ const createStoreSaver = (
                   ? await api.saveSession(candidate, coalescedOptions)
                   : await api.saveSession(candidate)
                 acknowledgedRevisions.set(session.id, sessionRevision(durable))
-                acknowledgedSessions.set(session.id, durable)
+                acknowledgeFullSession(durable)
                 useSessionStore.getState().upsertPersistedSession(durable)
                 return durable
               },
@@ -2985,7 +2988,7 @@ const createStoreSaver = (
           session.id,
           Math.max(acknowledgedRevisions.get(session.id) ?? 0, sessionRevision(authority))
         )
-        if (authorityIsNewer) acknowledgedSessions.set(session.id, authority)
+        if (authorityIsNewer && authority !== previousAuthority) acknowledgeFullSession(authority)
       }
 
       // A reader flush must not write a received snapshot back to the authority. Real user edits
@@ -3311,7 +3314,7 @@ const createStoreSaver = (
                   }
                 )
                 acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
-                acknowledgedSessions.set(session.id, durableSession)
+                acknowledgeFullSession(durableSession)
                 acknowledgeSessionConversationCommands(durableSession)
                 observePersistencePhase('session-apply-durable', () =>
                   applyDurableSession(durableSession, saveOptions, recoveredRevisionConflict)
@@ -3344,7 +3347,7 @@ const createStoreSaver = (
                       recoveredRevisionConflict = true
                     }
                     acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
-                    acknowledgedSessions.set(session.id, durableSession)
+                    acknowledgeFullSession(durableSession)
                     acknowledgeSessionConversationCommands(durableSession)
                     observePersistencePhase('session-apply-durable', () =>
                       applyDurableSession(
@@ -3392,8 +3395,12 @@ const createStoreSaver = (
       }
     }
 
-    for (const id of pendingBranchSelections.keys()) {
-      if (!nextById.has(id)) pendingBranchSelections.delete(id)
+    if (previousSessions !== nextSessions) {
+      for (const id of previousById.keys()) {
+        if (nextById.has(id)) continue
+        pendingBranchSelections.delete(id)
+        acknowledgedMetadata.delete(id)
+      }
     }
     previousSessions = nextSessions
     previousSelection = state.selectedSessionId
@@ -3507,6 +3514,7 @@ const createStoreSaver = (
     if (!persistence.releaseAcknowledgedSessionBody(source.id)) return false
     checkedHistory.delete(source)
     acknowledgedSessions.delete(source.id)
+    acknowledgedMetadata.set(source.id, metadataOf(summary))
     // Change the diff baseline before publishing the summary. Unloading is not a metadata edit
     // and must not enqueue a save which loads the same body straight back into the store.
     previousSessions = current.sessions.map((session) => (session === source ? summary : session))
