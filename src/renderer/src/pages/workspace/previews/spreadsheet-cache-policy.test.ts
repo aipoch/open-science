@@ -634,6 +634,51 @@ describe('spreadsheet chart fidelity', () => {
     }
   })
 
+  it('clips bars to the plot when values exceed explicit axis bounds', () => {
+    const vertical = renderSpreadsheetChart(document, {
+      id: 'clipped-vertical-bars',
+      type: 'bar',
+      valueAxisMin: 0,
+      valueAxisMax: 10,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Values', categories: ['Low', 'High'], values: [-5, 20] }]
+    })
+    for (const bar of vertical.querySelectorAll<SVGRectElement>('rect[rx="1"]')) {
+      const top = Number(bar.getAttribute('y'))
+      const bottom = top + Number(bar.getAttribute('height'))
+      expect(top).toBeGreaterThanOrEqual(24)
+      expect(bottom).toBeLessThanOrEqual(326)
+    }
+
+    const horizontal = renderSpreadsheetChart(document, {
+      id: 'clipped-horizontal-bars',
+      type: 'bar',
+      barDirection: 'bar',
+      valueAxisMin: 0,
+      valueAxisMax: 10,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Values', categories: ['Low', 'High'], values: [-5, 20] }]
+    })
+    for (const bar of horizontal.querySelectorAll<SVGRectElement>('rect[rx="1"]')) {
+      const left = Number(bar.getAttribute('x'))
+      const right = left + Number(bar.getAttribute('width'))
+      expect(left).toBeGreaterThanOrEqual(58)
+      expect(right).toBeLessThanOrEqual(524)
+    }
+  })
+
   it('renders dual-axis series against the axis referenced by each chart primitive', () => {
     const chart = renderSpreadsheetChart(document, {
       id: 'dual-axis',
@@ -972,6 +1017,23 @@ describe('spreadsheet chart fidelity', () => {
       series: [{ name: 'Time', categories: [0.7708333333], values: [1] }]
     })
     expect(minuteSecond.textContent).toContain('30:00')
+
+    const dateTime = renderSpreadsheetChart(document, {
+      id: 'date-time-categories',
+      type: 'line',
+      categoryAxisFormatCode: 'mm/dd/yyyy hh:mm:ss',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Date', categories: [46000.7708333333], values: [1] }]
+    })
+    expect(dateTime.querySelector('.excel-chart-category-label')?.textContent).toBe(
+      '12/09/2025 18…'
+    )
   })
 
   it('keeps every pie legend entry within the SVG viewport', () => {
