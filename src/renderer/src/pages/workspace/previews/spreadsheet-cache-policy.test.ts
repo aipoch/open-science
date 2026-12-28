@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { parseSpreadsheetCharts } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js'
+import { extremaPointIndexes } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js'
 import { renderSpreadsheetChart } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js'
 
 const tableHarness = {
@@ -463,5 +464,57 @@ describe('spreadsheet chart fidelity', () => {
     })
     expect(line.querySelectorAll('.excel-chart-series-line')).toHaveLength(2)
     expect(line.textContent).toContain('Tue')
+  })
+
+  it('keeps mixed charts correct when the line series is listed first', () => {
+    const mixed = renderSpreadsheetChart(document, {
+      id: 'mixed-line-first',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Line', chartType: 'line', categories: ['A', 'B'], values: [2, 3] },
+        { name: 'Bars', chartType: 'bar', categories: ['A', 'B'], values: [1, 4] }
+      ]
+    })
+    expect(mixed.querySelectorAll('.excel-chart-series-line')).toHaveLength(1)
+    expect(mixed.querySelectorAll('rect[rx="1"]')).toHaveLength(2)
+  })
+
+  it('keeps bars inside the plot when the value axis starts above zero', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'positive-axis',
+      type: 'bar',
+      valueAxisMin: 10,
+      valueAxisMax: 20,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Values', categories: ['A', 'B'], values: [12, 18] }]
+    })
+    for (const bar of chart.querySelectorAll<SVGRectElement>('rect[rx="1"]')) {
+      const top = Number(bar.getAttribute('y'))
+      const bottom = top + Number(bar.getAttribute('height'))
+      expect(top).toBeGreaterThanOrEqual(24)
+      expect(bottom).toBeLessThanOrEqual(326)
+    }
+  })
+
+  it('samples large lines while retaining a missing-point break', () => {
+    const values = Array.from({ length: 10_000 }, (_, index) =>
+      index === 5_000 ? Number.NaN : index
+    )
+    const indexes = extremaPointIndexes(values, 100)
+    expect(indexes.length).toBeLessThanOrEqual(100)
+    expect(indexes).toContain(5_000)
   })
 })
