@@ -3228,12 +3228,29 @@ it.each(['resume', 'replacement-started', 'replacement-legacy'] as const)(
       mcpServers: [managed.config],
       _meta: { [HARNESS_OWNER]: identity }
     })
+    const logDir = join(f.directory, 'logs')
+    initLogger({ logDir, mirrorToConsole: false })
     await expect(prompt(f.connection, sessionId)).rejects.toThrow(
       'Built-in Agent tool outcome is unknown:'
     )
     const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
     const unknown = (await store.load(sessionId))!.pending[0]
     expect(unknown.status).toBe('unknown')
+    expect('error' in unknown).toBe(false)
+    await flushLogs()
+    const records = (await readFile(join(logDir, 'main.log'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { msg?: string; data?: Record<string, unknown> })
+    const logged = records.find(
+      (record) => record.msg === 'Built-in Agent tool execution failed with an unknown outcome'
+    )
+    expect(logged?.data).toMatchObject({
+      sessionId,
+      tools: [{ name: unknown.call.name, invocationId: unknown.invocationId }]
+    })
+    expect(typeof logged?.data?.error).toBe('string')
+    expect(String(logged?.data?.error)).not.toBe('')
     await f.connection.agent.request(acp.methods.agent.session.close, { sessionId })
     const reopened = await fixture(model.endpoint, f.directory)
     let target = sessionId

@@ -974,3 +974,33 @@ it('preserves bounded Film preflight reasons and drops provider details', () => 
     }).diagnostics
   ).toBeUndefined()
 })
+
+it('preserves bounded tool identities for unknown built-in Agent tool outcomes', () => {
+  const invocationId = '15461bd0-fc19-4289-a51c-916fd21ab149/call_e1d2b8b1b33343ac95dd55c0'
+  const projected = projectDiagnosticLog({
+    scope: 'acp:harness',
+    msg: 'Built-in Agent tool execution failed with an unknown outcome',
+    data: {
+      sessionId: '5595d005-0fc3-4ef1-9e1c-aa3f0b557eb3',
+      tools: [
+        { name: 'mcp__open_science_library__acquire_pdf', invocationId },
+        { name: 'invalid name', invocationId: 'not valid/id' },
+        ...Array.from({ length: 60 }, (_, index) => ({
+          name: 'mcp__extra',
+          invocationId: `id-${index}`
+        }))
+      ],
+      error: 'api_key=secret',
+      stack: 'private stack'
+    }
+  })
+  expect(projected.diagnostics).toMatchObject({
+    sessionId: '5595d005-0fc3-4ef1-9e1c-aa3f0b557eb3'
+  })
+  const diagnostics = projected.diagnostics as Record<string, unknown> | undefined
+  const tools = diagnostics?.tools as { name: string; invocationId: string }[]
+  expect(tools[0]).toEqual({ name: 'mcp__open_science_library__acquire_pdf', invocationId })
+  expect(tools.length).toBeLessThanOrEqual(50)
+  expect(tools.some((tool) => tool.name === 'invalid name')).toBe(false)
+  expect(JSON.stringify(projected)).not.toContain('secret')
+})

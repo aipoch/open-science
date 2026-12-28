@@ -91,6 +91,8 @@ import {
 } from './reviewer/paged-preview-host'
 import { startRuntimeControl } from './runtime-control'
 import { isRuntimeHelper, runRuntimeHelper } from './runtime-helper'
+import { HARNESS_ACP_ARG } from './harness-acp/config'
+import { flushHarnessHelperLogs, initHarnessHelperLogger } from './harness-acp/helper-log'
 import { configureRuntimeLifecycle } from './runtime-lifecycle'
 import { configureRuntimeMetadata } from './runtime-metadata'
 import { configureRuntimeNetwork } from './runtime-network'
@@ -161,9 +163,17 @@ async function main(): Promise<void> {
     downloadsPath: join(home, 'Downloads'),
     resourcesPath: join(applicationPath, 'resources')
   }))
-  // Helpers never acquire business ownership or construct a second application runtime.
-  if (await runRuntimeHelper(process.argv)) return
   const configRoot = resolveBootstrapConfigRoot(home, packaged)
+  // Helpers never acquire business ownership or construct a second application runtime, but they
+  // still record structured diagnostics in the host log directory. Their stdout is protocol-only.
+  // Each built-in Agent helper isolates its own log file so concurrent helpers never race on
+  // rotation of the host's shared main.log.
+  const harnessHelper = helper && process.argv.includes(HARNESS_ACP_ARG)
+  if (harnessHelper) initHarnessHelperLogger(join(configRoot, 'logs'))
+  if (await runRuntimeHelper(process.argv)) {
+    if (harnessHelper) await flushHarnessHelperLogs()
+    return
+  }
   const generation = randomUUID()
   const installationLease = registerInstallationRuntime({
     installationRoot: installationRootForEntry(mainEntryPath),
@@ -1077,11 +1087,13 @@ const reportStartupError = (error: unknown): void => {
   })
 }
 
-void main().catch((error: unknown) => {
+void main().catch(async (error: unknown) => {
   try {
     startupReporter.failed(error)
     reportStartupError(error)
   } finally {
+    if (isRuntimeHelper(process.argv) && process.argv.includes(HARNESS_ACP_ARG))
+      await flushHarnessHelperLogs()
     process.exit(error instanceof RuntimeOwnershipConflict ? 75 : 1)
   }
 })

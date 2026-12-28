@@ -512,6 +512,24 @@ export function projectDiagnosticLog(
     if (identifier(data.toolCallId))
       diagnostic.toolCallId = diagnosticText(data.toolCallId, options, 200)
   }
+  if (
+    source.scope === 'acp:harness' &&
+    source.msg === 'Built-in Agent tool execution failed with an unknown outcome' &&
+    Array.isArray(data.tools)
+  ) {
+    const tools = data.tools.slice(0, 50).flatMap((entry) => {
+      const tool = object(entry)
+      return toolIdentity(tool.name) && toolIdentity(tool.invocationId)
+        ? [
+            {
+              name: diagnosticText(tool.name, options, 200),
+              invocationId: diagnosticText(tool.invocationId, options, 200)
+            }
+          ]
+        : []
+    })
+    if (tools.length) diagnostic.tools = tools
+  }
   if (source.msg === 'prompt start' || String(source.msg).startsWith('acp:resume-session ')) {
     for (const key of ['sendAttemptId', 'promptMessageId', 'promptAttemptId'])
       if (isSendDiagnosticId(data[key])) diagnostic[key] = data[key]

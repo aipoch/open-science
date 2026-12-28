@@ -95,6 +95,14 @@ describe('helper host inheritance', () => {
     for (const flag of installationHelperFlags)
       expect(isRuntimeHelper(['node', 'entry', flag])).toBe(true)
   })
+  it('forwards the active config-root overrides to helpers', () => {
+    vi.stubEnv('OPEN_SCIENCE_CONFIG_ROOT', '/fixture/config-root')
+    vi.stubEnv('OPEN_SCIENCE_STORAGE_ROOT', '/fixture/storage-root')
+    expect(nodeRuntimeEnvironment()).toMatchObject({
+      OPEN_SCIENCE_CONFIG_ROOT: '/fixture/config-root',
+      OPEN_SCIENCE_STORAGE_ROOT: '/fixture/storage-root'
+    })
+  })
   it('dispatches every registered runtime helper mode', async () => {
     for (const flag of installationHelperFlags)
       expect(await runRuntimeHelper(['node', 'entry', flag])).toBe(true)

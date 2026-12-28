@@ -116,7 +116,8 @@ export const SessionDiagnosticsDialog = ({
                 (item.kind !== 'log' ||
                   item.id === 'log:main.log' ||
                   item.id.startsWith('desktop-log:') ||
-                  item.id.startsWith('backend-log:')) &&
+                  item.id.startsWith('backend-log:') ||
+                  item.id.startsWith('harness-log:')) &&
                 item.kind !== 'sensitive-file' &&
                 item.kind !== 'resource-log'
             )
@@ -299,6 +300,7 @@ export const SessionDiagnosticsDialog = ({
         ...logGroup('desktop-log:', t('Desktop logs')),
         ...logGroup('desktop-legacy-log:', t('Earlier desktop logs')),
         ...logGroup('backend-log:', t('Backend startup logs')),
+        ...logGroup('harness-log:', t('Built-in Agent logs')),
         ...items
           .filter((item) => item.kind === 'resource-log')
           .map((item) =>

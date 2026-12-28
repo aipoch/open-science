@@ -273,6 +273,41 @@ describe('session diagnostics isolated collector', () => {
     expect(metadata.readBytes).toBeLessThanOrEqual(256 * 1024)
     expect(await readFile(join(logs, name), 'utf8')).toBe(source)
   })
+  it('discovers recent built-in Agent helper logs with bounded export', async () => {
+    const input = await fixture()
+    const logs = join(input.configRoot, 'logs')
+    await mkdir(logs)
+    for (let index = 0; index < 22; index++)
+      await writeFile(join(logs, `harness-42-${1700000000000 + index}.log`), '')
+    const name = 'harness-42-1700000000021.log'
+    const line = JSON.stringify({
+      t: '2026-12-28T10:09:56.603Z',
+      level: 'error',
+      scope: 'acp:harness',
+      msg: 'Built-in Agent tool execution failed with an unknown outcome',
+      data: { error: 'api_key=helper-secret' }
+    })
+    await writeFile(join(logs, name), `${line}\n`)
+    await writeFile(join(logs, 'not-a-helper.log'), 'UNRELATED_FILE')
+    const inspection = await runSessionDiagnosticWorker({ ...input, action: 'inspect' })
+    expect(inspection.kind).toBe('inspection')
+    if (inspection.kind !== 'inspection') throw new Error('inspection required')
+    const harness = inspection.inspection.items.filter(
+      (item) => item.id.startsWith('harness-log:') && item.available
+    )
+    expect(harness).toHaveLength(20)
+    expect(harness[0].name).toBe(name)
+    expect(harness.some((item) => item.name.endsWith('1700000000000.log'))).toBe(false)
+    const result = await runSessionDiagnosticWorker({
+      ...input,
+      selectedItems: [harness[0].id]
+    })
+    expect(result.kind).toBe('archive')
+    const exported = await readFile(join(input.directory!, 'content', 'logs/harness', name), 'utf8')
+    expect(exported).toContain('Built-in Agent tool execution failed')
+    expect(exported).not.toContain('helper-secret')
+    expect(await readFile(join(logs, name), 'utf8')).toContain('helper-secret')
+  })
   it('exports selected diagnostic projections and leaves source bytes unchanged', async () => {
     const input = await fixture()
     const raw = JSON.stringify({

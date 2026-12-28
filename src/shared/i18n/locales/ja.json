@@ -6614,6 +6614,7 @@
     "Desktop logs": "デスクトップログ",
     "Earlier desktop logs": "旧バージョンのデスクトップログ",
     "Backend startup logs": "バックエンド起動ログ",
+    "Built-in Agent logs": "組み込みエージェントのログ",
     "Current log": "現在のログ",
     "Historical log 1": "過去のログ 1",
     "Historical log 2": "過去のログ 2",
