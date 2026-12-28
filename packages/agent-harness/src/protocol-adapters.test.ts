@@ -472,6 +472,37 @@ describe('independent protocol adapter subpaths', () => {
       })
     }
   )
+  it.each([
+    ['Chat Completions', createChatCompletionsModel],
+    ['Responses', createResponsesModel],
+    ['Messages', createMessagesModel]
+  ] as const)(
+    'reports a mid-stream interruption as a network error (%s)',
+    async (label, create) => {
+      const fetch = vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('stream ended prematurely'))
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+      )
+      const model = create({
+        endpoint: 'https://fixture.example/model',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        code: 'network',
+        status: 200,
+        message: `${label} network error`
+      })
+    }
+  )
   it('drops incomplete Messages tool arguments when output is truncated', async () => {
     const fetch = vi.fn(async () =>
       response(

@@ -45,7 +45,11 @@ export class ResponsesError extends Error {
     public readonly status?: number,
     diagnostics: UpstreamErrorDiagnostics = {}
   ) {
-    super(status === undefined ? `Responses ${code} error` : `Responses HTTP ${status}`)
+    super(
+      status !== undefined && (code === 'http' || status >= 400)
+        ? `Responses HTTP ${status}`
+        : `Responses ${code} error`
+    )
     this.name = 'ResponsesError'
     this.diagnostics = Object.freeze({
       phase: code === 'http' || code === 'network' ? 'response' : 'provider',
