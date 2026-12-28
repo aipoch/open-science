@@ -11,8 +11,10 @@ export const desktopTicketField = '__openScienceInvocation'
 export const desktopEndpointEnv = 'OPEN_SCIENCE_OPENCODE_DESKTOP_ENDPOINT'
 export const desktopTokenEnv = 'OPEN_SCIENCE_OPENCODE_DESKTOP_TOKEN'
 export const desktopReadsOnlyEnv = 'OPEN_SCIENCE_OPENCODE_READS_ONLY'
-export const notebookPdfGuidance =
-  'The attached PDF is a registered Notebook input, not a plain workspace file. Use Notebook repl_execute with await host.readPdfPage({path: exactNotebookPath, page: oneBasedPage}) for the requested page. Pass the exact notebookPath string from the attached file manifest. Do not use native read or resolve this path to an absolute path.'
+export const notebookReadGuidance =
+  'Registered files are Notebook inputs. Pass the exact notebookPath string from the attached file manifest to Notebook, without converting it to an absolute path or using native read. ' +
+  'Use repl_execute with node:fs for bounded byte or text reads, await host.readPdfPage({path: exactNotebookPath, page: oneBasedPage}) for PDF pages, or await host.viewImage({path: exactNotebookPath}) for images when available. ' +
+  'For structured documents such as Excel and Word, use notebook_execute with an available parser for the actual format.'
 
 // OpenCode validates model arguments before this hook, then asks its native permission
 // question before actually issuing tools/call. Only the gateway consumes the one-use ticket.
@@ -37,7 +39,7 @@ export function desktopToolsPlugin(): string {
       if (read && result.status === 422) {
         if (result.headers.get("content-type")?.includes("application/json")) {
           const body = await result.json()
-          if (body.error === "notebook-pdf") throw new Error(${JSON.stringify(notebookPdfGuidance)})
+          if (body.error === "notebook-input") throw new Error(${JSON.stringify(notebookReadGuidance)})
         }
         throw new Error("Desktop tool is unavailable for this Session")
       }

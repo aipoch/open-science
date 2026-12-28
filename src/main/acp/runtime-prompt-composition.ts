@@ -761,7 +761,7 @@ const composeAcpRuntimePromptOwners = (
         return undefined
       },
       observeNotebookExecutionLoop: ({
-        notebookPdfs,
+        notebookInputs,
         appSessionId,
         providerSessionId,
         request,
@@ -778,7 +778,7 @@ const composeAcpRuntimePromptOwners = (
           providerSessionId,
           gateway.readsOnly ? [] : base.sessionCapabilities.mcpServersFor(appSessionId),
           signal,
-          notebookPdfs
+          notebookInputs
         )
         const promptMessageId = request.provenanceContext?.promptMessageId
         const releaseNotebookRoute =

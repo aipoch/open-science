@@ -563,6 +563,11 @@ class AcpRuntime {
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
       prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
+      appendOpenCodeInputs: (providerSessionId, paths) =>
+        this.options.mcpHttpHost?.openCodeReadGateway?.appendNotebookInputs(
+          providerSessionId,
+          paths
+        ),
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),

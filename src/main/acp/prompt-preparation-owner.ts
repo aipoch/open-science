@@ -1,5 +1,5 @@
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import { notebookPdfGuidance } from '../agent-framework/opencode-desktop-plugin'
+import { notebookReadGuidance } from '../agent-framework/opencode-desktop-plugin'
 import { readFile } from 'node:fs/promises'
 import type {
   ClassificationUsage,
@@ -191,7 +191,7 @@ type CancelledPreparedPromptHandle = Readonly<{
 type ReadyPreparedPromptHandle = Readonly<{
   status: 'ready'
   content: string | ContentBlock[]
-  notebookPdfPaths?: readonly string[]
+  notebookInputPaths?: readonly string[]
   promptPrefix?: string
   skillActivityInputs: ReadonlyArray<Readonly<{ name: string; path: string }>>
   skillRuntimeAllowlist?: readonly string[]
@@ -236,7 +236,7 @@ const appendUploadReferenceManifest = (
   uploads: readonly UploadedAttachment[],
   inputs: readonly NotebookPromptInput[] = [],
   historyCount = 0,
-  guidePdfReads = false
+  guideNotebookReads = false
 ): string | ContentBlock[] => {
   if (!uploads.length) return content
   const paths = new Map(
@@ -272,7 +272,7 @@ const appendUploadReferenceManifest = (
       ? { history: entries.slice(0, historyCount), current: entries.slice(historyCount) }
       : entries
   )
-  const manifest = guidePdfReads ? notebookPdfGuidance + '\n' + files : files
+  const manifest = guideNotebookReads && paths.size ? notebookReadGuidance + '\n' + files : files
   if (typeof prompt === 'string') return prompt ? `${prompt}\n\n${manifest}` : manifest
 
   // Keep the task and manifest in one ACP text block. Providers flatten text blocks differently.
@@ -864,19 +864,14 @@ class AcpPromptPreparationOwner {
         }
       }
 
-      const notebookPdfPaths =
-        input.backend.framework.id === 'opencode'
-          ? notebookInputs
-              .filter((item) => item.notebookPath.toLowerCase().endsWith('.pdf'))
-              .map((item) => item.notebookPath)
-          : []
+      const openCode = input.backend.framework.id === 'opencode'
       if (prepared.uploadReferences)
         providerContent = appendUploadReferenceManifest(
           providerContent,
           prepared.uploadReferences,
           notebookInputs,
           historyUploads.length,
-          notebookPdfPaths.length > 0
+          openCode
         )
 
       contextTurn = this.options.contextUsage.beginTurn(input.request.sessionId)
@@ -893,7 +888,9 @@ class AcpPromptPreparationOwner {
       return Object.freeze({
         status: 'ready' as const,
         content: providerContent,
-        ...(notebookPdfPaths.length ? { notebookPdfPaths } : {}),
+        ...(openCode
+          ? { notebookInputPaths: notebookInputs.map((item) => item.notebookPath) }
+          : {}),
         ...(promptPrefix ? { promptPrefix } : {}),
         skillActivityInputs,
         ...(skillPreparation.skillRuntimeAllowlist

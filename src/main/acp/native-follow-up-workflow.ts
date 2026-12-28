@@ -159,6 +159,7 @@ type NativeFollowUpWorkflowOptions = Readonly<{
     request: AcpSteerFollowUpRequest,
     signal: AbortSignal
   ) => Promise<NativeFollowUpPreparedContent>
+  appendOpenCodeInputs?: (providerSessionId: string, paths: readonly string[]) => void
   prepareTurnInputs?: NativeFollowUpPrepareTurnInputs
   createMessageId?: () => string
   fetchImpl?: typeof fetch
@@ -626,7 +627,9 @@ class AcpNativeFollowUpWorkflow {
           preparedPrompt = appendUploadReferenceManifest(
             preparedPrompt,
             uploadReferences,
-            prepared.value.inputs
+            prepared.value.inputs,
+            0,
+            frameworkId === 'opencode'
           )
         prompt =
           typeof preparedPrompt === 'string'
@@ -833,6 +836,11 @@ class AcpNativeFollowUpWorkflow {
       // turn an accepted delivery into a retryable refusal.
       try {
         preparedTurnInputs?.commit()
+        if (frameworkId === 'opencode' && preparedTurnInputs?.inputs.length)
+          this.options.appendOpenCodeInputs?.(
+            providerSessionId,
+            preparedTurnInputs.inputs.map((item) => item.notebookPath)
+          )
       } catch (error) {
         log.info('native follow-up notebook registration failed', {
           sessionId: request.sessionId,

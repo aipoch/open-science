@@ -7,11 +7,11 @@ import { createLogger, flushLogs, initLogger } from '@aipoch/diagnostics/node'
 import type { AcpPromptRequest } from '../../shared/acp'
 import type { FileReference } from '../../shared/artifacts'
 import type { UploadedAttachment } from '../../shared/uploads'
-import type { NotebookRunInputFile } from '../../shared/notebook'
 import { claudeCodeFramework } from '../agent-framework/claude-code'
 import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { codexFramework } from '../agent-framework/codex'
 import { opencodeFramework } from '../agent-framework/opencode'
+import { notebookReadGuidance } from '../agent-framework/opencode-desktop-plugin'
 import { harnessFramework } from '../agent-framework/harness'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
@@ -393,8 +393,11 @@ describe('AcpPromptPreparationOwner', () => {
       expect.objectContaining({ uploads: [current] })
     )
     if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.notebookInputPaths).toEqual(['inputs/old-version', 'inputs/new-version'])
     expect(handle.content).toBe(
-      'provider-content\n\nAttached files (in upload order)\n' +
+      'provider-content\n\n' +
+        notebookReadGuidance +
+        '\nAttached files (in upload order)\n' +
         '{"history":[{"name":"old.png","notebookPath":"inputs/old-version"}],' +
         '"current":[{"name":"new.txt","notebookPath":"inputs/new-version"}]}'
     )
@@ -435,54 +438,34 @@ describe('AcpPromptPreparationOwner', () => {
     )
   })
 
-  it('advertises exact current PDF paths for the OpenCode native-read redirect', async () => {
+  it('advertises all registered OpenCode inputs regardless of file type', async () => {
     const fixture = setup()
+    const uploads = ['paper.pdf', 'data.csv', 'README', 'sample.custom-format'].map(
+      (name, index) => ({
+        id: 'file-' + index,
+        versionId: 'version-' + index,
+        sessionId: 'session-1',
+        name,
+        originalName: name,
+        path: '/unused',
+        size: 42
+      })
+    )
     fixture.promptContent.prepare.mockResolvedValueOnce({
-      content: 'study the attachment',
+      content: 'study the attachments',
       historyImageCount: 0,
-      uploadReferences: [
-        {
-          id: 'pdf-a',
-          versionId: 'version-a',
-          sessionId: 'session-1',
-          name: 'paper.pdf',
-          originalName: 'paper.pdf',
-          path: '/unused',
-          size: 42
-        }
-      ],
-      turnInputs: {
-        uploads: [
-          {
-            id: 'pdf-a',
-            versionId: 'version-a',
-            sessionId: 'session-1',
-            name: 'paper.pdf',
-            originalName: 'paper.pdf',
-            path: '/unused',
-            size: 42
-          }
-        ],
-        references: []
-      },
+      uploadReferences: uploads,
+      turnInputs: { uploads, references: [] },
       close: fixture.promptClose
     })
-    const input: NotebookRunInputFile = {
-      sourceKind: 'upload-version',
-      inputFileVersionId: 'version-a',
-      sourceFileId: 'pdf-a',
-      sourceProjectId: 'project-1',
-      sourceSessionId: 'session-1',
-      filename: 'paper.pdf',
-      storageKey: 'upload-version:version-a',
-      sizeBytes: 42,
-      checksum: 'a'.repeat(64),
-      contentType: 'application/pdf',
-      association: 'turn-attached'
-    }
-    fixture.registerTurnInputs.mockResolvedValueOnce([
-      { ...input, notebookPath: 'inputs/paper-123.pdf' }
-    ])
+    fixture.registerTurnInputs.mockResolvedValueOnce(
+      uploads.map((upload) => ({
+        sourceKind: 'upload-version',
+        inputFileVersionId: upload.versionId,
+        filename: upload.name,
+        notebookPath: 'inputs/' + upload.name
+      }))
+    )
     const handle = await fixture.prepare({
       backend: {
         framework: opencodeFramework,
@@ -494,7 +477,10 @@ describe('AcpPromptPreparationOwner', () => {
     })
     expect(handle.status).toBe('ready')
     if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
-    expect(handle.notebookPdfPaths).toEqual(['inputs/paper-123.pdf'])
+    expect(handle.notebookInputPaths).toEqual(uploads.map((upload) => 'inputs/' + upload.name))
+    expect(handle.content).toContain('node:fs')
+    expect(handle.content).toContain('host.readPdfPage')
+    expect(handle.content).toContain('host.viewImage')
     expect(handle.content).toContain(
       'Pass the exact notebookPath string from the attached file manifest'
     )
@@ -552,7 +538,7 @@ describe('AcpPromptPreparationOwner', () => {
     })
     expect(handle.status).toBe('ready')
     if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
-    expect(handle.notebookPdfPaths).toEqual(['inputs/paper-123.pdf'])
+    expect(handle.notebookInputPaths).toEqual(['inputs/paper-123.pdf'])
     expect(handle.content).toContain(
       'Pass the exact notebookPath string from the attached file manifest'
     )

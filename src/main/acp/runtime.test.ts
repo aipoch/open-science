@@ -93,6 +93,7 @@ import {
 } from '../agent-framework'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import { CODEX_BRIDGE_MODEL } from '../agent-framework/codex'
+import { notebookReadGuidance } from '../agent-framework/opencode-desktop-plugin'
 import { ArtifactRepository } from '../artifacts/repository'
 import { ArtifactProvenanceRepository } from '../artifacts/provenance-repository'
 import { ArtifactRunRegistry } from '../artifacts/run-registry'
@@ -23820,7 +23821,9 @@ describe('ACP runtime session management', () => {
             expect.objectContaining({
               type: 'text',
               text: expect.stringContaining(
-                'Use this\n\nAttached files (in upload order)\n' +
+                'Use this\n\n' +
+                  notebookReadGuidance +
+                  '\nAttached files (in upload order)\n' +
                   JSON.stringify([
                     { name: 'next.txt', notebookPath: 'inputs/next-exact.txt' },
                     { name: 'plot.png', imageNumber: 1, notebookPath: 'inputs/plot-exact.png' }

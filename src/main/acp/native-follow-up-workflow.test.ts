@@ -37,6 +37,7 @@ const createWorkflow = (
     ) => Promise<unknown>
     followUpTimeoutMs?: number
     fetchImpl?: typeof fetch
+    appendOpenCodeInputs?: (session: string, paths: readonly string[]) => void
     prepareFollowUp?: ConstructorParameters<typeof AcpNativeFollowUpWorkflow>[0]['prepareFollowUp']
     prepareTurnInputs?: ConstructorParameters<
       typeof AcpNativeFollowUpWorkflow
@@ -107,6 +108,7 @@ const createWorkflow = (
       },
       createMessageId: () => 'message-steer-1',
       fetchImpl: overrides.fetchImpl,
+      appendOpenCodeInputs: overrides.appendOpenCodeInputs,
       ...(overrides.prepareFollowUp ? { prepareFollowUp: overrides.prepareFollowUp } : {}),
       ...(overrides.prepareTurnInputs ? { prepareTurnInputs: overrides.prepareTurnInputs } : {}),
       ...(overrides.followUpTimeoutMs !== undefined
@@ -1244,10 +1246,23 @@ describe('AcpNativeFollowUpWorkflow', () => {
     async (frameworkId) => {
       const commit = vi.fn()
       const requestCalled = vi.fn()
-      const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit }))
+      const appendOpenCodeInputs = vi.fn()
+      const prepareTurnInputs = vi.fn(async () => ({
+        inputs: [
+          {
+            sourceKind: 'upload-version' as const,
+            inputFileVersionId: 'version-1',
+            filename: 'later.csv',
+            notebookPath: 'inputs/later.csv'
+          }
+        ],
+        commit
+      }))
       const { workflow } = createWorkflow({
         frameworkId,
+        appendOpenCodeInputs,
         request: vi.fn(async () => {
+          expect(appendOpenCodeInputs).not.toHaveBeenCalled()
           requestCalled()
           return { outcome: 'injected' }
         }),
@@ -1287,6 +1302,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
         versionDistinctUploadPaths: true
       })
       expect(commit).toHaveBeenCalledOnce()
+      if (frameworkId === 'opencode')
+        expect(appendOpenCodeInputs).toHaveBeenCalledWith('provider-1', ['inputs/later.csv'])
+      else expect(appendOpenCodeInputs).not.toHaveBeenCalled()
     }
   )
 

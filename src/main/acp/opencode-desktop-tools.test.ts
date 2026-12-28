@@ -161,7 +161,11 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     expect(Boolean(host.openCodeNotebookRoute)).toBe(!dedicated)
     const abort = new AbortController()
     const pdf = 'inputs/测试 paper-123.pdf'
-    gateway.bind('A', [], abort.signal, { cwd, paths: [pdf] })
+    const otherInputs = ['csv', 'txt', 'json', 'md', 'png', 'xlsx', 'docx', 'bin'].map(
+      (ext) => 'inputs/data.' + ext
+    )
+    otherInputs.push('inputs/README', 'inputs/measurements.custom-format')
+    gateway.bind('A', [], abort.signal, { cwd, paths: [pdf, ...otherInputs] })
     gateway.bind('B', [], new AbortController().signal)
     const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
       await fetch(gateway.endpoint + '/prepare', {
@@ -170,12 +174,32 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
         body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
       })
     expect((await prepare('unknown', 'local')).status).toBe(403)
+    for (const path of otherInputs) {
+      const redirected = await prepare('A', path, path)
+      expect(redirected.status).toBe(422)
+      expect(await redirected.json()).toEqual({ error: 'notebook-input' })
+      expect(await gateway.takeRead('A', path, cwd, [])).toBeUndefined()
+      expect((await prepare('A', join(cwd, path), 'absolute-' + path)).status).toBe(422)
+      expect((await prepare('B', path, path)).status).toBe(204)
+    }
+    await writeFile(join(cwd, 'other.csv'), 'ordinary')
+    expect((await prepare('A', 'other.csv', 'native-csv')).status).toBe(204)
+    expect(await gateway.takeRead('A', 'native-csv', cwd, [])).toMatchObject({
+      local: true,
+      path: await fs.realpath(join(cwd, 'other.csv'))
+    })
+    expect((await prepare('A', 'inputs/other.csv', 'unregistered')).status).toBe(204)
+    const followUp = 'inputs/later.csv'
+    expect((await prepare('A', followUp, 'before-follow-up')).status).toBe(204)
+    gateway.appendNotebookInputs('A', [followUp])
+    expect((await prepare('A', followUp, 'after-follow-up')).status).toBe(422)
+    expect((await prepare('B', followUp, 'different-session')).status).toBe(204)
     const denied = await prepare('A', pdf, 'relative')
     expect(denied.status).toBe(422)
-    expect(await denied.json()).toEqual({ error: 'notebook-pdf' })
+    expect(await denied.json()).toEqual({ error: 'notebook-input' })
     const absoluteDenied = await prepare('A', join(cwd, pdf), 'absolute')
     expect(absoluteDenied.status).toBe(422)
-    expect(await absoluteDenied.json()).toEqual({ error: 'notebook-pdf' })
+    expect(await absoluteDenied.json()).toEqual({ error: 'notebook-input' })
     const caseStatus = process.platform === 'win32' || process.platform === 'darwin' ? 422 : 204
     for (const [id, path] of [
       ['mixed-case', 'INPUTS/测试 Paper-123.PDF'],
