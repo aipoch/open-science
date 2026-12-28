@@ -13,7 +13,11 @@
   </head>
 
   <body>
+    <!-- Keep #root off both edges. Radix inserts focus guards and portals into body,
+         otherwise toggling :first-child/:last-child restyles Markdown across the app. -->
+    <template></template>
     <div id="root"></div>
+    <template></template>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

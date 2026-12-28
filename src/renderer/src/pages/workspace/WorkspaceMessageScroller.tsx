@@ -2591,10 +2591,12 @@ const WorkspaceMessageScrollerImpl = ({
                 ref={messageScrollerContentRef}
                 className={cn(
                   'mx-auto w-full max-w-4xl gap-0 px-4 pb-[56px]',
-                  // Find and history navigation need final row heights. History remains
-                  // bounded by the transcript window; the following tail still defers layout.
-                  (windowFindOpen || !transcriptWindow.isFollowingEnd) &&
-                    '[&>[data-message-id]]:[content-visibility:visible]'
+                  // Native find needs the full text layout. Pausing to read or expand a tool
+                  // only needs to resolve unmeasured placeholders for scroll positioning.
+                  windowFindOpen
+                    ? '[&>[data-message-id]]:[content-visibility:visible]'
+                    : !transcriptWindow.isFollowingEnd &&
+                        '[&>[data-message-id]:not([data-measured-height])]:[content-visibility:visible]'
                 )}
               >
                 {historyLoadFailedSessionId && historyLoadFailedSessionId === currentSessionId ? (

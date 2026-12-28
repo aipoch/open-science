@@ -65,6 +65,9 @@ test('bounds history scrolling and preserves native find across the transcript',
   await expect(
     page.getByRole('button', { name: 'Load full conversation', exact: true })
   ).toHaveCount(0)
+  // The button disappears when loading starts. Wait for the full window before scrolling
+  // so the first wheel event can't land on the eight-row preview.
+  await expect(rows).toHaveCount(80)
   await rows.last().scrollIntoViewIfNeeded()
   await expect(rows.last()).toBeInViewport()
   const scrollMs: number[] = []
