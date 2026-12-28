@@ -464,7 +464,9 @@ describe('spreadsheet chart fidelity', () => {
       workbook as never
     )
     const dual = dualCharts.Data?.[0]
-    expect(dual?.valueAxisId).toBe('2')
+    expect(dual).toBeDefined()
+    if (!dual) throw new Error('Expected dual-axis chart')
+    expect(dual.valueAxisId).toBe('2')
     expect(dual?.valueAxes).toEqual([
       { id: '2', type: 'valAx', formatCode: '0', min: 0, max: 10 },
       { id: '3', type: 'valAx', formatCode: '0', min: 0, max: 100 }
@@ -474,12 +476,12 @@ describe('spreadsheet chart fidelity', () => {
       ['Secondary', '3']
     ])
 
-    const mapped = SheetJsModel.create(workbook.Sheets.Data, {
+    const mappedChart = SheetJsModel.create(workbook.Sheets.Data as never, {
       charts: [dual]
-    }).getCharts()?.[0]
-    expect(mapped?.valueAxisId).toBe('2')
-    expect(mapped?.valueAxes).toEqual(dual?.valueAxes)
-    expect(mapped?.series.map((series) => series.valueAxisId)).toEqual(['2', '3'])
+    }).structure.charts?.[0]
+    expect(mappedChart?.valueAxisId).toBe('2')
+    expect(mappedChart?.valueAxes).toEqual(dual.valueAxes)
+    expect(mappedChart?.series.map((series) => series.valueAxisId)).toEqual(['2', '3'])
 
     const scatterZip = await JSZip.loadAsync(bytes)
     scatterZip.file('xl/charts/chart1.xml', scatterChartPart())
