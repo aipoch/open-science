@@ -92,6 +92,15 @@ const ddl = \`ALTER TABLE "Legacy" ADD COLUMN "value" TEXT\`
         }
       ])
     ).not.toThrow()
+
+    expect(() =>
+      assertRuntimeDdlLocality([
+        {
+          path: 'src/main/settings/reasoning-replay-schema.ts',
+          source: 'const ddl = `CREATE TABLE IF NOT EXISTS reasoning_checkpoint_v1 ("scope" TEXT)`'
+        }
+      ])
+    ).not.toThrow()
   })
 
   it('keeps unsafe migration SQL behind the private executor', () => {

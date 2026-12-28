@@ -7,8 +7,13 @@ import type { PreviewFileRendererProps } from './preview-types'
 
 export const PreviewFileContent = ({
   item,
+  imageEditPresentation,
+  onPinImageSource,
+  onImageEditorVersionChange,
+  onImageEditActionChange,
   presentation,
   readOnly,
+  caseIntroduction,
   downloadVersionContext,
   onRetry,
   annotationVersionId,
@@ -32,8 +37,13 @@ export const PreviewFileContent = ({
 }): React.JSX.Element => {
   const content = renderPreviewFile({
     item,
+    imageEditPresentation,
+    onPinImageSource,
+    onImageEditorVersionChange,
+    onImageEditActionChange,
     presentation,
-    readOnly,
+    readOnly: item.source === 'compute-output' || item.source === 'caseAttachment' || readOnly,
+    caseIntroduction,
     annotationVersionId,
     annotationBlockedByHistoricalVersion,
     annotationVersionPending,

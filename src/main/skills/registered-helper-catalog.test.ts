@@ -2,12 +2,13 @@ import { validateSkillHelper } from './helper-validation'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { RegisteredSkillHelperCatalog } from './registered-helper-catalog'
-import type { RegisteredSkillPackage } from '@aipoch/skills'
+import { SkillRegistry, type RegisteredSkillPackage } from '@aipoch/skills'
+import { inspectSkillPackage } from '@aipoch/skills/sources'
 import { NotebookHelperModuleHost } from '../notebook/helper-module-host'
 import { NotebookKernelExecutor } from '../notebook/kernel-executor'
 import { resolvePythonCommand } from '@aipoch/environment'
@@ -196,10 +197,21 @@ describe('RegisteredSkillHelperCatalog', () => {
     }
     await writeFile(join(root, 'open-science.json'), JSON.stringify(descriptor))
 
-    const { inspectSkillPackage } = await import('@aipoch/skills/sources')
     await expect(
       inspectSkillPackage(root, { validateHelper: validateSkillHelper })
     ).rejects.toThrow('callable export')
+  })
+
+  it('passes isolated helper validation for every bundled skill declaring helpers', async () => {
+    const skills = await new SkillRegistry(resolve('resources/skills')).list()
+    const withHelpers = skills.filter((skill) => skill.helpers?.length)
+    expect(withHelpers.length).toBeGreaterThan(0)
+    for (const skill of withHelpers) {
+      await expect(
+        inspectSkillPackage(skill.sourceDir, { validateHelper: validateSkillHelper }),
+        skill.id
+      ).resolves.toEqual(expect.any(Array))
+    }
   })
 })
 

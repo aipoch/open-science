@@ -4,9 +4,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { unzipSync } from 'fflate'
 import { getFullTextFilename } from './contracts.js'
 import type {
   LiteratureFullTextCandidate,
+  LiteratureFullTextProgress,
   LiteratureFullTextTransfer,
   LiteratureFullTextRequest,
   LiteratureFullTextResult,
@@ -14,13 +16,59 @@ import type {
 } from './contracts.js'
 import {
   createLiteratureIdentifierUrl,
+  normalizeLiteratureIdentifierKey,
   normalizeLiteratureIdentifierValue
 } from '@aipoch/literature-citations/contracts'
 
 import type { FullTextCatalog, FullTextContent } from './ports.js'
-import { findPmcPdfs, findUnpaywallPdfs, readFullTextProvider } from './full-text-sources.js'
+import {
+  europePmcBulkPdfUrl,
+  findPmcPdfs,
+  findUnpaywallPdfs,
+  readFullTextProvider
+} from './full-text-sources.js'
 const MAX_AUTO_EXTRACT_PDF_BYTES = 50 * 1024 * 1024
-import { downloadFullText, FullTextRateLimitError, fullTextUrl } from './full-text-download.js'
+import {
+  downloadFullText,
+  europePmcPdfPmcid,
+  FullTextRateLimitError,
+  fullTextUrl
+} from './full-text-download.js'
+
+const MAX_ARCHIVE_PDF_ENTRIES = 4
+const isPdfBytes = (bytes: Buffer): boolean => bytes.subarray(0, 5).toString('ascii') === '%PDF-'
+// Both Europe PMC and the PMC open-access bucket name the article by its PMCID.
+const candidatePmcid = (candidate: Candidate): string | undefined => {
+  try {
+    if (candidate.provider === 'europe-pmc') return europePmcPdfPmcid(new URL(candidate.url))
+    if (candidate.provider === 'pmc')
+      return /^\/(PMC\d+)\.\d+\//u.exec(new URL(candidate.url).pathname)?.[1]
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+export const extractPdfFromArchive = (archive: Buffer, maxBytes: number): Buffer | undefined => {
+  let remainingBytes = maxBytes
+  let pdfEntries = 0
+  // fflate calls the filter before decompressing, so a declared expansion cannot allocate
+  // an unbounded buffer. Keep the post-decompression check as defense in depth.
+  const files = unzipSync(archive, {
+    filter: ({ name, originalSize }) => {
+      if (!/\.pdf$/iu.test(name) || pdfEntries >= MAX_ARCHIVE_PDF_ENTRIES) return false
+      if (!Number.isSafeInteger(originalSize) || originalSize < 0 || originalSize > remainingBytes)
+        return false
+      pdfEntries += 1
+      remainingBytes -= originalSize
+      return true
+    }
+  })
+  for (const data of Object.values(files)) {
+    const pdf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+    if (pdf.length <= maxBytes && isPdfBytes(pdf)) return pdf
+  }
+  return undefined
+}
 
 const optionalText = z.string().nullish()
 const europeRecord = z.object({
@@ -89,6 +137,62 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
   }
   constructor(private readonly options: Options<Item>) {}
 
+  // Europe PMC's website answers scripted clients with a browser check, so a challenged
+  // candidate falls back to the same open-access PDF from the official archives.
+  private async downloadCandidate(
+    candidate: Candidate,
+    report: (progress: LiteratureFullTextProgress) => void
+  ): Promise<Buffer> {
+    const download = this.options.download ?? downloadFullText
+    let failure: unknown
+    try {
+      const bytes = await download(candidate.url, MAX_AUTO_EXTRACT_PDF_BYTES, report)
+      if (isPdfBytes(bytes)) return bytes
+      failure = new Error('The full-text link did not return a PDF.')
+    } catch (error) {
+      if (error instanceof FullTextRateLimitError) throw error
+      failure = error
+    }
+    const pmcid = candidatePmcid(candidate)
+    if (!pmcid) throw failure
+    for (const mirror of await this.europePmcMirrors(pmcid, candidate.url)) {
+      try {
+        const bytes = await download(
+          mirror.url,
+          MAX_AUTO_EXTRACT_PDF_BYTES,
+          report,
+          undefined,
+          undefined,
+          undefined,
+          { accept: mirror.archive ? 'application/zip' : 'application/pdf' }
+        )
+        const pdf = mirror.archive
+          ? extractPdfFromArchive(bytes, MAX_AUTO_EXTRACT_PDF_BYTES)
+          : bytes
+        if (pdf && isPdfBytes(pdf)) return pdf
+      } catch (mirrorError) {
+        if (mirrorError instanceof FullTextRateLimitError) throw mirrorError
+      }
+    }
+    throw failure
+  }
+
+  private async europePmcMirrors(
+    pmcid: string,
+    currentUrl: string
+  ): Promise<Array<{ url: string; archive: boolean }>> {
+    const mirrors: Array<{ url: string; archive: boolean }> = []
+    try {
+      const openAccess = await findPmcPdfs({ pmcid }, this.options.fetch)
+      for (const candidate of openAccess.candidates)
+        if (candidate.url !== currentUrl) mirrors.push({ url: candidate.url, archive: false })
+    } catch {
+      // The bulk copy below does not depend on the PMC version listing.
+    }
+    mirrors.push({ url: europePmcBulkPdfUrl(pmcid), archive: true })
+    return mirrors
+  }
+
   async discover(item: DiscoveryReference['item']): Promise<SearchResult> {
     return this.search({
       id: randomUUID(),
@@ -145,7 +249,8 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
         normalizeLiteratureIdentifierValue(scheme, value)
       ])
     )
-    const doi = identifiers.get('doi')?.toLowerCase()
+    const doiValue = identifiers.get('doi')
+    const doi = doiValue ? normalizeLiteratureIdentifierKey('doi', doiValue) : undefined
     const pmid = identifiers.get('pmid')
     const pmcid = identifiers.get('pmcid')
     const arxivPage = createLiteratureIdentifierUrl('arxiv', identifiers.get('arxiv') ?? '')
@@ -218,12 +323,7 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
           .parse(await this.json(url.href))
         for (const record of result.resultList.result) {
           const pairs = [
-            [
-              doi,
-              record.doi
-                ? normalizeLiteratureIdentifierValue('doi', record.doi).toLowerCase()
-                : undefined
-            ],
+            [doi, record.doi ? normalizeLiteratureIdentifierKey('doi', record.doi) : undefined],
             [pmid, record.source === 'MED' ? record.id : undefined],
             [pmcid?.toUpperCase(), record.pmcid?.toUpperCase()]
           ]
@@ -269,7 +369,8 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
     })()
     const openAlex = (async (): Promise<Candidate[]> => {
       const candidates: Candidate[] = []
-      if (!doi) return candidates
+      const doiUrl = doi ? createLiteratureIdentifierUrl('doi', doi) : undefined
+      if (!doiUrl) return candidates
       try {
         const key = await this.options.openAlexKey()
         if (!key) {
@@ -278,18 +379,14 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
         }
         const url = new URL('https://api.openalex.org/works')
         url.search = new URLSearchParams({
-          filter: `doi:https://doi.org/${doi}`,
+          filter: `doi:${doiUrl}`,
           per_page: '5',
           select: 'doi,best_oa_location,locations',
           api_key: key
         }).toString()
         const result = z.object({ results: z.array(openAlexWork) }).parse(await this.json(url.href))
         for (const work of result.results) {
-          if (
-            !work.doi ||
-            normalizeLiteratureIdentifierValue('doi', work.doi).toLowerCase() !== doi
-          )
-            continue
+          if (!work.doi || normalizeLiteratureIdentifierKey('doi', work.doi) !== doi) continue
           for (const entry of [work.best_oa_location, ...(work.locations ?? [])]) {
             if (!entry?.is_oa || !entry.pdf_url) continue
             const version =
@@ -303,7 +400,7 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
             candidates.push({
               provider: 'openalex',
               url: entry.pdf_url,
-              sourceUrl: entry.landing_page_url || `https://doi.org/${doi}`,
+              sourceUrl: entry.landing_page_url || doiUrl,
               source: entry.source?.display_name || 'OpenAlex',
               ...(version ? { version } : {}),
               ...(entry.license ? { license: entry.license } : {})
@@ -371,23 +468,16 @@ class LiteratureFullTextFinder<Item extends DiscoveryReference = DiscoveryRefere
     this.transfers.set(item.id, task)
     let directory: string | undefined
     try {
-      const bytes = await (this.options.download ?? downloadFullText)(
-        selected.candidate.url,
-        MAX_AUTO_EXTRACT_PDF_BYTES,
-        (value) => {
-          task.snapshot.progress = value
-        }
-      )
+      const bytes = await this.downloadCandidate(selected.candidate, (value) => {
+        task.snapshot.progress = value
+      })
       task.snapshot.progress = {
         receivedBytes: bytes.length,
         totalBytes: bytes.length,
         bytesPerSecond: 0,
         phase: 'saving'
       }
-      if (
-        bytes.length > MAX_AUTO_EXTRACT_PDF_BYTES ||
-        bytes.subarray(0, 5).toString('ascii') !== '%PDF-'
-      )
+      if (bytes.length > MAX_AUTO_EXTRACT_PDF_BYTES || !isPdfBytes(bytes))
         throw new Error('The full-text link did not return a PDF.')
       directory = await mkdtemp(join(tmpdir(), 'open-science-full-text-'))
       const path = join(directory, 'paper.pdf')

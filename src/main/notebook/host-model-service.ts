@@ -8,11 +8,8 @@ import type {
 } from './host-model-contract'
 
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
-import {
-  providerValidationFailed,
-  type ClaudeSubscriptionProviderId,
-  type ProviderView
-} from '../../shared/settings'
+import type { ClaudeSubscriptionProviderId, ProviderView } from '../../shared/settings'
+import { providerValidationFailed } from '../../shared/settings-runtime'
 import type { AcpBackendGenerationView } from '../acp/backend-generation-owner'
 import type { RestrictedInferenceResult } from '../acp/restricted-inference-contract'
 import {
@@ -117,6 +114,9 @@ const publicError = (error: unknown): string => {
       return 'host.llm call was cancelled.'
     case 'output-limit':
       return `host.llm response exceeded the ${DEFAULT_OUTPUT_LIMIT_BYTES}-byte output limit.`
+    case 'first-text-timeout':
+    case 'provider-failed':
+      return 'host.llm inference failed.'
     case 'shutting-down':
       return 'host.llm is shutting down.'
     case 'tool-violation':

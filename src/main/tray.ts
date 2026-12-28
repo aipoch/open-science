@@ -7,7 +7,8 @@ import {
   type NativeImage
 } from 'electron'
 
-import { DEFAULT_APP_ICON_VARIANT, type AppIconVariant } from '../shared/settings'
+import type { AppIconVariant } from '../shared/settings'
+import { DEFAULT_APP_ICON_VARIANT } from '../shared/settings-runtime'
 import type { ActiveSessionInfo } from '../shared/storage'
 import { englishNativeTranslator, type NativeTranslator } from './locale/main-process-messages'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -148,7 +149,8 @@ const createAppTray = (opts: {
     let menu: ReturnType<typeof Menu.buildFromTemplate>
     let navigationSessions: readonly TrayNavigationSession[] = []
     let navigationLoaded = false
-    let navigationRefreshGeneration = 0
+    let navigationReadInFlight = false
+    let navigationRefreshQueued = false
 
     const sessionMenuItem = (session: TrayNavigationSession): MenuItemConstructorOptions => {
       const shorten = (value: string): string => {
@@ -218,15 +220,25 @@ const createAppTray = (opts: {
 
     const refreshNavigation = async (): Promise<void> => {
       if (!opts.getNavigationSessions || headlessWeb) return
-      const generation = ++navigationRefreshGeneration
+      if (navigationReadInFlight) {
+        navigationRefreshQueued = true
+        return
+      }
+      navigationReadInFlight = true
       try {
         const sessions = await opts.getNavigationSessions()
-        if (generation !== navigationRefreshGeneration || tray.isDestroyed()) return
+        if (navigationRefreshQueued || tray.isDestroyed()) return
         navigationSessions = sessions
         navigationLoaded = true
         rebuildMenu()
       } catch (error) {
         logger.warn('failed to load tray navigation sessions', error)
+      } finally {
+        navigationReadInFlight = false
+        if (navigationRefreshQueued && !tray.isDestroyed()) {
+          navigationRefreshQueued = false
+          void refreshNavigation()
+        }
       }
     }
 

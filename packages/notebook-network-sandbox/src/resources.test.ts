@@ -10,7 +10,8 @@ const sha256 = (relativePath: string): string =>
   createHash('sha256')
     .update(
       execFileSync('git', ['show', `HEAD:packages/notebook-network-sandbox/${relativePath}`], {
-        cwd: packageRoot
+        cwd: packageRoot,
+        maxBuffer: 4 * 1024 * 1024
       })
     )
     .digest('hex')
@@ -19,11 +20,11 @@ describe('Notebook network sandbox resources', () => {
   it.each([
     [
       'vendor/windows/x64/notebook-appcontainer-host.exe',
-      'dbdb1a6b75c5bdc71b3202a0b14c22112d4221552dba90415476a8d2610964d5'
+      'b835bf04539950b1ecae4f7fe4bb7a5a1e215778ee6cab3920a41c9e029fd958'
     ],
     [
       'vendor/windows/arm64/notebook-appcontainer-host.exe',
-      '8c5f3783d3c0a0628ca753bb47fe526bfc51953e13674bbbc40b41b9367abf5f'
+      'c2dd6644ca7c85d3f7f5a285cabb4480e35837e0f4363c7703e635d719d2fb86'
     ]
   ])('verifies committed %s', (relativePath, expectedHash) => {
     // CI rebuilds the working copy from source; fixed hashes describe the committed fallback.

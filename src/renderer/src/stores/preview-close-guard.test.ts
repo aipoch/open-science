@@ -49,4 +49,35 @@ describe('transient preview close confirmation', () => {
     close()
     expect(removed).toHaveBeenCalledTimes(2)
   })
+
+  it('skips confirmation when shouldConfirm returns false, including mid-batch', () => {
+    let ask = true
+    let approveFirst!: () => void
+    const first = vi.fn((approve: () => void) => {
+      approveFirst = approve
+    })
+    const second = vi.fn()
+    const disposeFirst = previewCloseGuards.register('chat-a', first, () => ask)
+    const disposeSecond = previewCloseGuards.register('chat-b', second, () => ask)
+    const removed = vi.fn()
+    const close = (): void => {
+      if (previewCloseGuards.request(['chat-a', 'chat-b'], close)) removed()
+    }
+    close()
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+    expect(removed).not.toHaveBeenCalled()
+    ask = false
+    approveFirst()
+    expect(second).not.toHaveBeenCalled()
+    expect(removed).toHaveBeenCalledOnce()
+
+    // Subsequent requests proceed synchronously without invoking confirm.
+    close()
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+    expect(removed).toHaveBeenCalledTimes(2)
+    disposeFirst()
+    disposeSecond()
+  })
 })

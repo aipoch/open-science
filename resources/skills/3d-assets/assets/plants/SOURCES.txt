@@ -1,0 +1,2 @@
+ProcThreeTree 2.17.0. MIT. https://github.com/SamG-Coder/ProcThreeTree/releases/tag/v2.17.0
+Monstera and Bird of Paradise. Generated at 1 m with seed 334. Quantized mesh attributes with a shared WebP leaf texture. No field tables or editor model included.

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 it.each([
   ['numbered-clinic-affiliations', false],

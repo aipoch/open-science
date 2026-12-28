@@ -6,7 +6,7 @@ import type {
 } from '@aipoch/literature-library/contracts'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 
 const PAGE_SIZE = 50
 
@@ -64,10 +64,12 @@ export function LiteratureDuplicateMembers({
       {pending ? (
         <p role="status">{t('Loading…')}</p>
       ) : page?.error ? (
-        <LiteratureErrorNotice
-          tone="amber"
+        <LiteratureAlert
+          level="warning"
           title={t('Literature could not be loaded.')}
-          primaryButton={{ label: t('Retry'), onClick: () => setRetry((value) => value + 1) }}
+          actions={{
+            primary: { label: t('Retry'), onClick: () => setRetry((value) => value + 1) }
+          }}
         />
       ) : (
         <ul className="max-h-80 divide-y divide-border-300/80 overflow-y-auto">

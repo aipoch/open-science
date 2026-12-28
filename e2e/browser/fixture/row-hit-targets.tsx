@@ -59,9 +59,20 @@ const bookmark: Bookmark = {
     quote: 'A useful result'
   }
 }
+const bookmarkFailure = params.get('bookmarkFailure')
+const bookmarks = bookmarkFailure
+  ? [
+      bookmark,
+      ...Array.from({ length: 14 }, (_, index): Bookmark => ({
+        ...bookmark,
+        id: `bookmark-${index + 2}`,
+        note: `Review result ${index + 2}`
+      }))
+    ]
+  : [bookmark]
 // Native boundaries only; all hit testing, controls, menus and styles are production code.
 window.api = {
-  platform: 'darwin',
+  platform: params.get('platform') ?? 'darwin',
   projectFiles: { onChanged: () => noop },
   github: { getStars: async () => 1000 },
   compute: { deletionStatus: async () => ({ blockedByJobs: false }) },
@@ -166,7 +177,23 @@ useComputeStore.setState({
 export function Fixture(): React.JSX.Element {
   const [actions, setActions] = useState<string[]>([])
   const [openSessionActionsId, setOpenSessionActionsId] = useState<string | null>(null)
+  const [showSessionShortcuts, setShowSessionShortcuts] = useState(false)
   const record = (action: string): void => setActions((current) => [...current, action])
+  useEffect(() => {
+    const modifierKey = window.api?.platform === 'darwin' ? 'Meta' : 'Control'
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === modifierKey) setShowSessionShortcuts(true)
+    }
+    const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.key === modifierKey) setShowSessionShortcuts(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [])
   useEffect(() => {
     useNavigationStore.setState({
       openProject: () => {
@@ -193,7 +220,7 @@ export function Fixture(): React.JSX.Element {
     })
     return subscribeBookmarkReveal(() => {
       record('bookmark')
-      return 'revealed'
+      return bookmarkFailure === 'reveal' ? 'locator-unsupported' : 'revealed'
     })
   }, [])
   const surface = params.get('surface') ?? 'home'
@@ -237,6 +264,7 @@ export function Fixture(): React.JSX.Element {
             isMobileOpen
             projectName="P1"
             sessions={[session]}
+            activeFilmSessionIds={params.has('film') ? new Set([session.id]) : undefined}
             activeSessionId={undefined}
             now={now}
             canCreateConversation
@@ -248,6 +276,7 @@ export function Fixture(): React.JSX.Element {
             onNewConversation={noop}
             onOpenFiles={noop}
             onOpenSession={() => record('session')}
+            showSessionShortcuts={showSessionShortcuts}
             openSessionActionsId={openSessionActionsId}
             onSessionActionsOpenChange={(sessionId, open) => {
               setOpenSessionActionsId((current) =>
@@ -283,16 +312,18 @@ export function Fixture(): React.JSX.Element {
             value={{
               scoped: true,
               available: true,
-              bookmarks: [bookmark],
-              total: 1,
+              bookmarks,
+              total: bookmarks.length,
               loading: false,
               retryLoad: noop,
               create: async () => bookmark,
               updateNote: async () => {
+                if (bookmarkFailure === 'save') throw new Error('Fixture bookmark save failure')
                 record('edit-bookmark')
                 return bookmark
               },
               remove: async () => {
+                if (bookmarkFailure === 'delete') throw new Error('Fixture bookmark delete failure')
                 record('delete-bookmark')
                 return true
               }

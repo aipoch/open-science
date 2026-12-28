@@ -1,6 +1,10 @@
 {
-  "ownerPaths": ["src/shared/storage.ts", "src/shared/storage.test.ts"],
-  "interfacePaths": ["src/shared/storage.ts"],
+  "ownerPaths": [
+    "src/shared/storage-commands.ts",
+    "src/shared/storage.ts",
+    "src/shared/storage.test.ts"
+  ],
+  "interfacePaths": ["src/shared/storage-commands.ts", "src/shared/storage.ts"],
   "consumerModules": [],
   "testFiles": {
     "owner": ["src/shared/storage.test.ts"],

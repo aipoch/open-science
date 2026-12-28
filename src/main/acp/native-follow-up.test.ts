@@ -34,24 +34,23 @@ const CODEX_STEERING_INITIALIZE = Object.freeze({
 })
 
 describe('native follow-up compatibility layer', () => {
-  it('preserves multiple text blocks and attached files in a 2.x inbox input', () => {
+  it('preserves ordered inline images and text in a 2.x inbox input', () => {
     expect(
       buildOpenCodeHttpFollowUpBody(
-        [
+        contentBlocksToOpenCodeFollowUpParts([
           { type: 'text', text: 'first' },
+          { type: 'image', mimeType: 'image/png', data: 'aA==' },
           { type: 'text', text: 'skill guidance' },
-          {
-            type: 'file',
-            mime: 'image/png',
-            url: 'data:image/png;base64,aA==',
-            filename: 'image.png'
-          }
-        ],
+          { type: 'image', mimeType: 'image/jpeg', data: 'aQ==' }
+        ]),
         2
       )
     ).toEqual({
       text: 'first\n\nskill guidance',
-      files: [{ uri: 'data:image/png;base64,aA==', name: 'image.png' }],
+      files: [
+        { uri: 'data:image/png;base64,aA==', name: 'image' },
+        { uri: 'data:image/jpeg;base64,aQ==', name: 'image' }
+      ],
       delivery: 'steer',
       resume: false
     })

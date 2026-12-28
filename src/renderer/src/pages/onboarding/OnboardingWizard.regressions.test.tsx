@@ -13,7 +13,7 @@ import {
   clickButton,
   fillRequiredProviderFields,
   findButton,
-  readyClaudeState,
+  readyBuiltInState,
   resetOnboardingStores,
   selectOption,
   stubWindowApi
@@ -48,7 +48,7 @@ const section = (label: string): Element | null =>
   container.querySelector(`section[aria-label="${label}"]`)
 
 const goToProvider = async (): Promise<void> => {
-  readyClaudeState()
+  readyBuiltInState()
   await renderWizard()
   await clickButton(/^continue$/i)
   await clickButton(/^continue$/i)
@@ -109,7 +109,7 @@ const configureUnavailableRegistries = async (
   }
   useSettingsStore.setState({
     agentFrameworkId: selected,
-    codex: { version: '1.6.2', nativeVersion: '0.157.1' },
+    codex: { version: '2.6.0', nativeVersion: '0.166.0' },
     environmentCheck,
     agentFrameworks: frameworks.map(({ id, label }) => ({
       id,
@@ -137,89 +137,14 @@ const configureUnavailableRegistries = async (
 }
 
 describe('Onboarding navigation regressions', () => {
-  it.each(['claude-code', 'codex', 'codebuddy'] as const)(
-    'checks the installed %s alternative before continuing',
-    async (alternative) => {
-      await configureUnavailableRegistries(
-        undefined,
-        alternative,
-        alternative === 'claude-code' ? 'opencode' : 'claude-code'
-      )
-      await renderWizard()
-      expect(useSettingsStore.getState().setAgentFramework).toHaveBeenCalledWith(alternative)
-      expect(useSettingsStore.getState().environmentCheck).toMatchObject({
-        ready: true,
-        agentFrameworkId: alternative
-      })
-      expect(findButton(/^continue$/i)?.disabled).toBe(false)
-    }
-  )
-
-  it.each([
-    ['adapter', { version: '0.0.1', nativeVersion: '0.157.1' }],
-    ['native CLI', { version: '1.6.2', nativeVersion: '0.157.0' }],
-    ['unknown native CLI', { version: '1.6.2' }],
-    ['prerelease native CLI', { version: '1.6.2', nativeVersion: '0.157.1-alpha.1' }]
-  ])(
-    'does not select an unsupported Codex %s despite stale preflight readiness',
-    async (_, codex) => {
-      await configureUnavailableRegistries(undefined, 'codex')
-      useSettingsStore.setState({ codex })
-      await renderWizard()
-      expect(useSettingsStore.getState().setAgentFramework).not.toHaveBeenCalled()
-      expect(findButton(/^continue$/i)?.disabled).toBe(true)
-    }
-  )
-
-  it('rechecks the installed alternative when only its native CLI version changes', async () => {
-    await configureUnavailableRegistries(undefined, 'codex')
-    useSettingsStore.setState({ codex: { version: '1.6.2', nativeVersion: '0.157.0' } })
-    await renderWizard()
-    expect(useSettingsStore.getState().setAgentFramework).not.toHaveBeenCalled()
-
-    await act(async () => {
-      useSettingsStore.setState({ codex: { version: '1.6.2', nativeVersion: '0.157.1' } })
-    })
-    expect(useSettingsStore.getState().setAgentFramework).toHaveBeenCalledWith('codex')
-    expect(useSettingsStore.getState().environmentCheck).toMatchObject({
-      ready: true,
-      agentFrameworkId: 'codex'
-    })
-    expect(findButton(/^continue$/i)?.disabled).toBe(false)
-  })
-
-  it('waits for the selected alternative check and preserves the selection on Back', async () => {
+  it('keeps the selected Agent and allows manual switching when downloads are offline', async () => {
     await configureUnavailableRegistries()
-    const inspect = useSettingsStore.getState().checkEnvironment
-    const pending = Promise.withResolvers<void>()
-    useSettingsStore.setState({
-      checkEnvironment: vi.fn(async () => {
-        await pending.promise
-        return inspect()
-      })
-    })
+    const state = useSettingsStore.getState()
+    useSettingsStore.setState({ preflight: { ...state.preflight, openScienceAgentReady: true } })
     await renderWizard()
-    expect(useSettingsStore.getState().agentFrameworkId).toBe('opencode')
-    expect(findButton(/^continue$/i)?.disabled).toBe(true)
-    await act(async () => pending.resolve())
-    expect(findButton(/^continue$/i)?.disabled).toBe(false)
-    await clickButton(/^continue$/i)
-    await clickButton(/^back$/i)
-    expect(useSettingsStore.getState().setAgentFramework).toHaveBeenCalledOnce()
-  })
-
-  it('allows setup with an installed alternative when installation sources are unreachable', async () => {
-    await configureUnavailableRegistries()
-    await renderWizard()
-
-    expect(section('Prepare environment')).not.toBeNull()
-    expect(findButton(/^continue$/i)?.disabled).toBe(false)
     await clickButton(/^continue$/i)
     expect(section('Choose data location')).not.toBeNull()
-    await clickButton(/^continue$/i)
-    expect(useSettingsStore.getState().setAgentFramework).toHaveBeenCalledWith('opencode')
-    expect(useSettingsStore.getState().installOpencode).not.toHaveBeenCalled()
-    expect(useSettingsStore.getState().installClaude).not.toHaveBeenCalled()
+    expect(state.setAgentFramework).not.toHaveBeenCalled()
   })
 
   it.each(['storage', 'system', 'no-runtime'] as const)(
@@ -291,6 +216,8 @@ describe('Onboarding navigation regressions', () => {
     await clickButton(/test & continue/i)
     await clickButton(/^back$/i)
     await clickButton(/^continue$/i)
+    expect(findButton(/^Continue with free Kilo Gateway$/)?.disabled).toBe(true)
+    expect(findButton(/test & continue/i)?.disabled).toBe(true)
     await act(async () => {
       pending.resolve({ providerId: 'saved-1', validation: { ok: true, category: 'ok' } })
     })

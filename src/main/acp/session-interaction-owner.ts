@@ -76,6 +76,7 @@ export interface AcpSessionInteractionSnapshotEntry {
 }
 
 export interface AcpSessionInteractionCancellationRequest {
+  readonly userInitiated?: boolean
   readonly sessionId: string
   readonly notify: () => Promise<void>
   readonly onAccepted: () => void
@@ -101,18 +102,21 @@ interface AcpSessionInteractionTerminalFacts {
   readonly turnUsage?: Readonly<AcpTurnTokenUsage>
 }
 
+type CancellationSource = 'user' | 'runtime'
+
 interface ActiveSessionInteraction {
   readonly scope: AcpSessionInteractionScope
   readonly abortController: AbortController
   readonly promptProvenance?: {
     value: AcpPromptRequest['provenanceContext']
   }
-  cancelled: boolean
+  cancelledBy?: ReadonlySet<CancellationSource>
   modelTurnCount: number
   readonly referencedSessionIds: Set<string>
 }
 
 interface TerminalSettlement {
+  readonly cancelledBy?: ReadonlySet<CancellationSource>
   readonly kind: AcpSessionInteractionTerminalKind
   readonly timestamp: number
   readonly modelTurnCount: number
@@ -120,6 +124,7 @@ interface TerminalSettlement {
 }
 
 interface CancellationAttempt {
+  readonly sources: Set<CancellationSource>
   readonly scope: AcpSessionInteractionScope | undefined
   readonly rejectUnconfirmed: (error: Error) => void
   readonly confirmTerminal: () => void
@@ -210,19 +215,34 @@ export class AcpSessionInteractionOwner {
   // artifact publication can add latency. Repeated capture is allowed until one outcome settles.
   captureTerminal(
     scope: AcpPromptSessionInteractionScope,
-    kind: AcpSessionInteractionTerminalKind
+    kind: AcpSessionInteractionTerminalKind,
+    { drainingNotebook = false } = {}
   ): boolean {
     const terminal = this.terminalSettlements.get(scope)
     if (terminal) return terminal.kind === kind && !terminal.settled
 
     const active = this.activeInteractions.get(scope.sessionId)
     if (active?.scope !== scope) return false
+    const cancellation = this.pendingCancellations.get(scope.sessionId)
+    const confirmedUserStop =
+      kind === 'stop' &&
+      drainingNotebook &&
+      (active.cancelledBy?.has('user') ||
+        (cancellation?.scope === scope && cancellation.sources.has('user')))
     this.terminalSettlements.set(scope, {
+      cancelledBy: confirmedUserStop
+        ? new Set<CancellationSource>([...(active.cancelledBy ?? []), 'user'])
+        : active.cancelledBy,
       kind,
       timestamp: this.now(),
       modelTurnCount: active.modelTurnCount,
       settled: false
     })
+    if (confirmedUserStop) {
+      const timer = this.cancellationTimers.get(scope.sessionId)
+      if (timer?.scope === scope) this.clearCancellationTimer(scope.sessionId, timer)
+      if (cancellation?.scope === scope) cancellation.confirmTerminal()
+    }
     return true
   }
 
@@ -273,9 +293,16 @@ export class AcpSessionInteractionOwner {
     return settled
   }
 
-  isCancellationAccepted(scope: AcpSessionInteractionScope): boolean {
+  isCancellationAccepted(scope: AcpSessionInteractionScope, source?: CancellationSource): boolean {
+    if (source && scope.kind === 'prompt') {
+      const terminal = this.terminalSettlements.get(scope)
+      if (terminal) return terminal.cancelledBy?.has(source) === true
+    }
     const active = this.activeInteractions.get(scope.sessionId)
-    return active?.scope === scope && active.cancelled
+    return (
+      active?.scope === scope &&
+      (source ? active.cancelledBy?.has(source) === true : !!active.cancelledBy)
+    )
   }
 
   async cancellationCheckpoint(scope: AcpSessionInteractionScope): Promise<'active' | 'cancelled'> {
@@ -293,8 +320,10 @@ export class AcpSessionInteractionOwner {
       this.activeInteractions.get(request.sessionId)
     const scope = active?.scope
     // Repeated Stop requests share one notification and deadline for the captured interaction.
+    const source = request.userInitiated ? 'user' : 'runtime'
     const existing = this.pendingCancellations.get(request.sessionId)
     if (existing && existing.scope === scope) {
+      existing.sources.add(source)
       await existing.promise
       if ('error' in existing) throw existing.error
       return
@@ -315,6 +344,7 @@ export class AcpSessionInteractionOwner {
     let settle!: () => void
     const attempt: CancellationAttempt = {
       scope,
+      sources: new Set([source]),
       rejectUnconfirmed,
       confirmTerminal,
       promise: new Promise<void>((resolve) => {
@@ -354,7 +384,7 @@ export class AcpSessionInteractionOwner {
         (this.activeInteractions.get(request.sessionId) === active ||
           this.pendingPromptReservations.get(request.sessionId) === active)
       ) {
-        active.cancelled = true
+        active.cancelledBy = new Set([...(active.cancelledBy ?? []), ...attempt.sources])
       }
       accepted = true
     } catch (error) {
@@ -433,7 +463,6 @@ export class AcpSessionInteractionOwner {
       scope,
       abortController,
       promptProvenance,
-      cancelled: false,
       modelTurnCount: 0,
       referencedSessionIds: new Set(request.referencedSessionIds ?? [])
     })
@@ -503,7 +532,6 @@ export class AcpSessionInteractionOwner {
       scope,
       abortController,
       ...(promptProvenance ? { promptProvenance } : {}),
-      cancelled: false,
       modelTurnCount: 0,
       referencedSessionIds: new Set(
         request.kind === 'prompt' ? (request.referencedSessionIds ?? []) : []

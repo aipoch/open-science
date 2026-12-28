@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { nativeCaptionRaisedIndexLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-script-order.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-script-order.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> => ({
   page: {

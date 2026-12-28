@@ -19,6 +19,7 @@ import type {
   DiscardMigratedCopyResult,
   MigrationOutcome,
   MigrationProgress,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
@@ -43,14 +44,17 @@ import { hasAnyExistingPath, isDataRootMissing } from './path-presence'
 import { directoryHasFiles } from './location-evidence'
 import {
   acceptMissingDataRoot as acceptMissingDataRootWrite,
+  acquireDataRootWriter,
   beginMigration,
   beginMigrationPreparation,
   clearMigrationPending,
   endMigrationCopy,
+  isMigrationInProgress,
   isMigrationPending,
   reconcileDataRootWriteAvailability,
   resumeMigrationPreparation
 } from './migration-state'
+import { createNotebookWorkloadCacheMaintenance } from './notebook-cache-maintenance'
 import {
   classifyDataRoot,
   commitDataRootSwitch,
@@ -97,6 +101,11 @@ type StorageCommandOwnerDeps = {
   getActiveDelegatedSessions: () => LegacySessionSource[]
   hasActiveReviewerWork: () => boolean
   hasActivePackageOperation?: () => boolean
+  // Any live or pending Notebook kernel, shell, reproduction or environment/package operation that
+  // may use the shared workload cache. Absent adapters fail closed: clearing is refused.
+  hasNotebookWorkloadActivity?: () => boolean
+  // Injectable for command-boundary tests; production clears the active data root's workload cache.
+  clearNotebookCache?: () => Promise<NotebookCacheClearResult>
   settingsService: {
     setDataRoot: (path: string, options?: SetDataRootOptions) => Promise<void>
     // Marks the one-time legacy-data-move prompt as answered so it is never shown again.
@@ -215,6 +224,19 @@ const createStorageCommandOwner = (deps: StorageCommandOwnerDeps) => {
       const micromambaRemoved = removeMicromambaCacheForRoot(runtimeRoot)
       return workloadRemoved && micromambaRemoved
     })
+  const clearNotebookCache =
+    deps.clearNotebookCache ??
+    createNotebookWorkloadCacheMaintenance({
+      runtimeRoot: () => runtimeRoot(resolveDataRoot()),
+      hasNotebookWorkloadActivity: () =>
+        (deps.hasNotebookWorkloadActivity?.() ?? true) ||
+        deps.notebook.getActiveNotebookSessions().length > 0,
+      isDataRootBusy: () =>
+        Boolean(activeMigration || activeStaged || resolutionInProgress) ||
+        isMigrationInProgress() ||
+        isMigrationPending(),
+      acquireDataRootWriter
+    }).clear
   const discardStagedCopyImpl = deps.discardStagedCopy ?? discardStagedCopy
   const runDataRootMigrationImpl = deps.runDataRootMigration ?? runDataRootMigration
   const pauseDataRootWritersImpl = deps.pauseDataRootWriters ?? pauseDataRootWriters
@@ -1232,6 +1254,7 @@ const createStorageCommandOwner = (deps: StorageCommandOwnerDeps) => {
     pickDirectory,
     migrate,
     cancelMigrate,
+    clearNotebookCache,
     discardMigratedCopy,
     commitAndRelaunch,
     validateDataRoot,

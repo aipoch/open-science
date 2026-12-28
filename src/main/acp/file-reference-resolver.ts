@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream, createWriteStream, rmSync, type Stats } from 'node:fs'
-import { mkdtemp, open, realpath, rm, stat, type FileHandle } from 'node:fs/promises'
+import { open, realpath, rm, stat, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { Transform } from 'node:stream'
@@ -9,16 +9,50 @@ import { pathToFileURL } from 'node:url'
 
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import { parseArtifactVersionLocator } from '../../shared/artifact-version-locator'
-import type { FileReference } from '../../shared/artifacts'
+import type { ArtifactReference, FileReference } from '../../shared/artifacts'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
+import {
+  createUploadVersionReference,
+  MAX_UPLOAD_FILE_BYTES,
+  parseUploadVersionReference,
+  type PersistedUploadedAttachment
+} from '../../shared/uploads'
 import type { ArtifactRepository } from '../artifacts/repository'
 import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import type { UploadRepository } from '../uploads/repository'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 
 const log = createLogger('acp-file-reference-resolver')
+
+// Only Main can mark a Task upload reference for exact resolution.
+export const exactUploadVersion = Symbol('exactUploadVersion')
+
+// A context reset can deliver the interrupted prompt's own uploads inside provider history.
+export const replayedPromptUpload = Symbol('replayedPromptUpload')
+
+export const taskUploadReference = (
+  projectId: string,
+  upload: PersistedUploadedAttachment
+): ArtifactReference => {
+  if (!upload.versionId) throw new Error(`Task attachment ${upload.name} has no Upload Version.`)
+  const reference: ArtifactReference & { [exactUploadVersion]: true } = {
+    id: `upload:${upload.id}`,
+    source: 'upload',
+    sourceFileId: upload.id,
+    versionId: upload.versionId,
+    name: upload.name,
+    mimeType: upload.mimeType,
+    path: createUploadVersionReference(upload.versionId, {
+      projectId,
+      sessionId: upload.sessionId,
+      fileId: upload.id
+    }),
+    [exactUploadVersion]: true
+  }
+  return reference
+}
 
 export type FileReferenceContext = {
   projectId: string
@@ -114,7 +148,10 @@ class ReadOnlyLinkedFileProjection implements FileReferenceResolverLifecycle {
       assertUnchanged(await sourceHandle.stat())
       await validateSource()
       assertUnchanged(await stat(sourcePath))
-      directory = await mkdtemp(join(tmpdir(), 'open-science-linked-ro-'))
+      directory = await createOwnedTemporaryDirectory(
+        tmpdir(),
+        OS_TEMPORARY_PREFIXES.linkedReadOnly
+      )
       if (
         !this.isCurrent(
           connectionGeneration,
@@ -396,7 +433,7 @@ export const createManagedFileReferenceResolver = (dependencies: {
   grantedRoots?: {
     resolveRoot: (rootId: string) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
   }
-  managedFileVersions?: Pick<ManagedFileVersionService, 'openLatest'>
+  managedFileVersions?: Pick<ManagedFileVersionService, 'openLatest' | 'openVersion'>
 }): FileReferenceResolver => {
   const adapters: FileReferenceAdapter[] = []
   const readOnlyProjection = dependencies.grantedRoots
@@ -411,6 +448,31 @@ export const createManagedFileReferenceResolver = (dependencies: {
       throw new Error('Managed file reference must be an Artifact or Upload.')
     }
     let sourceFileId = reference.sourceFileId
+    if (reference.source === 'upload' && exactUploadVersion in reference) {
+      const locator = parseUploadVersionReference(reference.path)
+      if (
+        !reference.versionId ||
+        !sourceFileId ||
+        !locator?.sessionId ||
+        locator.versionId !== reference.versionId ||
+        locator.fileId !== sourceFileId ||
+        locator.projectId !== projectId
+      ) {
+        throw new Error('Explicit Upload Version does not match its Project and file identity.')
+      }
+      if (!dependencies.managedFileVersions) {
+        throw new Error('Exact managed file resolution is not configured.')
+      }
+      const lease = await dependencies.managedFileVersions.openVersion(
+        { source: 'upload', projectId, fileId: sourceFileId },
+        locator.versionId
+      )
+      if (lease.logicalFile.sessionId !== locator.sessionId) {
+        await lease.close()
+        throw new Error('Explicit Upload Version belongs to a different Session.')
+      }
+      return lease
+    }
     if (reference.source === 'artifact') {
       const versionIdentity = parseArtifactVersionLocator(reference.path)
       if (versionIdentity) {

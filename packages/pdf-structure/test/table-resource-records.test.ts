@@ -3,11 +3,9 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { repairWrappedTableRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
@@ -168,3 +166,55 @@ it.each([false, true])(
     expect({ items, columnRects, rules }).toEqual(original)
   }
 )
+
+it('uses the restored bracket row and each newly owned P record to repair the next gap', () => {
+  const line = (
+    y: number,
+    left: number,
+    values: string[]
+  ): { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }[] =>
+    values.flatMap((text, c) => {
+      const x = c === 0 ? left : c * 100 + 5
+      return text
+        ? [{ text, rect: [x, y, x + 32, y + 10], baseline: y + 10, height: 10, horizontal: true }]
+        : []
+    })
+  const groups = [
+    line(4, 30, ['Measure', 'A', 'B']),
+    line(26, 5, ['Visit', '[2(3.1)', '[4(2.7)']),
+    line(37, 0, ['', ']', ']']),
+    line(60, 5.7, ['First', 'P=0.2', 'P=0.3']),
+    line(80, 6.4, ['Second', 'P=0.4', 'P=0.5']),
+    line(100, 6.1, ['Visit', '10', '12']),
+    line(120, 18, ['Visit', '22', '14'])
+  ]
+  // The one-point alignment tolerance lets First use Visit, and Second use First.
+  // Second is too far from the first Visit to use it directly.
+  const rows = [4, 37, 100, 120].map((y) => ({ rect: [0, y, 300, y + 10] }))
+  const repairs: string[] = []
+  repairWrappedTableRows({
+    rows,
+    groups,
+    items: groups.flat(),
+    columnRects: [0, 100, 200].map((x) => [x, 0, x + 100, 140]),
+    rules: [
+      [0, 0, 300, 0],
+      [0, 140, 300, 140]
+    ],
+    right: 300,
+    repairs
+  })
+  expect(repairs).toEqual([
+    'text-supported-wrapped-records-recovered',
+    'labeled-p-record-recovered',
+    'labeled-p-record-recovered'
+  ])
+  expect(rows.map((row) => [row.rect[1], row.rect[3]])).toEqual([
+    [4, 14],
+    [26, 47],
+    [60, 70],
+    [80, 90],
+    [100, 110],
+    [120, 130]
+  ])
+})

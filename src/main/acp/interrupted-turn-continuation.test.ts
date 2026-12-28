@@ -6,6 +6,7 @@ import {
 } from '../../shared/conversation-graph'
 import type { AcpPromptRequest, AcpStateSnapshot } from '../../shared/acp'
 import type { PersistedChatMessage, PersistedChatSession } from '../../shared/session-persistence'
+import { replayedPromptUpload } from './file-reference-resolver'
 import { continueInterruptedTurn } from './interrupted-turn-continuation'
 
 const snapshot = (promptInFlightSessionIds: string[] = []): AcpStateSnapshot => ({
@@ -63,6 +64,47 @@ const session = (messages: PersistedChatMessage[]): PersistedChatSession => ({
 })
 
 describe('continueInterruptedTurn', () => {
+  it('retries in the previously admitted Runtime Segment without replaying history again', async () => {
+    const durable = session([
+      message('prompt-1', 'user', 'Compare cohorts', {
+        turnOutcome: { kind: 'failed', settledAt: 3 }
+      })
+    ])
+    delete durable.resumeRecovery
+    const graph = durable.conversationGraph!
+    const original = graph.runtimeSegments[0]
+    original.endedAt = 2
+    graph.runtimeSegments.push({ ...original, id: 'restored', startedAt: 2, endedAt: undefined })
+    durable.runtimeTranscriptOwner = 'main'
+    durable.runtimeSessionAdmissions = [
+      {
+        executionId: 'earlier-recovery',
+        promptMessageId: 'prompt-1',
+        promptRuntimeSegmentId: original.id,
+        rootFrameId: graph.rootFrameId,
+        agentFrameId: graph.activeFrameId,
+        messageBranchId: graph.branches[0].id,
+        runtimeSegmentId: 'restored'
+      }
+    ]
+    const startContinuation = vi.fn<(request: AcpPromptRequest) => Promise<void>>(async () => {})
+    await continueInterruptedTurn(
+      {
+        runtime: {
+          getState: () => snapshot(),
+          getLatestUserPrompt: () => undefined,
+          startContinuation
+        },
+        loadSession: async () => durable
+      },
+      { sessionId: 'session-1', projectId: 'project-1', promptMessageId: 'prompt-1' }
+    )
+    const request = startContinuation.mock.calls[0][0]
+    expect(request.provenanceContext?.runtimeSegmentId).toBe('restored')
+    expect(request.historyPreamble).toBeUndefined()
+    expect(graph.messages[0].runtimeSegmentId).toBe(original.id)
+  })
+
   it('replays the immutable PDF snapshot from the interrupted user turn', async () => {
     const durable = session([
       message('prompt-1', 'user', 'Read the paper', {
@@ -238,6 +280,9 @@ describe('continueInterruptedTurn', () => {
     )
 
     expect(startContinuation).toHaveBeenCalledOnce()
+    expect(startContinuation.mock.calls[0][0].text).toContain(
+      'Do not retry the denied operations or use another tool or route to perform them.'
+    )
     expect(startContinuation).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'session-1',
@@ -344,21 +389,45 @@ describe('continueInterruptedTurn', () => {
   ] as const)(
     'replays the interrupted active branch into a validated fresh Runtime Segment for %s',
     async (_name, frameworkId, historyReplayTarget) => {
+      const baseline = {
+        id: 'baseline',
+        versionId: 'v1',
+        sessionId: 'session-1',
+        name: 'baseline.csv',
+        originalName: 'baseline.csv',
+        size: 10
+      }
+      const comparison = { ...baseline, id: 'comparison', versionId: 'v2' }
       const durable = session([
-        message('prompt-0', 'user', 'Collect baseline evidence'),
+        message('prompt-0', 'user', 'Collect baseline evidence', { uploads: [baseline] }),
         message('answer-0', 'agent', 'Baseline is ready', { responseToMessageId: 'prompt-0' }),
         message('save-control-0', 'user', 'Save as skill', { turnIntent: 'save-as-skill' }),
         message('save-answer-0', 'agent', 'No reusable workflow was found', {
           responseToMessageId: 'save-control-0'
         }),
-        message('prompt-1', 'user', 'Compare the cohorts'),
+        message('prompt-1', 'user', 'Compare the cohorts', { uploads: [comparison, baseline] }),
         message('answer-1', 'agent', 'I loaded both cohort tables', {
           responseToMessageId: 'prompt-1',
           status: 'error'
         })
       ])
       durable.agentFrameworkId = frameworkId
-      durable.conversationGraph!.runtimeSegments.push({
+      durable.conversationGraph = synchronizeActiveConversationActivities(
+        durable.conversationGraph!,
+        ['prompt-0', 'prompt-1'].map((promptMessageId, sortIndex) => ({
+          id: `tool-${sortIndex}`,
+          kind: 'tool' as const,
+          title: promptMessageId === 'prompt-1' ? 'Saved cohort chart' : 'Read baseline',
+          promptMessageId,
+          status: 'completed' as const,
+          sortIndex,
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        })),
+        []
+      )
+      durable.conversationGraph.runtimeSegments.push({
         id: 'runtime-resumed',
         agentFrameId: durable.conversationGraph!.activeFrameId,
         frameworkId,
@@ -391,11 +460,23 @@ describe('continueInterruptedTurn', () => {
       const request = startContinuation.mock.calls[0][0]
       expect(request.contextReset).toBe(true)
       expect(request.provenanceContext?.runtimeSegmentId).toBe('runtime-resumed')
+      expect(
+        request.historyAttachments?.map((upload) => [
+          upload.versionId,
+          replayedPromptUpload in upload
+        ])
+      ).toEqual([
+        ['v1', false],
+        ['v2', true],
+        ['v1', true]
+      ])
       expect(request.historyPreamble).toContain('Collect baseline evidence')
       expect(request.historyPreamble).toContain('Compare the cohorts')
       expect(request.historyPreamble).toContain('I loaded both cohort tables')
       expect(request.historyPreamble).not.toContain('Save as skill')
       expect(request.text).not.toContain('Compare the cohorts')
+      expect(request.text).toContain('Saved cohort chart')
+      expect(request.text).not.toContain('Read baseline')
     }
   )
 

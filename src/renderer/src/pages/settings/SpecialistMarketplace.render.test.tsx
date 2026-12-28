@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, StrictMode } from 'react'
 import { fireEvent } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { SpecialistMarketplace } from './SpecialistMarketplace'
-import { resetMarketplaceStoreForTests } from '../../stores/marketplace-store'
-import { useSpecialistStore } from '../../stores/specialist-store'
+import { SpecialistMarketplace, type SpecialistMarketplaceView } from './SpecialistMarketplace'
+import { resetMarketplaceStoreForTests, useMarketplaceStore } from '../../stores/marketplace-store'
+import {
+  resetSpecialistMarketplaceInstallStoreForTests,
+  useSpecialistMarketplaceInstallStore,
+  useSpecialistStore
+} from '../../stores/specialist-store'
 import type { MarketplaceSnapshot } from '../../../../shared/specialist-marketplace'
 import type { SpecialistListItem } from '../../../../shared/specialist'
 
@@ -14,6 +18,24 @@ import type { SpecialistListItem } from '../../../../shared/specialist'
 
 let container: HTMLDivElement
 let root: Root
+
+const openFilter = async (): Promise<void> => {
+  await act(async () => {
+    fireEvent.keyDown(container.querySelector('[aria-label="Filter Marketplace Specialists"]')!, {
+      key: 'Enter'
+    })
+  })
+}
+const filterOption = (label: string): HTMLElement =>
+  Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find((option) =>
+    option.textContent?.startsWith(label)
+  )!
+const selectFilter = async (label: string): Promise<void> => {
+  await openFilter()
+  await act(async () => {
+    fireEvent.click(filterOption(label))
+  })
+}
 
 const deferred = <Value,>(): {
   promise: Promise<Value>
@@ -83,9 +105,11 @@ const release = {
 }
 
 beforeEach(() => {
+  HTMLElement.prototype.scrollIntoView = vi.fn()
   // The Marketplace snapshot is module-level store state shared across renders; each case starts
   // from a pristine store so view-entry behavior (loading vs instant stale content) is hermetic.
   resetMarketplaceStoreForTests()
+  resetSpecialistMarketplaceInstallStoreForTests()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -114,7 +138,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
+  resetSpecialistMarketplaceInstallStoreForTests()
 })
 
 describe('Specialist Marketplace settings', () => {
@@ -166,15 +192,11 @@ describe('Specialist Marketplace settings', () => {
       root.render(<SpecialistMarketplace view={{ kind: 'marketplace' }} onNavigate={onNavigate} />)
     })
 
-    expect(container.querySelector('h2')?.textContent).toBe('Marketplace')
-    expect(container.textContent).toContain(
-      'Browse and install Specialists from configured sources.'
-    )
-    expect(container.querySelector('[role="tablist"]')).toBeNull()
+    expect(container.querySelector('h2')?.textContent).toBe('Specialists')
+    expect(container.querySelector('[role="tablist"]')).not.toBeNull()
     expect(container.textContent).toContain('Example Specialist')
-    expect(container.textContent).toContain('Example Publisher / v1.0.0')
-    expect(container.textContent).toContain('Author: Example Author')
-    expect(container.textContent).toContain('Community')
+    expect(container.textContent).toContain('Example Publisher')
+    expect(container.textContent).not.toContain('Author: Example Author')
     expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
 
     const listing = Array.from(container.querySelectorAll('button')).find((button) =>
@@ -193,7 +215,186 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
-  it('filters Marketplace cards with trust and update chips', async () => {
+  it('starts a card installation once with default and required capabilities', async () => {
+    const onNavigate = vi.fn()
+    const prepared =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue({
+      ...release,
+      defaultSkillIds: ['analysis'],
+      defaultConnectorIds: ['optional'],
+      connectors: [
+        { id: 'required', displayName: 'Required', required: true },
+        { id: 'optional', displayName: 'Optional', required: false }
+      ]
+    })
+    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
+    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+      status: 'installed',
+      specialist: { id: 'example-specialist' }
+    })
+    await act(async () =>
+      root.render(<SpecialistMarketplace view={{ kind: 'marketplace' }} onNavigate={onNavigate} />)
+    )
+    const card = container.querySelector('li.resource-marketplace-card')!
+    const button = [...card.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Install'
+    )!
+    expect(
+      [...card.querySelectorAll('button')].some((item) => item.textContent === 'View details')
+    ).toBe(true)
+    await act(async () => fireEvent.click(button))
+    const requestedView: SpecialistMarketplaceView = onNavigate.mock.calls[0][0]
+    expect(requestedView).toMatchObject({ kind: 'marketplace-release', installRequested: true })
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <SpecialistMarketplace view={requestedView} onNavigate={onNavigate} />
+        </StrictMode>
+      )
+    )
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledExactlyOnceWith({
+      sourceId: 'github-example',
+      specialistId: 'example-specialist',
+      version: '1.0.0',
+      progressId: expect.any(String),
+      selectedSkillIds: ['analysis'],
+      selectedConnectorIds: ['optional', 'required']
+    })
+    expect(container.textContent).toContain('Installing…')
+    await act(async () =>
+      root.render(
+        <StrictMode>
+          <SpecialistMarketplace view={requestedView} onNavigate={onNavigate} />
+        </StrictMode>
+      )
+    )
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(1)
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
+      ...snapshot,
+      specialists: [{ ...snapshot.specialists[0], installedVersion: '1.0.0' }]
+    })
+    await act(async () =>
+      prepared.resolve({
+        release,
+        package: { candidateToken: 'card-candidate', diagnostics: [], installable: true }
+      } as Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>)
+    )
+    expect(window.api.specialist.installMarketplace).toHaveBeenCalledExactlyOnceWith({
+      candidateToken: 'card-candidate',
+      skillConflictResolutions: []
+    })
+    expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'list' })
+    expect(useMarketplaceStore.getState().snapshot?.specialists[0].installedVersion).toBe('1.0.0')
+  })
+
+  it('keeps concurrent installs independent through background completion and delayed catalog refresh', async () => {
+    const listingA = snapshot.specialists[0]
+    const listingB = { ...listingA, id: 'second-specialist', displayName: 'Second Specialist' }
+    const catalog = { ...snapshot, specialists: [listingA, listingB] }
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue(catalog)
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockImplementation(async (request) => ({
+      ...release,
+      specialistId: request.specialistId,
+      version: request.version
+    }))
+    const first =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    const second =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    window.api.specialist.prepareMarketplaceInstall = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+      status: 'installed',
+      specialist: { id: listingA.id },
+      provenanceLinked: true
+    })
+    window.api.specialist.onMarketplaceDownloadProgress = vi.fn(() => vi.fn())
+    const onNavigate = vi.fn()
+    const detail = (id: string): SpecialistMarketplaceView => ({
+      kind: 'marketplace-release' as const,
+      sourceId: listingA.sourceId,
+      id,
+      version: '1.0.0',
+      installRequested: true
+    })
+    const render = async (view: SpecialistMarketplaceView): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <SpecialistMarketplace
+            key={view.kind === 'marketplace-release' ? view.id : view.kind}
+            view={view}
+            onNavigate={onNavigate}
+          />
+        )
+      )
+    }
+    await render(detail(listingA.id))
+    await render(detail(listingB.id))
+    await render({ kind: 'marketplace' })
+    const buttons = (): HTMLButtonElement[] => [
+      ...container.querySelectorAll<HTMLButtonElement>('.skill-marketplace-install-action')
+    ]
+    const ids = vi
+      .mocked(window.api.specialist.prepareMarketplaceInstall)
+      .mock.calls.map(([request]) => request.progressId)
+    expect(ids[0]).not.toBe(ids[1])
+    await act(async () => {
+      for (const [index, listing] of [listingA, listingB].entries()) {
+        useSpecialistMarketplaceInstallStore.getState().reportProgress({
+          sourceId: listing.sourceId,
+          specialistId: listing.id,
+          version: listing.version,
+          progressId: ids[index],
+          transferred: index === 0 ? 100 : 40,
+          total: 100,
+          percent: index === 0 ? 100 : 40
+        })
+      }
+    })
+    expect(buttons().map((button) => button.textContent)).toEqual(['Installing…', 'Installing…'])
+    expect(buttons()[0].classList.contains('w-20')).toBe(true)
+    expect(buttons()[0].querySelector<HTMLElement>('[aria-hidden="true"]')?.style.width).toBe(
+      '100%'
+    )
+    expect(buttons()[1].querySelector<HTMLElement>('[aria-hidden="true"]')?.style.width).toBe('40%')
+    const secondButton = buttons()[1]
+    const mutations = vi.fn()
+    const observer = new MutationObserver(mutations)
+    observer.observe(secondButton, { childList: true, subtree: true, attributes: true })
+    const refresh = deferred<MarketplaceSnapshot>()
+    vi.mocked(window.api.specialist.listMarketplace).mockReturnValueOnce(refresh.promise)
+    await act(async () =>
+      first.resolve({
+        release,
+        package: { candidateToken: 'first', diagnostics: [], installable: true }
+      })
+    )
+    expect(buttons()[0].textContent).toContain('Installing…')
+    expect(buttons()[1]).toBe(secondButton)
+    expect(buttons()[1].textContent).toBe('Installing…')
+    expect(mutations).not.toHaveBeenCalled()
+    observer.disconnect()
+    // Even an old snapshot must not undo a successful installation receipt.
+    await act(async () => refresh.resolve(catalog))
+    expect(buttons()[0].textContent).toBe('Installed')
+    expect(buttons()[1].textContent).toBe('Installing…')
+    expect(onNavigate).not.toHaveBeenCalled()
+    await act(async () => buttons()[1].click())
+    expect(onNavigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'marketplace-release',
+        id: listingB.id
+      })
+    )
+    await render(detail(listingB.id))
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(2)
+    await act(async () => second.reject(new Error('download failed')))
+  })
+
+  it('filters Marketplace cards with trust and update filters', async () => {
     window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
       sources: [
         snapshot.sources[0],
@@ -231,61 +432,41 @@ describe('Specialist Marketplace settings', () => {
       root.render(<SpecialistMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
     })
 
-    // Cards render as a responsive grid, and chip counts cover the whole catalog rather than
-    // the current search result.
     expect(container.querySelector('ul.grid')).not.toBeNull()
-    const chip = (label: string): HTMLButtonElement =>
-      Array.from(container.querySelectorAll<HTMLButtonElement>('[role="group"] button')).find(
-        (button) => button.textContent?.includes(label)
-      )!
-    expect(chip('All').textContent).toContain('2')
-    expect(chip('Official').textContent).toContain('1')
-    expect(chip('Community').textContent).toContain('1')
-    expect(chip('Updates available').textContent).toContain('1')
-    expect(chip('All').getAttribute('aria-pressed')).toBe('true')
+    await openFilter()
+    expect(filterOption('All').textContent).toContain('2')
+    expect(filterOption('Official').textContent).toContain('1')
+    expect(filterOption('Community').textContent).toContain('1')
+    expect(filterOption('Updates available').textContent).toContain('1')
+    await act(async () => {
+      fireEvent.click(filterOption('All'))
+    })
     expect(container.textContent).toContain('Example Specialist')
     expect(container.textContent).toContain('Official Specialist')
     expect(container.textContent).toContain('Update available')
 
-    await act(async () => {
-      fireEvent.click(chip('Official'))
-    })
-    expect(chip('Official').getAttribute('aria-pressed')).toBe('true')
+    await selectFilter('Official')
     expect(container.textContent).not.toContain('Example Specialist')
     expect(container.textContent).toContain('Official Specialist')
 
-    await act(async () => {
-      fireEvent.click(chip('Updates available'))
-    })
+    await selectFilter('Updates available')
     expect(container.textContent).not.toContain('Example Specialist')
     expect(container.textContent).toContain('Official Specialist')
 
-    await act(async () => {
-      fireEvent.click(chip('All'))
-    })
+    await selectFilter('All')
     expect(container.textContent).toContain('Example Specialist')
     expect(container.textContent).toContain('Official Specialist')
   })
 
-  it('offers a way back when a filter leaves no Specialists, and hides the empty updates chip', async () => {
+  it('offers a way back when a filter leaves no Specialists, and hides the empty updates option', async () => {
     await act(async () => {
       root.render(<SpecialistMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
     })
 
-    // Nothing installed and nothing outdated: the updates chip would always be empty, so the
-    // catalog stays without it.
-    expect(
-      Array.from(container.querySelectorAll('[role="group"] button')).some((button) =>
-        button.textContent?.includes('Updates available')
-      )
-    ).toBe(false)
-
+    await openFilter()
+    expect(filterOption('Updates available')).toBeUndefined()
     await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('[role="group"] button')).find((button) =>
-          button.textContent?.includes('Official')
-        )!
-      )
+      fireEvent.click(filterOption('Official'))
     })
     expect(container.textContent).toContain('No Specialists match this filter.')
     expect(container.textContent).not.toContain('Example Specialist')
@@ -311,9 +492,7 @@ describe('Specialist Marketplace settings', () => {
       root.render(<SpecialistMarketplace view={{ kind: 'marketplace' }} onNavigate={vi.fn()} />)
     })
 
-    const refreshButton = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Refresh Marketplace"]'
-    )
+    const refreshButton = container.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')
     await act(async () => {
       fireEvent.click(refreshButton!)
       await Promise.resolve()
@@ -397,26 +576,37 @@ describe('Specialist Marketplace settings', () => {
       )
     })
 
-    const input = container.querySelector<HTMLInputElement>('#marketplace-repository')!
-    fireEvent.change(input, { target: { value: 'https://github.com/example/marketplace' } })
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('#marketplace-repository')).toBeNull()
+    expect(container.textContent).toContain('Example Specialist')
     await act(async () => {
       fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Inspect source')
+        Array.from(dialog.querySelectorAll('button')).find(
+          (button) => button.textContent === 'Add source'
         )!
       )
     })
-
-    expect(container.textContent).toContain('Signing key fingerprint')
-    expect(container.textContent).toContain('a'.repeat(64))
-
+    const input = dialog.querySelector<HTMLInputElement>('#marketplace-repository')!
+    expect(document.activeElement).toBe(input)
     await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Trust and add source')
-        )!
-      )
+      fireEvent.change(input, { target: { value: 'https://github.com/example/marketplace' } })
+      fireEvent.submit(dialog.querySelector('form')!)
     })
+    expect(dialog.textContent).toContain('Signing key fingerprint')
+    expect(dialog.textContent).toContain('a'.repeat(64))
+    await act(async () => {
+      fireEvent.change(input, {
+        target: { value: 'https://github.com/example/marketplace/tree/main' }
+      })
+    })
+    expect(dialog.textContent).not.toContain('Trust and add source')
+    expect(window.api.specialist.cancelMarketplaceCandidate).toHaveBeenCalledWith({
+      candidateToken: 'candidate'
+    })
+    await act(async () => fireEvent.submit(dialog.querySelector('form')!))
+    await act(async () => fireEvent.submit(dialog.querySelector('form')!))
+    expect(dialog.querySelector('form')).toBeNull()
+    expect(document.activeElement?.textContent).toBe('Add source')
     expect(window.api.specialist.addMarketplaceSource).toHaveBeenCalledWith({
       candidateToken: 'candidate'
     })
@@ -450,7 +640,7 @@ describe('Specialist Marketplace settings', () => {
       )
     })
 
-    const remove = container.querySelector<HTMLButtonElement>(
+    const remove = document.body.querySelector<HTMLButtonElement>(
       '[aria-label="Remove Example Marketplace"]'
     )
     expect(remove?.getAttribute('data-state')).toBe('closed')
@@ -489,12 +679,161 @@ describe('Specialist Marketplace settings', () => {
     })
 
     expect(container.textContent).toContain('Installed')
+    const installedAction = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Installed'
+    )
+    expect(installedAction?.querySelector('.resource-installed-action-label')).toMatchObject({
+      dataset: { installedLabel: 'Installed', uninstallLabel: 'Uninstall' }
+    })
+    await act(async () => fireEvent.pointerEnter(installedAction!))
+    expect(installedAction?.getAttribute('data-installed')).toBe('true')
+    await act(async () => fireEvent.pointerLeave(installedAction!))
+    const focusMatch = vi.spyOn(installedAction!, 'matches').mockReturnValue(true)
+    await act(async () => fireEvent.focusIn(installedAction!))
+    expect(installedAction?.getAttribute('data-installed')).toBe('true')
+    focusMatch.mockRestore()
     fireEvent.click(
       Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent?.trim() === 'Manage'
+        (button) => button.textContent?.trim() === 'View details'
       )!
     )
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
+  })
+
+  it('disables uninstall actions while another deletion is pending but leaves installs available', async () => {
+    const installed = { ...snapshot.specialists[0], installedVersion: '1.0.0' }
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
+      ...snapshot,
+      specialists: [installed, { ...snapshot.specialists[0], id: 'available' }]
+    })
+    useSpecialistStore.setState({
+      items: [{ id: installed.id, kind: 'custom', origin: 'marketplace' } as SpecialistListItem]
+    })
+    await act(async () =>
+      root.render(
+        <SpecialistMarketplace
+          view={{ kind: 'marketplace' }}
+          onNavigate={vi.fn()}
+          onUninstall={vi.fn()}
+          uninstallBusy
+          uninstallBusyId="another"
+        />
+      )
+    )
+    const buttons = [
+      ...container.querySelectorAll<HTMLButtonElement>('.skill-marketplace-install-action')
+    ]
+    expect(buttons[0].disabled).toBe(true)
+    expect(buttons[0].textContent).toBe('Installed')
+    expect(buttons[1].disabled).toBe(false)
+  })
+
+  it('dismisses the uninstall preview with Escape without opening confirmation', async () => {
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
+      ...snapshot,
+      specialists: [{ ...snapshot.specialists[0], installedVersion: '1.0.0' }]
+    })
+    useSpecialistStore.setState({
+      items: [
+        { id: 'example-specialist', kind: 'custom', origin: 'marketplace' } as SpecialistListItem
+      ]
+    })
+    const onUninstall = vi.fn()
+    await act(async () =>
+      root.render(
+        <SpecialistMarketplace
+          view={{ kind: 'marketplace' }}
+          onNavigate={vi.fn()}
+          onUninstall={onUninstall}
+        />
+      )
+    )
+    const button = container.querySelector<HTMLButtonElement>('.skill-marketplace-install-action')!
+    await act(async () => fireEvent.pointerEnter(button))
+    expect(button.getAttribute('data-installed')).toBe('false')
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => button.dispatchEvent(escape))
+    expect(escape.defaultPrevented).toBe(true)
+    expect(button.getAttribute('data-installed')).toBe('true')
+    expect(onUninstall).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'uses the live receipt when stale details reopen (auto install: %s)',
+    async (installRequested) => {
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      useMarketplaceStore.setState({
+        snapshot: {
+          ...snapshot,
+          specialists: [{ ...snapshot.specialists[0], version: '2.0.0', installedVersion: '2.0.0' }]
+        }
+      })
+
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            view={{
+              kind: 'marketplace-release',
+              sourceId: 'github-example',
+              id: 'example-specialist',
+              version: '2.0.0',
+              installedVersion: undefined,
+              installRequested
+            }}
+            onNavigate={vi.fn()}
+          />
+        )
+      })
+
+      expect(container.textContent).toContain('Installed')
+      expect(
+        Array.from(container.querySelectorAll('button')).find((button) =>
+          button.textContent?.includes('Manage')
+        )
+      ).toBeDefined()
+      expect(container.textContent).not.toContain('Install Specialist')
+      expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not offer a newer catalog update from an older installed release detail', async () => {
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    const onNavigate = vi.fn()
+    useMarketplaceStore.setState({
+      snapshot: {
+        ...snapshot,
+        specialists: [
+          {
+            ...snapshot.specialists[0],
+            version: '3.0.0',
+            installedVersion: '2.0.0',
+            updateAvailable: true
+          }
+        ]
+      }
+    })
+    await act(async () =>
+      root.render(
+        <SpecialistMarketplace
+          view={{
+            kind: 'marketplace-release',
+            sourceId: 'github-example',
+            id: 'example-specialist',
+            version: '2.0.0',
+            installedVersion: '2.0.0'
+          }}
+          onNavigate={onNavigate}
+        />
+      )
+    )
+    expect(container.textContent).not.toContain('Update Specialist')
+    await act(async () =>
+      fireEvent.click(
+        [...container.querySelectorAll('button')].find((button) => button.textContent === 'Manage')!
+      )
+    )
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
+    expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
   })
 
   it('keeps capability details collapsed while allowing every optional Skill to remain deselected', async () => {
@@ -526,6 +865,7 @@ describe('Specialist Marketplace settings', () => {
       )
     })
 
+    expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
     expect(container.textContent).toContain('0 of 1 included')
     expect(container.textContent).toContain('Publisher: Example Publisher')
     expect(container.textContent).toContain('Author: Example Author')
@@ -560,15 +900,18 @@ describe('Specialist Marketplace settings', () => {
         <SpecialistMarketplace view={{ kind: 'marketplace-sources' }} onNavigate={vi.fn()} />
       )
     })
-    const input = container.querySelector<HTMLInputElement>('#marketplace-repository')!
-    fireEvent.change(input, { target: { value: 'https://github.com/example/marketplace' } })
-    const findButton = (label: string): HTMLButtonElement =>
-      Array.from(container.querySelectorAll('button')).find((item) =>
-        item.textContent?.includes(label)
-      )!
-    expect(findButton('Inspect source').disabled).toBe(true)
-    // "Trust and add source" only renders after a successful inspection, which the disabled
-    // Inspect control makes unreachable in this surface.
+    expect(
+      [
+        ...container.querySelectorAll<HTMLButtonElement>('li.resource-marketplace-card button')
+      ].find((button) => button.textContent === 'Install')?.disabled
+    ).toBe(true)
+    const dialog = document.body.querySelector('[role="dialog"]')!
+    expect(dialog.querySelector('#marketplace-repository')).toBeNull()
+    expect(
+      Array.from(dialog.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Add source'
+      )?.disabled
+    ).toBe(true)
 
     await act(async () => {
       root.render(
@@ -648,72 +991,78 @@ describe('Specialist Marketplace settings', () => {
     expect(container.textContent).toContain('Example Specialist')
   })
 
-  it('pauses an update only when replacing local changes needs confirmation', async () => {
-    const onNavigate = vi.fn()
-    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
-    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockResolvedValue({
-      release: {},
-      package: {
-        candidateToken: 'update-candidate',
-        diagnostics: [],
-        installable: true,
-        overwrite: {
-          id: 'example-specialist',
-          target: 'custom',
-          currentVersion: '1.0.0',
-          incomingVersion: '2.0.0',
-          modifiedSinceImport: true,
-          hasImportBaseline: true
-        }
-      }
-    })
-    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
-      status: 'installed',
-      specialist: { id: 'example-specialist' }
-    })
-
-    await act(async () => {
-      root.render(
-        <SpecialistMarketplace
-          view={{
-            kind: 'marketplace-release',
-            sourceId: 'github-example',
+  it.each([false, true])(
+    'preserves update confirmation with card installation %s',
+    async (installRequested) => {
+      const onNavigate = vi.fn()
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      window.api.specialist.prepareMarketplaceInstall = vi.fn().mockResolvedValue({
+        release: {},
+        package: {
+          candidateToken: 'update-candidate',
+          diagnostics: [],
+          installable: true,
+          overwrite: {
             id: 'example-specialist',
-            version: '2.0.0',
-            installedVersion: '1.0.0',
-            updateAvailable: true
-          }}
-          onNavigate={onNavigate}
-        />
-      )
-    })
-    await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Update Specialist')
-        )!
-      )
-    })
-    expect(window.api.specialist.installMarketplace).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Package verified')
-    expect(container.textContent).toContain('Resolve the items below')
-    expect(container.textContent).toContain('Update from v1.0.0 to v2.0.0')
-    expect(container.textContent).toContain('Local changes')
-    expect(container.textContent).not.toContain('Back to Marketplace')
-    await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Replace local changes')
-        )!
-      )
-    })
-    expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
-      candidateToken: 'update-candidate',
-      confirmOverwrite: true,
-      skillConflictResolutions: []
-    })
-    expect(onNavigate).toHaveBeenCalledWith({ kind: 'list' })
-  })
+            target: 'custom',
+            currentVersion: '1.0.0',
+            incomingVersion: '2.0.0',
+            modifiedSinceImport: true,
+            hasImportBaseline: true
+          }
+        }
+      })
+      window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+        status: 'installed',
+        specialist: { id: 'example-specialist' }
+      })
+
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            view={{
+              kind: 'marketplace-release',
+              sourceId: 'github-example',
+              id: 'example-specialist',
+              version: '2.0.0',
+              installedVersion: '1.0.0',
+              updateAvailable: true,
+              installRequested
+            }}
+            onNavigate={onNavigate}
+          />
+        )
+      })
+      if (!installRequested) {
+        await act(async () => {
+          fireEvent.click(
+            [...container.querySelectorAll('button')].find((button) =>
+              button.textContent?.includes('Update Specialist')
+            )!
+          )
+        })
+      }
+      expect(window.api.specialist.installMarketplace).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('Package verified')
+      expect(container.textContent).toContain('Resolve the items below')
+      expect(container.textContent).toContain('Update from v1.0.0 to v2.0.0')
+      expect(container.textContent).toContain('Local changes')
+      expect(container.textContent).not.toContain('Back to Marketplace')
+      await act(async () => {
+        fireEvent.click(
+          Array.from(container.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Replace local changes')
+          )!
+        )
+      })
+      expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+        candidateToken: 'update-candidate',
+        confirmOverwrite: true,
+        skillConflictResolutions: []
+      })
+      expect(onNavigate).toHaveBeenCalledWith({ kind: 'list' })
+    }
+  )
 
   it('discards a prepared candidate when capability selections change', async () => {
     const releaseWithSkill = {
@@ -801,6 +1150,7 @@ describe('Specialist Marketplace settings', () => {
       sourceId: 'github-example',
       specialistId: 'example-specialist',
       version: '2.0.0',
+      progressId: expect.any(String),
       selectedSkillIds: ['analysis-skill'],
       selectedConnectorIds: []
     })
@@ -808,11 +1158,92 @@ describe('Specialist Marketplace settings', () => {
       sourceId: 'github-example',
       specialistId: 'example-specialist',
       version: '2.0.0',
+      progressId: expect.any(String),
       selectedSkillIds: [],
       selectedConnectorIds: []
     })
     expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
       candidateToken: 'fresh-candidate',
+      skillConflictResolutions: []
+    })
+  })
+
+  it('restores the exact capability selection of a retained candidate after reopening', async () => {
+    const selectedRelease = {
+      ...release,
+      defaultSkillIds: ['analysis-skill'],
+      skills: [{ id: 'analysis-skill', displayName: 'Analysis Skill', description: '' }],
+      defaultConnectorIds: ['optional-connector'],
+      connectors: [{ id: 'optional-connector', required: false }]
+    }
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(selectedRelease)
+    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockResolvedValue({
+      release: selectedRelease,
+      package: {
+        candidateToken: 'retained-selection',
+        diagnostics: [],
+        installable: true,
+        overwrite: {
+          id: 'example-specialist',
+          target: 'custom',
+          currentVersion: '1.0.0',
+          incomingVersion: '2.0.0',
+          modifiedSinceImport: true,
+          hasImportBaseline: true
+        }
+      }
+    })
+    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+      status: 'installed',
+      specialist: { id: 'example-specialist' }
+    })
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () =>
+        root.render(<SpecialistMarketplace key={key} view={detail} onNavigate={vi.fn()} />)
+      )
+    }
+    const click = async (label: string): Promise<void> => {
+      await act(async () =>
+        fireEvent.click(
+          [...container.querySelectorAll('button')].find((button) =>
+            button.textContent?.startsWith(label)
+          )!
+        )
+      )
+    }
+    await render('first')
+    await click('Skills')
+    await click('Connectors')
+    await act(async () => {
+      for (const checkbox of container.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"]'
+      )) {
+        fireEvent.click(checkbox)
+      }
+    })
+    await click('Install Specialist')
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedSkillIds: [], selectedConnectorIds: [] })
+    )
+    await render('reopened')
+    await click('Skills')
+    await click('Connectors')
+    expect(
+      [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(
+        (input) => input.checked
+      )
+    ).toEqual([false, false])
+    await click('Replace local changes')
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+    expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+      candidateToken: 'retained-selection',
+      confirmOverwrite: true,
       skillConflictResolutions: []
     })
   })
@@ -923,72 +1354,329 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
-  it('shows streamed package download progress while preparing an install', async () => {
-    const prepared =
-      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
-    let reportProgress:
-      Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0] | undefined
+  it('prepares a fresh candidate after a thrown install failure and reopening details', async () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
-    window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
-      reportProgress = listener
-      return vi.fn()
-    })
-    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
-    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
-      status: 'installed',
-      specialist: { id: 'example-specialist' },
-      provenanceLinked: true
-    })
-
-    await act(async () => {
-      root.render(
-        <SpecialistMarketplace
-          view={{
-            kind: 'marketplace-release',
-            sourceId: 'github-example',
-            id: 'example-specialist',
-            version: '2.0.0'
-          }}
-          onNavigate={vi.fn()}
-        />
+    window.api.specialist.prepareMarketplaceInstall = vi
+      .fn()
+      .mockResolvedValueOnce({
+        release,
+        package: { candidateToken: 'consumed', diagnostics: [], installable: true }
+      })
+      .mockResolvedValueOnce({
+        release,
+        package: { candidateToken: 'fresh', diagnostics: [], installable: true }
+      })
+    window.api.specialist.installMarketplace = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('install failed'))
+      .mockResolvedValueOnce({
+        status: 'installed',
+        specialist: { id: 'example-specialist' },
+        provenanceLinked: true
+      })
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () =>
+        root.render(<SpecialistMarketplace key={key} view={detail} onNavigate={vi.fn()} />)
       )
-    })
-    await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Install Specialist')
-        )!
+    }
+    const clickInstall = async (): Promise<void> => {
+      await act(async () =>
+        fireEvent.click(
+          [...container.querySelectorAll('button')].find(
+            (button) => button.textContent === 'Install Specialist'
+          )!
+        )
       )
-      await Promise.resolve()
+    }
+    await render('first')
+    await clickInstall()
+    expect(container.textContent).toContain('Could not install this Specialist.')
+    expect(container.textContent).not.toContain('Package verified')
+    expect(window.api.specialist.cancelMarketplaceCandidate).toHaveBeenCalledWith({
+      candidateToken: 'consumed'
     })
+    await render('reopened')
+    await clickInstall()
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(2)
+    expect(window.api.specialist.installMarketplace).toHaveBeenLastCalledWith({
+      candidateToken: 'fresh',
+      skillConflictResolutions: []
+    })
+  })
 
-    const progress = container.querySelector('[role="progressbar"]')
-    expect(progress?.getAttribute('data-indeterminate')).toBe('true')
+  it.each(['preview', 'failure', 'recovery'] as const)(
+    'restores background %s state on card re-entry without another download',
+    async (outcome) => {
+      const prepared =
+        deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
+      window.api.specialist.installMarketplace =
+        outcome === 'failure'
+          ? vi.fn().mockRejectedValue(new Error('offline'))
+          : vi.fn().mockResolvedValue({
+              status: 'installed',
+              specialist: { id: 'example-specialist' },
+              provenanceLinked: false
+            })
+      const detail = {
+        kind: 'marketplace-release' as const,
+        sourceId: 'github-example',
+        id: 'example-specialist',
+        version: '2.0.0',
+        installRequested: true
+      }
+      const render = async (key: string): Promise<void> => {
+        await act(async () =>
+          root.render(
+            <SpecialistMarketplace
+              key={key}
+              view={key === 'closed' ? { kind: 'marketplace' } : detail}
+              onNavigate={vi.fn()}
+            />
+          )
+        )
+      }
+      await render('first')
+      await render('closed')
+      await act(async () =>
+        prepared.resolve({
+          release,
+          package: {
+            candidateToken: 'retained',
+            diagnostics: [],
+            installable: true,
+            ...(outcome === 'preview'
+              ? {
+                  overwrite: {
+                    id: 'example-specialist',
+                    target: 'custom',
+                    currentVersion: '1.0.0',
+                    incomingVersion: '2.0.0',
+                    modifiedSinceImport: true,
+                    hasImportBaseline: true
+                  }
+                }
+              : {})
+          }
+        })
+      )
+      await render('reopened')
+      expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain(
+        outcome === 'preview'
+          ? 'Replace local changes'
+          : outcome === 'failure'
+            ? 'Could not install this Specialist.'
+            : 'Marketplace status is still being recovered.'
+      )
+      if (outcome === 'preview') {
+        expect(window.api.specialist.installMarketplace).not.toHaveBeenCalled()
+        await act(async () =>
+          fireEvent.click(
+            [...container.querySelectorAll('button')].find(
+              (button) => button.textContent === 'Replace local changes'
+            )!
+          )
+        )
+        expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+        expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+          candidateToken: 'retained',
+          confirmOverwrite: true,
+          skillConflictResolutions: []
+        })
+      }
+    }
+  )
 
-    await act(async () => {
-      reportProgress?.({
+  it.each(['desktop', 'web'])(
+    'shows package download progress on %s only while preparing an install',
+    async (surface) => {
+      vi.useFakeTimers()
+      const prepared =
+        deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+      let reportProgress:
+        Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0] | undefined
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      const sample = {
         sourceId: 'github-example',
         specialistId: 'example-specialist',
         version: '2.0.0',
+        progressId: '',
         transferred: 50,
         total: 100,
         percent: 50
+      }
+      const query = vi.fn().mockResolvedValue(sample)
+      if (surface === 'desktop') {
+        window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
+          reportProgress = listener
+          return vi.fn()
+        })
+      } else {
+        window.api.specialist.getMarketplaceDownloadProgress = query
+      }
+      window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
+      window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+        status: 'installed',
+        specialist: { id: 'example-specialist' },
+        provenanceLinked: true
       })
+
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            view={{
+              kind: 'marketplace-release',
+              sourceId: 'github-example',
+              id: 'example-specialist',
+              version: '2.0.0'
+            }}
+            onNavigate={vi.fn()}
+          />
+        )
+      })
+      await act(async () => {
+        fireEvent.click(
+          Array.from(container.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Install Specialist')
+          )!
+        )
+        await Promise.resolve()
+      })
+
+      expect(
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Installing…'
+        )?.disabled
+      ).toBe(true)
+      const progress = container.querySelector('[role="progressbar"]')
+      expect(progress?.getAttribute('data-indeterminate')).toBe('true')
+      sample.progressId = vi.mocked(
+        window.api.specialist.prepareMarketplaceInstall
+      ).mock.calls[0][0].progressId!
+
+      await act(async () => {
+        if (surface === 'desktop') reportProgress?.(sample)
+        else await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(progress?.getAttribute('aria-valuenow')).toBe('50')
+      expect(container.textContent).toContain('50 B / 100 B / 50%')
+
+      await act(async () => {
+        prepared.resolve({
+          release,
+          package: { candidateToken: 'candidate', diagnostics: [], installable: true }
+        })
+        await prepared.promise
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(query).toHaveBeenCalledTimes(surface === 'web' ? 1 : 0)
+      expect(container.querySelector('[role="progressbar"]')).toBeNull()
+      expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+        candidateToken: 'candidate',
+        skillConflictResolutions: []
+      })
+    }
+  )
+
+  it('continues a background installation after the release view is closed', async () => {
+    const first =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    const listeners: Array<
+      Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0]
+    > = []
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
+      listeners.push(listener)
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      }
     })
-    expect(progress?.getAttribute('aria-valuenow')).toBe('50')
-    expect(container.textContent).toContain('50 B / 100 B / 50%')
+    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(first.promise)
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            key={key}
+            view={key === 'closed' ? { kind: 'marketplace' } : detail}
+            onNavigate={vi.fn()}
+          />
+        )
+      })
+    }
+    const clickInstall = async (): Promise<void> => {
+      await act(async () => {
+        fireEvent.click(
+          Array.from(container.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Install Specialist')
+          )!
+        )
+      })
+    }
+
+    await render('first')
+    await clickInstall()
+    const firstId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[0][0]
+      .progressId
+    await render('closed')
+    await render('retry')
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(1)
+    const secondId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[0][0]
+      .progressId
+    expect(secondId).toBe(firstId)
 
     await act(async () => {
-      prepared.resolve({
-        release,
-        package: { candidateToken: 'candidate', diagnostics: [], installable: true }
-      })
-      await prepared.promise
+      listeners.forEach((listener) =>
+        listener({
+          sourceId: detail.sourceId,
+          specialistId: detail.id,
+          version: detail.version,
+          progressId: firstId,
+          transferred: 60,
+          total: 100,
+          percent: 60
+        })
+      )
     })
-    expect(container.querySelector('[role="progressbar"]')).toBeNull()
-    expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
-      candidateToken: 'candidate',
-      skillConflictResolutions: []
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '60'
+    )
+    await act(async () => {
+      listeners.forEach((listener) =>
+        listener({
+          sourceId: detail.sourceId,
+          specialistId: detail.id,
+          version: detail.version,
+          progressId: firstId,
+          transferred: 10,
+          total: 100,
+          percent: 10
+        })
+      )
+    })
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '10'
+    )
+
+    await act(async () => {
+      first.reject(new Error('background download ended'))
+      await first.promise.catch(() => undefined)
     })
   })
 

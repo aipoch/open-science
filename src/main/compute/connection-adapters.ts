@@ -139,10 +139,12 @@ const withoutInheritedAuthenticationOptions = (args: readonly string[]): string[
   return result
 }
 
-const askpassResourcePath = (name: string): string =>
-  runtimeMetadata().packaged
-    ? join(runtimeMetadata().resourcesPath, 'app.asar.unpacked', 'resources', name)
-    : join(runtimeMetadata().applicationPath, 'resources', name)
+const askpassResourcePath = (name: string): string => {
+  const { applicationPath, packaged, resourcesPath } = runtimeMetadata()
+  return packaged && process.versions.electron
+    ? join(resourcesPath, 'app.asar.unpacked', 'resources', name)
+    : join(applicationPath, 'resources', name)
+}
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -407,16 +409,24 @@ class PasswordSshAdapter implements ComputeConnectionAdapter {
     return {
       run: async (command, options) =>
         withAskpass(async (askpass) => {
+          const { preserveRemoteCommandErrors, ...runOptions } = options
           const result = await this.runner.run(target, command, {
-            ...options,
+            ...runOptions,
             env: askpass.env,
             signal: request.signal ?? options.signal
           })
-          const failure = classifyPasswordConnectionFailure(
-            result,
-            askpass,
-            !REMOTE_COMMAND_STATUS_INTENTS.has(request.intent)
-          )
+          const completedCommand =
+            preserveRemoteCommandErrors &&
+            !result.timedOut &&
+            result.exitCode !== null &&
+            result.exitCode !== 255
+          const failure = completedCommand
+            ? undefined
+            : classifyPasswordConnectionFailure(
+                result,
+                askpass,
+                !REMOTE_COMMAND_STATUS_INTENTS.has(request.intent)
+              )
           if (failure) throw failure
           return {
             ...result,

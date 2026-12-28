@@ -1,6 +1,10 @@
 import { expect, expectTypeOf, it, vi } from 'vitest'
 import { createProvider, type ClassificationModel, type ProviderConfiguration } from '../client'
-import { getProviderDefinition, getProviderModels } from '../providers'
+import {
+  getProviderDefinition,
+  getProviderModels,
+  resolveLocalModelCatalogOptions
+} from '../providers'
 import { getVendorModelIds } from './lookup'
 import type { ModelIdentity } from '../models/types'
 
@@ -383,7 +387,9 @@ it.each([
       text: 'answer',
       stopReason: 'end_turn'
     })
-    expect(fetch.mock.calls[0][0]).toBe(url)
+    expect(String(fetch.mock.calls[0][0])).toMatch(
+      new RegExp(`^${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\?|$)`)
+    )
     expect(new Headers(fetch.mock.calls[0][1]?.headers).get(header!)).toBe(
       header === 'x-api-key' ? 'secret' : 'Bearer secret'
     )
@@ -505,23 +511,70 @@ it('preserves classification cancellation and response transport errors rather t
 it.each([
   ['deepseek', undefined, 'https://api.deepseek.com/v1/models', 'authorization'],
   ['anthropic', undefined, 'https://api.anthropic.com/v1/models', 'x-api-key'],
-  ['xai', undefined, 'https://api.x.ai/v1/models', 'authorization'],
   ['stepfun', 'global', 'https://api.stepfun.ai/v1/models', 'authorization']
 ])(
   'discovers %s models with the same connection credentials and region',
   async (id, region, url, header) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-      Response.json({ data: [{ id: 'new-model' }] })
+      Response.json({
+        data: [{ id: 'new-model' }],
+        ...(id === 'anthropic' ? { has_more: false } : {})
+      })
     )
     const provider = createProvider({ id: id!, region, key: 'secret', fetch })
     expect(provider.supportsModelDiscovery).toBe(true)
     await expect(provider.listModels()).resolves.toMatchObject({ ok: true, models: ['new-model'] })
-    expect(fetch.mock.calls[0][0]).toBe(url)
+    expect(String(fetch.mock.calls[0][0])).toMatch(
+      new RegExp(`^${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\?|$)`)
+    )
     expect(new Headers(fetch.mock.calls[0][1]?.headers).get(header!)).toBe(
       header === 'x-api-key' ? 'secret' : 'Bearer secret'
     )
   }
 )
+
+it.each(['opencode', 'opencode-go'])('discovers a new routable chat model on %s', async (id) => {
+  const route = 'https://opencode.ai/inference/v1'
+  const fetch: typeof globalThis.fetch = async () =>
+    Response.json({
+      data: [
+        { id: 'new-chat', type: 'chat', api: { responses: { base_url: route } } },
+        { id: 'new-embedding', type: 'embedding' }
+      ]
+    })
+  const result = await createProvider({ id, fetch }).listModels()
+  expect(result).toMatchObject({
+    ok: true,
+    models: ['new-chat'],
+    catalog: [{ id: 'new-chat', routes: { responses: route } }]
+  })
+})
+
+it('enriches only listed xAI language models with their reported context windows', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ models: [{ id: 'grok-4.7', name: 'Grok 4.7' }] }))
+    .mockResolvedValueOnce(
+      Response.json({
+        data: [
+          { id: 'grok-4.7', context_length: 131072 },
+          { id: 'image-only', context_length: 4096 }
+        ]
+      })
+    )
+  const provider = createProvider({ id: 'xai', key: 'secret', fetch })
+  await expect(provider.listModels()).resolves.toMatchObject({
+    ok: true,
+    models: ['grok-4.7'],
+    catalog: [{ id: 'grok-4.7', name: 'Grok 4.7', contextWindow: 131072 }]
+  })
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    'https://api.x.ai/v1/language-models',
+    'https://api.x.ai/v1/models'
+  ])
+  for (const [, init] of fetch.mock.calls)
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer secret')
+})
 
 it('snapshots an explicit discovery endpoint and retains per-call resource limits', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
@@ -539,6 +592,46 @@ it('snapshots an explicit discovery endpoint and retains per-call resource limit
     'https://first.test/models',
     'https://first.test/models'
   ])
+})
+
+it('forwards explicit discovery options alongside a custom discovery URL', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({
+      data: [
+        {
+          id: 'openai/gpt-5.4',
+          display_name: 'GPT-5.4',
+          context_window: 1_000_000,
+          max_output_tokens: 64_000,
+          reasoning: true,
+          reasoning_levels: ['low', 'medium', 'high'],
+          modalities: { input: ['text', 'image', 'video'] }
+        }
+      ]
+    })
+  )
+  const provider = createProvider({
+    id: 'custom',
+    fetch,
+    discovery: {
+      url: 'http://127.0.0.1:3425/v1/models',
+      options: resolveLocalModelCatalogOptions('magpie')
+    }
+  })
+  await expect(provider.listModels()).resolves.toMatchObject({
+    ok: true,
+    models: ['openai/gpt-5.4'],
+    catalog: [
+      {
+        id: 'openai/gpt-5.4',
+        name: 'GPT-5.4',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
+        supportsImageInput: true,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
+      }
+    ]
+  })
 })
 
 it.each(['custom', 'typesafe', 'local'])(

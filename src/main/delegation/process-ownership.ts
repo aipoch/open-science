@@ -553,7 +553,7 @@ export class DelegatedProcessOwnership {
             })
           }
         : {}),
-      settled: ({ reaped, diagnostics }) => {
+      settled: ({ reaped, diagnostics, candidateSamples }) => {
         if (reaped) this.remove(receipt)
         else {
           receipt.phase = 'cleanup-pending'
@@ -562,7 +562,8 @@ export class DelegatedProcessOwnership {
           log.warn('delegated process cleanup unconfirmed', {
             ...scope,
             receiptId: receipt.receiptId,
-            diagnostics
+            diagnostics,
+            candidateSamples
           })
         }
       }

@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures, resolveFigureCaption, deduplicateFigureCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))
@@ -116,4 +116,38 @@ it('retains below-title recovery without a competing following caption', () => {
   f.captions = f.captions.slice(0, 1)
   f.page.lines = f.page.lines.slice(0, 1)
   expect(associateFigures(f.page, f.captions)[0].rect).toEqual([60, 150, 540, 280])
+})
+
+it('removes only the unresolved first-line prefix of an expanded caption at the same native origin', () => {
+  const short = {
+    page: 2,
+    rect: [50, 60, 450, 72],
+    text: 'Figure 7. The independent experimental observations were'
+  }
+  const owner = {
+    page: 1,
+    region: [0.1, 0.5, 0.9, 0.9],
+    caption: {
+      ...short,
+      rect: [50, 60, 470, 128],
+      text: short.text + ' collected across repeated native source measurements.'
+    }
+  }
+  const unresolved = { page: 2, caption: short }
+  expect(deduplicateFigureCaptions([owner, unresolved])).toEqual([owner])
+  for (const change of [
+    'disjoint-origin',
+    'different-title',
+    'unresolved-owner',
+    'longer-unresolved'
+  ]) {
+    const a = structuredClone(owner),
+      b = structuredClone(unresolved)
+    if (change === 'disjoint-origin') b.caption.rect = [50, 160, 450, 172]
+    if (change === 'different-title')
+      b.caption.text = 'Figure 8. The independent experimental observations were'
+    if (change === 'unresolved-owner') Object.assign(a, { region: undefined })
+    if (change === 'longer-unresolved') b.caption.text += ' separately reviewed.'
+    expect(deduplicateFigureCaptions([a, b])).toHaveLength(2)
+  }
 })

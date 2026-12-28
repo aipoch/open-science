@@ -32,9 +32,15 @@ const namedPipePath = (name: string): string =>
     ? `\\\\.\\pipe\\open-science-${name}-${process.pid}-${randomUUID()}`
     : join(realpathSync('/tmp'), `os-${process.pid}-${randomUUID().slice(0, 8)}.sock`)
 
-const listen = (server: Server, target: { host: string } | { socketPath: string }): Promise<void> =>
+const listen = (
+  server: Server,
+  target: { host: string; port: number } | { socketPath: string }
+): Promise<void> =>
   new Promise((resolve, reject) => {
-    const onError = (error: Error): void => reject(error)
+    const onError = (error: Error): void => {
+      server.off('listening', onListening)
+      reject(error)
+    }
     server.once('error', onError)
     const onListening = (): void => {
       server.off('error', onError)
@@ -42,30 +48,97 @@ const listen = (server: Server, target: { host: string } | { socketPath: string 
     }
 
     if ('socketPath' in target) server.listen(target.socketPath, onListening)
-    else server.listen(0, target.host, onListening)
+    else server.listen(target.port, target.host, onListening)
   })
 
 // Windows child processes can be blocked from app-owned loopback TCP by host security software.
 // Use a named pipe there; other platforms retain the established loopback HTTP transport.
 const listenForLocalRpc = async (
   server: Server,
-  options: LocalRpcListenOptions
+  options: LocalRpcListenOptions,
+  published?: LocalRpcTransport
 ): Promise<LocalRpcTransport> => {
   const transport =
     options.transport ?? (process.platform === 'win32' ? ('pipe' as const) : ('tcp' as const))
 
   if (transport === 'pipe') {
-    const socketPath = namedPipePath(options.name)
+    const socketPath = published?.socketPath ?? namedPipePath(options.name)
     await listen(server, { socketPath })
     return { endpoint: 'http://localhost', socketPath }
   }
 
-  await listen(server, { host: options.host ?? '127.0.0.1' })
+  const endpoint = published && new URL(published.endpoint)
+  await listen(server, {
+    host: endpoint?.hostname.replace(/^\[|\]$/g, '') ?? options.host ?? '127.0.0.1',
+    port: endpoint ? Number(endpoint.port || 80) : 0
+  })
   const address = server.address()
   if (typeof address !== 'object' || address === null) {
     throw new Error('Local RPC server did not return a TCP address.')
   }
-  return { endpoint: `http://${address.address}:${address.port}` }
+  const host = address.family === 'IPv6' ? `[${address.address}]` : address.address
+  return { endpoint: `http://${host}:${address.port}` }
+}
+
+// A published MCP/RPC address is held by external clients. Restore the listener at
+// exactly that address without touching the owner's sessions or replaying requests.
+class RecoverableLocalRpcListener {
+  private published?: LocalRpcTransport
+  private starting?: Promise<LocalRpcTransport>
+  private healthCheck?: ReturnType<typeof setInterval>
+  private stopped = false
+
+  constructor(
+    readonly server: Server,
+    private readonly options: LocalRpcListenOptions,
+    private readonly reportError: (error: unknown) => void
+  ) {
+    server.on('close', () => this.recover())
+    server.on('error', (error) => {
+      if (this.stopped || this.starting) return
+      this.reportError(error)
+      this.recover()
+    })
+  }
+
+  async ensureListening(): Promise<LocalRpcTransport> {
+    if (this.stopped) throw new Error('Local RPC listener was stopped.')
+    if (this.starting) return this.starting
+    if (this.server.listening && this.published) return this.published
+    this.starting = listenForLocalRpc(this.server, this.options, this.published)
+      .then((connection) => {
+        if (this.stopped) throw new Error('Local RPC listener was stopped.')
+        this.published = connection
+        // Node defers 'close' until existing sockets drain. A long-running call
+        // must not prevent other Sessions from reaching their published address.
+        this.healthCheck ??= setInterval(() => this.recover(), 2000).unref()
+        return connection
+      })
+      .catch((error) => {
+        if (!this.stopped) this.reportError(error)
+        throw error
+      })
+      .finally(() => {
+        this.starting = undefined
+      })
+    return this.starting
+  }
+
+  private recover(): void {
+    if (!this.stopped && this.published && !this.server.listening && !this.starting)
+      void this.ensureListening().catch(() => {})
+  }
+
+  stopRecovery(): Promise<void> | undefined {
+    this.stopped = true
+    clearInterval(this.healthCheck)
+    // Let an in-flight bind settle before the owner closes its socket. Closing
+    // during DNS resolution can prevent Node from emitting either startup event.
+    return this.starting?.then(
+      () => {},
+      () => {}
+    )
+  }
 }
 
 const localRpcServerLogFields = (server: Server): LocalRpcServerLogFields => {
@@ -246,6 +319,7 @@ const fetchLongLivedLocalRpc = async (
 }
 
 export {
+  RecoverableLocalRpcListener,
   fetchLocalRpc,
   fetchLongLivedLocalRpc,
   fetchOverSocket,

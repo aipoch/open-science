@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createInitialPreviewWorkbenchState,
+  createSessionArtifactsPreviewItem,
   usePreviewWorkbenchStore,
   type PreviewFileItem,
   type PreviewSourceItem,
@@ -87,7 +88,7 @@ const { PreviewPanel } = await import('./PreviewPanel')
 const createFileItem = (overrides: Partial<PreviewFileItem>): PreviewFileItem => ({
   id: 'item-1',
   sessionId: 'session-1',
-  projectId: 'default',
+  projectId: usePreviewWorkbenchStore.getState().activeProjectId ?? 'default',
   managedFileId: 'item-1',
   title: 'file-1.png',
   type: 'file',
@@ -150,7 +151,7 @@ describe('PreviewPanel', () => {
               isMainFrame: true,
               isInPlace: false
             }
-          : state.phase === 'loaded' || state.failure === 'http'
+          : state.phase === 'loaded'
             ? {
                 name: 'did-frame-navigate',
                 url: state.currentUrl,
@@ -205,6 +206,139 @@ describe('PreviewPanel', () => {
       root.render(strict ? <StrictMode>{panel}</StrictMode> : panel)
     })
   }
+
+  it('coalesces attachment refreshes, reflects Skill deletion and excludes a same-name artifact', async () => {
+    const partial = {
+      kind: 'skill',
+      name: 'Methods',
+      sessionTitle: 'Analysis',
+      items: [
+        { name: 'Methods', status: 'imported' },
+        { name: 'Review', status: 'missing' }
+      ]
+    } as const
+    const initial = Promise.withResolvers<typeof partial>()
+    const inFlight = Promise.withResolvers<typeof partial>()
+    const late = Promise.withResolvers<typeof partial>()
+    const query = vi
+      .fn()
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(inFlight.promise)
+      .mockResolvedValueOnce({
+        ...partial,
+        items: partial.items.map((item) => ({ ...item, status: 'missing' }))
+      })
+      .mockReturnValueOnce(late.promise)
+    window.api.packageAttachments = {
+      resourceStatus: query
+    } as unknown as Window['api']['packageAttachments']
+    const catalog = new EventTarget()
+    window.api.settings = {
+      ...window.api.settings,
+      onSkillCatalogChanged: (listener) => {
+        const refresh = (): void => listener(undefined)
+        catalog.addEventListener('change', refresh)
+        return () => catalog.removeEventListener('change', refresh)
+      }
+    }
+    const workbench = usePreviewWorkbenchStore.getState()
+    const file = { title: 'SKILL.md', name: 'SKILL.md', format: 'markdown' } as const
+    workbench.upsertAndActivateItem(
+      createFileItem({
+        ...file,
+        source: 'packageAttachment',
+        path: 'att_methods:' + 'a'.repeat(64),
+        attachmentResource: { kind: 'skill', importedSession: true }
+      })
+    )
+    await renderPanel()
+    const island = (): Element | null =>
+      container.querySelector('[data-testid="package-resource-import-status"]')
+    expect(island()?.textContent).toContain('Checking import status')
+    const statusLevel = (): string | null | undefined =>
+      island()?.querySelector('[data-alert-level]')?.getAttribute('data-alert-level')
+    expect(statusLevel()).toBe('info')
+    await act(async () => initial.resolve(partial))
+    expect(island()?.textContent).toContain('Imported 1 of 2')
+    expect(statusLevel()).toBe('warning')
+    await act(async () => {
+      catalog.dispatchEvent(new Event('change'))
+    })
+    expect(query).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(query).toHaveBeenCalledTimes(2)
+    await act(async () => inFlight.resolve(partial))
+    expect(query).toHaveBeenCalledTimes(3)
+    expect(island()?.textContent).toContain('This Skill has not been imported')
+
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      catalog.dispatchEvent(new Event('change'))
+    })
+    expect(query).toHaveBeenCalledTimes(4)
+    query.mockClear()
+    await act(async () => {
+      workbench.upsertAndActivateItem(
+        createFileItem({ ...file, id: 'ordinary', path: '/workspace/SKILL.md' })
+      )
+    })
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      catalog.dispatchEvent(new Event('change'))
+      late.resolve(partial)
+    })
+    expect(query).not.toHaveBeenCalled()
+    expect(island()).toBeNull()
+  })
+
+  it('labels artifact tabs by their source session and follows renames', async () => {
+    const sessions: ChatSession[] = ['RNA analysis', 'Sample QC'].map((title, index) => ({
+      id: 'session-' + index,
+      projectId: 'default',
+      title,
+      cwd: '/workspace',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1
+    }))
+    const previous = useSessionStore.getState()
+    useSessionStore.setState({ sessions, selectedSessionId: sessions[1].id })
+    try {
+      const workbench = usePreviewWorkbenchStore.getState()
+      for (const session of sessions) {
+        workbench.upsertAndActivateItem(
+          createSessionArtifactsPreviewItem(session.id, session.projectId)
+        )
+      }
+      await renderPanel()
+      const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      expect(tabs.map((tab) => tab.textContent)).toEqual([
+        'Artifacts · RNA analysis',
+        'Artifacts · Sample QC'
+      ])
+      await act(async () => {
+        useSessionStore.setState({
+          sessions: [{ ...sessions[0], title: 'RNA follow-up' }, sessions[1]]
+        })
+      })
+      expect(tabs.map((tab) => tab.title)).toEqual([
+        'Artifacts · RNA follow-up',
+        'Artifacts · Sample QC'
+      ])
+      expect(tabs[0].textContent).toBe(tabs[0].title)
+    } finally {
+      await act(async () => {
+        useSessionStore.setState({
+          sessions: previous.sessions,
+          selectedSessionId: previous.selectedSessionId
+        })
+      })
+    }
+  })
 
   it('forwards one annotation port through the desktop and fullscreen file surface', async () => {
     const annotation: Annotation = {
@@ -622,9 +756,9 @@ describe('PreviewPanel', () => {
             currentUrl,
             navigationId: 2,
             phase,
-            httpStatusCode: phase === 'failed' ? 404 : 200,
-            httpStatusText: phase === 'failed' ? 'Not Found' : 'OK',
-            ...(phase === 'failed' ? { failure: 'http' } : {})
+            ...(phase === 'failed'
+              ? { failure: 'network', errorCode: -102, errorDescription: 'ERR_CONNECTION_REFUSED' }
+              : { httpStatusCode: 200, httpStatusText: 'OK' })
           })
         })
         expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
@@ -755,6 +889,8 @@ describe('PreviewPanel', () => {
     expect(vi.getTimerCount()).toBe(0)
 
     await act(async () => {
+      // A fast navigation can finish before React commits the loading update.
+      sourcePreviewListener?.({ phase: 'loading', currentUrl: 'https://example.com/paper' })
       sourcePreviewListener?.({
         navigationId: 1,
         sourceUrl: 'https://example.com/paper',
@@ -769,6 +905,16 @@ describe('PreviewPanel', () => {
     await act(async () => vi.advanceTimersByTimeAsync(250))
     expect(container.querySelector('[data-source-preview-progress]')).toBeNull()
     expect(container.querySelector('[data-source-preview-skeleton]')).toBeNull()
+
+    await act(async () => {
+      container.querySelector('[data-source-preview-frame]')!.dispatchEvent(
+        Object.assign(new Event('did-navigate-in-page'), {
+          isMainFrame: true,
+          url: 'https://example.com/paper#results'
+        })
+      )
+    })
+    expect(container.querySelector('[data-source-preview-progress]')).toBeNull()
   })
 
   it('shows a retryable ErrorNotice with the blocked-frame failure reason', async () => {
@@ -791,7 +937,7 @@ describe('PreviewPanel', () => {
 
     const alert = container.querySelector<HTMLElement>('[data-source-preview-error]')
     expect(alert?.textContent).toContain('Could not load this source')
-    expect(alert?.textContent).toContain('This source does not allow embedded previews.')
+    expect(alert?.textContent).toContain('A security policy blocked this page in the sidebar.')
     const diagnostics = alert!.querySelector('details')!
     expect(diagnostics.open).toBe(false)
     expect(diagnostics.textContent).toContain('ERR_BLOCKED_BY_RESPONSE (-27)')

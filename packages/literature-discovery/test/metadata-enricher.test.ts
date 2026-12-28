@@ -149,7 +149,7 @@ const regressionEnricher = (
 }
 
 const crossref = (message: Record<string, unknown>): Response =>
-  new Response(JSON.stringify({ message }))
+  new Response(JSON.stringify({ message: { DOI: '10.1000/example', ...message } }))
 
 describe('LiteratureMetadataEnricher', () => {
   it.each([
@@ -862,7 +862,7 @@ it('requires a fresh search before applying a persisted legacy review', async ()
 })
 
 it('accepts a valid JSON response exactly at the byte limit', async () => {
-  const empty = JSON.stringify({ message: { extra: '' } })
+  const empty = JSON.stringify({ message: { DOI: '10.1000/example', extra: '' } })
   const { enricher } = regressionEnricher(
     item,
     crossref({ extra: 'a'.repeat(2 * 1024 * 1024 - Buffer.byteLength(empty)) })
@@ -1089,6 +1089,30 @@ it('does not fall back to an old PMID after the user enters a replacement DOI', 
     })
   ).rejects.toThrow()
   expect(fetchFn.mock.calls.some(([url]) => String(url).includes('12345678'))).toBe(false)
+})
+
+it('preserves a temporary DOI source failure when the alternate PMID has no record', async () => {
+  const enricher = new LiteratureMetadataEnricher(
+    {
+      get: async () => ({
+        ...view,
+        item: {
+          ...item,
+          identifiers: [
+            ...item.identifiers,
+            { scheme: 'pmid', value: '12345678', isPrimary: false }
+          ]
+        }
+      }),
+      getMetadataCommitReceipt: async () => null,
+      applyMetadata: vi.fn()
+    },
+    async (url) =>
+      new Response(null, { status: new URL(String(url)).host === 'api.datacite.org' ? 429 : 404 })
+  )
+  await expect(enricher.complete({ mode: 'preview', itemId: view.id })).rejects.toMatchObject({
+    failure: { source: 'datacite', reason: 'rate-limit' }
+  })
 })
 
 it('rejects a conflicting secondary identifier rather than mixing two papers', async () => {

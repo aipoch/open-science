@@ -4,6 +4,8 @@ export type InterfaceScale = (typeof INTERFACE_SCALE_OPTIONS)[number]
 export type InterfaceScaleShortcut = 'increase' | 'decrease' | 'reset'
 
 export const INTERFACE_SCALE_SHORTCUT_CHANNEL = 'shortcut:interface-scale'
+export const INTERFACE_SCALE_SHORTCUT_INTENT_CHANNEL = 'shortcut:interface-scale-intent'
+export const INTERFACE_SCALE_SHORTCUT_EVENT = 'open-science:interface-scale-shortcut'
 
 export const isInterfaceScale = (value: unknown): value is InterfaceScale =>
   typeof value === 'number' &&

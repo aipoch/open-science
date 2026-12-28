@@ -55,6 +55,7 @@ const createPolicy = (
   const toolingAvailability = vi.fn(() =>
     Object.freeze({
       artifacts: true,
+      images: false,
       notebook: false,
       skillImport: true,
       plan: false,
@@ -112,7 +113,7 @@ describe('ACP Session environment policy', () => {
           framework: opencodeFramework,
           executablePath: '/bin/opencode',
           env: {},
-          systemPromptAppends: ['Backend guidance.']
+          systemPromptAppends: ['Application guidance.', 'Plan guidance.', 'Backend guidance.']
         }
       )
       .publish()

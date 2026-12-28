@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ArtifactWriteSource } from '../../shared/artifacts'
+import type { ArtifactFile, ArtifactWriteSource } from '../../shared/artifacts'
 import { createPngBytes, createPngInlineSource } from './artifact-test-fixtures'
 import {
   ArtifactCompatibilityScanIncompleteError,
@@ -25,6 +25,8 @@ import {
   getArtifactCurrentRunFilePath,
   getProjectArtifactDir
 } from './repository'
+import { claimPendingStagingSuffix } from './pending-file-transaction'
+import { ArtifactStorageAccess } from './storage-access'
 
 let storageRoot: string | undefined
 
@@ -53,6 +55,184 @@ afterEach(async () => {
 })
 
 describe('artifact repository', () => {
+  it.each([250, 251])(
+    'keeps metadata names bounded for a %i-character filename',
+    async (length) => {
+      const root = await createStorageRoot()
+      const repository = new ArtifactRepository(root)
+      const filename = 'a'.repeat(length - 4) + '.txt'
+      const artifact = await repository.writePendingFile({
+        projectId: 'p',
+        sessionId: 's',
+        runId: 'r',
+        filename,
+        mimeType: 'text/plain',
+        source: createInlineSource('boundary')
+      })
+      const entries = await readdir(join(dirname(artifact.path), '.metadata'))
+      expect(entries).toEqual([
+        length === 250 ? filename + '.json' : `%sha256-${sha256(filename)}.json`
+      ])
+    }
+  )
+
+  it('reads pre-existing long encoded sidecars without migration', async () => {
+    const root = await createStorageRoot()
+    const filename = '非小细胞肺癌免疫治疗耐药与肿瘤相关巨噬细胞_综述.md'
+    const directory = join(root, 'artifacts', 'p', 's', 'm')
+    await mkdir(join(directory, '.metadata'), { recursive: true })
+    await writeFile(join(directory, filename), 'legacy')
+    await writeFile(
+      join(directory, '.metadata', `${encodeURIComponent(filename)}.json`),
+      JSON.stringify({
+        mimeType: 'text/markdown',
+        artifactId: 'a',
+        versionId: 'v',
+        versionNumber: 1
+      })
+    )
+    await expect(
+      new ArtifactRepository(root).listMessageFiles({
+        projectId: 'p',
+        sessionId: 's',
+        messageId: 'm'
+      })
+    ).resolves.toMatchObject([
+      { name: filename, artifactId: 'a', versionId: 'v', mimeType: 'text/markdown' }
+    ])
+  })
+
+  it('keeps distinct long names and literal hash-looking names independent', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    const first = '研'.repeat(70) + '.md'
+    const names = [first, '研'.repeat(69) + '究.md', `%sha256-${sha256(first)}`]
+    for (const [index, filename] of names.entries()) {
+      await repository.writePendingFile({
+        projectId: 'p',
+        sessionId: 's',
+        runId: 'r',
+        filename,
+        mimeType: 'text/plain',
+        source: createInlineSource(String(index))
+      })
+    }
+    const files = await repository.listPendingRunFiles({
+      projectId: 'p',
+      sessionId: 's',
+      runId: 'r'
+    })
+    expect(files).toHaveLength(3)
+    for (const file of files)
+      expect(await readFile(file.path, 'utf8')).toBe(String(names.indexOf(file.name)))
+    expect(await readdir(join(dirname(files[0].path), '.metadata'))).toHaveLength(3)
+  })
+
+  it.each([false, true])(
+    'restores long filenames when routing bytes (replace: %s)',
+    async (replace) => {
+      const root = await createStorageRoot()
+      const repository = new ArtifactRepository(root)
+      const filename = 'a'.repeat(252) + '.md'
+      const sourcePath = join(root, 'source.md')
+      await writeFile(sourcePath, 'verified bytes')
+      const directory = join(root, 'artifacts', 'p', 's', '.pending', 'r')
+      await mkdir(directory, { recursive: true })
+      if (replace) await writeFile(join(directory, filename), 'unrouted bytes')
+      const request = {
+        projectId: 'p',
+        sessionId: 's',
+        runId: 'r',
+        filename,
+        sourcePath,
+        replaceUnroutedBytes: replace,
+        routing: {
+          artifactId: 'a',
+          versionId: 'v',
+          versionNumber: 1,
+          artifactRunId: 'r',
+          checksum: sha256('verified bytes'),
+          mimeType: 'text/markdown'
+        }
+      }
+      await expect(
+        repository.ensurePendingVersionRouting({
+          ...request,
+          routing: { ...request.routing, checksum: sha256('wrong bytes') }
+        })
+      ).rejects.toThrow('checksum mismatch')
+      if (replace)
+        await expect(readFile(join(directory, filename), 'utf8')).resolves.toBe('unrouted bytes')
+      else await expect(stat(join(directory, filename))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect((await readdir(directory)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+      await repository.ensurePendingVersionRouting(request)
+      await expect(readFile(join(directory, filename), 'utf8')).resolves.toBe('verified bytes')
+      await expect(
+        new ArtifactRepository(root).findPendingVersionRouting({
+          projectId: 'p',
+          artifactId: 'a',
+          versionId: 'v'
+        })
+      ).resolves.toMatchObject({ filename, checksum: request.routing.checksum })
+    }
+  )
+
+  it.each([
+    '非小细胞肺癌免疫治疗耐药与肿瘤相关巨噬细胞_综述.md',
+    '研'.repeat(70) + '.md',
+    'a'.repeat(252) + '.md'
+  ])(
+    'publishes, replaces and rolls back a filesystem-valid long filename: %s',
+    async (filename) => {
+      const root = await createStorageRoot()
+      const repository = new ArtifactRepository(root)
+      const request = {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        runId: 'run-1',
+        filename,
+        mimeType: 'text/markdown'
+      }
+      const first = await repository.writePendingFile({
+        ...request,
+        source: createInlineSource('original')
+      })
+      await repository.writePendingFile({ ...request, source: createInlineSource('replacement') })
+      await expect(
+        repository.withPendingFileTransaction(
+          { ...request, mimeType: 'text/plain', source: createInlineSource('rejected') },
+          {},
+          async () => {
+            throw new Error('reject publication')
+          }
+        )
+      ).rejects.toThrow('reject publication')
+      await expect(readFile(first.path, 'utf8')).resolves.toBe('replacement')
+      await expect(repository.listPendingRunFiles(request)).resolves.toMatchObject([
+        { name: filename, mimeType: 'text/markdown' }
+      ])
+      const [finalized] = await repository.finalizeRunArtifacts({
+        projectId: request.projectId,
+        sourceSessionId: request.sessionId,
+        sessionId: request.sessionId,
+        runId: request.runId,
+        messageId: 'message-1'
+      })
+      expect(finalized.name).toBe(filename)
+      await expect(readFile(finalized.path, 'utf8')).resolves.toBe('replacement')
+      await expect(
+        new ArtifactRepository(root).listMessageFiles({
+          projectId: request.projectId,
+          sessionId: request.sessionId,
+          messageId: 'message-1'
+        })
+      ).resolves.toMatchObject([{ name: filename, mimeType: 'text/markdown' }])
+      const metadata = await readdir(join(dirname(finalized.path), '.metadata'))
+      expect(metadata).toHaveLength(1)
+      expect(Buffer.byteLength(metadata[0])).toBeLessThanOrEqual(255)
+    }
+  )
+
   it('persists trusted Plan kind metadata beside pending immutable-Version bytes', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
@@ -237,7 +417,7 @@ describe('artifact repository', () => {
     const displacedPath = join(allowedRoot, 'displaced.bin')
     await mkdir(allowedRoot, { recursive: true })
     await writeFile(sourcePath, 'old!')
-    const fixedTimestamp = new Date('2020-01-01T00:00:00.000Z')
+    const fixedTimestamp = 1_577_836_800.123456
     await utimes(sourcePath, fixedTimestamp, fixedTimestamp)
     const sourceStat = await stat(sourcePath)
     await writeFile(replacementPath, 'new!')
@@ -248,7 +428,7 @@ describe('artifact repository', () => {
     })
     const repository = new ArtifactRepository(root)
 
-    const artifact = await repository.writePendingFile(
+    const artifact = await repository.withPendingFileTransaction(
       {
         projectId: 'default-project',
         sessionId: 'session-1',
@@ -264,6 +444,10 @@ describe('artifact repository', () => {
           return { id: 'reservation-1', fileBytes }
         },
         releaseFileReservation: async () => undefined
+      },
+      async (file, observation) => {
+        expect(observation?.mtimeMs).toBe(sourceStat.mtimeMs)
+        return file
       }
     )
 
@@ -759,6 +943,38 @@ describe('artifact repository', () => {
     await expect(readFile(liveHandoff, 'utf8')).resolves.toContain('artifact-run-100-3')
   })
 
+  it.each([false, true])('checks late delegation (existing .runs: %s)', async (existing) => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    const session = join(getProjectArtifactDir(root, 'project'), 'storage')
+    if (existing) await mkdir(join(session, '.runs'), { recursive: true })
+    for (const runId of 'abcdefghijklmnop') {
+      const run = join(session, '.pending', runId)
+      await mkdir(run, { recursive: true })
+      await writeFile(join(run, 'result.txt'), runId)
+    }
+
+    const readFiles = ArtifactStorageAccess.prototype.readFileEntries
+    const scan = vi.spyOn(ArtifactStorageAccess.prototype, 'readFileEntries')
+    scan.mockImplementationOnce(async function (this: ArtifactStorageAccess, directory) {
+      if (!existing) await mkdir(join(session, '.runs'))
+      await writeFile(
+        join(session, '.runs', 'a.json'),
+        JSON.stringify({ sessionId: 'owner', messageId: 'message' })
+      )
+      return readFiles.call(this, directory)
+    })
+    try {
+      const runs = await repository.listPendingRunPublications('project')
+      expect(runs.find(({ runId }) => runId === 'a')?.marker).toEqual({
+        sessionId: 'owner',
+        messageId: 'message'
+      })
+    } finally {
+      scan.mockRestore()
+    }
+  })
+
   it('marks a corrupt pending publication marker as an incomplete scan', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
@@ -779,16 +995,20 @@ describe('artifact repository', () => {
     )
     await mkdir(dirname(markerPath), { recursive: true })
     await writeFile(markerPath, '{not-json', 'utf8')
-
     await expect(repository.listPendingRunPublications('default-project')).rejects.toBeInstanceOf(
       ArtifactCompatibilityScanIncompleteError
     )
   })
 
-  it('marks duplicate project-scoped pending run ids as an incomplete scan', async () => {
+  it('rejects a duplicate pending run across batches of storage sessions', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
-    for (const sessionId of ['storage-session-1', 'storage-session-2']) {
+    const project = getProjectArtifactDir(root, 'default-project')
+    for (let i = 0; i < 20; i++) {
+      await mkdir(join(project, 'storage-session-' + i), { recursive: true })
+    }
+    const sessions = await readdir(project)
+    for (const sessionId of [sessions[0], sessions[sessions.length - 1]]) {
       await repository.writePendingFile({
         projectId: 'default-project',
         sessionId,
@@ -1244,6 +1464,7 @@ describe('artifact repository', () => {
       sessionId: 'session-1',
       runId: 'run-1',
       filename: 'alpha.txt',
+      mimeType: 'text/plain',
       source: createInlineSource('a')
     })
     await repository.writePendingFile({
@@ -1251,6 +1472,7 @@ describe('artifact repository', () => {
       sessionId: 'session-1',
       runId: 'run-1',
       filename: 'zeta.txt',
+      mimeType: 'text/plain',
       source: createInlineSource('z')
     })
     await mkdir(messageDir, { recursive: true })
@@ -1263,7 +1485,10 @@ describe('artifact repository', () => {
       messageId: 'message-1'
     })
 
-    expect(files.map((file) => file.name)).toEqual(['alpha.txt', 'zeta.txt'])
+    expect(files).toMatchObject([
+      { name: 'alpha.txt', mimeType: 'text/plain' },
+      { name: 'zeta.txt', mimeType: 'text/plain' }
+    ])
     await expect(readFile(join(messageDir, 'alpha.txt'), 'utf8')).resolves.toBe('a')
     await expect(readFile(join(messageDir, 'zeta.txt'), 'utf8')).resolves.toBe('z')
   })
@@ -1335,9 +1560,14 @@ describe('artifact repository', () => {
     })
   })
 
-  it('rejects a conflicting Version route for existing pending bytes', async () => {
+  it('reuses a verified pending route on retry and rejects conflicting versions', async () => {
     const root = await createStorageRoot()
-    const repository = new ArtifactRepository(root)
+    const syncFile = vi.fn(async () => undefined)
+    const syncDirectory = vi.fn(async () => undefined)
+    const repository = new ArtifactRepository(root, {
+      syncFile,
+      syncDirectory
+    })
     const content = 'immutable pending bytes'
     const pending = await repository.writePendingFile({
       projectId: 'default-project',
@@ -1349,7 +1579,7 @@ describe('artifact repository', () => {
     })
     const checksum = sha256(content)
 
-    await repository.ensurePendingVersionRouting({
+    const request = {
       projectId: 'default-project',
       sessionId: 'storage-session-1',
       runId: 'artifact-run-1',
@@ -1363,23 +1593,44 @@ describe('artifact repository', () => {
         checksum,
         mimeType: 'text/plain'
       }
-    })
+    }
+    // Legacy payloads can lack the entire routing directory.
+    await rm(join(dirname(pending.path), '.metadata'), { recursive: true })
+    await repository.ensurePendingVersionRouting(request)
+    syncFile.mockClear()
+    syncDirectory.mockClear()
+    const retry = (): Promise<void> =>
+      repository.ensurePendingVersionRouting({ ...request, replaceUnroutedBytes: true })
+    await retry()
+    const directory = join(dirname(pending.path), '.metadata')
+    const stats = await stat(directory, { bigint: true })
+    await retry()
+    const trackable =
+      process.platform !== 'win32' && stats.ino !== 0n && stats.ctimeNs % 1_000_000n !== 0n
+    expect(syncDirectory).toHaveBeenCalledTimes(trackable ? 1 : 2)
+
+    await utimes(directory, 1, 1)
+    syncDirectory.mockClear().mockRejectedValueOnce(new Error('route sync failed'))
+    await expect(retry()).rejects.toThrow('route sync failed')
+    await retry()
+    expect(syncDirectory).toHaveBeenCalledTimes(2)
+    expect(syncFile).not.toHaveBeenCalled()
+
+    const route = join(directory, 'result.txt.json')
+    const original = await readFile(route, 'utf8')
+    const conflict = original.replace('version-1', 'version-2')
+    await writeFile(route, conflict)
+    await expect(retry()).rejects.toThrow('Artifact pending routing conflicts')
+    await writeFile(route, original)
+    await retry()
+    await rm(route)
+    await retry()
+    expect(JSON.parse(await readFile(route, 'utf8'))).toMatchObject(request.routing)
 
     await expect(
       repository.ensurePendingVersionRouting({
-        projectId: 'default-project',
-        sessionId: 'storage-session-1',
-        runId: 'artifact-run-1',
-        filename: 'result.txt',
-        sourcePath: pending.path,
-        routing: {
-          artifactId: 'artifact-1',
-          versionId: 'version-2',
-          versionNumber: 2,
-          artifactRunId: 'artifact-run-1',
-          checksum,
-          mimeType: 'text/plain'
-        }
+        ...request,
+        routing: { ...request.routing, versionId: 'version-2', versionNumber: 2 }
       })
     ).rejects.toThrow('Artifact pending routing conflicts with an existing Version.')
 
@@ -1690,5 +1941,184 @@ describe('artifact repository', () => {
         ).rejects.toThrow('Artifact file is outside the declaring session.')
       }
     )
+  })
+})
+
+describe('artifact pending staging debris', () => {
+  const projectId = 'default-project'
+  const sessionId = 'session-1'
+  const runId = 'run-1'
+  const messageId = 'message-1'
+  const suffix = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`
+  const pendingDir = (root: string): string =>
+    join(root, 'artifacts', projectId, sessionId, '.pending', runId)
+  const messageDir = (root: string): string =>
+    join(root, 'artifacts', projectId, sessionId, messageId)
+  const writeResult = (repository: ArtifactRepository, content: string): Promise<ArtifactFile> =>
+    repository.writePendingFile({
+      projectId,
+      sessionId,
+      runId,
+      filename: 'result.txt',
+      mimeType: 'text/plain',
+      source: createInlineSource(content)
+    })
+  const finalize = (repository: ArtifactRepository): Promise<ArtifactFile[]> =>
+    repository.finalizeRunArtifacts({ projectId, sessionId, runId, messageId })
+
+  it('excludes staging entries from pending, budget and message enumeration', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    await writeResult(repository, 'artifact')
+    const directory = pendingDir(root)
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'crashed copy')
+    // An unjournaled backup cannot be attributed; it must stay hidden but never be deleted.
+    await writeFile(
+      join(directory, '.metadata', `.${suffix(2)}.content.backup`),
+      'unattributed original'
+    )
+    await writeFile(join(directory, '.metadata', `.${suffix(3)}.tmp`), '{}')
+
+    await expect(
+      repository.listPendingRunFiles({ projectId, sessionId, runId })
+    ).resolves.toMatchObject([{ name: 'result.txt' }])
+    await expect(repository.listPendingRunPublications(projectId)).resolves.toEqual([
+      { sourceSessionId: sessionId, runId }
+    ])
+    // The publication scan drops dead temporary copies but leaves backups for finalization.
+    expect((await readdir(directory)).sort()).toEqual(['.metadata', 'result.txt'])
+    await expect(readdir(join(directory, '.metadata'))).resolves.not.toContain(`.${suffix(3)}.tmp`)
+
+    const files = await finalize(repository)
+    expect(files.map((file) => file.name)).toEqual(['result.txt'])
+    await expect(
+      repository.listMessageFiles({ projectId, sessionId, messageId })
+    ).resolves.toMatchObject([{ name: 'result.txt', mimeType: 'text/plain' }])
+    await expect(
+      readFile(join(messageDir(root), '.metadata', `.${suffix(2)}.content.backup`), 'utf8')
+    ).resolves.toBe('unattributed original')
+    await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('does not publish a run whose only entries are dead temporary copies', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    const directory = pendingDir(root)
+    await mkdir(join(directory, '.metadata'), { recursive: true })
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'crashed copy')
+    await writeFile(join(directory, '.metadata', `.${suffix(2)}.tmp`), '{}')
+
+    await expect(repository.listPendingRunPublications(projectId)).resolves.toEqual([])
+    await expect(readdir(directory)).resolves.toEqual(['.metadata'])
+    await expect(readdir(join(directory, '.metadata'))).resolves.toEqual([])
+  })
+
+  it('restores a journaled backup at finalization when its artifact name is absent', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    await writeResult(repository, 'original')
+    const directory = pendingDir(root)
+    const metadataName = (await readdir(join(directory, '.metadata')))[0]
+    // Simulate a crash after both originals moved into backups and before the replacement landed.
+    await rename(
+      join(directory, 'result.txt'),
+      join(directory, '.metadata', `.${suffix(1)}.content.backup`)
+    )
+    await rename(
+      join(directory, '.metadata', metadataName),
+      join(directory, '.metadata', `.${suffix(1)}.backup`)
+    )
+    await writeFile(
+      join(directory, '.metadata', `.${suffix(1)}.journal`),
+      JSON.stringify({ version: 1, filename: 'result.txt' })
+    )
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'partial replacement')
+
+    await expect(repository.listPendingRunPublications(projectId)).resolves.toEqual([
+      { sourceSessionId: sessionId, runId }
+    ])
+
+    // A blocked sidecar must not publish the body or move its journal out of the pending run.
+    const sidecar = join(directory, '.metadata', metadataName)
+    await mkdir(sidecar)
+    await expect(finalize(repository)).rejects.toThrow()
+    await expect(stat(join(directory, 'result.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(sidecar, { recursive: true })
+
+    await expect(finalize(repository)).resolves.toMatchObject([
+      { name: 'result.txt', mimeType: 'text/plain' }
+    ])
+    await expect(readFile(join(messageDir(root), 'result.txt'), 'utf8')).resolves.toBe('original')
+    expect((await readdir(messageDir(root))).sort()).toEqual(['.metadata', 'result.txt'])
+    await expect(readdir(join(messageDir(root), '.metadata'))).resolves.toEqual([metadataName])
+  })
+
+  it('retains a journaled backup when a replacement is already visible', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    await writeResult(repository, 'replacement')
+    const directory = pendingDir(root)
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.content.backup`), 'original')
+    await writeFile(
+      join(directory, '.metadata', `.${suffix(1)}.journal`),
+      JSON.stringify({ version: 1, filename: 'result.txt' })
+    )
+
+    await expect(finalize(repository)).resolves.toMatchObject([{ name: 'result.txt' }])
+    await expect(readFile(join(messageDir(root), 'result.txt'), 'utf8')).resolves.toBe(
+      'replacement'
+    )
+    await expect(
+      readFile(join(messageDir(root), '.metadata', `.${suffix(1)}.content.backup`), 'utf8')
+    ).resolves.toBe('original')
+    await expect(readdir(join(messageDir(root), '.metadata'))).resolves.toContain(
+      `.${suffix(1)}.journal`
+    )
+  })
+
+  it('never sweeps staging entries owned by a live transaction', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    await writeResult(repository, 'artifact')
+    const staging = claimPendingStagingSuffix()
+    const livePath = join(pendingDir(root), '.metadata', staging.name('tmp'))
+    await writeFile(livePath, 'in flight')
+    try {
+      await repository.listPendingRunPublications(projectId)
+      await expect(readFile(livePath, 'utf8')).resolves.toBe('in flight')
+    } finally {
+      staging.release()
+    }
+    await repository.listPendingRunPublications(projectId)
+    await expect(stat(livePath)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('preserves legacy user filenames during scanning and finalization without sidecars', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    const names = ['tmp', 'backup', 'journal'].map((kind) => `.${suffix(1)}.${kind}`)
+    for (const filename of names) {
+      await repository.writePendingFile({
+        projectId,
+        sessionId,
+        runId,
+        filename,
+        source: createInlineSource(filename)
+      })
+    }
+    await repository.listPendingRunPublications(projectId)
+    const published = await finalize(repository)
+    expect(published.map((file) => file.name).sort()).toEqual(names.sort())
+    for (const file of published) expect(await readFile(file.path, 'utf8')).toBe(file.name)
+  })
+
+  it('leaves no staging entries after replacing an existing artifact', async () => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    await writeResult(repository, 'first')
+    await writeResult(repository, 'second')
+    const directory = pendingDir(root)
+    expect((await readdir(directory)).sort()).toEqual(['.metadata', 'result.txt'])
+    expect(await readdir(join(directory, '.metadata'))).toHaveLength(1)
   })
 })

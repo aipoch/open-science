@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { tableSourceItems, readSourceRow, hasUniqueRecordTokens, groupSourceRowsWithScripts } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/source-records.mjs')).href)
 
 it('groups source rows using the caller tolerance while keeping raised scripts with one owner', () => {
   const first = { ...token('Value', 1, 20, 20), height: 10, rect: [1, 10, 20, 20] },
@@ -112,7 +112,7 @@ it('requires every source token to belong to exactly one record', () => {
 })
 
 const { splitOwnedSourceRow, splitOwnedSourceRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
 
 it('splits an exclusively owned source row using glyph centers without mutating input', () => {

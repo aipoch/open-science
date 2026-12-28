@@ -334,6 +334,47 @@ describe('Connector application composition', () => {
     await module.dispose?.()
   })
 
+  it.each(['rejected', 'expired'] as const)(
+    'keeps %s approval out of Notebook error codes',
+    async (state) => {
+      const { settings, deps } = createHarness()
+      settings.getConnectors.mockResolvedValue({
+        enabledIds: [],
+        autoAllowIds: [],
+        askToolIds: ['pubmed/search_articles']
+      })
+      const module = await createConnectorApplicationModule({
+        ...deps,
+        connectorApprovals: undefined
+      })
+      vi.useFakeTimers()
+      try {
+        await module.capability.runtimeSettings.refresh()
+        const service = module.capability.connectorService
+        const result = service.call(
+          'pubmed',
+          'search_articles',
+          { query: 'sleep' },
+          { origin: 'internal' }
+        )
+        const failure = result.catch((error: unknown) => error)
+        await vi.waitFor(() => expect(deps.broadcastConnectorApproval).toHaveBeenCalledOnce())
+        const [[{ id }]] = vi.mocked(deps.broadcastConnectorApproval).mock.calls
+        if (state === 'expired') await vi.runOnlyPendingTimersAsync()
+        else module.capability.connectorApprovals.respond(id, 'deny')
+        const error = await failure
+        expect(error).toMatchObject({ category: 'user_denied' })
+        expect(service.errorCategory(error)).toBeUndefined()
+        expect(deps.onConnectorApprovalSettled).toHaveBeenCalledWith(id, state)
+        expect(module.capability.connectorApprovals.getPending(id)).toBeNull()
+        expect(deps.fetchImpl).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+        await module.dispose?.()
+      }
+    }
+  )
+
   it('captures the immutable custom Connector target and full arguments for approval', async () => {
     const { settings, mcpClientManager, connectorApprovals, deps } = createHarness()
     settings.getConnectors.mockResolvedValue({

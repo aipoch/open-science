@@ -1,3 +1,7 @@
+import { LiteratureOverviewBatch } from '../literature/overview-batch'
+import { LiteratureOverviewService, LiteratureOverviewStore } from '../literature/overview'
+import { RestrictedInferenceRunner } from '../acp/restricted-inference-runner'
+import { runtimeMetadata } from '../runtime-metadata'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { LiteratureCitationStyleLibrary } from '@aipoch/literature-citations/styles'
@@ -18,10 +22,12 @@ import type { ApplicationEvents } from '../application-events'
 import { type ApplicationModuleBuilder } from '../application-runtime'
 import { AgentPdfAcquisition } from '../literature/agent-pdf-acquisition'
 import { LiteratureCatalog } from '../literature/catalog'
+import { LiteratureCollector } from '../literature/collector'
 import { LiteratureCitationDocument } from '../literature/citation-document'
 import { discoveryJobOptions } from '../literature/discovery-adapters'
 import { LiteratureDocumentReader } from '../literature/document-reader'
 import { JournalAttributes } from '../literature/journal-attributes'
+import { TeamLiteratureService } from '../literature/team-service'
 import { LiteraturePdfImporter } from '../literature/pdf-importer'
 import { LiteratureSupplementAttachments } from '../literature/supplement-attachments'
 import { createLiteratureScreening } from '../literature/screening-adapter'
@@ -35,6 +41,7 @@ import { runtimeNetwork } from '../runtime-network'
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { tryDecryptKey } from '../settings/crypto'
 import { SettingsService } from '../settings/service'
+import { fetchTeamLiteratureBlob } from '../settings/team-api'
 import { parseSystemProxyRules } from '../settings/system-proxy'
 import { SpecialistService } from '../specialist/service'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
@@ -48,6 +55,7 @@ import { createDefaultUploadRepository } from '../uploads/ipc'
 export async function composeResearchCatalog({
   applicationEvents,
   settingsService,
+  restrictedInferencePool,
   uploadRepository,
   contentRepository,
   configRoot,
@@ -62,6 +70,7 @@ export async function composeResearchCatalog({
 }: {
   applicationEvents: ApplicationEvents
   settingsService: SettingsService
+  restrictedInferencePool?: import('../acp/restricted-inference-pool').RestrictedInferencePool
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   contentRepository: ContentRepository
   configRoot: ReturnType<typeof resolveConfigRoot>
@@ -77,7 +86,10 @@ export async function composeResearchCatalog({
   tagService: TagService
   memoryService: MemoryService
   literatureCatalog: LiteratureCatalog
+  literatureOverviewBatch: LiteratureOverviewBatch
+  literatureOverview: LiteratureOverviewService
   journalAttributes: JournalAttributes
+  teamLiterature: TeamLiteratureService
   literatureCitationFormatter: LiteratureCitationFormatter
   literatureCitationDocument: LiteratureCitationDocument
   literatureReferenceResolver: LiteratureReferenceResolver
@@ -88,6 +100,7 @@ export async function composeResearchCatalog({
   literaturePublicationChecker: LiteraturePublicationChecker
   literatureFullTextFinder: LiteratureFullTextFinder<LiteratureItemView>
   literaturePdfImporter: LiteraturePdfImporter
+  literatureCollector: LiteratureCollector
   literaturePdfAcquisition: AgentPdfAcquisition
   literatureBatchJobs: LiteratureBatchJobs
   removeResourceTagsOrThrow: (
@@ -136,9 +149,12 @@ export async function composeResearchCatalog({
     start: () => owner.start(),
     dispose: () => owner.dispose()
   }))
+  const journalsChanged = (): void =>
+    applicationEvents.publish('literature:changed', { revision: ++smartCollectionRevision })
   const journalAttributes = new JournalAttributes(
     () => getProjectDbClient(configRoot),
-    () => applicationEvents.publish('literature:changed', { revision: ++smartCollectionRevision })
+    journalsChanged,
+    () => teamLiterature.getActiveTeamScopeKey()
   )
   const literatureCatalog = new LiteratureCatalog(
     () => getProjectDbClient(configRoot),
@@ -155,9 +171,89 @@ export async function composeResearchCatalog({
     smartCollections,
     journalAttributes
   )
-  const literatureCitationStyles = new LiteratureCitationStyleLibrary(
-    join(resolveDataRoot(), 'literature', 'citation-styles')
+  const overviewRunner = await modules.add(
+    new RestrictedInferenceRunner({
+      appVersion: runtimeMetadata().version,
+      configRoot,
+      profileNamespace: 'study-snapshot',
+      restrictedInferencePool,
+      resolveTarget: (target, context) =>
+        settingsService.resolveExplicitAgentBackend(target, context),
+      allowNativeCodexSubscription: true
+    }),
+    (runner) => ({
+      name: 'literature-overview-inference',
+      capability: runner,
+      dispose: () => runner.shutdown()
+    })
   )
+  void overviewRunner
+    .sweepStaleProfiles()
+    .catch((error) =>
+      literatureContextLog.warn('Paper overview profile cleanup failed', errorLogFields(error))
+    )
+  const overviewStore = new LiteratureOverviewStore(
+    () => join(resolveDataRoot(), 'literature', 'study-snapshots'),
+    () => teamLiterature.getActiveTeamScopeKey()
+  )
+  const literatureOverview = new LiteratureOverviewService({
+    store: overviewStore,
+    catalog: literatureCatalog,
+    reader: literatureDocumentReader,
+    infer: async ({ prompt, systemPrompt, signal }) =>
+      overviewRunner.run({
+        prompt,
+        systemPrompt,
+        signal,
+        target: await settingsService.captureActiveExplicitAgentBackendTarget(),
+        agentName: 'open-science-overview',
+        description: 'Summarize a single paper without tools.',
+        outputLimitBytes: 24_000
+      })
+  })
+  const literatureOverviewBatch = new LiteratureOverviewBatch(
+    () => join(resolveDataRoot(), 'literature', 'snapshot-batch.json'),
+    literatureOverview
+  )
+  const literatureCitationStyles = new LiteratureCitationStyleLibrary(
+    join(resolveDataRoot(), 'literature', 'citation-styles'),
+    { getTeamStylesDir: () => teamLiterature.getActiveTeamStylesDir() }
+  )
+  const teamAccountOwner = settingsService.getTeamLiteratureAccount()
+  const teamLiterature = new TeamLiteratureService({
+    teamAccountOwner,
+    download: fetchTeamLiteratureBlob,
+    getPrismaClient: () => getProjectDbClient(configRoot),
+    getStorageRoot: resolveDataRoot,
+    literatureCatalog,
+    journalAttributes,
+    citationStyles: literatureCitationStyles,
+    overviews: overviewStore,
+    contentRepository,
+    uploads: uploadRepository,
+    onChanged: (kind) => {
+      if (kind !== 'library') literatureCitationStyles.invalidateTeamStyles()
+      if (kind === 'connection') journalAttributes.datasetsChanged()
+      journalsChanged()
+    }
+  })
+  await modules.add(teamLiterature, (capability) => {
+    let unsubscribe: (() => void) | undefined
+    return {
+      name: 'team-literature',
+      capability,
+      start: () => {
+        capability.handleTeamViewChanged()
+        unsubscribe = teamAccountOwner.subscribeViewChanged(() =>
+          capability.handleTeamViewChanged()
+        )
+      },
+      dispose: async () => {
+        unsubscribe?.()
+        await capability.dispose()
+      }
+    }
+  })
   const literatureCitationFormatter = new LiteratureCitationFormatter(literatureCitationStyles)
   const literatureCitationDocument = new LiteratureCitationDocument(
     literatureCatalog,
@@ -192,8 +288,8 @@ export async function composeResearchCatalog({
   const literatureRelatedFinder = new LiteratureRelatedFinder({
     catalog: literatureCatalog,
     fetch: netFetchStandard,
-    apiKey: async () =>
-      tryDecryptKey((await settingsService.getConnectors())?.semanticScholarApiKeyRef)
+    onDiagnostic: (diagnostic) =>
+      literatureContextLog.warn('Citation source request diagnostic', diagnostic)
   })
   const literaturePublicationChecker = new LiteraturePublicationChecker({
     catalog: literatureCatalog,
@@ -228,6 +324,10 @@ export async function composeResearchCatalog({
     workspace: { annotations: pdfAnnotationRepository, sources: pdfAnnotationService },
     onNativeImportProgress: (progress) =>
       applicationEvents.publish('pdf-annotations:import-progress', progress)
+  })
+  const literatureCollector = new LiteratureCollector({
+    catalog: literatureCatalog,
+    content: contentRepository
   })
   const literaturePdfAcquisition = new AgentPdfAcquisition({
     catalog: literatureCatalog,
@@ -266,7 +366,10 @@ export async function composeResearchCatalog({
     tagService,
     memoryService,
     journalAttributes,
+    teamLiterature,
     literatureCatalog,
+    literatureOverview,
+    literatureOverviewBatch,
     literatureCitationFormatter,
     literatureCitationDocument,
     literatureReferenceResolver,
@@ -277,6 +380,7 @@ export async function composeResearchCatalog({
     literaturePublicationChecker,
     literatureSupplementAttachments,
     literaturePdfImporter,
+    literatureCollector,
     literaturePdfAcquisition,
     literatureBatchJobs,
     removeResourceTagsOrThrow,

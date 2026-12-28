@@ -3,7 +3,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { nativeProseInkTopLimit } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => ({
   figure: {

@@ -1,3 +1,4 @@
+import type { PackageIntroductionReader } from '@/lib/package-attachments/use-package-introduction'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { Annotation } from '../../../../../shared/annotation-contract'
 import type { AnnotationValidationError } from '../../../../../shared/annotations'
@@ -15,7 +16,12 @@ export type ActivePdfTranslation = {
 
 export type PreviewFileRendererProps = {
   item: PreviewFileItem
+  imageEditPresentation?: 'panel' | 'expanded-panel' | 'dialog'
+  onPinImageSource?: () => void
+  onImageEditorVersionChange?: (item: PreviewFileItem | undefined) => void
+  onImageEditActionChange?: (action: PreviewImageEditAction | undefined) => void
   readOnly?: boolean
+  caseIntroduction?: PackageIntroductionReader
   presentation?: 'reader' | 'search'
   annotationVersionId?: string
   annotationBlockedByHistoricalVersion?: boolean
@@ -32,6 +38,11 @@ export type PreviewFileRendererProps = {
   pdfProseRegions?: readonly PdfProseRegion[]
   pdfProseRegionIdentityKey?: string
   onPdfProseRegionsChange?: (regions: readonly PdfProseRegion[]) => void
+}
+
+export type PreviewImageEditAction = {
+  execute: () => void
+  disabled?: boolean
 }
 
 export type PreviewAnnotationPort = Omit<PreviewFileRendererProps, 'item'>

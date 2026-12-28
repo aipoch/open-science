@@ -1,25 +1,40 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
+import type { ApplicationReplaySnapshot } from '../session-persistence/runtime-session-owner'
+import { activeRuntimeSessionPath } from '../../shared/runtime-session-admission'
 import type { AcpPromptRequest } from '../../shared/acp'
 import {
   getActiveConversationContext,
   resolveActiveConversationActivities,
+  resolveActiveConversationMessages,
   resolveMessageBranchPath,
   type PersistedConversationGraph
 } from '../../shared/conversation-graph'
-import type { ElicitationAnswer, PendingElicitationRequest } from '../../shared/elicitation'
+import {
+  matchesElicitationPrompt,
+  type ElicitationAnswer,
+  type PendingElicitationRequest,
+  type TaskQuestionReceipt
+} from '../../shared/elicitation'
 import type { HistoryReplayDescriptor } from '../../shared/history-replay-contract'
 import {
   buildSessionHistoryReplay,
+  selectReplayHistoryMessages,
   type SessionHistoryReplay
 } from '../../shared/session-history-replay'
 import {
+  latestTurnPromptIds,
   rearmUnacceptedElicitationContinuations,
   sanitizeSessionReferences,
+  sessionRevision,
   type PersistedChatSession
 } from '../../shared/session-persistence'
-import type { SessionCatalog, SessionMutation } from '../session-persistence/coordinator'
+import type {
+  SessionCatalog,
+  SessionMutation,
+  SessionPersistenceCommands
+} from '../session-persistence/coordinator'
 import {
   validateElicitationAnswers,
   agentUserChoiceOutcomes,
@@ -27,7 +42,7 @@ import {
 } from './elicitation-owner'
 
 type DurableContinuationSessions = Pick<SessionCatalog, 'loadSessionForContinuation'> &
-  Partial<SessionMutation>
+  Partial<SessionMutation & Pick<SessionPersistenceCommands, 'prepareRuntimeResume'>>
 
 type DurableContinuationPreparation = Readonly<{
   provenanceContext: NonNullable<AcpPromptRequest['provenanceContext']>
@@ -74,19 +89,106 @@ const isActivityVisibleOnBranch = (
 }
 
 class AcpDurableContinuationContextOwner {
+  private readonly contextResetSessionIds = new Set<string>()
+
+  markContextReset(sessionId: string): void {
+    this.contextResetSessionIds.add(sessionId)
+  }
+  requiresReplay(sessionId: string): boolean {
+    return this.contextResetSessionIds.has(sessionId)
+  }
+  clearContextReset(sessionId: string): void {
+    this.contextResetSessionIds.delete(sessionId)
+  }
+
   constructor(
     private readonly sessions?: DurableContinuationSessions,
-    private readonly publishSessionUpdated?: PublishDurableContinuationSession
+    private readonly publishSessionUpdated?: PublishDurableContinuationSession,
+    private readonly replaySource?: {
+      providerSessionId?: (sessionId: string) => string | undefined
+      descriptor: () => HistoryReplayDescriptor
+      supportsImageInput: () => Promise<boolean>
+    }
   ) {}
+
+  // A pending replay can survive a restart even when the provider binding is still valid.
+  async prepareApplicationReplay(
+    projectId: string,
+    request: AcpPromptRequest
+  ): Promise<{ request: AcpPromptRequest; reset: ApplicationReplaySnapshot } | undefined> {
+    const reset = request.contextReset || this.requiresReplay(request.sessionId)
+    if (!this.sessions || !this.replaySource) {
+      if (!reset) return undefined
+      throw new Error('Application replay requires a durable conversation path.')
+    }
+    const session = await this.loadSession(projectId, request.sessionId)
+    if (!reset && !session.pendingHistoryReplay) return undefined
+    const context = request.provenanceContext
+    if (!context?.runtimeSegmentId)
+      throw new Error('Application replay requires a durable conversation path.')
+    const current = activeRuntimeSessionPath(session.conversationGraph)
+    if (
+      !current ||
+      current.agentFrameId !== context.agentFrameId ||
+      current.messageBranchId !== context.messageBranchId ||
+      current.runtimeSegmentId !== context.runtimeSegmentId
+    )
+      throw new Error('Application replay conversation path changed.')
+    const history = selectReplayHistoryMessages(session)
+    const index = history.findIndex((message) => message.id === context.promptMessageId)
+    const messages = index < 0 ? history : history.slice(0, index)
+    const replay = buildSessionHistoryReplay(
+      messages,
+      this.replaySource.descriptor(),
+      projectId,
+      await this.replaySource.supportsImageInput()
+    )
+    if (!replay && messages.length)
+      throw new Error('Application conversation history could not be replayed.')
+    // A rejected send can leave the reset flag set after its new binding was committed.
+    const boundRetry =
+      session.providerSessionId &&
+      session.providerSessionId === this.replaySource.providerSessionId?.(session.id) &&
+      session.messages.some(({ id }) => id === context.promptMessageId)
+    return {
+      request: {
+        ...request,
+        historyPreamble: replay?.historyPreamble,
+        historyAttachments: replay?.historyAttachments,
+        historyImages: replay?.historyImages,
+        contextReset: true,
+        provenanceContext: {
+          ...context,
+          // Retries keep the prompt id across any number of provider replacements.
+          runtimeSegmentId:
+            reset && !boundRetry ? `runtime-segment-${randomUUID()}` : current.runtimeSegmentId
+        }
+      },
+      reset: { previousSegmentId: context.runtimeSegmentId, revision: sessionRevision(session) }
+    }
+  }
 
   async prepare(input: {
     projectId: string
     sessionId: string
     promptMessageId: string
     replay?: DurableContinuationReplay
+    replayIfContextReset?: boolean
+    forceReplay?: boolean
   }): Promise<DurableContinuationPreparation> {
+    let replay = input.replay
+    if (
+      !replay &&
+      this.replaySource &&
+      (input.forceReplay || (input.replayIfContextReset && this.requiresReplay(input.sessionId)))
+    ) {
+      replay = {
+        descriptor: this.replaySource.descriptor(),
+        supportsImageInput: await this.replaySource.supportsImageInput()
+      }
+    }
     const session = await this.loadSession(input.projectId, input.sessionId)
-    return this.prepareFromSession(session, input.promptMessageId, input.replay)
+    return this.prepareFromSession(session, input.promptMessageId, replay)
   }
 
   async prepareElicitation(input: {
@@ -99,20 +201,57 @@ class AcpDurableContinuationContextOwner {
     replacePreviousAnswer?: boolean
     retryContinuation?: boolean
     continuePrepared?: boolean
+    beforeAttachment?: boolean
     recovery?: { error: string }
     replay?: DurableContinuationReplay
+    replayIfContextReset?: boolean
+    taskResponse?: {
+      receipt: TaskQuestionReceipt
+      assertCurrent: (session: PersistedChatSession, request?: PendingElicitationRequest) => void
+    }
   }): Promise<DurableElicitationContinuationPreparation> {
-    const session = await this.loadSession(input.projectId, input.sessionId)
+    let replay = input.replay
+    if (
+      !replay &&
+      this.replaySource &&
+      input.replayIfContextReset &&
+      this.requiresReplay(input.sessionId)
+    ) {
+      replay = {
+        descriptor: this.replaySource.descriptor(),
+        supportsImageInput: await this.replaySource.supportsImageInput()
+      }
+    }
+    const session = await this.loadSession(input.projectId, input.sessionId).catch(
+      (error: unknown) => {
+        if (!input.continuePrepared) throw error
+        // No mutation or provider delivery has started; retry only this authority read once.
+        return this.loadSession(input.projectId, input.sessionId)
+      }
+    )
     if (input.replacePreviousAnswer) {
-      return this.prepareElicitationRevision(session, input)
+      return this.prepareElicitationRevision(session, { ...input, replay })
     }
     if (input.action === 'cancel') {
       return this.endElicitation(session, input)
     }
     const saved = input.retryContinuation || input.continuePrepared
     if (saved) this.assertRetry(session, input)
-    const authority = this.resolvePendingElicitation(session, input, saved)
-    const continuation = this.prepareFromSession(session, authority.promptMessageId, input.replay)
+    const readAuthority = (
+      candidate: PersistedChatSession
+    ): ReturnType<AcpDurableContinuationContextOwner['resolvePendingElicitation']> => {
+      let current
+      try {
+        current = this.resolvePendingElicitation(candidate, input, saved)
+      } catch (error) {
+        input.taskResponse?.assertCurrent(candidate)
+        throw error
+      }
+      input.taskResponse?.assertCurrent(candidate, this.canonicalRequest(candidate.id, current))
+      return current
+    }
+    const authority = readAuthority(session)
+    const continuation = this.prepareFromSession(session, authority.promptMessageId, replay)
     const request = this.canonicalRequest(session.id, authority)
     // Commit the decision and adopt legacy transcript ownership in the same Main mutation.
     if (!this.sessions?.mutateRuntimeSession) {
@@ -120,9 +259,14 @@ class AcpDurableContinuationContextOwner {
     }
     const answers =
       input.action === 'accept' ? validateElicitationAnswers(request, input.answers) : undefined
-    const committed = await this.sessions.mutateRuntimeSession(input, (latest) => {
+    // The cold read normalizes a parked question. Persist that same recovery before
+    // comparing the request against the raw journal within the answer mutation.
+    if (input.beforeAttachment && !saved) {
+      await this.sessions.prepareRuntimeResume?.(input.projectId, input.sessionId)
+    }
+    const commit = this.sessions.mutateRuntimeSession(input, (latest) => {
       if (saved) this.assertRetry(latest, input)
-      const current = this.resolvePendingElicitation(latest, input, saved)
+      const current = readAuthority(latest)
       if (!isDeepStrictEqual(current, authority)) {
         throw new Error('Durable elicitation changed before its answer was committed.')
       }
@@ -135,6 +279,7 @@ class AcpDurableContinuationContextOwner {
         state: input.action === 'accept' ? ('answered' as const) : ('declined' as const),
         ...(answers ? { answers } : {}),
         respondedAt: saved ? previous.respondedAt : Date.now(),
+        ...(input.taskResponse ? { taskResponse: input.taskResponse.receipt } : {}),
         continuationPending: true as const
       }
       return {
@@ -150,7 +295,40 @@ class AcpDurableContinuationContextOwner {
         }
       }
     })
-    if (input.recovery) await this.publishSessionUpdated?.(structuredClone(committed))
+    const committed = await commit.catch(async (error: unknown) => {
+      if (input.continuePrepared && this.publishSessionUpdated) {
+        try {
+          // The answer is already durable. A failed continuation mutation must still expose an
+          // exit, without claiming a commit or granting another provider delivery.
+          const latest = await this.loadSession(input.projectId, input.sessionId)
+          this.assertRetry(latest, input)
+          const current = this.resolvePendingElicitation(latest, input, true)
+          const respondedAt = (candidate: PersistedChatSession): number | undefined =>
+            candidate.conversationGraph?.activities.find(({ id }) => id === input.toolCallId)
+              ?.elicitation?.respondedAt
+          if (
+            isDeepStrictEqual(current, authority) &&
+            respondedAt(latest) === respondedAt(session)
+          ) {
+            const detail = error instanceof Error ? error.message : String(error)
+            const recovery =
+              input.recovery ?? (detail.trim() ? { error: detail.slice(0, 4_000) } : undefined)
+            await this.publishSessionUpdated(
+              rearmUnacceptedElicitationContinuations(
+                latest,
+                authority.promptMessageId,
+                input,
+                recovery
+              )
+            )
+          }
+        } catch {
+          // A stale decision or unavailable observer cannot replace the original write failure.
+        }
+      }
+      throw error
+    })
+    await this.publishSessionUpdated?.(structuredClone(committed))
 
     return {
       ...continuation,
@@ -249,8 +427,16 @@ class AcpDurableContinuationContextOwner {
         activities: latest.conversationGraph!.activities.map(settle)
       }
       const activities = resolveActiveConversationActivities(graph).activities
-      const stillWaiting = activities.some(
-        ({ elicitation }) => elicitation?.state === 'pending' || elicitation?.continuationRecovery
+      const currentPromptIds = latestTurnPromptIds(resolveActiveConversationMessages(graph))
+      const activeBranchId = graph.frames.find(
+        ({ id }) => id === graph.activeFrameId
+      )?.activeBranchId
+      const stillWaiting = graph.activities.some(
+        (activity) =>
+          activity.messageBranchId === activeBranchId &&
+          (activity.elicitation?.state === 'pending' ||
+            activity.elicitation?.continuationRecovery) &&
+          matchesElicitationPrompt(activity, currentPromptIds)
       )
       return {
         ...latest,
@@ -258,7 +444,7 @@ class AcpDurableContinuationContextOwner {
         activities,
         status: stillWaiting ? 'waiting-for-user' : 'idle',
         error: undefined,
-        errorReportable: undefined,
+        failure: undefined,
         resumeRecovery: undefined
       }
     })

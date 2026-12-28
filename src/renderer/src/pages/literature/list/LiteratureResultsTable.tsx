@@ -20,15 +20,18 @@ import { useAttachmentOperationsStore } from '../workflows/literature-attachment
 import { LiteratureItemRow, LiteratureRowActions } from './LiteratureItemRow'
 import { LiteratureSelectPageCheckbox } from './LiteratureSelection'
 import { LiteratureRowNumbers } from './literature-row-numbers'
+import { LiteratureRowMenu, type LiteratureMenuActions } from './LiteratureRowMenu'
 import type { LiteratureSelectionStore } from './literature-selection'
 import { useLiteratureTable } from './useLiteratureTable'
 
 export function LiteratureResultsTable({
+  menu,
   tableScrollRef,
   tableMinWidth,
   selectedCollection,
   smartTableBlocked,
   items,
+  query,
   selectionStore,
   visibleOrderedTableColumns,
   tableColumnLabels,
@@ -48,11 +51,13 @@ export function LiteratureResultsTable({
   entriesPageTransitionLoading,
   entriesPagination
 }: {
+  menu: LiteratureMenuActions
   tableScrollRef: React.RefObject<HTMLDivElement | null>
   tableMinWidth: number
   selectedCollection: LiteratureCollectionView | undefined
   smartTableBlocked: boolean
   items: LiteratureItemView[]
+  query?: string
   selectionStore: LiteratureSelectionStore
   visibleOrderedTableColumns: ReturnType<typeof useLiteratureTable>['visibleOrderedTableColumns']
   tableColumnLabels: ReturnType<typeof useLiteratureTable>['tableColumnLabels']
@@ -75,12 +80,14 @@ export function LiteratureResultsTable({
   entriesPagination: React.JSX.Element | null
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const searchQuery = query ?? ''
+  const selectionBlocked = smartTableBlocked || isBatching || entriesPageTransitionLoading
   const ratingLabels = useMemo(
     () => [1, 2, 3, 4, 5].map((rating) => t('Set rating to {{rating}}', { rating })),
     [t]
   )
   return (
-    <div className="isolate flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">
+    <div className="@container/literature-results isolate flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <LiteratureTableScrollArea
           viewportRef={tableScrollRef}
@@ -97,7 +104,7 @@ export function LiteratureResultsTable({
               <tr>
                 <th className="w-11 px-3 py-2.5">
                   <LiteratureSelectPageCheckbox
-                    disabled={smartTableBlocked}
+                    disabled={selectionBlocked}
                     itemIds={items.map((item) => item.id)}
                     label={t('Select all references')}
                     store={selectionStore}
@@ -155,13 +162,13 @@ export function LiteratureResultsTable({
                 ))}
                 <th
                   scope="col"
-                  className="sticky right-12 z-30 w-28 min-w-28 max-w-28 border-l border-transparent bg-bg-200 group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2.5 text-center text-[11px] whitespace-nowrap before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 group-data-[overflow-right=true]/journal-scroll:before:opacity-100"
+                  className="@min-[640px]/literature-results:sticky right-12 z-30 w-28 min-w-28 max-w-28 border-l border-transparent bg-bg-200 @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2.5 text-center text-[11px] whitespace-nowrap before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 @min-[640px]/literature-results:group-data-[overflow-right=true]/journal-scroll:before:opacity-100"
                 >
                   {t('Attachment')}
                 </th>
                 <th
                   scope="col"
-                  className="sticky right-0 z-30 w-12 min-w-12 max-w-12 bg-bg-200 px-2 py-2.5 text-right"
+                  className="@min-[640px]/literature-results:sticky right-0 z-30 w-12 min-w-12 max-w-12 bg-bg-200 px-2 py-2.5 text-right"
                 >
                   <span className="sr-only">{t('Actions')}</span>
                 </th>
@@ -169,15 +176,24 @@ export function LiteratureResultsTable({
             </thead>
             <TooltipProvider disableHoverableContent delayDuration={150} skipDelayDuration={300}>
               <LiteratureRowNumbers.Provider value={rowNumbers}>
-                <tbody className="divide-y divide-border-300/70">
+                <LiteratureRowMenu
+                  menu={menu}
+                  items={items}
+                  store={selectionStore}
+                  actions={rowActions}
+                  trash={section === 'trash'}
+                  blocked={selectionBlocked}
+                  pendingAttachments={attachmentOperations}
+                >
                   {items.map((entry) => (
                     <LiteratureItemRow
                       key={entry.id}
                       entry={entry}
+                      query={searchQuery}
                       trash={section === 'trash'}
                       smart={Boolean(selectedCollection?.smart)}
                       smartTableBlocked={smartTableBlocked}
-                      isBatching={isBatching}
+                      selectionBlocked={selectionBlocked}
                       decisionDisabled={
                         isBatching ||
                         pendingDecisions.has(`${collectionId}:${entry.id}`) ||
@@ -209,7 +225,7 @@ export function LiteratureResultsTable({
                       actions={rowActions}
                     />
                   ))}
-                </tbody>
+                </LiteratureRowMenu>
               </LiteratureRowNumbers.Provider>
             </TooltipProvider>
           </LiteratureTable>

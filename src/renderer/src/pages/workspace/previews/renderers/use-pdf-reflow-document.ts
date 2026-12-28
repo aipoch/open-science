@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { PdfTranslationResults, PdfTranslationFragment } from '@aipoch/pdf-translation/reader'
 import {
   pdfReflowContentKinds,
+  withoutListingEcho,
   preservePdfFigureSources,
   applyPdfContentFirstPolicy,
   isPdfTranslationResultExtension,
@@ -16,12 +17,19 @@ import {
 import { pdfTranslationCheckpointRequestSchema } from '../../../../../../shared/pdf-translation'
 import { pdfjsLib } from '../pdfjs'
 import type { PdfTranslationDocumentState } from './pdf-translation-document-state'
+import { includeJoinedPdfPages } from './pdf-translation-page-groups'
 import {
   preparePdfTranslationStructure,
   type PdfTranslationStructureContext
 } from './pdf-translation-structure'
 
 const textKey = (text: string): string => text.normalize('NFC').replace(/\s/gu, '')
+const sourceKey = (text: string): string =>
+  text
+    .normalize('NFC')
+    .replace(/\u00ad/gu, '')
+    .replace(/(\p{L})[-‐][\t ]*[\r\n]+\s*(?=\p{Ll})/gu, '$1')
+    .replace(/\s/gu, '')
 
 /** Owns content-first output independently of the fixed-layout PDF validator/cache. */
 export function usePdfReflowDocument(
@@ -50,11 +58,14 @@ export function usePdfReflowDocument(
     results: PdfTranslationResults
     structureContext?: PdfTranslationStructureContext
   }
+  const [recovery, setRecovery] = useState<Snapshot & { revision: number; pages: Set<number> }>()
   const [selection, setSelection] = useState<Snapshot>()
   const [displayed, setDisplayed] = useState<
     Snapshot & {
       state: Extract<PdfTranslationDocumentState, { status: 'ready' }>
       failures: Record<string, PdfTranslationLayoutFailure>
+      sourceIds: Map<string, string>
+      preservedSourceIds: Set<string>
     }
   >()
   const [stored, setStored] = useState<{
@@ -137,8 +148,35 @@ export function usePdfReflowDocument(
     publish({ status: 'loading', phase: 'generating' })
     const timer = window.setTimeout(() => {
       void (async () => {
-        const accepted = new Map(results.units.map((u) => [u.id, u]))
         const units = results.source.units
+        const accepted = new Map(results.units.map((u) => [u.id, u]))
+        const acceptedBySource = new Map<string, (typeof results.units)[number][]>()
+        const currentCounts = new Map<string, number>()
+        const currentIds = new Set(units.map((u) => u.id))
+        for (const unit of units) {
+          const key = sourceKey(unit.source)
+          currentCounts.set(key, (currentCounts.get(key) ?? 0) + 1)
+        }
+        for (const result of results.units) {
+          const key = sourceKey(result.translationSource)
+          const matches = acceptedBySource.get(key)
+          if (matches) matches.push(result)
+          else acceptedBySource.set(key, [result])
+        }
+        // Structure-aware extraction may rebuild a source unit with a new ID while
+        // preserving its text. Reuse an accepted translation only for a unique
+        // source-text match; duplicate prose remains conservative and is not guessed.
+        for (const unit of units) {
+          if (accepted.has(unit.id)) continue
+          const key = sourceKey(unit.source),
+            matches = acceptedBySource.get(key)
+          if (
+            currentCounts.get(key) === 1 &&
+            matches?.length === 1 &&
+            !currentIds.has(matches[0].id)
+          )
+            accepted.set(unit.id, matches[0])
+        }
         const coverage =
           getPdfTranslationLayoutSnapshot(results.source)?.coverage ??
           (
@@ -153,14 +191,15 @@ export function usePdfReflowDocument(
             .filter((entry) => entry.reason === 'unsupported-orientation')
             .flatMap((entry) => entry.items.map((item) => item.pageNumber))
         )
-        // Keep a cross-page paragraph whole when any of its pages needs an original-page fallback.
-        let previousSize: number
-        do {
-          previousSize = retainedPages.size
-          for (const unit of units)
-            if (unit.fragments.some((fragment) => retainedPages.has(fragment.pageNumber)))
-              for (const fragment of unit.fragments) retainedPages.add(fragment.pageNumber)
-        } while (retainedPages.size !== previousSize)
+        const recoveryPages =
+          recovery?.original === original &&
+          recovery.results === results &&
+          recovery.structureContext === structureContext &&
+          recovery.revision === revision
+            ? recovery.pages
+            : undefined
+        for (const page of recoveryPages ?? []) retainedPages.add(page)
+        includeJoinedPdfPages(retainedPages, units)
         // Verified native ownership can suppress historical table/figure label
         // translations without rewriting the edition's source IDs or saved text.
         const structure = await preparePdfTranslationStructure({
@@ -172,7 +211,10 @@ export function usePdfReflowDocument(
           signal: controller.signal
         })
         if (cancelled) return
+        for (const page of structure.retainedSourcePageNumbers ?? []) retainedPages.add(page)
+        includeJoinedPdfPages(retainedPages, units)
         const structureRetained = new Set(structure.retainedUnitIds)
+        const echoes = new Map<string, string>()
         // Geometric guesses remain advisory: only the verified IDs above can
         // override an accepted translation. Uncertain prose must still be emitted.
         const protectedSource = applyPdfContentFirstPolicy(
@@ -181,6 +223,8 @@ export function usePdfReflowDocument(
               document: original,
               extraction: structure.extraction,
               operators: pdfjsLib.OPS,
+              onReflowFigure: (ids) => ids.forEach((id) => structureRetained.add(id)),
+              onListingEcho: (id, echo) => echoes.set(id, echo),
               signal: controller.signal
             })
           ).source
@@ -193,18 +237,21 @@ export function usePdfReflowDocument(
           // including historical code, references or labels newly classified as source-only.
           const translation =
             !structureRetained.has(u.id) &&
-            result?.translationSource === u.source &&
+            result &&
+            sourceKey(result.translationSource) === sourceKey(u.source) &&
             result.translation.trim()
-              ? result.translation
+              ? withoutListingEcho(result.translation, echoes.get(u.id))
               : u.source
           const retain = u.fragments.some((fragment) => retainedPages.has(fragment.pageNumber))
-          if (retain && translation !== u.source)
+          if (retain && translation !== u.source) {
+            const recovered = u.fragments.some((f) => recoveryPages?.has(f.pageNumber))
             failures[u.id] = {
-              code: 'unsupported-layout',
-              phase: 'planning',
+              code: recovered ? 'validation-failed' : 'unsupported-layout',
+              phase: recovered ? 'verification' : 'planning',
               pageNumbers: [...new Set(u.fragments.map((fragment) => fragment.pageNumber))],
               fragmentCount: u.fragments.length
             }
+          }
           return {
             source: u.source,
             kind: kinds.get(u.id),
@@ -212,11 +259,22 @@ export function usePdfReflowDocument(
             translation: retain ? u.source : translation
           }
         })
+        if (import.meta.env.DEV)
+          console.info('[pdf-translation:reflow] request', {
+            sourceUnitCount: units.length,
+            acceptedTranslationCount: units.filter((unit) => accepted.has(unit.id)).length,
+            translatedRequestCount: requestUnits.filter((unit) => unit.translation !== unit.source)
+              .length,
+            retainedPageCount: retainedPages.size,
+            structureRetainedUnitCount: structureRetained.size
+          })
         const data = await original.getData()
         if (cancelled) return
         const output = await api.generatePdf({
           id,
           layout: 'reflow',
+          allowLinkOmission: true,
+          navigationPolicy: 'content-first-best-effort',
           originalRegions: protectedSource.originalRegions,
           data,
           pages: results.source.pages,
@@ -225,6 +283,13 @@ export function usePdfReflowDocument(
         if (cancelled) return
         if (!output || output instanceof Uint8Array || !output.reflow)
           throw new Error('Missing PDF reflow layout')
+        if (import.meta.env.DEV)
+          console.info('[pdf-translation:reflow] output', {
+            pageCount: output.reflow.sourcePageNumbers.length,
+            originalPageCount: output.reflow.originalPageNumbers?.length ?? 0,
+            placementCount: output.reflow.units.length,
+            layoutFailureCount: output.layoutFailures.length
+          })
         validating = true
         publish({ status: 'loading', phase: 'validating' })
         task = pdfjsLib.getDocument({ data: output.data.slice() })
@@ -237,7 +302,7 @@ export function usePdfReflowDocument(
           throw new Error('Duplicate reflow units')
         const retained = new Set([
           ...Object.keys(failures),
-          ...structure.retainedUnitIds.filter((id) => accepted.has(id))
+          ...[...structureRetained].filter((id) => accepted.has(id))
         ])
         for (const { unitIndex, ...failure } of output.layoutFailures) {
           if (!units[unitIndex]) throw new Error('Invalid reflow failure')
@@ -271,6 +336,12 @@ export function usePdfReflowDocument(
           }
         }
         const unitFragments: Record<string, readonly PdfTranslationFragment[]> = {}
+        const invalidPages = new Set<number>()
+        let validationDetail: string | undefined
+        const rejectUnit = (index: number, detail: string): void => {
+          validationDetail ??= detail
+          for (const fragment of units[index].fragments) invalidPages.add(fragment.pageNumber)
+        }
         for (const [index, fragments] of placements) {
           const unit = units[index]
           if (!unit) throw new Error('Unknown reflow unit')
@@ -279,12 +350,17 @@ export function usePdfReflowDocument(
             rect: f.rect,
             items: []
           }))
-          if (retained.has(unit.id) || !fragments.some((fragment) => fragment.text)) continue
+          if (retained.has(unit.id)) continue
+          if (!fragments.some((fragment) => fragment.text)) {
+            if (requestUnits[index].translation !== unit.source)
+              rejectUnit(index, 'Reflow translation missing')
+            continue
+          }
           if (
             textKey(fragments.map((f) => f.text).join('')) !==
             textKey(requestUnits[index].translation)
           )
-            throw new Error('Reflow translation incomplete')
+            rejectUnit(index, 'Reflow translation incomplete')
           for (const fragment of fragments) {
             const geometry = pages[fragment.pageNumber - 1]
             if (!geometry) throw new Error('Invalid reflow placement')
@@ -303,7 +379,7 @@ export function usePdfReflowDocument(
               .map((item) => item.str)
               .join('')
             if (textKey(extracted) !== textKey(fragment.text))
-              throw new Error('Reflow PDF text changed')
+              rejectUnit(index, 'Reflow PDF text changed')
           }
         }
         for (const [index, unit] of units.entries()) {
@@ -312,10 +388,74 @@ export function usePdfReflowDocument(
             requestUnits[index].translation !== unit.source &&
             !placements.has(index)
           )
-            throw new Error('Reflow translation missing')
+            rejectUnit(index, 'Reflow translation missing')
+        }
+        if (cancelled) return
+        if (validationDetail) {
+          // Retry the snapshot once if a translated page can survive. A global
+          // mapping error or a second failed verification never reaches display.
+          includeJoinedPdfPages(invalidPages, units)
+          if (
+            !recoveryPages &&
+            requestUnits.some(
+              (u) =>
+                u.translation !== u.source &&
+                !u.fragments.some((f) => invalidPages.has(f.pageNumber))
+            )
+          ) {
+            release()
+            setRecovery({ original, results, structureContext, revision, pages: invalidPages })
+            return
+          }
+          throw new Error(validationDetail)
+        }
+        if (retainedPages.size) {
+          const copied = new Set(output.reflow.originalPageNumbers)
+          for (const sourcePage of retainedPages) {
+            const outputIndex = output.reflow.sourcePageNumbers.indexOf(sourcePage)
+            if (!copied.has(outputIndex + 1)) throw new Error('Reflow original page missing')
+            const page = await original.getPage(sourcePage)
+            const viewport = page.getViewport({ scale: 1 })
+            const targetPage = pages[outputIndex]
+            if (
+              viewport.width !== targetPage.width ||
+              viewport.height !== targetPage.height ||
+              viewport.rotation !== targetPage.rotation
+            )
+              throw new Error('Reflow original page geometry changed')
+            const sourceText = await page.getTextContent()
+            const items = sourceText.items.flatMap((item) => ('str' in item ? [item] : []))
+            const target = pageText.get(outputIndex + 1)!
+            if (
+              items.length !== target.length ||
+              items.some(
+                (item, i) =>
+                  item.str !== target[i].str ||
+                  item.transform.some((v, j) => v !== target[i].transform[j])
+              )
+            )
+              throw new Error('Reflow original page changed')
+          }
         }
         if (cancelled) return
         const checkpoint = results.checkpoint
+        // Only classify an intentional preservation once the writer has placed
+        // the original content, and never mask a real layout failure.
+        const preservedSourceIds = new Set(
+          units.flatMap((unit, index) => {
+            if (!structureRetained.has(unit.id) || failures[unit.id]) return []
+            const fragments = placements.get(index)
+            if (!fragments?.length || fragments.some((fragment) => !pages[fragment.pageNumber - 1]))
+              return []
+            return [unit.id]
+          })
+        )
+        const sourceIds = new Map(
+          units.flatMap((u) => {
+            const match = accepted.get(u.id)
+            return match ? [[match.id, u.id] as const] : []
+          })
+        )
         const sourceIndices = new Map(
           units.filter((u) => !u.sourceOnly).map((u, index) => [u.id, index])
         )
@@ -325,12 +465,20 @@ export function usePdfReflowDocument(
               source: pdfTranslationCheckpointRequestSchema.parse(checkpoint.source),
               checkpointKey: checkpoint.key,
               generatedAt: Date.now(),
-              units: results.units.map((u) => ({
-                sourceIndex: sourceIndices.get(u.id)!,
-                source: u.translationSource,
-                translation: u.translation,
-                ...(failures[u.id] ? { failure: failures[u.id] } : {})
-              }))
+              units: results.units.flatMap((u) => {
+                const id = sourceIds.get(u.id),
+                  sourceIndex = id === undefined ? undefined : sourceIndices.get(id)
+                return id === undefined || sourceIndex === undefined
+                  ? []
+                  : [
+                      {
+                        sourceIndex,
+                        source: u.translationSource,
+                        translation: u.translation,
+                        ...(failures[id] ? { failure: failures[id] } : {})
+                      }
+                    ]
+              })
             })
             .catch(() => console.warn('[pdf-translation] Could not save reflow layout diagnostics'))
         beforeReady?.()
@@ -341,6 +489,9 @@ export function usePdfReflowDocument(
           document,
           pages,
           retainedUnitIds: [...retained],
+          navigationOmitted: Boolean(
+            output.omittedLinks?.length || output.omittedNavigationTargets
+          ),
           originalUnitCount:
             retained.size +
             (results.failedUnitIds?.length ?? 0) +
@@ -360,6 +511,8 @@ export function usePdfReflowDocument(
           results,
           structureContext,
           state: ready,
+          sourceIds,
+          preservedSourceIds,
           failures: { ...failures }
         })
         publish(ready)
@@ -380,7 +533,16 @@ export function usePdfReflowDocument(
       void api.cancelPdf(id).catch(() => undefined)
       if (live.current?.release !== release) release()
     }
-  }, [admitted, original, results, revision, beforeReady, resourceRequestKey, structureContext])
+  }, [
+    admitted,
+    original,
+    results,
+    revision,
+    recovery,
+    beforeReady,
+    resourceRequestKey,
+    structureContext
+  ])
   const current =
     admitted &&
     stored?.original === original &&
@@ -402,16 +564,19 @@ export function usePdfReflowDocument(
   const unfilledUnitIds = useMemo(() => {
     const rendered = new Map((canDisplay ? displayed?.results.units : [])?.map((u) => [u.id, u]))
     const retained = new Set(ready?.retainedUnitIds)
-    return (
-      latestResults?.units.flatMap((unit) => {
-        const previous = rendered.get(unit.id)
-        return retained.has(unit.id) ||
-          previous?.translation !== unit.translation ||
-          previous?.translationSource !== unit.translationSource
-          ? [unit.id]
-          : []
-      }) ?? []
-    )
+    const unfilledUnitIds: string[] = []
+    for (const unit of latestResults?.units ?? []) {
+      const previous = rendered.get(unit.id)
+      const id = displayed?.sourceIds.get(unit.id)
+      if (
+        id === undefined ||
+        previous?.translation !== unit.translation ||
+        previous?.translationSource !== unit.translationSource ||
+        (retained.has(id) && !displayed?.preservedSourceIds.has(id))
+      )
+        unfilledUnitIds.push(unit.id)
+    }
+    return unfilledUnitIds
   }, [ready, latestResults, canDisplay, displayed])
   const isCurrent = Boolean(
     ready &&

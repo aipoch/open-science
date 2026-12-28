@@ -9,15 +9,17 @@ import * as acp from '@agentclientprotocol/sdk'
 import { expect, it } from 'vitest'
 
 import { prepareOpenCodeRuntime } from '../delegation/opencode-runtime-preparation'
+import { AgentMcpHttpHost } from '../acp/mcp-http-host'
+import { desktopPluginFile } from './opencode-desktop-plugin'
 import { readWorkspaceTextFile } from '../acp/filesystem'
 import { createOpencodeFramework, opencodeConfigDir, opencodeStorageDir } from './opencode'
 
 const executable = process.env.OPENCODE_ACP_PATH
 
 // Drive native Skill -> Read using deterministic local model responses; no paid model or account.
-it.runIf(executable)(
-  'reads an enabled Skill root file and nested reference through native OpenCode',
-  async () => {
+it.runIf(executable).each([false, true])(
+  'reads an enabled Skill root file and nested reference through native OpenCode (desktop=%s)',
+  async (desktop) => {
     const root = await mkdtemp(join(tmpdir(), 'os skill-reference-'))
     const workspace = join(root, 'workspace')
     const skillDir = join(opencodeConfigDir(root), 'skills', 'os-personal-sci-article-workflow')
@@ -99,15 +101,43 @@ it.runIf(executable)(
         key: 'test-key',
         baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`
       },
-      { storageRoot: root, executablePath: executable! }
+      {
+        storageRoot: root,
+        executablePath: executable!,
+        openCodeDesktopTools: desktop
+      }
     )
     for (const file of config.configFiles ?? []) {
       await mkdir(dirname(file.path), { recursive: true })
       await writeFile(file.path, file.content)
     }
+    const host = new AgentMcpHttpHost()
+    const env = desktop
+      ? (
+          await host.enableDesktopTools(
+            {
+              framework: createOpencodeFramework(),
+              executablePath: executable!,
+              env: config.env ?? {},
+              opencodeDesktopPlugin: join(
+                opencodeConfigDir(root),
+                'open-science-managed',
+                desktopPluginFile
+              ),
+              opencodeUsageApi: { baseUrl: 'http://localhost', authorization: 'fixture' },
+              opencodeSkillReads: {
+                protectedRoot: opencodeStorageDir(root),
+                packageRoots: [skillDir]
+              }
+            },
+            true
+          )
+        ).env
+      : config.env
+    const gateway = host.openCodeReadGateway
     const child = spawn(executable!, ['acp'], {
       cwd: workspace,
-      env: { ...process.env, ...config.env },
+      env: { ...process.env, ...env },
       stdio: 'pipe',
       windowsHide: true
     })
@@ -120,10 +150,16 @@ it.runIf(executable)(
       )
       await acp
         .client({ name: 'skill-reference-regression' })
-        .onRequest(acp.methods.client.session.requestPermission, (ctx) => {
+        .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
           permissionRequests.push(JSON.stringify(ctx.params))
           const once = ctx.params.options.find((option) => option.kind === 'allow_once')
-          return once && ctx.params.toolCall.title === 'skill'
+          const { sessionId, toolCall } = ctx.params
+          const read =
+            toolCall.title === 'read' &&
+            (await gateway?.takeRead(sessionId, toolCall.toolCallId, workspace, [
+              opencodeStorageDir(root)
+            ]))
+          return once && (toolCall.title === 'skill' || (read && (await read.isCurrent())))
             ? { outcome: { outcome: 'selected', optionId: once.optionId } }
             : { outcome: { outcome: 'cancelled' } }
         })
@@ -139,6 +175,7 @@ it.runIf(executable)(
           await ctx
             .buildSession({ cwd: workspace, mcpServers: [] })
             .withSession(async (session) => {
+              gateway?.bind(session.sessionId, [], new AbortController().signal)
               session.prompt('Load sci-article-workflow and read its two reference documents.')
               for (;;) {
                 const update = await session.nextUpdate()
@@ -149,7 +186,7 @@ it.runIf(executable)(
         })
       expect(step, stderr.join('')).toBe(calls.length + 1)
       expect(updates.join('\n')).toContain('Read common-rules.md')
-      expect(permissionRequests).toHaveLength(1)
+      expect(permissionRequests).toHaveLength(desktop ? 3 : 1)
       expect(JSON.parse(permissionRequests[0]).toolCall.title).toBe('skill')
       expect
         .soft(results.join('\n'), `ACP file reads: ${JSON.stringify(fileRequests)}`)
@@ -170,6 +207,7 @@ it.runIf(executable)(
         child.kill()
         await exited
       }
+      await host.close()
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

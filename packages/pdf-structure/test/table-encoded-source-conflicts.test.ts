@@ -7,10 +7,10 @@ const { encodedSourceTableFixture: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/table-encoded-source-conflicts.mjs')).href
 )
 const { reviewNativeTableSources: early, reviewFinalNativeTableSources: review } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 const { encodedControlImageOnlyTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+  pathToFileURL(resolve('resources/table/regions.mjs')).href
 )
 
 it.each(['\u0010', '\u0011'])(

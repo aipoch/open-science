@@ -14,10 +14,20 @@ import type {
   LiteratureItemView
 } from '@aipoch/literature-library/contracts'
 
-import type { LiteratureSelectionStore } from './literature-selection'
+import {
+  isLiteratureItemSelected,
+  selectionForBatch,
+  type LiteratureSelectionSnapshot,
+  type LiteratureSelectionStore
+} from './literature-selection'
 type RestorePreview = { itemIds: string[]; skipped: number }
 type DeletionResult = { scope: string; cleanupPending: boolean; refreshFailed: boolean }
-type LifecycleFailure = { itemIds: string[]; state: 'active' | 'deleted'; completed: number }
+type LifecycleFailure = {
+  itemIds: string[]
+  state: 'active' | 'deleted'
+  completed: number
+  selection: LiteratureSelectionSnapshot | null
+}
 
 const LITERATURE_BATCH_COMMAND_SIZE = 200
 const isItem = (entry: unknown): entry is LiteratureItemView =>
@@ -63,6 +73,7 @@ export function useLiteratureLifecycle({
   setRestorePreview: React.Dispatch<React.SetStateAction<RestorePreview | undefined>>
   dialogRestorePreview: RestorePreview | undefined
   permanentDeleteIds: string[]
+  preservePermanentDeleteSelection: boolean
   setPermanentDeleteIds: React.Dispatch<React.SetStateAction<string[]>>
   permanentDeleteFailed: boolean
   permanentDeletionDiagnostic: LiteratureDeletionDiagnostic | undefined
@@ -72,7 +83,8 @@ export function useLiteratureLifecycle({
   previewRestoreSelection: () => Promise<void>
   setItemsLifecycle: (
     itemIds: readonly string[] | undefined,
-    state: 'active' | 'deleted'
+    state: 'active' | 'deleted',
+    selection?: LiteratureSelectionSnapshot | null
   ) => Promise<void>
   runLifecycleAction: (state: 'active' | 'deleted') => Promise<void>
   requestPermanentDeletion: (itemIds: string[]) => void
@@ -90,6 +102,7 @@ export function useLiteratureLifecycle({
   const [restorePreview, setRestorePreview] = useState<RestorePreview>()
   const dialogRestorePreview = useRetainedDialogValue(restorePreview)
   const [permanentDeleteIds, setPermanentDeleteIds] = useState<string[]>([])
+  const [preservePermanentDeleteSelection, setPreservePermanentDeleteSelection] = useState(false)
   const [permanentDeleteFailed, setPermanentDeleteFailed] = useState(false)
   const [permanentDeletionDiagnostic, setPermanentDeletionDiagnostic] =
     useState<LiteratureDeletionDiagnostic>()
@@ -133,7 +146,8 @@ export function useLiteratureLifecycle({
           if (entry.mergedIntoItemId) skipped.add(entry.id)
           else restorable.add(entry.id)
         }
-        if (page.nextOffset === undefined) break
+        if (restorable.size + skipped.size === selectedIds.size || page.nextOffset === undefined)
+          break
         offset = page.nextOffset
       }
       if (restorable.size + skipped.size !== selectedIds.size)
@@ -148,7 +162,8 @@ export function useLiteratureLifecycle({
 
   const setItemsLifecycle = async (
     itemIds: readonly string[] | undefined,
-    state: 'active' | 'deleted'
+    state: 'active' | 'deleted',
+    selection = selectionForBatch(selectionStore.getSnapshot(), itemIds)
   ): Promise<void> => {
     const { allMatchingSelected } = selectionStore.getSnapshot()
     if ((!allMatchingSelected && (itemIds?.length ?? 0) === 0) || isBatching) return
@@ -165,13 +180,21 @@ export function useLiteratureLifecycle({
         await hostApi.literature.transact({ kind: 'set-item-lifecycle', itemIds: batch, state })
         completed += batch.length
       }
-      if (isCurrent()) clearSelection()
+      if (isCurrent()) selectionStore.finishBatch(selection, [], resolvedIds)
     } catch {
       if (isCurrent()) {
         if (resolvedIds.length) {
           const remaining = resolvedIds.slice(completed)
-          selectionStore.replace(remaining)
-          setLifecycleFailure({ itemIds: remaining, state, completed })
+          setLifecycleFailure({
+            itemIds: remaining,
+            state,
+            completed,
+            selection: selectionStore.finishBatch(
+              selection,
+              remaining,
+              resolvedIds.slice(0, completed)
+            )
+          })
         } else {
           setError(t('Literature could not be updated.'))
         }
@@ -198,6 +221,9 @@ export function useLiteratureLifecycle({
   }
 
   const requestPermanentDeletion = (itemIds: string[]): void => {
+    setPreservePermanentDeleteSelection(
+      itemIds.length === 1 && !isLiteratureItemSelected(selectionStore.getSnapshot(), itemIds[0])
+    )
     setPermanentDeleteFailed(false)
     setPermanentDeletionDiagnostic(undefined)
     setPermanentDeleteIds(itemIds)
@@ -243,7 +269,8 @@ export function useLiteratureLifecycle({
       setIsBatching(false)
       return
     }
-    clearSelection()
+    if (preservePermanentDeleteSelection) selectionStore.removeItems(permanentDeleteIds)
+    else clearSelection()
     setPermanentDeleteIds([])
     setPermanentDeleteResult({
       scope: permanentDeleteScope,
@@ -258,6 +285,7 @@ export function useLiteratureLifecycle({
     setRestorePreview,
     dialogRestorePreview,
     permanentDeleteIds,
+    preservePermanentDeleteSelection,
     setPermanentDeleteIds,
     permanentDeleteFailed,
     permanentDeletionDiagnostic,

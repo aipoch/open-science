@@ -1,11 +1,12 @@
 import { open, stat } from 'node:fs/promises'
 
-import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../shared/artifacts'
+import {
+  MAX_PREVIEW_BYTES,
+  type ArtifactPreviewResult,
+  type ReadArtifactPreviewRequest
+} from '../shared/artifacts'
 
 const DEFAULT_PREVIEW_BYTES = 8192
-// Raised beyond the thumbnail-sized default so the preview panel can render full-size images
-// without truncation; callers that only need a thumbnail keep passing a smaller explicit maxBytes.
-const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 const MANAGED_FILE_PUBLICATION_RETRY_DELAYS_MS = [100, 250, 500, 1000, 2000] as const
 
 type ManagedFilePreviewReadLease = Readonly<{

@@ -557,6 +557,7 @@ export class MarketplaceService {
         sourceId: request.sourceId,
         specialistId: request.specialistId,
         version: request.version,
+        ...(request.progressId ? { progressId: request.progressId } : {}),
         transferred,
         total,
         percent: Math.min(100, Math.round((transferred / total) * 100))

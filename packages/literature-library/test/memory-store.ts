@@ -80,7 +80,10 @@ export function memoryLibrary(runtime: {
           identifiers: runtime.normalizedIdentifiers(row.item.identifiers)
         })),
     importIdentityRecords: async (identifiers) =>
-      match(identifiers).map((row) => ({ id: row.id, item: row.item })),
+      match(identifiers).map((row) => ({
+        id: row.id,
+        item: { ...row.item, inTrash: row.deletedAt !== undefined }
+      })),
     collection: async (key) => {
       const row = state.collections.get(key)
       return row ? { id: row.id, smart: row.smart } : null

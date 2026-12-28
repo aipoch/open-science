@@ -276,7 +276,9 @@ describe('Session delegated-work adapter', () => {
       },
       'question-request'
     )
+    const expectedDraft = { draftAnswers: [], draftQuestionIndex: 0 }
     await work.updateQuestionDraft(key, {
+      expectedDraft,
       requestId: 'question-request',
       draftAnswers: [{ questionIndex: 0, value: 'Strict' }],
       questionIndex: 0
@@ -294,6 +296,17 @@ describe('Session delegated-work adapter', () => {
       records: reopened,
       createId: (kind) => ids[kind].shift()!
     })
+    // A second editor flushes a debounced draft based on the original empty answers.
+    const stale = restartedWork.updateQuestionDraft(key, {
+      requestId: 'question-request',
+      expectedDraft,
+      draftAnswers: [{ questionIndex: 0, value: 'Older draft' }],
+      questionIndex: 0
+    })
+    await expect(stale).rejects.toMatchObject({ code: 'edit-conflict' })
+    expect((await reopened.snapshot()).questionRequests[0].draftAnswers).toEqual([
+      { questionIndex: 0, value: 'Strict' }
+    ])
     await restartedWork.confirmQuestion(key, {
       requestId: 'question-request',
       answers: [{ questionIndex: 0, value: 'Strict' }]

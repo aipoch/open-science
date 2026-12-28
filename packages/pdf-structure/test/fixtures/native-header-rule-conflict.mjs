@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createCanvas } from '@napi-rs/canvas'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
 
 export function anonymousHeaderRule({
   conflict = true,

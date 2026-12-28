@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { GLViewer } from '3dmol'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 
 import { cn } from '@/lib/utils'
 
@@ -312,7 +312,7 @@ const PdbPreviewViewer = ({
                 className={cn(
                   'h-6 rounded-md px-2.5 text-[12px] text-text-300 transition-colors hover:bg-bg-300 hover:text-text-000',
                   isActive &&
-                    'bg-primary text-primary-foreground hover:bg-primary/80 hover:text-primary-foreground',
+                    'bg-primary text-primary-foreground hover:bg-primary/90 hover:text-primary-foreground',
                   isDisabled &&
                     'cursor-not-allowed opacity-45 hover:bg-transparent hover:text-text-300'
                 )}
@@ -340,11 +340,11 @@ const PdbPreviewViewer = ({
         </div>
       ) : null}
       {surfaceState === 'error' ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
-          tone="amber"
           title={t('Surface could not be generated. Showing sticks.')}
-          primaryButton={{ label: t('Retry'), onClick: () => setSelectedStyle('surface') }}
+          actions={{ primary: { label: t('Retry'), onClick: () => setSelectedStyle('surface') } }}
         />
       ) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-bg-000">

@@ -1,0 +1,155 @@
+name: Release optional dictation engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Verify upstream inputs and load the engine without signing or publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dictation-engine-${{ github.ref }}-${{ inputs.dry_run }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Dictation ${{ matrix.target }}
+    if: inputs.dry_run || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    environment: ${{ !inputs.dry_run && matrix.target == 'win32-x64' && 'windows-signing' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: linux-x64, runner: ubuntu-22.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: win32-x64, runner: windows-2022 }
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '22.23.3'
+          cache: npm
+      - name: Stage pinned engine and notices
+        run: python scripts/dictation/engine.py stage ${{ matrix.target }}
+      - name: Prepare macOS signing keychain
+        if: ${{ !inputs.dry_run && runner.os == 'macOS' }}
+        shell: bash
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$MAC_CSC_LINK"
+          keychain="$RUNNER_TEMP/native-components.keychain-db"
+          security list-keychains -d user > "$RUNNER_TEMP/native-keychains.txt"
+          password=$(openssl rand -base64 32)
+          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/native-signing.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          keychains=()
+          while IFS= read -r entry; do
+            entry="${entry#*\"}"
+            entry="${entry%\"*}"
+            if [ -n "$entry" ]; then keychains+=("$entry"); fi
+          done < "$RUNNER_TEMP/native-keychains.txt"
+          security list-keychains -d user -s "$keychain" "${keychains[@]}"
+          security import "$RUNNER_TEMP/native-signing.p12" -k "$keychain" -P "$MAC_CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/ {print $2}')
+          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]]
+          echo "CSC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          echo "NATIVE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Sign macOS components with the project identity
+        if: ${{ !inputs.dry_run && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          for file in out/dictation-engine/*.dylib out/dictation-engine/*.node; do
+            codesign --force --options runtime --timestamp --keychain "$CSC_KEYCHAIN" --sign "$NATIVE_SIGNING_IDENTITY" "$file"
+            codesign --verify --strict -R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$file"
+          done
+      - name: Azure login
+        if: ${{ !inputs.dry_run && runner.os == 'Windows' }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign Windows components
+        if: ${{ !inputs.dry_run && runner.os == 'Windows' }}
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}/out/dictation-engine
+          files-folder-filter: dll,node
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          timeout: 900
+      - name: Verify Windows publisher and timestamp
+        if: ${{ !inputs.dry_run && runner.os == 'Windows' }}
+        shell: pwsh
+        env:
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          foreach ($file in Get-ChildItem out/dictation-engine -Include *.dll,*.node -Recurse) {
+            $s = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate -or !$env:AZURE_SIGNING_PUBLISHER -or
+              $s.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $env:AZURE_SIGNING_PUBLISHER) { throw "Invalid signature on $file" }
+          }
+      - name: Load the native speech interface
+        run: node -e "const addon=require('./out/dictation-engine/sherpa-onnx.node'); if(typeof addon.decodeOfflineStreamAsync !== 'function') process.exit(1)"
+      - name: Attest signed release inputs with the project workflow identity
+        if: ${{ !inputs.dry_run }}
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: 'out/dictation-engine/*'
+      - name: Record dry-run evidence
+        if: inputs.dry_run
+        run: python scripts/dictation/engine.py dry-run ${{ matrix.target }}
+      - name: Publish immutable files and record final hashes
+        if: ${{ !inputs.dry_run }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.S3_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: python scripts/dictation/engine.py publish ${{ matrix.target }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: dictation-catalog-${{ matrix.target }}
+          path: out/dictation-*.json
+          if-no-files-found: error
+      - name: Clean up macOS signing keychain
+        if: ${{ always() && !inputs.dry_run && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/native-keychains.txt" ]; then
+            keychains=()
+            while IFS= read -r entry; do
+              entry="${entry#*\"}"
+              entry="${entry%\"*}"
+              if [ -n "$entry" ]; then keychains+=("$entry"); fi
+            done < "$RUNNER_TEMP/native-keychains.txt"
+            security list-keychains -d user -s "${keychains[@]}"
+          fi
+          security delete-keychain "$RUNNER_TEMP/native-components.keychain-db" || true
+          rm -f "$RUNNER_TEMP/native-signing.p12"

@@ -1,20 +1,48 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { HARNESS_ACP_ARG } from '../harness-acp/config'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { ResolvedAgentBackend } from '../agent-framework'
 import { isolateCodeBuddyEnvironment } from '../agent-framework/codebuddy'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings'
+import { isolatePiProfile } from '../agent-framework/pi'
+import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 import { prepareCodexRuntimeHomeAuthentication } from '../settings/codex-auth'
-import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 
 type RestrictedRuntimeProfile = Readonly<{
+  allowCodeBuddySubscription?: boolean
+  taskOnly?: boolean
   agentName: string
   description: string
   systemPrompt: string
   openCodePermissions: Readonly<Record<string, 'allow' | 'deny'>>
+  disableOpenCodeAutoTitle?: boolean
   steps?: number
   persistSession?: boolean
 }>
+
+export function createTemporaryReviewerProfile(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'open-science-reviewer-profile-'))
+}
+
+// Match fs.rm's transient failures, but apply the backoff once to the entire
+// profile. Recursive maxRetries can repeat it at each level of a locked tree.
+const retryableRemovalErrors = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
+
+export async function removeRuntimeProfile(path: string, maxRetries: number): Promise<void> {
+  for (let retries = 0; ; retries++) {
+    try {
+      await rm(path, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (retries >= maxRetries || !code || !retryableRemovalErrors.has(code)) throw error
+      await delay(100 * (retries + 1))
+    }
+  }
+}
 
 const record = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -95,9 +123,14 @@ const prepareOpenCodeBackend = async (
   const configured = record(JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT ?? '{}'))
   const restricted = {
     ...configured,
+    ...(profile.taskOnly ? { instructions: [] } : {}),
     default_agent: profile.agentName,
     permission: profile.openCodePermissions,
     agent: {
+      // An explicit title task still needs its primary agent.
+      ...(profile.disableOpenCodeAutoTitle && profile.agentName !== 'title'
+        ? { title: { disable: true } }
+        : {}),
       [profile.agentName]: {
         description: profile.description,
         mode: 'primary',
@@ -137,6 +170,12 @@ const prepareCodexBackend = async (
     subscriptionTransport: backend.codexSubscriptionTransport
   })
   const codexConfig = record(JSON.parse(backend.env.CODEX_CONFIG ?? '{}'))
+  if (profile.taskOnly) {
+    const instructionFile = join(codexHome, 'task-instructions.md')
+    await writeFile(instructionFile, profile.systemPrompt, { mode: 0o600 })
+    codexConfig.model_instructions_file = instructionFile
+    codexConfig.skills = { ...record(codexConfig.skills), include_instructions: false }
+  }
   delete codexConfig.developer_instructions
   codexConfig.experimental_use_unified_exec_tool = false
   codexConfig.features = {
@@ -153,8 +192,8 @@ const prepareCodexBackend = async (
       USERPROFILE: codexHome,
       CODEX_CONFIG: JSON.stringify(codexConfig)
     },
-    systemPromptAppends: [profile.systemPrompt],
-    persistentSystemPrompt: undefined
+    systemPromptAppends: profile.taskOnly ? [] : [profile.systemPrompt],
+    persistentSystemPrompt: profile.taskOnly ? profile.systemPrompt : undefined
   }
 }
 
@@ -177,6 +216,7 @@ const prepareClaudeBackend = async (
     env,
     sessionOptions: {
       ...sessionOptions,
+      ...(profile.taskOnly ? { strictMcpConfig: true, mcpServers: {} } : {}),
       tools: [],
       skills: [],
       plugins: [],
@@ -206,7 +246,7 @@ const prepareCodeBuddyBackend = async (
   }
   return {
     ...backend,
-    env: await isolateCodeBuddyEnvironment(backend.env, configDir),
+    env: await isolateCodeBuddyEnvironment(backend, configDir, profile.allowCodeBuddySubscription),
     args: [...args, '--tools', ''],
     sessionOptions: removeSkillRuntimeCapability(backend.sessionOptions),
     systemPromptAppends: [profile.systemPrompt],
@@ -214,11 +254,35 @@ const prepareCodeBuddyBackend = async (
   }
 }
 
+// The app-owned Pi adapter already disables native tools, extensions, and Skills; app MCP tools
+// still pass the permission guard and the session capability policy. Keep Main's native sessions
+// and Skill runtime out of this profile.
+const preparePiBackend = async (
+  backend: ResolvedAgentBackend,
+  profileRoot: string,
+  profile: RestrictedRuntimeProfile
+): Promise<ResolvedAgentBackend> => ({
+  ...backend,
+  ...(await isolatePiProfile(backend, profileRoot)),
+  sessionOptions: removeSkillRuntimeCapability(backend.sessionOptions),
+  systemPromptAppends: [profile.systemPrompt],
+  persistentSystemPrompt: undefined
+})
+
 const prepareRestrictedBackend = (
   backend: ResolvedAgentBackend,
   profileRoot: string,
   profile: RestrictedRuntimeProfile
 ): Promise<ResolvedAgentBackend> => {
+  if (backend.framework.id === 'open-science-agent') {
+    return Promise.resolve({
+      ...backend,
+      args: [HARNESS_ACP_ARG, join(profileRoot, 'sessions')],
+      sessionOptions: removeSkillRuntimeCapability(backend.sessionOptions),
+      systemPromptAppends: [profile.systemPrompt],
+      persistentSystemPrompt: undefined
+    })
+  }
   if (backend.framework.id === 'opencode') {
     return prepareOpenCodeBackend(backend, profileRoot, profile)
   }
@@ -226,6 +290,7 @@ const prepareRestrictedBackend = (
   if (backend.framework.id === 'codebuddy') {
     return prepareCodeBuddyBackend(backend, profileRoot, profile)
   }
+  if (backend.framework.id === 'pi') return preparePiBackend(backend, profileRoot, profile)
   return prepareClaudeBackend(backend, profileRoot, profile)
 }
 

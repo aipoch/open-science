@@ -20,6 +20,11 @@ export type SystemProxyEnvironment = Partial<Record<(typeof SYSTEM_PROXY_ENV_KEY
 
 export type ResolveProxy = (url: string) => Promise<string>
 
+export const hasProxyServer = (environment: NodeJS.ProcessEnv): boolean =>
+  SYSTEM_PROXY_ENV_KEYS.some(
+    (key) => key !== 'NO_PROXY' && key !== 'no_proxy' && Boolean(environment[key])
+  )
+
 export const clearSystemProxyEnvironment = (env: NodeJS.ProcessEnv): void => {
   for (const key of SYSTEM_PROXY_ENV_KEYS) delete env[key]
 }

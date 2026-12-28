@@ -23,7 +23,8 @@ vi.mock('@radix-ui/react-focus-scope', () => ({
   }
 }))
 
-vi.mock('radix-ui', () => ({
+vi.mock('radix-ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('radix-ui')>()),
   Dialog: {
     Root: ({ open, modal, children }: PropsWithChildren<{ open?: boolean; modal?: boolean }>) => {
       rootSpy({ open, modal })
@@ -239,4 +240,26 @@ describe('FilePreviewDialog closing lifecycle', () => {
     expect(container.inert).toBe(true)
     expect(container.getAttribute('aria-hidden')).toBe('true')
   })
+})
+
+it('opens image previews with explicit editing activation', async () => {
+  await act(async () =>
+    root.render(
+      <FilePreviewDialog
+        item={{
+          id: 'image',
+          sessionId: 'session',
+          type: 'file',
+          format: 'image',
+          path: 'image.png',
+          name: 'image.png',
+          title: 'image.png'
+        }}
+        onClose={() => {}}
+      />
+    )
+  )
+  expect(previewSurfaceSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ imageEditPresentation: 'dialog' })
+  )
 })

@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable, recoverSeparatedTerminalRecordsCrop, recoverRuledTerminalColumn } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 

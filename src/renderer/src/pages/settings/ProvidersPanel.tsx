@@ -1,7 +1,7 @@
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
-import { Notice } from '@/components/notice'
 import type { TFunction } from 'i18next'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -32,8 +32,9 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   isClaudeSubscriptionProvider,
-  isCodexSubscriptionProvider
-} from '../../../../shared/settings'
+  isCodexSubscriptionProvider,
+  isTeamProvider
+} from '../../../../shared/settings-runtime'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { errorDetail } from '@/lib/error-detail'
 import { ActiveModelSelect } from './ActiveModelSelect'
@@ -48,6 +49,7 @@ import {
 } from './SettingsLayout'
 import { ClaudeIsolatedSignInModal } from './ClaudeIsolatedSignInModal'
 import { XaiOAuthSignInDialog } from './XaiOAuthSignInDialog'
+import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import { localizeProviderResourceMessage } from './validation-message'
 
 type ProvidersPanelProps = {
@@ -55,6 +57,8 @@ type ProvidersPanelProps = {
   recoveryModel?: string
   // Navigation callbacks into the page-level history: the add/edit provider form is a breadcrumb
   // sub-view owned by SettingsPage, not by this panel.
+  onManageSpeech?: (target: 'local' | 'services') => void
+  onManageImages?: () => void
   onCreateProvider: () => void
   onEditProvider: (provider: ProviderView) => void
   // Shared with the page: the add/edit form's post-save validation also marks the provider busy, so
@@ -116,6 +120,8 @@ const providerErrorCopy = (error: ProviderPanelError, t: TFunction): string => {
 const ProvidersPanel = ({
   recoveryProviderId,
   recoveryModel,
+  onManageSpeech,
+  onManageImages,
   onCreateProvider,
   onEditProvider,
   busyProviderId,
@@ -134,8 +140,10 @@ const ProvidersPanel = ({
   const subagentModel = useSettingsStore((state) => state.subagentModel)
   const reviewerModel = useSettingsStore((state) => state.reviewerModel)
   const sessionDetailsModel = useSettingsStore((state) => state.sessionDetailsModel)
+  const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
   const visionModel = useSettingsStore((state) => state.visionModel)
   const deleteProvider = useSettingsStore((state) => state.deleteProvider)
+  const refreshProviderModels = useSettingsStore((state) => state.refreshProviderModels)
   const saveProvider = useSettingsStore((state) => state.saveProvider)
   const validateProvider = useSettingsStore((state) => state.validateProvider)
   const cancelCodexLogin = useSettingsStore((state) => state.cancelCodexLogin)
@@ -223,12 +231,18 @@ const ProvidersPanel = ({
     }
   }, [cancelXaiOAuthLogin])
 
-  // Codex + Claude subscription pseudo-providers only make sense while their matching framework is the
-  // active one. Hide claude-isolated and claude-shared from non-claude-code frameworks (same rule as codex).
+  // Subscription accounts stay visible for the frameworks that own their authentication transport.
+  const showCodeBuddyAccounts =
+    agentFrameworkId === 'codebuddy' && localSettingsCommandsAvailable('codeBuddyAccount')
   const visibleProviders = providers.filter((provider) => {
+    // Team is a separate enterprise surface with its own Settings panel; it is never an editable
+    // personal provider and must not offer Add/Edit/Delete/Test controls here.
+    if (isTeamProvider(provider.type)) return false
+    if (provider.type === 'codebuddy-subscription') return showCodeBuddyAccounts
     if (provider.type === 'claude-isolated' || provider.type === 'claude-shared')
       return agentFrameworkId === 'claude-code'
-    if (isCodexSubscriptionProvider(provider.type)) return agentFrameworkId === 'codex'
+    if (isCodexSubscriptionProvider(provider.type))
+      return agentFrameworkId === 'codex' || agentFrameworkId === 'open-science-agent'
 
     return true
   })
@@ -243,6 +257,25 @@ const ProvidersPanel = ({
       await validateProvider({ providerId: provider.id })
     } catch (error) {
       setProviderTestError({ action: 'test', detail: errorDetail(error) })
+    } finally {
+      onBusyProviderChange(undefined)
+    }
+  }
+
+  const handleRefreshModels = async (provider: ProviderView): Promise<void> => {
+    onBusyProviderChange(provider.id)
+    setProviderTestError(undefined)
+
+    try {
+      const result = await refreshProviderModels({
+        providerId: provider.id,
+        expectedConfigRevision: provider.configRevision ?? 0
+      })
+      if (!result.ok) {
+        setProviderTestError(modelCatalogErrorMessage(result.code, t))
+      }
+    } catch (error) {
+      setProviderTestError(modelCatalogErrorMessage(undefined, t) || errorDetail(error))
     } finally {
       onBusyProviderChange(undefined)
     }
@@ -461,12 +494,24 @@ const ProvidersPanel = ({
           removedProviderIds.has(sessionDetailsModel.providerId)
             ? [{ id: 'session-details' as const, label: t('Session details') }]
             : []),
+          ...(promptOptimizationModel.mode === 'fixed' &&
+          removedProviderIds.has(promptOptimizationModel.providerId)
+            ? [{ id: 'prompt-optimization' as const, label: t('Prompt optimization') }]
+            : []),
           ...(visionModel && removedProviderIds.has(visionModel.providerId)
             ? [{ id: 'vision' as const, label: t('Vision') }]
             : [])
         ]
       : []
-  }, [providerPendingDeletion, subagentModel, reviewerModel, sessionDetailsModel, visionModel, t])
+  }, [
+    providerPendingDeletion,
+    subagentModel,
+    reviewerModel,
+    sessionDetailsModel,
+    promptOptimizationModel,
+    visionModel,
+    t
+  ])
   const dialogAffectedScenarios =
     useRetainedDialogValue(providerPendingDeletion ? affectedScenarios : undefined) ?? []
 
@@ -499,7 +544,9 @@ const ProvidersPanel = ({
     })
   }
 
-  const recoveryProvider = providers.find(({ id }) => id === recoveryProviderId)
+  const recoveryProvider = providers.find(
+    (provider) => provider.id === recoveryProviderId && !isTeamProvider(provider.type)
+  )
   const [recoveryBaseline, setRecoveryBaseline] = useState({
     id: recoveryProviderId,
     model: recoveryModel,
@@ -558,8 +605,8 @@ const ProvidersPanel = ({
   return (
     <div className="space-y-5 p-5">
       {recoveryProvider && !recoveryComplete ? (
-        <ErrorNotice
-          tone="amber"
+        <Alert
+          level="warning"
           title={recoveryProvider.name}
           description={
             recoveryUsesKey
@@ -568,14 +615,16 @@ const ProvidersPanel = ({
                 ? t('Sign in to the Codex CLI, then re-import its login here.')
                 : t('Sign in again to restore access to this account.')
           }
-          primaryButton={{
-            label: recoveryUsesKey
-              ? t('Update credential')
-              : recoveryUsesImport
-                ? t('Re-import login')
-                : t('Sign in again'),
-            onClick: recoverProvider,
-            loading: recoveryPending
+          actions={{
+            primary: {
+              label: recoveryUsesKey
+                ? t('Update credential')
+                : recoveryUsesImport
+                  ? t('Re-import login')
+                  : t('Sign in again'),
+              onClick: recoverProvider,
+              loading: recoveryPending
+            }
           }}
         />
       ) : null}
@@ -611,17 +660,19 @@ const ProvidersPanel = ({
       </SettingsSection>
 
       {/* Subagent / Reviewer / Vision routing collapsed into a single accordion card. */}
-      <ScenarioModelList />
+      <ScenarioModelList onManageSpeech={onManageSpeech} onManageImages={onManageImages} />
 
       <SettingsSection
         title={t('Providers')}
         aria-label={t('Providers')}
         actionClassName="ml-auto"
         action={
-          <Button type="button" variant="outline" size="sm" onClick={onCreateProvider}>
-            <Plus aria-hidden="true" />
-            {t('Add provider')}
-          </Button>
+          !showCodeBuddyAccounts && (
+            <Button type="button" variant="outline" size="sm" onClick={onCreateProvider}>
+              <Plus aria-hidden="true" />
+              {t('Add provider')}
+            </Button>
+          )
         }
       >
         <ProviderList
@@ -636,6 +687,7 @@ const ProvidersPanel = ({
           onEdit={onEditProvider}
           onDelete={setProviderPendingDeletion}
           onTest={(provider) => void handleTest(provider)}
+          onRefreshModels={(provider) => void handleRefreshModels(provider)}
           isCodexLoginPending={isCodexLoginPending}
           onCancelCodexLogin={() => void cancelCodexLogin()}
           onLoginIsolatedCodex={() => void handleCodexLogin()}
@@ -662,9 +714,9 @@ const ProvidersPanel = ({
           onLogoutXai={() => void handleXaiLogout()}
         />
         {providerTestError ? (
-          <Notice
-            inline
+          <Alert
             level="error"
+            variant="inline"
             role="alert"
             className="mt-2"
             description={providerErrorCopy(providerTestError, t)}
@@ -676,7 +728,7 @@ const ProvidersPanel = ({
                   : localizeProviderResourceMessage(providerTestError.detail, t)
               }
             />
-          </Notice>
+          </Alert>
         ) : null}
         {/* The add action lives with the list: a dashed ghost row appended after the last provider,
             matching the Available-group placeholder treatment. */}

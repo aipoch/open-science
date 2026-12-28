@@ -7,24 +7,25 @@ import {
 } from './ui/notice-chrome'
 /* Hallmark · component: action toast · genre: modern-minimal · theme: project app tokens */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · contrast: project tokens · slop: pass */
-import { useState, type ReactNode, type Ref } from 'react'
+import { useRef, useState, type ReactNode, type Ref } from 'react'
 import { X } from 'lucide-react'
 
 import { NoticeText } from './notice-text'
 import { useNoticeCountdown } from './use-notice-countdown'
 
-import { Notice, type NoticeLevel } from './notice'
+import { Alert, type AlertLevel, type AlertDismissReason } from '@/components/ui/alert'
 
 import { cn } from '@/lib/utils'
 
 type ActionToastProps = {
   title: string
   detail?: string
-  level?: NoticeLevel
+  compactMeta?: ReactNode
+  level?: AlertLevel
   actionLabel?: string
   dismissLabel: string
   onAction?: () => void
-  onDismiss: () => void
+  onDismiss: (reason: AlertDismissReason) => void
   autoDismissMs?: number
   className?: string
   testId?: string
@@ -33,6 +34,7 @@ type ActionToastProps = {
 const ActionToast = ({
   title,
   detail,
+  compactMeta,
   level = 'info',
   actionLabel,
   dismissLabel,
@@ -45,11 +47,17 @@ const ActionToast = ({
   const [hovered, setHovered] = useState(false)
   const [focusedWithin, setFocusedWithin] = useState(false)
   const paused = hovered || focusedWithin
-  useNoticeCountdown(autoDismissMs || undefined, paused, onDismiss)
+  const dismissed = useRef(false)
+  const dismiss = (reason: AlertDismissReason): void => {
+    if (dismissed.current) return
+    dismissed.current = true
+    onDismiss(reason)
+  }
+  useNoticeCountdown(autoDismissMs || undefined, paused, () => dismiss('timeout'))
 
   return (
     <div
-      role="status"
+      role={detail ? undefined : 'status'}
       data-testid={testId}
       data-action-toast-compact={!detail ? true : undefined}
       onPointerEnter={() => setHovered(true)}
@@ -59,21 +67,28 @@ const ActionToast = ({
         if (!event.currentTarget.contains(event.relatedTarget)) setFocusedWithin(false)
       }}
       className={cn(
-        'pointer-events-auto fixed inset-x-3 top-3 mx-auto z-toast flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[calc(100svh-1.5rem)] flex-wrap items-start gap-3 overflow-y-auto shadow-dialog',
-        detail ? 'rounded-2xl' : noticeSurfaceClassName,
-        !detail && [noticeCapsuleClassName, 'w-fit max-w-[min(24rem,calc(100vw-1.5rem))]'],
+        'pointer-events-auto fixed inset-x-3 top-[calc(var(--windows-titlebar-height,0px)+0.75rem)] mx-auto z-toast flex w-[min(24rem,calc(100vw-1.5rem))] max-h-[calc(100svh-var(--windows-titlebar-height,0px)-1.5rem)] flex-wrap items-start gap-3 overflow-y-auto',
+        detail ? 'rounded-2xl shadow-xs' : noticeSurfaceClassName,
+        !detail && [
+          noticeCapsuleClassName,
+          'shadow-notice w-fit max-w-[min(24rem,calc(100vw-1.5rem))]',
+          compactMeta && 'flex-wrap gap-y-0'
+        ],
         className
       )}
     >
       {detail ? (
-        <Notice
+        <Alert
+          shadow={false}
+          role="status"
           level={level}
           title={title}
           description={detail}
-          primaryButton={
-            actionLabel && onAction ? { label: actionLabel, onClick: onAction } : undefined
-          }
-          dismissButton={{ label: dismissLabel, onClick: onDismiss }}
+          actions={{
+            primary: actionLabel && onAction ? { label: actionLabel, onClick: onAction } : undefined
+          }}
+          dismissLabel={dismissLabel}
+          onDismiss={dismiss}
         />
       ) : (
         <>
@@ -86,11 +101,16 @@ const ActionToast = ({
           <button
             type="button"
             aria-label={dismissLabel}
-            onClick={onDismiss}
+            onClick={() => dismiss('user')}
             className={noticeDismissClassName}
           >
             <X className="size-3.5" aria-hidden="true" />
           </button>
+          {compactMeta && (
+            <div className="min-w-0 basis-full pr-2 pb-1 text-xs text-muted-foreground empty:hidden">
+              {compactMeta}
+            </div>
+          )}
         </>
       )}
     </div>
@@ -109,7 +129,7 @@ const ActionToastStack = ({
   <div
     data-action-toast-stack
     ref={ref}
-    className="pointer-events-none fixed inset-x-0 top-0 z-toast flex max-h-svh flex-col items-center gap-2 overflow-y-auto px-3 pt-3 pb-10 [&>div]:static [&>div]:max-w-[min(24rem,100%)] [&>div:not([data-action-toast-compact])]:w-full [&>div]:shrink-0"
+    className="pointer-events-none fixed inset-x-0 top-[var(--windows-titlebar-height,0px)] z-toast flex max-h-[calc(100svh-var(--windows-titlebar-height,0px))] flex-col items-center gap-2 overflow-y-auto px-3 pt-3 pb-10 [&>div]:static [&>div]:max-w-[min(24rem,100%)] [&>div:not([data-action-toast-compact])]:w-full [&>div]:shrink-0"
   >
     {children}
   </div>
@@ -119,7 +139,7 @@ const ActionToastStack = ({
 const BottomNoticeStack = ({ children }: { children: ReactNode }): React.JSX.Element => (
   <div
     data-bottom-notice-stack
-    className="pointer-events-none fixed bottom-3 right-3 z-toast flex max-h-[calc(100svh-24px)] w-[min(420px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto [&_[data-bottom-notice]]:static [&_[data-bottom-notice]]:w-full [&_[data-bottom-notice]]:max-w-none [&_[data-bottom-notice]]:shrink-0"
+    className="pointer-events-none fixed right-0 bottom-0 z-toast flex max-h-svh w-[min(444px,100vw)] flex-col gap-2 overflow-y-auto p-3 [&_[data-bottom-notice]]:static [&_[data-bottom-notice]]:w-full [&_[data-bottom-notice]]:max-w-none [&_[data-bottom-notice]]:shrink-0"
   >
     {children}
   </div>

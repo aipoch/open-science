@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { findAlgorithmCandidates, associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const line = (text: string, x: number, y: number, width = 300): ReturnType<typeof JSON.parse> => ({
   text,

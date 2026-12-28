@@ -18,7 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -86,11 +86,12 @@ function FieldPicker({
         <Button
           type="button"
           variant={value ? 'outline' : 'ghost'}
+          size={value ? 'default' : 'xs'}
           disabled={disabled}
           aria-label={value ? t('Filter field') : t('Add condition')}
           className="min-w-0 justify-start gap-2"
         >
-          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Icon className="text-muted-foreground" aria-hidden="true" />
           <span className="truncate">{selected?.label ?? value ?? t('Add condition')}</span>
           {value ? (
             <ChevronDown
@@ -100,9 +101,11 @@ function FieldPicker({
           ) : null}
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={value ? t('Filter field') : t('Add condition')}
         align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu"
+        className="w-80 max-w-[calc(100vw-2rem)]"
+        bodyClassName="p-2"
       >
         <Input
           autoFocus
@@ -148,7 +151,7 @@ function FieldPicker({
             <p className="p-3 text-xs text-muted-foreground">{t('No results found')}</p>
           ) : null}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }
@@ -336,8 +339,49 @@ export function LiteratureFilters({
     lte: t('At most'),
     missing: t('Is missing')
   }
+  const availableFields = available()
   return (
-    <div className="space-y-4">
+    <PopoverPanel
+      align="end"
+      aria-labelledby={headingId}
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        document.getElementById(headingId)?.focus()
+      }}
+      className="w-[min(46rem,calc(100vw-2rem))]"
+      bodyClassName="space-y-4"
+      footerClassName="justify-between"
+      footer={
+        <>
+          <FieldPicker
+            fields={availableFields}
+            disabled={!availableFields.length}
+            onChange={(key) => {
+              const id = nextId.current++
+              setRows((current) => [...current, { id, key, operator: 'equals', value: '' }])
+            }}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setRows(
+                fixedFields.map((key) => ({
+                  id: nextId.current++,
+                  key,
+                  operator: 'equals',
+                  value: ''
+                }))
+              )
+              onClear()
+            }}
+          >
+            {t('Clear filters')}
+          </Button>
+        </>
+      }
+    >
       <div className="flex items-center justify-between gap-4">
         <p id={headingId} tabIndex={-1} className="text-sm font-medium outline-none">
           {t('Filters')}
@@ -517,33 +561,6 @@ export function LiteratureFilters({
           )
         })}
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-border pt-3">
-        <FieldPicker
-          fields={available()}
-          disabled={!available().length}
-          onChange={(key) => {
-            const id = nextId.current++
-            setRows((current) => [...current, { id, key, operator: 'equals', value: '' }])
-          }}
-        />
-        <Button
-          type="button"
-          variant="ghost"
-          onClick={() => {
-            setRows(
-              fixedFields.map((key) => ({
-                id: nextId.current++,
-                key,
-                operator: 'equals',
-                value: ''
-              }))
-            )
-            onClear()
-          }}
-        >
-          {t('Clear filters')}
-        </Button>
-      </div>
-    </div>
+    </PopoverPanel>
   )
 }

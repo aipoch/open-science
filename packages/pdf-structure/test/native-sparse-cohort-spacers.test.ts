@@ -3,11 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 const { recoverSampleQualifiedSparseCohortGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it.each([
   'native',
   'missing-caption',

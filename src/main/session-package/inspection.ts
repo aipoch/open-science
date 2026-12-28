@@ -1,4 +1,11 @@
+import { readIntroductionDirectory } from './attachment-archive-index'
+import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
+import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
+import {
+  getPackageIntroduction,
+  getPackageIntroductionFormat
+} from '../../shared/package-attachment'
 import { join } from 'node:path'
 import { decodeSessionFile, type PersistedChatSession } from '../../shared/session-persistence'
 import { hasCurrentRunningDelegatedAttempt } from '../../shared/delegated-work-projection'
@@ -7,29 +14,46 @@ import type {
   SessionPackageManifest,
   SessionPackagePreview
 } from '../../shared/session-package'
-import { readPackageArchive, readPackageJson } from './archive'
-import { parseNativeRecords } from './native-snapshot'
+import type { PackageRecords } from './records-contract'
+import { packageFilesForDisplay } from './selection'
+import {
+  readArchivePackageAttachments,
+  readPackageArchive,
+  readPackageJson,
+  type VerifiedArchive
+} from './archive'
+import { immutableUploadKeys, parseNativeRecords } from './native-snapshot'
 import { validatePackageRecords } from './validation'
 
-export const assertSettledHistory = (session: PersistedChatSession): void => {
+const unsettledHistory = (session: PersistedChatSession): SessionExportBlocker | undefined => {
   const context = session.runtimeContext
+  if (context?.permission?.state === 'pending' || session.status === 'waiting-permission')
+    return 'permission'
+  if (context?.plan?.approval === 'pending' || session.status === 'waiting-plan-approval')
+    return 'plan'
   if (
-    session.activeRun ||
-    session.status === 'running' ||
+    session.status === 'waiting-for-user' ||
+    context?.delegatedWork?.questionRequests?.some((question) => question.status === 'pending')
+  )
+    return 'question'
+  if (hasCurrentRunningDelegatedAttempt({ runtimeContext: context })) return 'delegated'
+  if (session.activeRun || session.status === 'running') return 'agent'
+  if (
     session.status.startsWith('waiting-') ||
-    // Package metadata is untrusted; claimed import identity cannot bypass source validation.
-    hasCurrentRunningDelegatedAttempt({ runtimeContext: context }) ||
-    context?.permission?.state === 'pending' ||
-    context?.plan?.approval === 'pending' ||
     context?.delegatedWork?.messageCommands?.some(
       (command) =>
         command.receipt.status === 'queued' ||
         (command.receipt.status === 'uncertain' && command.receipt.resolution === 'pending')
     ) ||
-    context?.delegatedWork?.questionRequests?.some((question) => question.status === 'pending') ||
     (context?.plan?.delivery && ['queued', 'delivering'].includes(context.plan.delivery.state))
   )
-    throw new Error('Wait for the Session to finish before exporting it.')
+    return 'pending'
+  return undefined
+}
+
+export const assertSettledHistory = (session: PersistedChatSession): void => {
+  const reason = unsettledHistory(session)
+  if (reason) throw new SessionExportBlockedError(reason)
 }
 
 export const readSession = async (directory: string): Promise<PersistedChatSession> => {
@@ -39,43 +63,55 @@ export const readSession = async (directory: string): Promise<PersistedChatSessi
   })
   if (decoded.status !== 'ok')
     throw new Error('Session package contains an invalid or unsupported Session.')
-  assertSettledHistory(decoded.session)
+  if (unsettledHistory(decoded.session))
+    throw new Error('Wait for the Session to finish before exporting it.')
   return decoded.session
 }
 export const preview = (
   manifest: SessionPackageManifest,
-  session: PersistedChatSession
-): SessionPackagePreview => ({
-  title: manifest.source.title,
-  projectName: manifest.source.projectName,
-  branchCount: session.conversationGraph?.branches.length ?? 1,
-  messageCount: session.conversationGraph?.messages.length ?? session.messages.length,
-  fileCount: manifest.inventory.filter(
-    (entry) => entry.kind === 'file' || entry.kind === 'notebook'
-  ).length,
-  totalBytes: manifest.inventory.reduce((total, entry) => total + entry.sizeBytes, 0),
-  omissions: [
-    ...manifest.omissions,
-    ...manifest.excludedFiles.map((file) => ({
-      kind: 'excluded' as const,
-      description: file.filename
-    }))
-  ]
-})
+  session: PersistedChatSession,
+  records: PackageRecords
+): SessionPackagePreview => {
+  const webOmissions = records.webEvidence?.omissions
+  return {
+    title: manifest.source.title,
+    projectName: manifest.source.projectName,
+    branchCount: session.conversationGraph?.branches.length ?? 1,
+    messageCount: session.conversationGraph?.messages.length ?? session.messages.length,
+    fileCount: manifest.inventory.filter(
+      (entry) => entry.kind === 'file' || entry.kind === 'notebook'
+    ).length,
+    totalBytes: manifest.inventory.reduce((total, entry) => total + entry.sizeBytes, 0),
+    ...(webOmissions?.length ? { webOmissions } : {}),
+    omissions: [
+      ...manifest.omissions,
+      ...packageFilesForDisplay(records, manifest.excludedFiles).map((file) => ({
+        kind: 'excluded' as const,
+        description: file.filename
+      }))
+    ]
+  }
+}
 
 export const inspectSessionPackage = async (
   path: string,
   directory: string,
   signal: AbortSignal,
   temporaryRoot?: string,
-  onProgress?: (progress: PackageProgress) => void
+  onProgress?: (progress: PackageProgress) => void,
+  onVerified?: (result: VerifiedArchive) => void,
+  requestPrismaAccess?: () => Promise<void>
 ): Promise<SessionPackagePreview> => {
-  const manifest = await readPackageArchive(path, directory, signal, onProgress)
+  const manifest = await readPackageArchive(path, directory, signal, onProgress, onVerified)
+  signal.throwIfAborted()
   onProgress?.({ phase: 'validating', importStage: 'prepare-preview' })
   const session = await readSession(directory)
+  signal.throwIfAborted()
   if (manifest.source.projectId !== session.projectId || manifest.source.sessionId !== session.id)
     throw new Error('Session package source identity mismatch.')
   const records = parseNativeRecords(await readPackageJson(join(directory, 'records.json')))
+  signal.throwIfAborted()
+  validateResearchFilms(records, manifest, session)
   validatePackageLiteratureSession(records, session)
   await validatePackageRecords(
     directory,
@@ -84,8 +120,30 @@ export const inspectSessionPackage = async (
     signal,
     manifest.source,
     temporaryRoot,
-    onProgress
+    onProgress,
+    false,
+    immutableUploadKeys(records),
+    requestPrismaAccess
   )
+  signal.throwIfAborted()
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
-  return preview(manifest, session)
+  const result = preview(manifest, session, records)
+  if (manifest.requiredFeatures?.includes('attachment')) {
+    const index = await readArchivePackageAttachments(directory, signal)
+    signal.throwIfAborted()
+    const { files, resourceReferences } = index
+    const count = files.length + (resourceReferences?.length ?? 0)
+    if (!count) return result
+    const hasReadme = Boolean(getPackageIntroduction(index))
+    result.packageAttachments = {
+      count,
+      size: [
+        ...files,
+        ...(await readIntroductionDirectory(join(directory, 'attachment'), index, signal)).files
+      ].reduce((total, file) => total + file.size, 0),
+      hasReadme,
+      ...(hasReadme && { introductionFormat: getPackageIntroductionFormat(index) })
+    }
+  }
+  return result
 }

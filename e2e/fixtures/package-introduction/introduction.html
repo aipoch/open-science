@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Seedling growth over six days</title>
+    <style>
+      main {
+        max-width: 36rem;
+        margin: auto;
+        font-family: sans-serif;
+      }
+      figure {
+        display: grid;
+        gap: 0.5rem;
+      }
+      svg {
+        width: 100%;
+      }
+      polyline {
+        fill: none;
+        stroke-width: 3;
+      }
+      button[aria-pressed='true'] {
+        font-weight: bold;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Seedling growth over six days</h1>
+      <div role="group" aria-label="Height unit">
+        <button type="button" data-unit="cm" aria-pressed="true">Centimeters</button>
+        <button type="button" data-unit="mm" aria-pressed="false">Millimeters</button>
+      </div>
+      <figure>
+        <svg viewBox="0 0 440 160" role="img" aria-labelledby="chart-title">
+          <title id="chart-title">
+            Mean seedling height in natural light and shade over six days
+          </title>
+          <polyline stroke="seagreen" points="45,100 117,90 189,74 261,60 333,44 405,28" />
+          <polyline stroke="sienna" points="45,100 117,94 189,88 261,78 333,70 405,64" />
+        </svg>
+        <figcaption aria-live="polite" id="reading">
+          On day 6, the difference in mean height was 1.8 cm.
+        </figcaption>
+      </figure>
+      <img src="attachment/figure.png" alt="Seedling height trend" />
+      <a href="./example_data.csv"><img src="./figure.png" alt="View data" /></a>
+      <a href="./example_data.csv">Open example_data.csv</a>
+    </main>
+    <script>
+      const buttons = document.querySelectorAll('[data-unit]')
+      for (const button of buttons)
+        button.addEventListener('click', () => {
+          for (const option of buttons)
+            option.setAttribute('aria-pressed', String(option === button))
+          const differenceCm = 5.6 - 3.8
+          const value =
+            button.dataset.unit === 'mm'
+              ? (differenceCm * 10).toFixed(0) + ' mm'
+              : differenceCm.toFixed(1) + ' cm'
+          document.getElementById('reading').textContent =
+            'On day 6, the difference in mean height was ' + value + '.'
+        })
+    </script>
+  </body>
+</html>

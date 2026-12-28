@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { proveNativeMeasuredCellSplits } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const token = (text: string, rect: number[]): ReturnType<typeof JSON.parse> => ({

@@ -1,5 +1,7 @@
 {
   "ownerPaths": [
+    "src/shared/harness-turn-contract.ts",
+    "src/shared/harness-turn-contract.test.ts",
     "src/shared/acp-usage-contract.ts",
     "src/shared/conversation-command-contract.ts",
     "src/shared/delegated-caller-source.ts",
@@ -17,21 +19,37 @@
     "src/shared/session-runtime-context.ts",
     "src/shared/session-turn-outcome-contract.ts",
     "src/shared/side-chat-entry-contract.ts",
-    "src/shared/side-chat.ts"
+    "src/shared/side-chat.ts",
+    "src/shared/image-edit-contract.ts",
+    "src/shared/image-edit-contract.test.ts",
+    "src/shared/image-task.ts",
+    "src/shared/image-model-error.ts"
   ],
   "interfacePaths": [
+    "src/shared/harness-turn-contract.ts",
     "src/shared/delegated-caller-source.ts",
     "src/shared/permission-grants.ts",
     "src/shared/preview-state.ts",
     "src/shared/runtime-message-identity.ts",
     "src/shared/session-reproducibility.ts",
-    "src/shared/side-chat.ts"
+    "src/shared/side-chat.ts",
+    "src/shared/image-edit-contract.ts",
+    "src/shared/image-task.ts",
+    "src/shared/image-model-error.ts"
   ],
   "consumerModules": ["shared_application_contracts"],
   "testFiles": {
-    "owner": ["src/shared/preview-state.test.ts"],
+    "owner": [
+      "src/shared/harness-turn-contract.test.ts",
+      "src/shared/preview-state.test.ts",
+      "src/shared/image-edit-contract.test.ts"
+    ],
     "contract": [],
     "consumer": [
+      "src/main/notebook/harness-tools.integration.test.ts",
+      "src/renderer/src/stores/session-store-compaction-gate.test.ts",
+      "src/main/settings/harness-turn-journal.test.ts",
+      "scripts/agent-harness-smoke.test.ts",
       "src/main/literature/pdf-translation/index.test.ts",
       "src/main/notebook/windows-runtime-components.test.ts",
       "src/main/notebook/windows-runtime-manager.test.ts",
@@ -47,7 +65,7 @@
       "src/shared/local-fs.test.ts",
       "src/shared/locale.test.ts",
       "src/shared/managed-file-versions.test.ts",
-      "src/shared/media-overflow.test.ts",
+      "src/shared/failure/input.test.ts",
       "src/shared/memory.test.ts",
       "src/shared/node-install-hint.test.ts",
       "src/shared/notebook-env.typecheck.test.ts",
@@ -67,7 +85,7 @@
       "src/shared/remote-fs.test.ts",
       "src/shared/renderer-contract.test.ts",
       "src/shared/renderer-contracts/definition.test.ts",
-      "src/shared/run-error-classification.test.ts",
+      "src/shared/failure/legacy-recognition.test.ts",
       "src/shared/search-text.test.ts",
       "src/shared/session-configuration.test.ts",
       "src/shared/session-persistence.architecture.test.ts",

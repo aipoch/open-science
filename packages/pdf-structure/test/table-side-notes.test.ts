@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const fixture = readPdfFixture(resolve('test/fixtures/side-table-notes.jsonl'))
 it('attaches marked notes aligned with a side caption and cited in the table', () => {

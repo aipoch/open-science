@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 it('excludes a preceding paragraph split into native text runs around a superscript', () => {
   const f = readPdfFixture(

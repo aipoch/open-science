@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { nativeFigureLabelBounds } from '../../resources/literature-pdf-figure-crop-geometry.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { nativeFigureLabelBounds } from '../../resources/figure/crop-geometry.mjs'
 export function anonymousGroupedAxis({ foreignUnicode = false, claimedUnicode = false } = {}) {
   const width = 400,
     height = 300,

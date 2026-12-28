@@ -6,13 +6,13 @@ const { anonymousCompositingFigure } = await import(
   pathToFileURL(resolve('test/fixtures/native-compositing-scope.mjs')).href
 )
 const { createNativeCompositingProfile, nativeCompositingProfileData } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-compositing-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-compositing-profile.mjs')).href
 )
 const { nativeCompositingFigureCrop, nativeCompositingFigurePngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-compositing-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/compositing-scope.mjs')).href
 )
 const { nativeClosedProgramInkPacket, nativeCompositingInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 it('owns the whole labeled figure while retaining the real nonopaque mask and tiling program', () => {
@@ -29,12 +29,8 @@ it('owns the whole labeled figure while retaining the real nonopaque mask and ti
 })
 it('retains a complete under-budget RGBA figure in the actual worker heap without indexing every pixel', () => {
   const fixtureUrl = pathToFileURL(resolve('test/fixtures/native-compositing-scope.mjs')).href,
-    profileUrl = pathToFileURL(
-      resolve('resources/literature-pdf-native-compositing-profile.mjs')
-    ).href,
-    cropUrl = pathToFileURL(
-      resolve('resources/literature-pdf-figure-native-compositing-scope.mjs')
-    ).href,
+    profileUrl = pathToFileURL(resolve('resources/paint/native-compositing-profile.mjs')).href,
+    cropUrl = pathToFileURL(resolve('resources/figure/native/compositing-scope.mjs')).href,
     script = `
       import assert from 'node:assert/strict';
       import {createHash} from 'node:crypto';

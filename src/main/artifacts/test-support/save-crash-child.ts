@@ -12,9 +12,15 @@ import { NotebookRunRepository } from '../../notebook/repository'
 import { writeArtifactFileForCurrentRun } from '../mcp-server'
 import { createLinearConversationGraph } from '../../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../../shared/session-persistence'
+import type { ArtifactWriteSource } from '../../../shared/artifacts'
 import { configureRuntimeMetadata } from '../../runtime-metadata'
 
 const [root, phase] = process.argv.slice(2)
+const inlineSource = (content: string): ArtifactWriteSource => ({
+  kind: 'inline',
+  content,
+  encoding: 'utf8'
+})
 configureRuntimeMetadata(() => ({
   version: '0.0.0-test',
   locale: 'en-US',
@@ -132,6 +138,7 @@ const main = async (): Promise<void> => {
           ...binding,
           writeOperationId: versions[0].writeOperationId!,
           filename: 'first.txt',
+          contentType: 'text/plain',
           source: {
             kind: 'inline',
             content: Buffer.from('first crash-safe bytes').toString('base64'),
@@ -150,7 +157,8 @@ const main = async (): Promise<void> => {
   }
   const copySourcePath = join(root, 'copy-source.txt')
   if (phase === 'copying') {
-    await writeFile(copySourcePath, Buffer.alloc(128 * 1024, 97))
+    // Pause on the first source read so termination interrupts a real copy.
+    await writeFile(copySourcePath, Buffer.alloc(13 * 1024 * 1024, 97))
     const resolvedSource = await fs.realpath(copySourcePath)
     const open = fs.open
     fs.open = async (...args: Parameters<typeof fs.open>) => {
@@ -159,7 +167,7 @@ const main = async (): Promise<void> => {
         const read = handle.read.bind(handle)
         let reads = 0
         handle.read = (async (...input: Parameters<typeof read>) => {
-          if (++reads === 2) await pause()
+          if (++reads === 1) await pause()
           return read(...input)
         }) as typeof handle.read
       }
@@ -202,13 +210,17 @@ const main = async (): Promise<void> => {
     env,
     phase === 'copying'
       ? { filename: 'first.txt', source: { kind: 'localPath', path: copySourcePath } }
-      : { filename: 'first.txt', content: 'first crash-safe bytes' },
+      : {
+          filename: 'first.txt',
+          mimeType: 'text/plain',
+          source: inlineSource('first crash-safe bytes')
+        },
     { requestId: 'first' }
   )
   const second = await writeArtifactFileForCurrentRun(
     compatibility,
     env,
-    { filename: 'second.txt', content: 'second crash-safe bytes' },
+    { filename: 'second.txt', source: inlineSource('second crash-safe bytes') },
     { requestId: 'second' }
   )
   if (phase !== 'activated-unattached') {

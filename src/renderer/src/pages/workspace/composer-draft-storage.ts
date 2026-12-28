@@ -1,7 +1,11 @@
 import { z } from 'zod'
+import type { Annotation } from '../../../../shared/annotation-contract'
+import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import { sanitizeAnnotations } from '../../../../shared/annotations'
 import type { ComposerDraft } from './composer-contract'
 import { docToText } from './composer/composer-doc'
+import { sessionAgentConfigurationSchema } from '../../../../shared/session-configuration'
+import { PERMISSION_PROFILE_IDS } from '../../../../shared/permission-profiles'
 
 const STORAGE_KEY = 'open-science-composer-drafts-v1'
 const RECOVERY_STORAGE_KEY = 'open-science-composer-drafts-recovery-v1'
@@ -9,13 +13,26 @@ const storedDraftSchema = z.object({
   projectId: z.string(),
   key: z.string(),
   text: z.string(),
-  annotations: z.array(z.unknown()),
+  annotations: z.array(z.unknown()).transform(sanitizeAnnotations),
   files: z.array(
     z.object({ name: z.string(), size: z.number().nonnegative(), receipt: z.string().optional() })
   ),
-  automaticReadingEnabled: z.boolean()
+  automaticReadingEnabled: z.boolean(),
+  settings: z
+    .object({
+      permission: z.enum(PERMISSION_PROFILE_IDS).optional(),
+      autoReview: z.boolean(),
+      memory: z.boolean().optional(),
+      enabledHosts: z.array(z.string()),
+      selectedHosts: z.array(z.string()),
+      model: sessionAgentConfigurationSchema.optional(),
+      delegation: z.enum(['allow', 'deny']).optional(),
+      specialist: z.string().optional()
+    })
+    .optional()
 })
 type StoredDraft = z.infer<typeof storedDraftSchema>
+export type DraftSettings = NonNullable<StoredDraft['settings']>
 const envelopeSchema = z.object({
   version: z.literal(1),
   scope: z.string(),
@@ -37,7 +54,26 @@ export const observeComposerDrafts = (
   }
 }
 const deletedProjects = new Set<string>()
-const deletedSessions = new Set<string>()
+const deletedSessions = new Map<string, string>()
+export const isComposerDraftDeleted = (projectId: string, key: string): boolean =>
+  deletedProjects.has(projectId) || deletedSessions.get(key) === projectId
+const deletionListeners = new Set<() => void>()
+
+export const subscribeDraftSourceDeletion = (listener: () => void): (() => void) => {
+  deletionListeners.add(listener)
+  return () => {
+    deletionListeners.delete(listener)
+  }
+}
+
+export const availableDraftAnnotations = (annotations: Annotation[]): Annotation[] => {
+  if (!deletedSessions.size) return annotations
+  const retained = annotations.filter((annotation) => {
+    const target = replayAnnotationTarget(annotation)
+    return !target || deletedSessions.get(target.sourceSessionId) !== target.projectId
+  })
+  return retained.length === annotations.length ? annotations : retained
+}
 
 const save = (): void => {
   if (!enabled) return
@@ -127,10 +163,10 @@ export const readComposerDraft = (
   retryMessage: string
 ): ComposerDraft | undefined => {
   const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
-  if (!saved) return undefined
+  if (!saved || (!saved.text && !saved.annotations.length && !saved.files.length)) return undefined
   return {
     doc: { nodes: saved.text ? [{ type: 'text', text: saved.text }] : [] },
-    annotations: sanitizeAnnotations(saved.annotations),
+    annotations: saved.annotations,
     attachments: [],
     attachmentTransfers: saved.files.map((file) => ({
       transferId: `recovered-${crypto.randomUUID()}`,
@@ -145,9 +181,47 @@ export const readComposerDraft = (
   }
 }
 
+export const readComposerDraftSettings = (
+  projectId: string,
+  key: string
+): DraftSettings | undefined =>
+  drafts.find((draft) => draft.projectId === projectId && draft.key === key)?.settings
+
+export const writeComposerDraftSettings = (
+  projectId: string,
+  key: string,
+  settings: DraftSettings
+): void => {
+  if (!enabled || isComposerDraftDeleted(projectId, key)) return
+  const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
+  if (saved) saved.settings = settings
+  else
+    drafts.push({
+      projectId,
+      key,
+      text: '',
+      annotations: [],
+      files: [],
+      automaticReadingEnabled: false,
+      settings
+    })
+  save()
+}
+
+export const removeComposerDraftSettings = (projectId: string, key: string): void => {
+  const saved = drafts.find((draft) => draft.projectId === projectId && draft.key === key)
+  if (!saved) return
+  delete saved.settings
+  if (!saved.text && !saved.annotations.length && !saved.files.length)
+    drafts = drafts.filter((draft) => draft !== saved)
+  save()
+}
+
 export const writeComposerDraft = (projectId: string, key: string, draft: ComposerDraft): void => {
-  for (const observer of draftObservers) observer(projectId, key, draft)
-  if (!enabled || deletedProjects.has(projectId) || deletedSessions.has(key)) return
+  const annotations = availableDraftAnnotations(draft.annotations)
+  for (const observer of draftObservers)
+    observer(projectId, key, annotations === draft.annotations ? draft : { ...draft, annotations })
+  if (!enabled || isComposerDraftDeleted(projectId, key)) return
   // Old chips are restored as editable labels; a restored draft never silently reattaches stale
   // context or queue intents. Long-paste anchors retain their complete source text.
   const text = draft.doc.nodes
@@ -170,26 +244,50 @@ export const writeComposerDraft = (projectId: string, key: string, draft: Compos
       .filter((file) => !file.pastedTextId)
       .map((file) => ({ name: file.name, size: file.totalBytes, receipt: file.recoveryReceipt }))
   ]
+  const settings = readComposerDraftSettings(projectId, key)
   drafts = drafts.filter((saved) => saved.projectId !== projectId || saved.key !== key)
-  if (text || draft.annotations.length || files.length)
+  if (text || annotations.length || files.length || settings)
     drafts.push({
       projectId,
       key,
       text,
-      annotations: draft.annotations,
+      annotations,
       files,
-      automaticReadingEnabled: draft.automaticReadingEnabled
+      automaticReadingEnabled: draft.automaticReadingEnabled,
+      settings
     })
   save()
 }
 
 export const removeComposerDrafts = (projectId: string, key?: string): void => {
-  if (key) deletedSessions.add(key)
+  if (key) deletedSessions.set(key, projectId)
   else deletedProjects.add(projectId)
-  drafts = drafts.filter(
-    (draft) => draft.projectId !== projectId || (key !== undefined && draft.key !== key)
-  )
+  const removeDeleted = (saved: StoredDraft[]): StoredDraft[] =>
+    saved.flatMap((draft) => {
+      if (draft.projectId === projectId && (!key || draft.key === key)) return []
+      const annotations = availableDraftAnnotations(draft.annotations)
+      if (annotations === draft.annotations) return [draft]
+      return draft.text || annotations.length || draft.files.length || draft.settings
+        ? [{ ...draft, annotations }]
+        : []
+    })
+  drafts = removeDeleted(drafts)
   save()
+  // Recovery takes precedence on restart, even if its copy predates deletion.
+  if (enabled && scope) {
+    try {
+      const raw = storage().getItem(RECOVERY_STORAGE_KEY)
+      const recovery = raw && envelopeSchema.safeParse(JSON.parse(raw))
+      if (recovery && recovery.success && recovery.data.scope === scope)
+        storage().setItem(
+          RECOVERY_STORAGE_KEY,
+          JSON.stringify({ ...recovery.data, drafts: removeDeleted(recovery.data.drafts) })
+        )
+    } catch {
+      failed = true
+    }
+  }
+  if (key) for (const listener of deletionListeners) listener()
 }
 
 export const composerDraftStorageFailed = (): boolean => failed

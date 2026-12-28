@@ -3,6 +3,8 @@ import type { ArtifactFile } from '../../shared/artifacts'
 import type {
   DelegatedCallerSource,
   DelegatedQuestionAnswer,
+  DelegatedQuestionTaskResponse,
+  DelegatedQuestionDraft,
   ResolvedSubagentModelSnapshot
 } from '../../shared/delegated-work-contract'
 import type { AgentUserChoicePrompt } from '../../shared/elicitation'
@@ -66,6 +68,7 @@ type DurableDelegatedQuestionRequest = Readonly<{
   answers?: readonly DelegatedQuestionAnswer[]
   respondedAt?: number
   continuationAttemptId?: string
+  taskResponse?: DelegatedQuestionTaskResponse
   failure?: Readonly<{ code: string; message: string }>
 }>
 
@@ -293,6 +296,8 @@ type ConfirmQuestionInput = Readonly<{
   executionModel: ResolvedSubagentModelSnapshot
   startedAt: number
   initiatingTurnMessageId: string
+  taskResponse?: DelegatedQuestionTaskResponse
+  assertTaskCurrent?: () => void
 }>
 
 type DelegatedWorkDurableRecords = Readonly<{
@@ -304,7 +309,8 @@ type DelegatedWorkDurableRecords = Readonly<{
   updateQuestionDraft(
     requestId: string,
     draftAnswers: readonly DelegatedQuestionAnswer[],
-    questionIndex: number
+    questionIndex: number,
+    expectedDraft: DelegatedQuestionDraft
   ): Promise<void>
   confirmQuestion(input: ConfirmQuestionInput): Promise<void>
   cancelQuestions(frameId: string, endedAt: number, reason: string): Promise<void>

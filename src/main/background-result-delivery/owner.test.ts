@@ -5,7 +5,8 @@ import type {
   BackgroundResultDelivery,
   BackgroundResultSourceRef
 } from '../../shared/background-result-delivery'
-import { BackgroundResultDeliveryOwner } from './owner'
+import { BackgroundResultDeliveryOwner, type BackgroundResultDeliveryOwnerOptions } from './owner'
+import type { ResolvedBackgroundResultSource } from './source-resolver'
 import { composeApplicationRuntime } from '../application-runtime'
 
 const delivery = (
@@ -75,7 +76,7 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
       sessions: { projectId: string; sessionId: string }[]
     }> => ({ complete: false, sessions: [] })
   )
-  const resolveSources = vi.fn(async () =>
+  const resolveSources = vi.fn(async (): Promise<ResolvedBackgroundResultSource[]> =>
     rows.map((row) => ({
       delivery: row,
       availability: resolved,
@@ -93,14 +94,16 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
     admitted: Promise.resolve(),
     result: Promise.resolve(continuationResult)
   }))
-  const isContinuationSaved = vi.fn(async () => true)
+  const loadContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['loadContinuation']>(
+    async () => ({ text: '', deliveryIds: ['local-run:run-1'], complete: true })
+  )
   const owner = new BackgroundResultDeliveryOwner({
     repository,
     resolveSources,
     waitForAuthoritiesReady,
     loadSessionCatalog,
     sendContinuation,
-    isContinuationSaved,
+    loadContinuation,
     canStartSessionTurn: async () => true,
     createId: () => 'claim-1',
     now: () => 1_000
@@ -112,12 +115,46 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
     loadSessionCatalog,
     resolveSources,
     sendContinuation,
-    isContinuationSaved
+    loadContinuation
   }
 }
 
 describe('BackgroundResultDeliveryOwner', () => {
   afterEach(() => vi.restoreAllMocks())
+
+  it('redelivers an expired claim while the catalog scan is still blocked', async () => {
+    vi.useFakeTimers()
+    const { owner, repository, loadSessionCatalog } = harness()
+    const resume = deferred()
+    repository.listOwnership.mockResolvedValue([delivery('run-1')])
+    loadSessionCatalog.mockImplementationOnce(async () => {
+      await resume.promise
+      return { complete: true, sessions: [] }
+    })
+    repository.recoverExpiredClaims.mockImplementationOnce(async () => {
+      repository.listPendingSessionIds.mockResolvedValueOnce(['session-1'])
+      return 1
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(loadSessionCatalog).toHaveBeenCalledOnce()
+      expect(repository.recoverExpiredClaims).toHaveBeenCalledTimes(3)
+      expect(repository.claimPending).toHaveBeenCalledExactlyOnceWith(
+        'session-1',
+        expect.anything()
+      )
+      expect(repository.deleteIds).not.toHaveBeenCalled()
+      resume.resolve()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(repository.deleteIds).toHaveBeenCalledWith(['local-run:run-1'])
+      expect(loadSessionCatalog).toHaveBeenCalledTimes(2)
+    } finally {
+      owner.dispose()
+      resume.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+    }
+  })
 
   it.each(['authority', 'source', 'dispatch'] as const)(
     'does not start a continuation when %s work finishes after disposal',
@@ -345,7 +382,7 @@ describe('BackgroundResultDeliveryOwner', () => {
     const drain = vi.spyOn(owner, 'drainSession').mockResolvedValue('idle')
     repository.listPendingSessionIds.mockResolvedValue(['session-1'])
     try {
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(60_250)
       expect(repository.listOwnership).toHaveBeenCalledTimes(2)
       expect(loadSessionCatalog).not.toHaveBeenCalled()
       expect(repository.deleteIds).not.toHaveBeenCalled()
@@ -378,7 +415,7 @@ describe('BackgroundResultDeliveryOwner', () => {
   )
 
   it('settles a complete saved batch before direct observation can split its membership', async () => {
-    const { owner, repository, isContinuationSaved } = harness()
+    const { owner, repository, loadContinuation } = harness()
     const first = delivery('run-1', {
       state: 'pending',
       claimToken: undefined,
@@ -393,6 +430,11 @@ describe('BackgroundResultDeliveryOwner', () => {
     })
     repository.findBySource.mockResolvedValueOnce(first)
     repository.listContinuation.mockResolvedValueOnce([first, second])
+    loadContinuation.mockResolvedValueOnce({
+      text: '',
+      deliveryIds: [first.id, second.id],
+      complete: true
+    })
 
     await expect(
       owner.acknowledgeObserved({
@@ -403,11 +445,7 @@ describe('BackgroundResultDeliveryOwner', () => {
       })
     ).resolves.toBe('committed')
 
-    expect(isContinuationSaved).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      continuationMessageId: 'continuation-existing',
-      deliveryIds: ['local-run:run-1', 'local-run:run-2']
-    })
+    expect(loadContinuation).toHaveBeenCalledWith('session-1', 'continuation-existing')
     expect(repository.consumeContinuation).toHaveBeenCalledWith(
       'session-1',
       'continuation-existing'
@@ -446,6 +484,42 @@ describe('BackgroundResultDeliveryOwner', () => {
       'continuation-existing'
     )
     owner.dispose()
+  })
+
+  it('keeps a retry readable when a legacy batch has no recorded authorization', async () => {
+    const { owner, repository, resolveSources, sendContinuation, loadContinuation } = harness()
+    const first = delivery('with-origin', { continuationMessageId: 'retry' })
+    repository.claimPending.mockResolvedValueOnce([first])
+    loadContinuation
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ text: '', deliveryIds: [first.id], complete: true })
+    resolveSources.mockResolvedValueOnce([
+      {
+        delivery: first,
+        availability: 'terminal',
+        activity: { ...first, active: false, needsAttention: false },
+        outcome: { runId: first.sourceId, resultSummary: '42' },
+        origin: {
+          projectId: first.projectId,
+          sessionId: first.sessionId,
+          agentFrameId: 'root',
+          messageBranchId: 'branch',
+          promptMessageId: 'user-prompt'
+        }
+      }
+    ])
+    try {
+      await expect(owner.drainSession(first.sessionId)).resolves.toBe('consumed')
+      expect(sendContinuation).toHaveBeenCalledWith({
+        sessionId: first.sessionId,
+        text: expect.stringContaining('"resultSummary":"42"'),
+        deliveryIds: [first.id],
+        continuationMessageId: 'retry'
+      })
+    } finally {
+      owner.dispose()
+    }
   })
 
   it('builds the continuation only from transient resolved outcomes', async () => {

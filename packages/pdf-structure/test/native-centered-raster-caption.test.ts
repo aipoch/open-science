@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- infer typed synthetic geometry
 const page = (closed = false, terminal = true) => ({

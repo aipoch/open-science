@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { forkSession } from './session-fork'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
+import { forkSession, sessionForkAvailable } from './session-fork'
 import { flushSessionPersistence } from './session-persistence/session-persistence'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 const { openSession, navigation, sessionState, loadOne, upsertPersistedSession } = vi.hoisted(
@@ -34,7 +36,22 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
 })
+
+it('offers Fork only on local Web with a fork bridge', () => {
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  vi.stubGlobal('api', { sessions: { fork: vi.fn() } })
+  expect(sessionForkAvailable()).toBe(false)
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+  expect(sessionForkAvailable()).toBe(false)
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+  expect(sessionForkAvailable()).toBe(true)
+  vi.stubGlobal('api', { sessions: {} })
+  expect(sessionForkAvailable()).toBe(false)
+})
+
 it('flushes before copying an unopened Session and opens the published child', async () => {
   let release!: () => void
   vi.mocked(flushSessionPersistence).mockImplementationOnce(

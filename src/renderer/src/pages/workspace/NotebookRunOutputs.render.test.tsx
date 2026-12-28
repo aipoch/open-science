@@ -8,6 +8,7 @@ import type { NotebookOutput, NotebookRunRecord } from '../../../../shared/noteb
 import { useSettingsStore } from '@/stores/settings-store'
 import { resolveNotebookRunFigures } from './notebook-run-figures'
 import { NotebookRunOutputs } from './NotebookRunOutputs'
+import type { NotebookCellDisclosure } from './notebook-run-height'
 
 let container: HTMLDivElement
 let root: Root
@@ -259,6 +260,22 @@ describe('NotebookRunOutputs', () => {
     expect(container.querySelector('[data-testid="notebook-run-outputs"]')?.textContent).toContain(
       'hello'
     )
+  })
+
+  it('remembers a collapsed text output when its virtualized row remounts', () => {
+    const disclosure: NotebookCellDisclosure = new Map()
+    const run = makeRun({ outputs: [{ type: 'stream', name: 'stdout', text: 'hello\n' }] })
+    const mount = (key: string): void =>
+      act(() => root.render(<NotebookRunOutputs key={key} run={run} disclosure={disclosure} />))
+    const details = (): HTMLDetailsElement => container.querySelector('details')!
+
+    mount('first')
+    expect(details().open).toBe(true)
+    details().open = false
+    fireEvent(details(), new Event('toggle'))
+    mount('remounted')
+
+    expect(details().open).toBe(false)
   })
 
   it('renders an error output as the traceback alone (no doubled header)', () => {

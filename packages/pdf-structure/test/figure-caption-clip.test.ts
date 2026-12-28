@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeFigureCaptionBottomLimit: limit } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 
 // A native Form clips a vector plate above its caption. The recorded paint box

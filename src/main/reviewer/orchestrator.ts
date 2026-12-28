@@ -8,7 +8,7 @@
 // Errors are isolated: reviewer failures set lifecycle='error' and do NOT crash the main session.
 
 import { withReviewerRuntimeActivity, type ReviewerAcpRuntime } from './acp-runtime'
-import { createLogger } from '@aipoch/diagnostics/node'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import type { DelegatedReviewEvidenceScope, ReviewWithChecks } from '../../shared/reviewer'
 import type { ReviewRepository } from './repository'
 import type { PersistedChatSession } from '../../shared/session-persistence'
@@ -17,7 +17,7 @@ import type { ReviewerFileEvidenceResolver } from './turn-evidence'
 import { buildHistoryPreamble } from '../../shared/history-preamble'
 import { runReviewAssessment } from './review-assessment-owner'
 import type { CorrectionResume } from './correction-resume'
-import { runReviewerFixLoop } from './reviewer-fix-loop-owner'
+import { runReviewerFixLoop, settleFailedReviewerFixLoop } from './reviewer-fix-loop-owner'
 import type { AcpSessionAgentTarget } from '../../shared/acp'
 import type { SessionAuxiliaryTurnUsageRecord } from '../session-persistence/auxiliary-turn-usage'
 
@@ -96,7 +96,7 @@ export type RunReviewOptions = {
   // Optional hook called when runReview is invoked externally; used in tests to assert no
   // recursive re-review is triggered by the correction path.
   onRunReviewCalled?: () => void
-  // Wall-clock budget for the reviewer session drive loop before it is aborted as an error.
+  // Wall-clock budget from the first assessment request, including its recovery turn.
   reviewerTimeoutMs?: number
   // Hard cap on reviewer session updates before the drive loop aborts (guards a fast-looping agent).
   reviewerMaxUpdates?: number
@@ -202,9 +202,14 @@ const runReviewWithSession = async (
 
   if (mainSessionId && hasWarnOrFail) {
     onReviewUpdate?.(finalReview)
-    await onFixLoopStart?.()
-    let terminalReview: ReviewWithChecks | undefined
+    let latestSavedReview = finalReview
+    let dispositionsPersisted = true
+    const knownReviews = new Map([[finalReview.id, finalReview]])
+    const openChecks =
+      options.correctionResume?.openChecks ??
+      finalReview.checks.filter((check) => check.status === 'warn' || check.status === 'fail')
     try {
+      await onFixLoopStart?.()
       await runReviewerFixLoop({
         sessionId,
         originalTurnMessageId: turnMessageId,
@@ -212,9 +217,7 @@ const runReviewWithSession = async (
         reviewedSession: options.correctionResume?.reviewedSession ?? session,
         resumeCorrection: options.correctionResume?.resumeCorrection,
         onAssessmentStarted: onStarted,
-        openChecks:
-          options.correctionResume?.openChecks ??
-          finalReview.checks.filter((c) => c.status === 'warn' || c.status === 'fail'),
+        openChecks,
         projectId,
         mainSessionId,
         getSession,
@@ -227,7 +230,11 @@ const runReviewWithSession = async (
         reviewerFileEvidenceResolver,
         reviewerMcpEntryPath,
         model,
-        onReviewUpdate,
+        onReviewUpdate: (review) => {
+          knownReviews.set(review.id, review)
+          if (review.id === finalReview.id) latestSavedReview = review
+          onReviewUpdate?.(review)
+        },
         onCorrectionPrompt,
         onCorrectionFailed,
         reviewerTimeoutMs,
@@ -237,33 +244,73 @@ const runReviewWithSession = async (
         abortSignal: fixLoopAbortSignal,
         recordUsage
       })
-    } finally {
-      try {
-        await runReviewMutation(runSessionMutation, () =>
-          reviewRepository.updateReview(finalReview.id, {
-            lifecycle: 'complete',
-            outcome: 'flagged',
-            errorMessage: null
-          })
-        )
-        const reviews = await reviewRepository.getReviewsForProjectSession(projectId, sessionId)
-        terminalReview = reviews.find((review) => review.id === finalReview.id)
-        if (terminalReview) onReviewUpdate?.(terminalReview)
-      } finally {
-        onFixLoopEnd?.()
+    } catch (error) {
+      log.error('review fix loop failed', {
+        reviewId: finalReview.id,
+        stage: 'fix loop',
+        ...errorLogFields(error)
+      })
+      const recovery = await settleFailedReviewerFixLoop({
+        review: finalReview,
+        knownReviews,
+        initialChecks: openChecks,
+        reviewRepository,
+        runSessionMutation,
+        abortSignal: fixLoopAbortSignal,
+        error
+      })
+      dispositionsPersisted = recovery.persisted
+      for (const review of recovery.updates) {
+        if (review.id === finalReview.id) latestSavedReview = review
+        else onReviewUpdate?.(review)
       }
     }
 
-    if (terminalReview) return terminalReview
-
-    // Reload checks after the fix loop so the returned object reflects final resolutions if the
-    // terminal row disappeared between the update and the first reload.
-    const reloadedReviews = await reviewRepository.getReviewsForProjectSession(projectId, sessionId)
-    const reloadedReview = reloadedReviews.find((review) => review.id === finalReview.id)
-    if (reloadedReview) {
-      onReviewUpdate?.(reloadedReview)
-      return reloadedReview
+    const terminalState = {
+      lifecycle: 'complete' as const,
+      outcome: 'flagged' as const
     }
+    let terminalReview: ReviewWithChecks = {
+      ...latestSavedReview,
+      ...terminalState,
+      errorMessage: undefined
+    }
+    try {
+      // Keep the durable root recoverable when the remaining dispositions were not saved.
+      // The live terminal update below can still show the saved findings and interruption.
+      if (dispositionsPersisted) {
+        try {
+          const updated = await runReviewMutation(runSessionMutation, () =>
+            reviewRepository.updateReview(finalReview.id, {
+              ...terminalState,
+              errorMessage: null
+            })
+          )
+          terminalReview = { ...terminalReview, ...updated }
+        } catch (error) {
+          log.error('review fix loop terminal state persistence failed', {
+            reviewId: finalReview.id,
+            stage: 'fix loop terminal persistence',
+            ...errorLogFields(error)
+          })
+        }
+        try {
+          const reviews = await reviewRepository.getReviewsForProjectSession(projectId, sessionId)
+          const stored = reviews.find((review) => review.id === finalReview.id)
+          if (stored) terminalReview = { ...stored, ...terminalState }
+        } catch (error) {
+          log.error('review fix loop terminal state read failed', {
+            reviewId: finalReview.id,
+            stage: 'fix loop result publication',
+            ...errorLogFields(error)
+          })
+        }
+      }
+      onReviewUpdate?.(terminalReview)
+    } finally {
+      onFixLoopEnd?.()
+    }
+    return terminalReview
   }
 
   onReviewUpdate?.(finalReview)

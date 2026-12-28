@@ -79,6 +79,22 @@ it('preserves asChild events and refs and supports controlled popovers', () => {
   expect(change).toHaveBeenCalledWith(false)
 })
 
+it('names an attached popover from its trigger and keeps its children on the panel root', () => {
+  render(
+    <SplitButton kind="popover" defaultOpen>
+      <SplitButtonGroup>
+        <SplitButtonTrigger aria-label="Mark style">v</SplitButtonTrigger>
+      </SplitButtonGroup>
+      <SplitButtonContent>
+        <input aria-label="Color" />
+      </SplitButtonContent>
+    </SplitButton>
+  )
+  expect(screen.getByRole('textbox', { name: 'Color' }).parentElement).toBe(
+    screen.getByRole('dialog', { name: 'Mark style' })
+  )
+})
+
 it.each(['disabled', 'busy'] as const)('disables both segments when %s', (state) => {
   render(
     <SplitButton {...{ [state]: true }}>

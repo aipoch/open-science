@@ -7,6 +7,10 @@ import {
   type UploadTransferStatus,
   type UploadedAttachment
 } from '../../../shared/uploads'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
+
+// Bound the base64 RPC body on slower remote uplinks.
+const REMOTE_UPLOAD_CHUNK_BYTES = 512 * 1024
 
 // Narrow adapter consumed by file upload workflows. Desktop preload adds stageLocalFile; Web intentionally
 // omits it and therefore uses the same chunk methods through RPC.
@@ -29,8 +33,6 @@ type StageUploadFileOptions = {
   name: string
   signal?: AbortSignal
   onProgress?: (progress: UploadTransferProgress) => void
-  // Injectable for fast tests; production always uses MAX_UPLOAD_CHUNK_BYTES.
-  chunkBytes?: number
 }
 
 const abortError = (): DOMException => new DOMException('Upload cancelled.', 'AbortError')
@@ -78,10 +80,10 @@ export const uploadFileChunks = async (
     mimeType: file.type || undefined,
     size: file.size
   }
-  const chunkBytes = options.chunkBytes ?? MAX_UPLOAD_CHUNK_BYTES
-  if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0 || chunkBytes > MAX_UPLOAD_CHUNK_BYTES) {
-    throw new Error('Invalid upload chunk size.')
-  }
+  const chunkBytes =
+    globalThis.document?.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote'
+      ? REMOTE_UPLOAD_CHUNK_BYTES
+      : MAX_UPLOAD_CHUNK_BYTES
   assertNotAborted(options.signal)
   let status = await api.beginTransfer(request)
   if (status.receivedBytes > 0) options.onProgress?.(status)
@@ -114,11 +116,6 @@ export const stageUploadFile = async (
     name: options.name,
     mimeType: file.type || undefined,
     size: file.size
-  }
-  const chunkBytes = options.chunkBytes ?? MAX_UPLOAD_CHUNK_BYTES
-
-  if (!Number.isSafeInteger(chunkBytes) || chunkBytes <= 0 || chunkBytes > MAX_UPLOAD_CHUNK_BYTES) {
-    throw new Error('Invalid upload chunk size.')
   }
 
   options.onProgress?.({

@@ -1,3 +1,8 @@
+import {
+  isPackageAttachmentZip,
+  packageAttachmentPreviewPath,
+  type PackageAttachmentGroup
+} from '../../../../shared/package-attachment'
 import { LITERATURE_PREVIEW_SESSION_ID } from '../../../../shared/literature-attachment-reference'
 import type { PreviewFileItem, PreviewFileSource } from '@/stores/preview-workbench-contract'
 import type { ChatSession } from '@/stores/session-store-contract'
@@ -86,6 +91,43 @@ export const createPreviewFileItem = ({
   if (originSession) item.originSession = originSession
 
   return item
+}
+
+type AttachmentFile = PackageAttachmentGroup['index']['files'][number]
+type PreviewSession = Pick<PackageAttachmentGroup['index'], 'projectId' | 'sessionId'>
+type PreviewAttachment = Pick<
+  AttachmentFile,
+  'id' | 'name' | 'originalName' | 'sha256' | 'size' | 'resource'
+> & { mimeType?: string }
+
+export const packagePreviewId = (
+  { projectId, sessionId }: PreviewSession,
+  file: Pick<AttachmentFile, 'id' | 'sha256'>
+): string => `packageAttachment:${projectId}:${sessionId}:${file.id}:${file.sha256}`
+
+export function createPackageAttachmentPreview(
+  session: PreviewSession,
+  file: PreviewAttachment,
+  readOnly: boolean,
+  isPackageNote = false
+): PreviewFileItem {
+  return {
+    ...createPreviewFileItem({
+      projectId: session.projectId,
+      sessionId: session.sessionId,
+      id: packagePreviewId(session, file),
+      path: packageAttachmentPreviewPath(file.id, file.sha256),
+      name: isPackageNote ? file.name : file.originalName,
+      source: 'packageAttachment',
+      mimeType: file.mimeType,
+      size: file.size
+    }),
+    attachmentIsZip: isPackageAttachmentZip(file),
+    attachmentResource: file.resource
+      ? { kind: file.resource.kind, importedSession: readOnly }
+      : null,
+    isPackageNote
+  }
 }
 
 // Builds the metadata-only lookup used before a managed preview retry. A restored upload keeps its
@@ -181,7 +223,7 @@ export const createPreviewFileItemFromArtifact = (
         })
       : artifact.path
 
-  return createPreviewFileItem({
+  const item = createPreviewFileItem({
     id: artifact.artifactId ?? artifact.id,
     projectId,
     sessionId,
@@ -194,6 +236,9 @@ export const createPreviewFileItemFromArtifact = (
     managedFileId: artifact.artifactId,
     versionNumber: artifact.versionNumber
   })
+  // A message image represents this result, not the mutable head of the Artifact.
+  if (item.format === 'image' && artifact.versionId) item.selectedVersionId = artifact.versionId
+  return item
 }
 
 // Applies one immutable Artifact Version to the stable preview tab identity. Both image preview
@@ -220,6 +265,7 @@ export const createPreviewFileItemForArtifactVersion = ({
   }),
   name: version.name,
   title: version.name,
+  mimeType: version.mimeType,
   size: version.size,
   mtimeMs: version.mtimeMs
 })
@@ -256,6 +302,7 @@ export const createPreviewFileItemForManagedVersion = ({
         }),
   name: version.displayName,
   title: version.displayName,
+  mimeType: version.contentType ?? undefined,
   size: version.sizeBytes
 })
 
@@ -287,13 +334,14 @@ export const createPreviewFileItemFromUpload = (
   return createPreviewFileItem({
     id: `upload:${attachment.id}`,
     projectId,
-    sessionId,
+    sessionId: attachment.taskInput ? attachment.sessionId : sessionId,
     source: 'upload',
     managedFileId: attachment.id,
     path: getUploadedAttachmentPath(attachment, projectId),
     name: attachmentName,
     mimeType: attachment.mimeType,
     size: attachment.size,
+    selectedVersionId: attachment.taskInput ? attachment.versionId : undefined,
     versionNumber: attachment.versionNumber
   })
 }

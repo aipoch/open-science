@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
 
-import { providerValidationFailed, type VisionModelConfiguration } from '../../shared/settings'
+import type { VisionModelConfiguration } from '../../shared/settings'
+import { providerValidationFailed } from '../../shared/settings-runtime'
 import { DEFAULT_AGENT_FRAMEWORK_ID, getAgentFramework } from '../agent-framework'
 import type { AgentBackendResolver, ExplicitAgentBackendTarget } from './backend-resolver'
 import type { ProviderAccountsModule } from './provider-accounts'
 import { providerRuntimeValidationTarget } from './provider-validation-state'
 import type { SettingsRepository } from './repository'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 
 type VisionModelOwnerOptions = Readonly<{
   repository: SettingsRepository
@@ -36,7 +38,13 @@ class VisionModelOwner {
       const target = this.options.providers.resolveRuntimeTarget(
         provider,
         { kind: 'required', model: candidate.model },
-        framework
+        framework,
+        {
+          allowInsecureHttp: providerNetworkDestinationIsTrusted(
+            provider.baseUrl ?? '',
+            settings.notebookNetwork?.trustedPrivateDestinations ?? []
+          )
+        }
       )
       if (providerValidationFailed(provider, providerRuntimeValidationTarget(target, framework))) {
         throw new Error(
@@ -73,7 +81,13 @@ class VisionModelOwner {
     const target = this.options.providers.resolveRuntimeTarget(
       provider,
       { kind: 'required', model: configuration.model },
-      framework
+      framework,
+      {
+        allowInsecureHttp: providerNetworkDestinationIsTrusted(
+          provider.baseUrl ?? '',
+          settings.notebookNetwork?.trustedPrivateDestinations ?? []
+        )
+      }
     )
     if (providerValidationFailed(provider, providerRuntimeValidationTarget(target, framework))) {
       throw new Error('The configured Vision model provider is unavailable.')

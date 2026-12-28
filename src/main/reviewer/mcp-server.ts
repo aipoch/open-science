@@ -2,7 +2,8 @@ import type { SubmitFindingsInput } from './tool-input-contract'
 import {
   createSubmitFindingsInputSchema,
   createSubmitFindingsObjectSchema,
-  reviewerArtifactReadInputSchema
+  reviewerArtifactReadInputSchema,
+  REVIEW_SUBMISSION_TOOL_DESCRIPTION
 } from './tool-input-contract'
 export {
   reviewerArtifactReadInputSchema,
@@ -12,7 +13,7 @@ export {
 } from './tool-input-contract'
 // In-process MCP server that exposes scope-bounded evidence reads and `submit_findings` to the
 // reviewer ACP session. It is the reviewer's only approved capability. Streamable HTTP remains the
-// protocol; Windows carries it over a named pipe through the stdio proxy instead of loopback TCP.
+// protocol. A Windows named pipe is used directly or through the stdio proxy, depending on the agent.
 // The server is created per review run and shut down after the reviewer session disposes.
 //
 // v2 (issue 12): submit_findings now accepts a single `checks[]` array with status pass|warn|fail.
@@ -21,14 +22,17 @@ export {
 
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 
 import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { installToolErrorRecovery } from '../../shared/tool-error-recovery'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { type CallToolRequest, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 
 import type { McpServer } from '@agentclientprotocol/sdk'
 
-import { createLogger } from '@aipoch/diagnostics/node'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   REVIEWER_MCP_SERVER_NAME,
   REVIEWER_MCP_TOOLS,
@@ -44,7 +48,6 @@ import {
 } from '../resource-budget'
 import { type ArtifactReadTargets } from './bounded-artifact-content'
 import {
-  assertBlockInScope,
   toLimitedMediaArtifactMetadata,
   toMediaArtifactMetadata,
   type MediaArtifactMetadata,
@@ -166,50 +169,105 @@ const limitationForReadError = (error: unknown, id: string): ReviewLimitation =>
   }
 }
 
+class SubmissionValidationError extends Error {
+  constructor(
+    message: string,
+    readonly feedback: string
+  ) {
+    super(message)
+  }
+}
+
+const requireCheckBlock = (
+  scope: TurnScope,
+  blockIndex: number,
+  checkIndex: number
+): TurnScope['blocks'][number] => {
+  const block = scope.blocks.find((entry) => entry.blockIndex === blockIndex)
+  if (block) return block
+
+  throw new SubmissionValidationError(
+    `Block ${blockIndex} is not in the turn scope.`,
+    `checks[${checkIndex}].locator points outside the audited turn. Use read_turn to find the block and copy its blockIndex and contentHash.`
+  )
+}
+
 export const validateReviewerEvidenceAccess = (
   checks: SubmitFindingsInput['checks'],
   scope: TurnScope,
   access: ReviewerEvidenceAccessLedger
 ): void => {
   if (!access.turnRead) {
-    throw new Error('Reviewer must read the frozen turn before submitting checks.')
+    throw new SubmissionValidationError(
+      'Reviewer must read the frozen turn before submitting checks.',
+      'You must read the frozen turn with read_turn before submitting checks.'
+    )
   }
 
-  for (const check of checks) {
+  for (const [index, check] of checks.entries()) {
     if (check.locator) {
-      const block = assertBlockInScope(
-        scope.blocks.find((entry) => entry.blockIndex === check.locator?.blockRef.blockIndex),
-        String(check.locator.blockRef.blockIndex)
-      )
+      const block = requireCheckBlock(scope, check.locator.blockRef.blockIndex, index)
       if (
         block.kind === 'activity' &&
         !access.allExecutionLogsRead &&
         !access.executionLogActivityIds.has(block.sourceId)
       ) {
-        throw new Error(
-          `Execution log for activity ${block.sourceId} was not read before submitting its check.`
+        throw new SubmissionValidationError(
+          `Execution log for activity ${block.sourceId} was not read before submitting its check.`,
+          `checks[${index}] cites activity ${block.sourceId}. Use query_execution_log to read that activity, then submit the corrected checks.`
         )
       }
     }
-    if (
-      check.artifactVersionId &&
-      !access.artifactVersionIds?.has(check.artifactVersionId) &&
-      !access.artifactReads?.has(check.artifactVersionId)
-    ) {
-      throw new Error(
-        `Artifact Version ${check.artifactVersionId} was not read before submitting its check.`
+
+    const versionId = check.artifactVersionId
+    if (!versionId) continue
+    const field = `checks[${index}].artifactVersionId`
+    const isSourceDocument = scope.sourceDocumentVersionIds?.includes(versionId)
+    if (!isSourceDocument && !scope.artifactVersionIds.includes(versionId)) {
+      throw new SubmissionValidationError(
+        `Artifact Version ${versionId} is outside the review scope.`,
+        `${field} is outside the audited turn. Use read_turn and read_artifact to find the exact version ID of a work product, or omit the field.`
       )
     }
-    if (
-      check.artifactVersionId &&
-      access.artifactReads?.get(check.artifactVersionId)?.role === 'source_document'
-    ) {
-      throw new Error(
-        `Source Document Version ${check.artifactVersionId} must be cited in evidence, not persisted as artifactVersionId.`
+    const wasRead =
+      access.artifactVersionIds?.has(versionId) || access.artifactReads?.has(versionId)
+    if (isSourceDocument || access.artifactReads?.get(versionId)?.role === 'source_document') {
+      const readInstruction = wasRead
+        ? ''
+        : `Use read_artifact with ${versionId} to read it first. `
+      throw new SubmissionValidationError(
+        `Source Document Version ${versionId} must be cited in evidence, not persisted as artifactVersionId.`,
+        `${field} refers to Source Document Version ${versionId}. ${readInstruction}Cite it in checks[${index}].evidence and omit artifactVersionId for that source document.`
+      )
+    }
+    if (!wasRead) {
+      throw new SubmissionValidationError(
+        `Artifact Version ${versionId} was not read before submitting its check.`,
+        `${field} refers to unread version ${versionId}. Use read_artifact with that version ID before submitting the check.`
       )
     }
   }
 }
+
+const schemaValidationFeedback = (error: z.ZodError): string =>
+  error.issues
+    .slice(0, 3)
+    .map((issue) => {
+      const field =
+        issue.path
+          .map((part) => (typeof part === 'number' ? `[${part}]` : `.${String(part)}`))
+          .join('')
+          .replace(/^\./, '') || 'submission'
+      if (issue.code === 'unrecognized_keys') return 'Submit only the checks field.'
+      if (issue.code === 'invalid_union') {
+        return `${field} must use status pass, warn, or fail and the fields required by that status.`
+      }
+      if (issue.code === 'too_big' || issue.code === 'too_small' || issue.code === 'custom') {
+        return `${field}: ${issue.message}`
+      }
+      return `${field} is missing or invalid. Use the definition of submit_findings to correct it.`
+    })
+    .join(' ')
 
 // The reviewer-supplied report (v3: no reasoning — captured from action stream instead).
 export type SubmitFindingsReport = Record<string, never>
@@ -220,6 +278,8 @@ type ReviewerMcpServerOptions = {
   transport?: 'tcp' | 'pipe'
   requestBytes?: number
   supportsImageInput?: boolean | (() => boolean)
+  reviewId?: string
+  canAcceptSubmission?: () => boolean
 }
 
 // Maps model-submitted checks onto the turn scope, enforcing the single-sourcing contract
@@ -246,13 +306,11 @@ export const mapChecksToScope = (
     }
 
     const { blockIndex } = c.locator.blockRef
-    const block = assertBlockInScope(
-      scope.blocks.find((b) => b.blockIndex === blockIndex),
-      String(blockIndex)
-    )
+    const block = requireCheckBlock(scope, blockIndex, i)
     if (c.locator.contentHash !== block.contentHash) {
-      throw new Error(
-        `Locator content hash does not match frozen block ${blockIndex}: ${c.locator.contentHash}`
+      throw new SubmissionValidationError(
+        `Locator content hash does not match frozen block ${blockIndex}: ${c.locator.contentHash}`,
+        `checks[${i}].locator does not match frozen block ${blockIndex}. Copy blockIndex and contentHash from that same read_turn block.`
       )
     }
 
@@ -288,6 +346,7 @@ export type SubmitFindingsHandler = (
 // The per-run reviewer MCP server: exposes submit_findings and starts/stops with the review.
 export class ReviewerMcpServer {
   private readonly httpServer: ReturnType<typeof createServer>
+  private readonly connections = new Set<Socket>()
   private readonly token: string
   private _endpoint: string | undefined
   private _socketPath: string | undefined
@@ -299,8 +358,12 @@ export class ReviewerMcpServer {
     executionLogActivityIds: new Set<string>(),
     artifactReads: new Map<string, ReviewerArtifactEvidenceCoverage>()
   }
-  private findingsSubmissionAttempted = false
-  private findingsSubmissionState: 'idle' | 'submitting' | 'submitted' = 'idle'
+  private readonly toolDiscovery = Promise.withResolvers<void>()
+  private readonly submissionClosed = Promise.withResolvers<void>()
+  private submissionsClosed = false
+  private submissionInFlight?: Promise<CallToolResult>
+  private resolvedChecks?: NewCheck[]
+  private lastSubmissionFeedback?: string
 
   constructor(
     private readonly scope: TurnScope,
@@ -323,6 +386,10 @@ export class ReviewerMcpServer {
         }
       })
     })
+    this.httpServer.on('connection', (socket) => {
+      this.connections.add(socket)
+      socket.once('close', () => this.connections.delete(socket))
+    })
   }
 
   // Starts the MCP server on loopback TCP or a Windows named pipe.
@@ -343,6 +410,7 @@ export class ReviewerMcpServer {
 
   // Stops the HTTP server; called after the reviewer session is disposed.
   async stop(): Promise<void> {
+    this.closeSubmissions()
     const connection = localRpcServerLogFields(this.httpServer)
     log.info('reviewer MCP server stopping', connection)
     for (const transport of this.transports.values()) {
@@ -350,7 +418,14 @@ export class ReviewerMcpServer {
     }
     this.transports.clear()
 
-    await new Promise<void>((resolve) => this.httpServer.close(() => resolve()))
+    await new Promise<void>((resolve) => {
+      this.httpServer.close(() => resolve())
+      // An HTTP client can preconnect after closing its SSE stream. Node can wait for the
+      // peer's idle timeout on these sockets. Let any request that sent bytes drain normally.
+      for (const socket of this.connections) {
+        if (socket.bytesRead === 0) socket.destroy()
+      }
+    })
 
     log.info('reviewer MCP server stopped', {
       ...connection,
@@ -358,8 +433,25 @@ export class ReviewerMcpServer {
     })
   }
 
-  get submissionAttempted(): boolean {
-    return this.findingsSubmissionAttempted
+  get pendingSubmission(): Promise<CallToolResult> | undefined {
+    return this.submissionInFlight
+  }
+
+  get acceptedChecks(): NewCheck[] | undefined {
+    return this.resolvedChecks
+  }
+
+  get toolsListed(): Promise<void> {
+    return this.toolDiscovery.promise
+  }
+
+  get submissionFeedback(): string | undefined {
+    return this.lastSubmissionFeedback
+  }
+
+  closeSubmissions(): void {
+    this.submissionsClosed = true
+    this.submissionClosed.resolve()
   }
 
   get evidenceCoverage(): ReviewerEvidenceAccessLedger {
@@ -389,7 +481,7 @@ export class ReviewerMcpServer {
     }
   }
 
-  // Returns the native HTTP config, or the Windows stdio proxy config for a named pipe.
+  // Describes the listener to the Reviewer session owner, which adapts it to the selected backend.
   toAcpMcpServerConfig(): McpServer {
     if (!this._endpoint) throw new Error('ReviewerMcpServer not started')
 
@@ -414,10 +506,9 @@ export class ReviewerMcpServer {
   }
 
   private buildMcpServer(): ModelContextProtocolServer {
-    const server = new ModelContextProtocolServer({
-      name: REVIEWER_MCP_SERVER_NAME,
-      version: '1.0.0'
-    })
+    const server = installToolErrorRecovery(
+      new ModelContextProtocolServer({ name: REVIEWER_MCP_SERVER_NAME, version: '1.0.0' })
+    )
 
     const trackedCheckAllowance = this.trackedFindingIds.size
     const submitFindingsObjectSchema = createSubmitFindingsObjectSchema(
@@ -428,6 +519,21 @@ export class ReviewerMcpServer {
       this.mode,
       trackedCheckAllowance
     )
+
+    // Own submit validation before the SDK strips unknown fields or returns generic retry guidance.
+    // Register the same schema for tools/list and leave all other calls to the SDK.
+    const invokeSubmit = (input: unknown): CallToolResult | Promise<CallToolResult> =>
+      this.submitFindings(input, submitFindingsInputSchema)
+    const setRequestHandler = server.server.setRequestHandler.bind(server.server)
+    server.server.setRequestHandler = (schema, handler) =>
+      setRequestHandler(schema, (request, extra) => {
+        const call = request as Partial<CallToolRequest>
+        if (call.method === 'tools/call' && call.params) {
+          const { name, arguments: input } = call.params
+          if (name === REVIEWER_MCP_TOOLS.submitFindings) return invokeSubmit(input)
+        }
+        return handler(request, extra)
+      })
 
     const evidence = this.evidence
     if (evidence) {
@@ -684,137 +790,130 @@ export class ReviewerMcpServer {
       {
         title: 'Submit review checks',
         description:
-          'Complete the Review with one accepted structured submission, then stop. If validation ' +
-          'fails, correct the input and retry within the same Review Turn; a second accepted ' +
-          'submission is prohibited. ' +
+          REVIEW_SUBMISSION_TOOL_DESCRIPTION +
           (this.mode === 'initial'
             ? 'For an initial review, submit an empty checks array only when the frozen turn ' +
               'contains no checkable claims. '
             : 'Disposition every tracked check; an empty checks array is invalid. ') +
-          'Each check has status (pass/warn/fail), claim, and evidence; locator is required for ' +
-          'warn/fail and optional for pass. ' +
-          'Do NOT include a reasoning or summary field — they are no longer accepted.',
-        inputSchema: submitFindingsObjectSchema.shape
+          'Each check has status (pass/warn/fail), claim, and evidence.',
+        inputSchema: submitFindingsObjectSchema
       },
-      async (input) => {
-        this.findingsSubmissionAttempted = true
-        // Keep the idle check and the transition to `submitting` free of awaits. JavaScript's
-        // run-to-completion semantics then make this a single-writer gate for concurrent tool calls.
-        if (this.findingsSubmissionState !== 'idle') {
-          const message =
-            this.findingsSubmissionState === 'submitted'
-              ? 'Validation error: a submission was already accepted; submit_findings was already called successfully.'
-              : 'Validation error: submit_findings was already called and is still in progress.'
-          return {
-            content: [{ type: 'text', text: message }],
-            isError: true
-          }
-        }
-
-        let parsed: SubmitFindingsInput
-
-        try {
-          parsed = submitFindingsInputSchema.parse(input)
-        } catch (err) {
-          const message = toErrorMessage(err)
-          log.warn('submit_findings validation failed', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
-        }
-
-        log.info('submit_findings received', { count: parsed.checks.length })
-
-        // sourceFindingId is a correction-loop protocol field. Some reviewers still invent one on
-        // an initial review; discard it there so a valid assessment is not lost to a non-semantic
-        // tracking mistake. Re-reviews remain strict because their tracked ids are authoritative.
-        const trackedChecks =
-          this.mode === 'initial'
-            ? parsed.checks.map((check) => {
-                const sanitized = { ...check }
-                delete sanitized.sourceFindingId
-                return sanitized
-              })
-            : parsed.checks
-        const trackingError = this.validateTrackedDispositions(trackedChecks)
-        if (trackingError) {
-          log.warn('submit_findings tracking validation failed', { error: trackingError })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${trackingError}` }],
-            isError: true
-          }
-        }
-
-        try {
-          validateReviewerEvidenceAccess(trackedChecks, this.scope, this.evidenceAccess)
-        } catch (err) {
-          const message = toErrorMessage(err)
-          log.warn('submit_findings evidence access validation failed', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
-        }
-
-        // Reconstruct each locator identity from its scope block, verify the supplied frozen hash,
-        // and reject out-of-scope locators. A bad locator is a validation error.
-        let newChecks: NewCheck[]
-        try {
-          newChecks = mapChecksToScope(trackedChecks, this.scope)
-        } catch (err) {
-          const message = toErrorMessage(err)
-          log.warn('submit_findings locator out of scope', { error: message })
-          return {
-            content: [{ type: 'text', text: `Validation error: ${message}` }],
-            isError: true
-          }
-        }
-
-        this.findingsSubmissionState = 'submitting'
-        try {
-          await this.onSubmitFindings(newChecks, this.scope, {})
-          this.findingsSubmissionState = 'submitted'
-        } catch (error) {
-          this.findingsSubmissionState = 'idle'
-          throw error
-        }
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `checks submitted: ${newChecks.length} check(s) recorded`
-            }
-          ]
-        }
-      }
+      invokeSubmit
     )
 
     return server
   }
 
+  private submitFindings(
+    input: unknown,
+    schema: z.ZodType<SubmitFindingsInput>
+  ): CallToolResult | Promise<CallToolResult> {
+    if (this.resolvedChecks) {
+      return this.toolError('A review submission was already accepted.')
+    }
+    if (this.submissionInFlight) {
+      return this.toolError('A review submission is still being processed.')
+    }
+    if (!this.canAcceptSubmission()) {
+      return this.toolError('This review is no longer accepting submissions.')
+    }
+
+    const parsed = schema.safeParse(input)
+    if (!parsed.success) {
+      return this.submissionValidationError(parsed.error, schemaValidationFeedback(parsed.error))
+    }
+
+    // Initial reviews never create tracked dispositions. Ignore an extra sourceFindingId there
+    // and keep the re-review allowlist strict.
+    const checks =
+      this.mode === 'initial'
+        ? parsed.data.checks.map((check) => {
+            const sanitized = { ...check }
+            delete sanitized.sourceFindingId
+            return sanitized
+          })
+        : parsed.data.checks
+
+    let newChecks: NewCheck[]
+    try {
+      this.validateTrackedDispositions(checks)
+      validateReviewerEvidenceAccess(checks, this.scope, this.evidenceAccess)
+      newChecks = mapChecksToScope(checks, this.scope)
+    } catch (error) {
+      if (error instanceof SubmissionValidationError) {
+        return this.submissionValidationError(error, error.feedback)
+      }
+      log.error('submit_findings failed unexpectedly', {
+        reviewId: this.options.reviewId,
+        ...errorLogFields(error)
+      })
+      return this.toolError('Review submission could not be processed.')
+    }
+
+    // Claim the in-flight slot before the async handler can run. Only a completed, authorized
+    // handler transitions to accepted, and the slot is released on failure.
+    const handling = Promise.resolve().then(() => this.onSubmitFindings(newChecks, this.scope, {}))
+    this.submissionInFlight = Promise.race([handling, this.submissionClosed.promise])
+      .then(() => {
+        if (!this.canAcceptSubmission()) {
+          return this.toolError('This review is no longer accepting submissions.')
+        }
+        this.resolvedChecks = newChecks
+        this.lastSubmissionFeedback = undefined
+        log.info('submit_findings accepted', {
+          reviewId: this.options.reviewId,
+          count: newChecks.length
+        })
+        return { content: [{ type: 'text' as const, text: 'Review checks accepted.' }] }
+      })
+      .catch((error) => {
+        log.error('submit_findings handler failed', {
+          reviewId: this.options.reviewId,
+          ...errorLogFields(error)
+        })
+        return this.toolError('Review submission could not be processed.')
+      })
+      .finally(() => {
+        this.submissionInFlight = undefined
+      })
+
+    return this.submissionInFlight
+  }
+
+  private canAcceptSubmission(): boolean {
+    return !this.submissionsClosed && (this.options.canAcceptSubmission?.() ?? true)
+  }
+
   // A fix-loop re-review must disposition every original finding by stable database id exactly once.
-  // New issues may be submitted without sourceFindingId, but wording can never resolve or re-flag an
-  // existing finding. Initial reviews reject source ids because there is nothing to track yet.
-  private validateTrackedDispositions(checks: SubmitFindingsInput['checks']): string | undefined {
+  private validateTrackedDispositions(checks: SubmitFindingsInput['checks']): void {
     const supplied = new Set<string>()
 
-    for (const check of checks) {
+    for (const [index, check] of checks.entries()) {
       const id = check.sourceFindingId
       if (!id) continue
-      if (!this.trackedFindingIds.has(id)) return `Unknown sourceFindingId ${JSON.stringify(id)}.`
-      if (supplied.has(id))
-        return `Duplicate disposition for sourceFindingId ${JSON.stringify(id)}.`
+      if (!this.trackedFindingIds.has(id)) {
+        throw new SubmissionValidationError(
+          `Unknown sourceFindingId ${JSON.stringify(id)}.`,
+          `Unknown sourceFindingId at checks[${index}].sourceFindingId. Copy an ID from the review request or omit the field for a new finding.`
+        )
+      }
+      if (supplied.has(id)) {
+        throw new SubmissionValidationError(
+          `Duplicate disposition for sourceFindingId ${JSON.stringify(id)}.`,
+          `Duplicate disposition at checks[${index}].sourceFindingId. Submit one check for ${id}.`
+        )
+      }
       supplied.add(id)
     }
 
     const missing = [...this.trackedFindingIds].filter((id) => !supplied.has(id))
     if (missing.length > 0) {
-      return `Missing disposition for tracked Review Check id(s): ${missing.join(', ')}.`
+      const shown = missing.slice(0, 5).join(', ')
+      throw new SubmissionValidationError(
+        `Missing disposition for tracked Review Check id(s): ${missing.join(', ')}.`,
+        `Missing disposition for tracked Review Check ID(s): ${shown}${missing.length > 5 ? ', and others listed in the review request' : ''}. Submit one check for each tracked ID.`
+      )
     }
-
-    return undefined
   }
 
   private toolError(error: unknown): {
@@ -823,6 +922,18 @@ export class ReviewerMcpServer {
   } {
     const message = toErrorMessage(error)
     return { content: [{ type: 'text', text: message }], isError: true }
+  }
+
+  private submissionValidationError(error: unknown, feedback: string): CallToolResult {
+    this.lastSubmissionFeedback = feedback
+    log.warn('submit_findings validation failed', {
+      reviewId: this.options.reviewId,
+      feedback,
+      ...errorLogFields(error)
+    })
+    return this.toolError(
+      `Validation error: ${feedback}\nCorrect the indicated fields and call submit_findings again.`
+    )
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -882,6 +993,19 @@ export class ReviewerMcpServer {
       })
       transport.onclose = () => {
         if (transport.sessionId) this.transports.delete(transport.sessionId)
+      }
+      // A JSON-RPC error can also return HTTP 200. Only a sent catalog containing
+      // this review's submission tool can unblock the first prompt.
+      const send = transport.send.bind(transport)
+      transport.send = async (message, options) => {
+        await send(message, options)
+        if (
+          'result' in message &&
+          Array.isArray(message.result.tools) &&
+          message.result.tools.some((tool) => tool.name === REVIEWER_MCP_TOOLS.submitFindings)
+        ) {
+          this.toolDiscovery.resolve()
+        }
       }
       await this.buildMcpServer().connect(transport)
     } else {

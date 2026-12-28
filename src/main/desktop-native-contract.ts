@@ -1,11 +1,41 @@
+import {
+  filmVisualResultSchema,
+  researchVideoResolutionSchema,
+  researchVideoProgressSchema
+} from '@aipoch/research-film/contracts'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
 
+export const DESKTOP_HTML_DRAFT_UTF8_CAPABILITY = 'package-html-draft-utf8-v1'
+
+// Only the negotiated draft field may use the binary wire format. Ordinary arguments still
+// go through the command schema, including unrecognized fields and extra arguments.
+export function desktopHtmlDraftArgs(
+  channel: string,
+  args: readonly unknown[],
+  transform: (value: unknown) => unknown
+): readonly unknown[] {
+  if (channel !== 'sessions:package-operation') return args
+  const operation = args[0] as {
+    action?: unknown
+    draft?: { introduction?: unknown; introductionFormat?: unknown }
+  }
+  if (
+    operation?.action !== 'update-attachment-draft' ||
+    operation.draft?.introductionFormat !== 'html'
+  )
+    return args
+  const introduction = transform(operation.draft.introduction)
+  if (introduction === operation.draft.introduction) return args
+  return [{ ...operation, draft: { ...operation.draft, introduction } }, ...args.slice(1)]
+}
+
 const text = z.string().max(32_768)
 const path = text.refine(isAbsolute, 'Expected an absolute local path.')
+const fileExtension = text.regex(/^(?:\*|[\p{L}\p{N}][\p{L}\p{N}._+-]*)$/u)
 const filters = z
-  .array(z.object({ name: text, extensions: z.array(text).max(32) }).strict())
+  .array(z.object({ name: text, extensions: z.array(fileExtension).max(32) }).strict())
   .max(32)
 export const desktopOpenOptionsSchema = z
   .object({
@@ -30,7 +60,19 @@ export const desktopSaveOptionsSchema = z
   .object({
     title: text.optional(),
     defaultPath: text.optional(),
-    filters: filters.optional()
+    filters: filters.optional(),
+    properties: z
+      .array(
+        z.enum([
+          'showHiddenFiles',
+          'createDirectory',
+          'treatPackageAsDirectory',
+          'showOverwriteConfirmation',
+          'dontAddToRecent'
+        ])
+      )
+      .max(5)
+      .optional()
   })
   .strict()
 export const desktopMessageOptionsSchema = z
@@ -186,6 +228,33 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
     })
     .strict(),
   z.object({ operation: z.literal('notification-activate'), sessionId: text.optional() }).strict(),
+  z
+    .object({
+      operation: z.literal('research-video-mp4'),
+      sceneVideo: z.literal(true).optional(),
+      resolution: researchVideoResolutionSchema.optional(),
+      htmlPath: path,
+      encoderPath: path,
+      probePath: path
+    })
+    .strict(),
+  z.object({ operation: z.literal('research-video-progress'), htmlPath: path }).strict(),
+  z
+    .object({
+      operation: z.literal('research-video-check'),
+      htmlPath: path,
+      includeFrames: z.boolean(),
+      sceneVideo: z.literal(true).optional(),
+      attemptContext: z
+        .object({
+          operationId: z.uuid(),
+          invocationId: z.uuid(),
+          attempt: z.number().int().positive()
+        })
+        .strict()
+        .optional()
+    })
+    .strict(),
   z.object({ operation: z.literal('open-dialog'), options: desktopOpenOptionsSchema }).strict(),
   z.object({ operation: z.literal('save-dialog'), options: desktopSaveOptionsSchema }).strict(),
   z.object({ operation: z.literal('message-box'), options: desktopMessageOptionsSchema }).strict(),
@@ -223,6 +292,10 @@ export const desktopNativeCancelSchema = z
   })
   .strict()
 export type DesktopNativeOperation = z.infer<typeof desktopNativeOperationSchema>
+export type FilmHtmlCheckRequest = Omit<
+  Extract<DesktopNativeOperation, { operation: 'research-video-check' }>,
+  'operation'
+>
 export type DesktopNativeRequest = z.infer<typeof desktopNativeRequestSchema>
 export type DesktopNativeHandler = (
   request: DesktopNativeRequest,
@@ -302,6 +375,12 @@ export function parseDesktopNativeResult(
         })
         .strict()
         .parse(result)
+    case 'research-video-progress':
+      return researchVideoProgressSchema.nullable().parse(result)
+    case 'research-video-check':
+      return filmVisualResultSchema.parse(result)
+    case 'research-video-mp4':
+      return z.literal(`${request.htmlPath}.mp4`).parse(result)
     case 'conversation-pdf':
       return z.literal(`${request.htmlPath}.pdf`).parse(result)
   }

@@ -195,7 +195,7 @@ export type WindowsCacheAcl = {
 
 type WindowsCacheAclRule = NonNullable<WindowsCacheAcl['Rules']>[number]
 
-// Keep this complete dangerous-rights set in sync with windows-runtime-cache-uninstall.ps1.
+// Keep this complete dangerous-rights set in sync with build/windows-uninstall-helper.cs.
 // A foreign principal that can write, delete, change permissions, or take ownership can replace
 // the cache contents or grant itself full control.
 export const WINDOWS_CACHE_DANGEROUS_RIGHT_NAMES = [
@@ -238,6 +238,8 @@ export const isTrustedWindowsCacheAcl = (acl: WindowsCacheAcl): boolean => {
 export const windowsCacheAclReadScript = (path: string): string => {
   const literal = powershellLiteral(path)
   return (
+    // Avoid global module discovery for ConvertTo-Json on isolated Windows profiles.
+    String.raw`Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop; ` +
     `$acl=[System.IO.Directory]::GetAccessControl('${literal}'); ` +
     `$current=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; ` +
     `$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; ` +

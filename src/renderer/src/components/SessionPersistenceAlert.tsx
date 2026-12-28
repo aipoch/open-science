@@ -1,18 +1,20 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert, type StandardAlertProps } from '@/components/ui/alert'
 
 type SessionPersistenceAlertProps = {
   title: string
   message: string
-  variant?: 'error' | 'warning'
+  variant?: 'error' | 'warning' | 'info'
+  children?: ReactNode
   inline?: boolean
   className?: string
-  onDismiss?: () => void
+  onDismiss?: StandardAlertProps['onDismiss']
   dismissLabel?: string
   onRetry?: () => void
+  retrying?: boolean
   retryLabel?: string
   onAction?: () => void
   actionLabel?: string
@@ -27,7 +29,9 @@ const SessionPersistenceAlertContent = ({
   onDismiss,
   dismissLabel,
   onRetry,
+  retrying,
   retryLabel,
+  children,
   onAction,
   actionLabel
 }: SessionPersistenceAlertProps): React.JSX.Element | null => {
@@ -47,39 +51,36 @@ const SessionPersistenceAlertContent = ({
       className={cn(
         inline
           ? 'pointer-events-auto w-full'
-          : 'pointer-events-auto fixed bottom-3 right-3 z-toast w-[min(420px,calc(100vw-24px))] max-h-[calc(100svh-24px)] overflow-y-auto shadow-sm',
+          : 'pointer-events-auto fixed bottom-3 right-3 z-toast w-[min(420px,calc(100vw-24px))]',
         className
       )}
     >
-      <ErrorNotice
-        role="alert"
-        tone={variant === 'warning' ? 'amber' : 'red'}
+      <Alert
+        level={variant}
+        role={variant === 'info' ? 'status' : 'alert'}
         title={title}
         description={message}
-        dismissButton={
-          dismiss
-            ? {
-                label: dismissLabel ?? t('Dismiss storage warning'),
-                onClick: dismiss,
-                testId: 'session-persistence-dismiss'
-              }
-            : undefined
-        }
-        primaryButton={
-          onRetry
+
+        dismissLabel={dismissLabel ?? t('Dismiss storage warning')}
+        onDismiss={dismiss}
+        dismissTestId={'session-persistence-dismiss'}
+        actions={{
+          primary: onRetry
             ? {
                 label: retryLabel ?? t('Retry'),
                 onClick: onRetry,
+                loading: retrying,
                 testId: 'session-persistence-retry'
               }
-            : undefined
-        }
-        secondaryButton={
-          onAction && actionLabel
-            ? { label: actionLabel, onClick: onAction, testId: 'session-persistence-action' }
-            : undefined
-        }
-      />
+            : undefined,
+          secondary:
+            onAction && actionLabel
+              ? { label: actionLabel, onClick: onAction, testId: 'session-persistence-action' }
+              : undefined
+        }}
+      >
+        {children}
+      </Alert>
     </div>
   )
 }

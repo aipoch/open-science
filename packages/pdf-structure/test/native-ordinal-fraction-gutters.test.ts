@@ -4,19 +4,17 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
 const gutters = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-measured-gutters.mjs')).href
+  pathToFileURL(resolve('resources/table/native-measured-gutters.mjs')).href
 )
 const { splitPdfNumericRuns, nativeWhitespaceGaps } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { attachMeasuredTableSourceSegments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

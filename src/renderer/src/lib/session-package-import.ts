@@ -4,6 +4,7 @@ import { packageOperationActive, usePackageOperationStore } from '@/stores/packa
 import { useProjectStore } from '@/stores/project-store'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { stageUploadFile } from '@/lib/upload-transfer'
+import { parseApplicationCommandError } from '../../../shared/application-command-contract'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 
 let importing = false
@@ -34,21 +35,27 @@ const pickScienceFile = (): Promise<File | undefined> =>
 
 export const importSessionPackage = async (
   projectId?: string,
-  file?: File | UseCaseSource
+  file?: File | UseCaseSource,
+  options?: { stageFile?: boolean }
 ): Promise<void> => {
   if (!sessionPackageImportAvailable()) return
   if (importing || packageOperationActive(usePackageOperationStore.getState().operation)) {
     usePackageOperationStore.getState().setOpen(true)
     return
   }
-  usePackageOperationStore.setState({ errorKind: undefined, useCaseFailure: undefined })
+  usePackageOperationStore.setState({
+    errorKind: undefined,
+    useCaseFailure: undefined,
+    useCaseFailureMessage: undefined
+  })
   importing = true
   usePackageOperationStore.getState().setImportError(undefined)
   const previousId = usePackageOperationStore.getState().operation?.id
   try {
     const target = projectId === undefined ? {} : { projectId }
     // Catalog sources are already serializable; only user-selected files require Web staging.
-    if (isWebSurface() && (!file || !('useCase' in file))) {
+    // A clipboard File can also lack a native path on desktop, so paste requests stage its bytes.
+    if ((isWebSurface() || options?.stageFile === true) && (!file || !('useCase' in file))) {
       const selected = file ?? (await pickScienceFile())
       // The user dismissed the picker: nothing was staged and there is nothing to report.
       if (!selected) return
@@ -58,17 +65,29 @@ export const importSessionPackage = async (
         transferId: crypto.randomUUID(),
         name: selected.name
       })
-      const result = await window.api.sessions.importPackage(target, attachment.path)
+      const result = await window.api.sessions.importPackage(target, attachment.path, {
+        stagedUpload: true
+      })
       if (result) {
         await useProjectStore.getState().loadProjects()
       }
       return
     }
-    const result = await (file
-      ? window.api.sessions.importPackage(target, file)
-      : window.api.sessions.importPackage(target))
+    const result = file
+      ? await window.api.sessions.importPackage(target, file)
+      : await window.api.sessions.importPackage(target)
     if (result) await useProjectStore.getState().loadProjects()
   } catch (caught) {
+    const commandError = parseApplicationCommandError(caught)
+    if (file && 'useCase' in file && commandError?.code === 'session-package-busy') {
+      usePackageOperationStore.setState({
+        useCaseFailure: file.useCase,
+        useCaseFailureMessage: i18n.t(
+          'Another package operation is already in progress. Wait for it to finish, then try again.'
+        )
+      })
+      return
+    }
     // IPC rejection may reach the renderer before the terminal progress event. Read the
     // existing owner snapshot so a fast preflight failure still has the normal retry surface.
     const observed = usePackageOperationStore.getState().operation
@@ -91,7 +110,9 @@ export const importSessionPackage = async (
     }
     usePackageOperationStore
       .getState()
-      .setImportError(caught instanceof Error ? caught.message : String(caught))
+      .setImportError(
+        commandError?.message ?? (caught instanceof Error ? caught.message : String(caught))
+      )
   } finally {
     importing = false
   }

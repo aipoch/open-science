@@ -1,8 +1,12 @@
+import { classifyFailure } from '../../shared/failure/classify'
 import { isDeepStrictEqual } from 'node:util'
 import {
   legacySessionStateForOutcome,
   isPreparedSessionRun,
+  isInheritedForkTurn,
   latestOutcomePrompt,
+  normalizeSessionAfterRestore,
+  resolveTurnOutcome,
   setTurnOutcome,
   type PersistedChatMessage,
   type PersistedChatSession,
@@ -13,16 +17,28 @@ import {
 export const preserveMainTurnOutcomes = (
   submitted: PersistedChatSession,
   authority: PersistedChatSession | undefined,
-  preservePreparation = true
+  preservePreparation = true,
+  materializeLegacyRecovery = false
 ): PersistedChatSession => {
-  const outcomes = new Map(
+  const prompts = new Map(
     [...(authority?.messages ?? []), ...(authority?.conversationGraph?.messages ?? [])]
       .filter(({ role }) => role === 'user')
-      .map((message) => [message.id, message.turnOutcome])
+      .map((message) => [message.id, message])
   )
+  const legacyPrompt =
+    materializeLegacyRecovery && authority ? latestOutcomePrompt(authority) : undefined
+  const legacyOutcome =
+    legacyPrompt && !legacyPrompt.turnOutcome && authority
+      ? resolveTurnOutcome(authority, legacyPrompt.id)
+      : undefined
   const restore = <T extends PersistedChatMessage>(message: T): T => {
     const result = { ...message }
-    const outcome = message.role === 'user' ? outcomes.get(message.id) : undefined
+    const prompt = message.role === 'user' ? prompts.get(message.id) : undefined
+    const outcome =
+      prompt?.turnOutcome ?? (prompt && prompt.id === legacyPrompt?.id ? legacyOutcome : undefined)
+    const history = prompt?.failureHistory
+    if (history) result.failureHistory = structuredClone(history)
+    else delete result.failureHistory
     if (outcome) result.turnOutcome = structuredClone(outcome)
     else delete result.turnOutcome
     return result
@@ -62,11 +78,11 @@ export const recordRestartTurnOutcome = (
         ? {
             status: 'idle' as const,
             error: undefined,
-            errorReportable: undefined,
+            failure: undefined,
             resumeRecovery: undefined
           }
         : preparation.previousState
-    for (const key of ['status', 'error', 'errorReportable', 'resumeRecovery'] as const) {
+    for (const key of ['status', 'error', 'failure', 'resumeRecovery'] as const) {
       if (isDeepStrictEqual(authority[key], preparation.expectedState[key]))
         Object.assign(next, { [key]: target[key] })
     }
@@ -89,11 +105,54 @@ export const recordRestartTurnOutcome = (
     cause: 'app-restart',
     settledAt: restored.updatedAt,
     error: restored.error,
-    errorReportable: false,
+    failure: classifyFailure({ origin: 'session' }),
     recovery: 'resume'
   }
   return {
     ...setTurnOutcome(restored, promptId, outcome),
     ...legacySessionStateForOutcome(outcome, promptId)
   }
+}
+
+// An idle snapshot can retain a run after its execution owner is gone. Only the active
+// branch's latest prompt may acquire an interruption. Older or invisible runs just expire.
+export const recoverDetachedIdleRun = (session: PersistedChatSession): PersistedChatSession => {
+  if (
+    session.status !== 'idle' ||
+    !session.activeRun ||
+    session.promptPreparation ||
+    session.packageOrigin
+  )
+    return session
+  const cleared = { ...session, activeRun: undefined }
+  const prompt = latestOutcomePrompt(session)
+  if (
+    !prompt ||
+    prompt.id !== session.activeRun.promptMessageId ||
+    isInheritedForkTurn(session, prompt.id)
+  )
+    return cleared
+  const graph = session.conversationGraph
+  if (graph) {
+    const node = graph.messages.find(({ id }) => id === prompt.id)
+    const frame = graph.frames.find(({ id }) => id === graph.activeFrameId)
+    if (
+      !node ||
+      !frame ||
+      node.agentFrameId !== frame.id ||
+      node.introducedOnBranchId !== frame.activeBranchId
+    )
+      return cleared
+  }
+  // The flat transcript here is the decoded active branch. Other branches can contain
+  // finished replies to the same prompt. A last-run identity alone cannot prove completion.
+  const outcome = resolveTurnOutcome(
+    { ...cleared, conversationGraph: undefined, runtimeTranscriptLastRun: undefined },
+    prompt.id
+  )
+  if (outcome) return { ...cleared, ...legacySessionStateForOutcome(outcome, prompt.id) }
+  return recordRestartTurnOutcome(
+    normalizeSessionAfterRestore({ ...session, status: 'running' }),
+    session
+  )
 }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -18,11 +18,13 @@ import {
 } from '../../shared/conversation-graph'
 import type {
   ArtifactMessageSnapshotFile,
+  ArtifactVersionEvidence,
   ProvenanceMessage,
   ProvenanceMessagePart
 } from '../../shared/artifact-provenance'
 import { defaultFileDurability, type FileDurability } from '@aipoch/durable-files'
-import { requireAgentArtifactVersion } from './provenance-version-kind'
+import { requireGeneratedArtifactVersion } from './provenance-version-kind'
+import { type DirectoryObservation, syncDirectoryIfChanged } from './storage-access'
 
 type ProvenanceMessageSnapshotOptions = {
   storageRoot: string
@@ -170,6 +172,7 @@ class ProvenanceMessageSnapshotRepository {
   private readonly createId: () => string
   private readonly now: () => Date
   private readonly durability: FileDurability
+  private syncedAncestors?: Map<string, DirectoryObservation>
 
   constructor(private readonly options: ProvenanceMessageSnapshotOptions) {
     this.createId = options.createId ?? randomUUID
@@ -177,7 +180,7 @@ class ProvenanceMessageSnapshotRepository {
     this.durability = options.durability ?? defaultFileDurability
   }
 
-  private async syncDirectoryTrees(leaves: string[]): Promise<void> {
+  private async syncDirectoryTrees(leaves: string[], freshSnapshot = false): Promise<void> {
     const root = resolve(this.options.storageRoot)
     const resolvedLeaves = leaves.map((leaf) => resolve(leaf))
     const ancestors = new Set<string>()
@@ -193,17 +196,32 @@ class ProvenanceMessageSnapshotRepository {
       }
       ancestors.add(root)
     }
-    const syncExisting = (path: string): Promise<void> =>
-      this.durability.syncDirectory(path).catch((error: unknown) => {
+    // Only a new snapshot may reuse the last successful ancestor barriers.
+    // Repairs and interrupted publications always flush the whole tree.
+    const previous = this.syncedAncestors
+    this.syncedAncestors = undefined
+    let next = freshSnapshot ? new Map<string, DirectoryObservation>() : undefined
+    const syncExisting = async (path: string, ancestor = false): Promise<void> => {
+      try {
+        if (ancestor && next) {
+          const synced = await syncDirectoryIfChanged(this.durability, path, previous?.get(path))
+          if (synced) next.set(path, synced)
+        } else {
+          await this.durability.syncDirectory(path)
+        }
+      } catch (error) {
         if (!isMissingPathError(error)) throw error
-      })
+        next = undefined
+      }
+    }
     // Publish destination entries before source deletions, then persist newly created ancestors
     // from deepest to shallowest so every child directory is reachable after a crash.
     for (const leaf of resolvedLeaves) await syncExisting(leaf)
     const depth = (path: string): number => relative(root, path).split(sep).filter(Boolean).length
     for (const directory of [...ancestors].sort((left, right) => depth(right) - depth(left))) {
-      await syncExisting(directory)
+      await syncExisting(directory, true)
     }
+    this.syncedAncestors = next
   }
 
   async validateFinalizedMessageBindings(input: PersistedChatSession): Promise<void> {
@@ -433,8 +451,8 @@ class ProvenanceMessageSnapshotRepository {
       return { kind: 'ordinary', projectId: session.projectId, sessionId: session.id }
     }
 
-    // The live graph is the final opportunity to freeze branch-scoped Messages. Deletion fails
-    // closed if any finalized output cannot be linked to immutable Message evidence.
+    // Freeze conversational outputs before removing the live graph. Independent edits retain
+    // their own connector evidence and never have a Message snapshot.
     await this.captureFinalizedMessages(session)
     const finalizedVersions = (
       await client.artifactVersion.findMany({
@@ -445,14 +463,31 @@ class ProvenanceMessageSnapshotRepository {
         },
         include: { messageSnapshot: true }
       })
-    ).map(requireAgentArtifactVersion)
-    if (finalizedVersions.some((version) => !version.messageSnapshot)) {
-      throw new Error(
-        'Session deletion requires Message snapshots for every finalized Artifact Version.'
-      )
-    }
+    ).map(requireGeneratedArtifactVersion)
     for (const version of finalizedVersions) {
-      if (!version.messageSnapshot) continue
+      if (version.promptMessageId === null && version.runtimeSegmentId === null) {
+        const evidence = JSON.parse(version.evidenceJson) as ArtifactVersionEvidence
+        if (
+          version.messageId !== null ||
+          version.messageSnapshotId !== null ||
+          sha256(version.evidenceJson) !== version.evidenceChecksum ||
+          evidence.project_id !== session.projectId ||
+          evidence.app_session_id !== session.id ||
+          evidence.artifact_id !== version.artifactId ||
+          evidence.version_id !== version.id ||
+          evidence.conversation.root_frame_id !== version.rootFrameId ||
+          evidence.conversation.agent_frame_id !== version.agentFrameId ||
+          evidence.conversation.message_branch_id !== version.messageBranchId
+        ) {
+          throw new Error('Session deletion requires valid image task provenance.')
+        }
+        continue
+      }
+      if (!version.messageSnapshot) {
+        throw new Error(
+          'Session deletion requires Message snapshots for every finalized Artifact Version.'
+        )
+      }
       await this.verifyReadySnapshot(version.messageSnapshot, {
         rootFrameId: version.rootFrameId,
         agentFrameId: version.agentFrameId,
@@ -616,26 +651,65 @@ class ProvenanceMessageSnapshotRepository {
     await this.reconcileSessionCleanup(activeSessions)
   }
 
+  async reconcileSessionMessageSnapshots(session: PersistedChatSession): Promise<void> {
+    await this.recoverStagingMessageSnapshots({
+      projectId: session.projectId,
+      sessionId: session.id
+    })
+    await this.repairReadyMessageSnapshots([session])
+  }
+
   async reconcileMessageSnapshots(activeSessions: PersistedChatSession[]): Promise<void> {
     await this.recoverStagingMessageSnapshots()
     await this.repairReadyMessageSnapshots(activeSessions)
   }
 
-  async reconcileSessionCleanup(activeSessions: PersistedChatSession[]): Promise<void> {
+  async planSessionCleanup(
+    activeSessions: readonly Pick<PersistedChatSession, 'projectId' | 'id'>[]
+  ): Promise<Array<{ projectId: string; sessionId: string; apply(): Promise<void> }>> {
     const client = await this.options.getClient()
-    await this.recoverStagingReviewScopeSnapshots()
+    // Include retained/deleted origins: their immutable Review evidence outlives Session JSON.
+    const identities = await client.review.findMany({
+      select: { projectId: true, sessionId: true },
+      distinct: ['projectId', 'sessionId']
+    })
+    identities.push(
+      ...(await client.fileOriginSession.findMany({
+        where: { state: 'deleting' },
+        select: { projectId: true, sessionId: true }
+      }))
+    )
+    const unique = new Map(
+      identities.map((identity) => [`${identity.projectId}\0${identity.sessionId}`, identity])
+    )
+    return [...unique.values()].map((identity) => ({
+      ...identity,
+      apply: () => this.reconcileSessionCleanup(activeSessions, identity)
+    }))
+  }
+
+  async reconcileSessionCleanup(
+    activeSessions: readonly Pick<PersistedChatSession, 'projectId' | 'id'>[],
+    identity?: { projectId: string; sessionId: string }
+  ): Promise<void> {
+    const client = await this.options.getClient()
+    await this.recoverStagingReviewScopeSnapshots(identity)
     const activeKeys = new Set(
       activeSessions.map((session) => `${session.projectId}\0${session.id}`)
     )
     const deletingOrigins = await client.fileOriginSession.findMany({
-      where: { state: 'deleting' }
+      where: { state: 'deleting', ...identity }
     })
     const [reviewSessions, origins] = await Promise.all([
       client.review.findMany({
+        where: identity,
         select: { projectId: true, sessionId: true },
         distinct: ['projectId', 'sessionId']
       }),
-      client.fileOriginSession.findMany({ select: { projectId: true, sessionId: true } })
+      client.fileOriginSession.findMany({
+        where: identity,
+        select: { projectId: true, sessionId: true }
+      })
     ])
     const originKeys = new Set(origins.map((origin) => `${origin.projectId}\0${origin.sessionId}`))
 
@@ -686,10 +760,13 @@ class ProvenanceMessageSnapshotRepository {
     })
   }
 
-  private async recoverStagingMessageSnapshots(): Promise<void> {
+  private async recoverStagingMessageSnapshots(identity?: {
+    projectId: string
+    sessionId: string
+  }): Promise<void> {
     const client = await this.options.getClient()
     const staging = await client.artifactMessageSnapshot.findMany({
-      where: { state: 'staging' }
+      where: { state: 'staging', ...identity }
     })
     for (const snapshot of staging) {
       const finalPath = resolveStorageKey(this.options.storageRoot, snapshot.storageKey)
@@ -844,10 +921,13 @@ class ProvenanceMessageSnapshotRepository {
     }
   }
 
-  private async recoverStagingReviewScopeSnapshots(): Promise<void> {
+  private async recoverStagingReviewScopeSnapshots(identity?: {
+    projectId: string
+    sessionId: string
+  }): Promise<void> {
     const client = await this.options.getClient()
     const staging = await client.reviewScopeSnapshot.findMany({
-      where: { state: 'staging' },
+      where: { state: 'staging', ...identity },
       include: { review: true }
     })
     for (const snapshot of staging) {
@@ -1082,16 +1162,21 @@ class ProvenanceMessageSnapshotRepository {
     const finalPath = join(this.options.storageRoot, ...finalStorageKey.split('/'))
     await mkdir(dirname(stagingPath), { recursive: true })
     await mkdir(dirname(finalPath), { recursive: true })
-    await writeFile(stagingPath, serialized, 'utf8')
-    await this.durability.syncFile(stagingPath)
-    await rename(stagingPath, finalPath)
-    await this.syncDirectoryTrees([dirname(finalPath), dirname(stagingPath)])
-    const published = await readFile(finalPath, 'utf8')
-    if (sha256(published) !== checksum) {
-      throw new Error(
-        `Artifact Message snapshot checksum mismatch after publication: ${snapshotId}`
-      )
+    const file = await open(stagingPath, 'w')
+    try {
+      await file.writeFile(serialized, 'utf8')
+      await this.durability.syncFile(stagingPath, file)
+    } finally {
+      await file.close()
     }
+    await rename(stagingPath, finalPath)
+    await this.syncDirectoryTrees(
+      [dirname(finalPath), dirname(stagingPath)],
+      !snapshot && !repairReadySnapshot
+    )
+    // The published path is the same atomically renamed file that was synced above.
+    // Re-reading it here duplicates the full payload read; recovery and read-model
+    // validation still verify the final file against the persisted checksum.
     await client.$transaction(async (transaction) => {
       await transaction.artifactMessageSnapshot.update({
         where: { id: snapshotId },

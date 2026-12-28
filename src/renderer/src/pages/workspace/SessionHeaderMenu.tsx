@@ -1,3 +1,4 @@
+import type { ResearchVideoTriggerState } from '@/components/research-video-button'
 import { Ellipsis, MessageCircleMore } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -31,6 +32,8 @@ const recipe = [
   { kind: 'separator' },
   { kind: 'action', action: 'new-side-chat' },
   { kind: 'action', action: 'fork' },
+  { kind: 'action', action: 'research-explanation' },
+  { kind: 'action', action: 'view-artifacts' },
   { kind: 'separator' },
   {
     kind: 'submenu',
@@ -93,6 +96,8 @@ export const SessionHeaderMenu = ({
   session,
   bindings,
   createSideChat,
+  openResearchExplanation,
+  researchVideoTriggerState,
   credentialPending = false,
   rootPermissionPending,
   disabledReason
@@ -100,6 +105,8 @@ export const SessionHeaderMenu = ({
   session: SessionActionInvocation['session']
   bindings?: Partial<ReturnType<typeof createSessionActionBindings>>
   createSideChat?: () => string | undefined
+  openResearchExplanation?: () => void
+  researchVideoTriggerState?: ResearchVideoTriggerState
   credentialPending?: boolean
   rootPermissionPending?: boolean
   disabledReason?: string
@@ -123,6 +130,15 @@ export const SessionHeaderMenu = ({
         recipe={recipe}
         bindings={{
           ...bindings,
+          ...(openResearchExplanation
+            ? {
+                'research-explanation': {
+                  execute: openResearchExplanation,
+                  disabled: Boolean(researchVideoTriggerState?.disabledReason),
+                  disabledDescription: researchVideoTriggerState?.disabledReason
+                }
+              }
+            : {}),
           'new-side-chat': {
             execute: () => {
               createSideChat?.()
@@ -133,7 +149,11 @@ export const SessionHeaderMenu = ({
         }}
         compact={false}
         renderLabel={(entry, label) =>
-          entry.action === 'archive' ? t('Archive', { context: 'verb' }) : label
+          entry.action === 'research-explanation'
+            ? (researchVideoTriggerState?.label ?? label)
+            : entry.action === 'archive'
+              ? t('Archive', { context: 'verb' })
+              : label
         }
       >
         <span className="contents">

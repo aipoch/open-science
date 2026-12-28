@@ -1,4 +1,10 @@
 import type { ResponsesReplyReasoning } from './types'
+
+export type ResponsesReasoningSnapshot = readonly Readonly<{
+  itemIds: readonly string[]
+  text: string
+}>[]
+
 const DEFAULT_REASONING_CACHE_MAX_ENTRIES = 4096
 const DEFAULT_REASONING_CACHE_MAX_CHARACTERS = 8 * 1024 * 1024
 export class ReasoningReplay {
@@ -24,6 +30,31 @@ export class ReasoningReplay {
   forRequest(promptCacheKey: string | undefined): Map<string, ResponsesReplyReasoning> | undefined {
     if (!promptCacheKey) return undefined
     return this.reasoningByPromptCacheKey.get(promptCacheKey)
+  }
+
+  snapshot(scope: string): ResponsesReasoningSnapshot {
+    const groups = new Map<ResponsesReplyReasoning, string[]>()
+    for (const [id, reply] of this.forRequest(scope) ?? []) {
+      const ids = groups.get(reply)
+      if (ids) ids.push(id)
+      else groups.set(reply, [id])
+    }
+    return Array.from(groups, ([reply, itemIds]) => ({ text: reply.text, itemIds }))
+  }
+
+  restore(scope: string, snapshot: ResponsesReasoningSnapshot): void {
+    this.reconcile(scope, [])
+    if (!snapshot.length) return
+    const items = new Map<string, ResponsesReplyReasoning>()
+    for (const { itemIds, text } of snapshot) {
+      // Message and tool call items from the same reply share one object for message grouping.
+      const reply = { text }
+      for (const id of itemIds) items.set(id, reply)
+    }
+    this.reasoningCacheEntryCount += items.size
+    for (const reply of items.values()) this.reasoningCacheCharacterCount += reply.text.length
+    this.reasoningByPromptCacheKey.set(scope, items)
+    this.enforceReasoningCacheLimits()
   }
 
   reconcile(promptCacheKey: string | undefined, input: unknown): void {
@@ -76,8 +107,10 @@ export class ReasoningReplay {
     reasoning: string,
     callIds: string[],
     messageId?: string
-  ): void {
-    if (!promptCacheKey || !reasoning || (callIds.length === 0 && !messageId)) return
+  ): boolean {
+    if (!promptCacheKey) return false
+    if (!reasoning) return true
+    if (callIds.length === 0 && !messageId) return false
     let reasoningByItemId = this.reasoningByPromptCacheKey.get(promptCacheKey)
     if (!reasoningByItemId) {
       reasoningByItemId = new Map()
@@ -100,6 +133,7 @@ export class ReasoningReplay {
       this.reasoningCacheCharacterCount += reasoning.length
     }
     this.enforceReasoningCacheLimits()
+    return this.reasoningByPromptCacheKey.has(promptCacheKey)
   }
 
   private enforceReasoningCacheLimits(): void {

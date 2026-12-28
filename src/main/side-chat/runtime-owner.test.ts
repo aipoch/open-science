@@ -1,3 +1,5 @@
+import { canShareSideChat } from './opencode-runtime-pool'
+import { getAgentFramework } from '../agent-framework/registry'
 import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,11 +28,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import type { PersistedSideChat } from '../../shared/session-persistence'
 import { BackendShutdownCoordinator } from '../lifecycle-shutdown'
-import { SIDE_CHAT_MESSAGE_LIMIT, type SideChatModelSelection } from '../../shared/side-chat'
-import type { AcpCreateSessionResponse } from '../../shared/acp'
+import {
+  SIDE_CHAT_FALLBACK_HISTORY_LIMIT,
+  SIDE_CHAT_INPUT_LIMIT,
+  SIDE_CHAT_TRANSCRIPT_JSON_LIMIT,
+  type SideChatModelSelection
+} from '../../shared/side-chat'
+import { createSideChatCommandOwner } from './command-owner'
+import type { AcpCreateSessionResponse, AcpStateSnapshot, AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpRuntimeOptions } from '../acp/runtime'
 import { SideChatRelayOwner } from '../acp/side-chat-relay-owner'
 import type { AgentModelConfig, ResolvedAgentBackend } from '../agent-framework'
+import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { claudeCodeFramework } from '../agent-framework/claude-code'
 import { codexFramework } from '../agent-framework/codex'
 import { opencodeFramework } from '../agent-framework/opencode'
@@ -38,7 +47,8 @@ import type { ExplicitAgentBackendTarget } from '../settings/backend-resolver'
 import {
   SIDE_CHAT_SYSTEM_PROMPT,
   SideChatRuntimeOwner,
-  prepareSideChatBackend
+  prepareSideChatBackend,
+  type SideChatRuntimePort
 } from './runtime-owner'
 
 const createRelayOwner = (targetState: 'idle' | 'completed' = 'idle'): SideChatRelayOwner =>
@@ -191,7 +201,7 @@ describe('Side chat OpenCode instruction isolation', () => {
               options.callbacks?.onProviderPromptAccepted?.('side-chat-test')
               return { stopReason: 'end_turn' }
             },
-            shutdownForQuit: async () => undefined,
+            shutdownForQuit: async () => ({ reaped: true }),
             deleteSession: async () => ({ sessionIds: [] })
           } as never
         }
@@ -281,15 +291,19 @@ describe('Side chat restricted backend profile', () => {
   it('uses an isolated OpenCode deny-all agent with one exact host-message allow', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-opencode-'))
     const prepared = await prepareSideChatBackend(
-      backend(opencodeFramework, {
-        OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'provider/model-a' })
-      }),
+      {
+        ...backend(opencodeFramework, {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'provider/model-a' })
+        }),
+        opencodeDesktopPlugin: 'supported'
+      },
       temporaryRoot
     )
 
     const config = JSON.parse(
       await readFile(join(prepared.env.XDG_CONFIG_HOME!, 'opencode', 'opencode.json'), 'utf8')
     ) as Record<string, unknown>
+    expect(JSON.parse(prepared.env.OPENCODE_CONFIG_CONTENT!)).toEqual(config)
     expect(config).toMatchObject({
       model: 'provider/model-a',
       default_agent: 'open-science-side-chat',
@@ -298,6 +312,7 @@ describe('Side chat restricted backend profile', () => {
         open_science_host_message_send_message: 'allow'
       },
       agent: {
+        title: { disable: true },
         'open-science-side-chat': {
           mode: 'primary',
           permission: {
@@ -307,6 +322,40 @@ describe('Side chat restricted backend profile', () => {
         }
       }
     })
+  })
+
+  it('stores built-in Agent checkpoints beneath the Side chat profile', async () => {
+    const profile = join(tmpdir(), 'side-chat-profile')
+    const prepared = await prepareSideChatBackend(
+      backend(getAgentFramework('open-science-agent')),
+      profile
+    )
+    expect(prepared.args).toEqual(['--internal-agent-acp', join(profile, 'sessions')])
+  })
+
+  it('preserves the regional subscription login and disables native tools in a Side chat', async () => {
+    temporaryRoot = await mkdtemp(join(tmpdir(), 'codebuddy-side-chat-'))
+    const source = join(temporaryRoot, 'account')
+    await mkdir(source)
+    await writeFile(join(source, 'settings.json'), '{}')
+    const prepared = await prepareSideChatBackend(
+      {
+        ...backend(codeBuddyFramework, {
+          HOME: source,
+          USERPROFILE: source,
+          CODEBUDDY_CONFIG_DIR: source,
+          CODEBUDDY_INTERNET_ENVIRONMENT: 'external'
+        }),
+        modelRoute: 'codebuddy-subscription',
+        args: ['--tools', 'Read,Write']
+      },
+      join(temporaryRoot, 'chat')
+    )
+    expect(prepared.env.CODEBUDDY_CONFIG_DIR).toBe(
+      join(temporaryRoot, 'chat', 'codebuddy', 'external')
+    )
+    expect(prepared.env.HOME).toBe(source)
+    expect(prepared.args).toEqual(['--tools', ''])
   })
 
   it('keeps Claude resumable with no built-in tool-loading surface', async () => {
@@ -355,6 +404,209 @@ describe('Side chat restricted backend profile', () => {
 })
 
 describe('SideChatRuntimeOwner lifecycle', () => {
+  it.each([
+    { mode: 'start', gate: 'all' },
+    { mode: 'resume', gate: 'all' },
+    { mode: 'start', gate: 'project' },
+    { mode: 'start', gate: 'parent' }
+  ] as const)(
+    'retains failed $mode cleanup after user close for the $gate teardown gate',
+    async ({ mode, gate }) => {
+      temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-closed-startup-'))
+      const id = 'side-chat-closed-startup'
+      const startup = Promise.withResolvers<AcpCreateSessionResponse>()
+      const openSession = vi.fn(() => startup.promise)
+      const shutdown = vi
+        .fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({ reaped: true }))
+        .mockResolvedValueOnce({ reaped: false })
+      const owner = new SideChatRuntimeOwner({
+        appVersion: 'test',
+        configRoot: temporaryRoot,
+        captureTarget: async () => target,
+        resolveTarget: async () => backend(claudeCodeFramework),
+        relay: createRelayOwner(),
+        onEvent: vi.fn(),
+        createRuntime: () =>
+          ({
+            createSession: openSession,
+            resumeSession: openSession,
+            shutdownForQuit: shutdown
+          }) as never
+      })
+      if (mode === 'resume')
+        owner.hydrate([
+          {
+            projectId: 'project',
+            parentSessionId: 'main',
+            sideChat: {
+              version: 1,
+              id,
+              lifecycle: 'open',
+              frameworkId: 'claude-code',
+              historyPreamble: '',
+              entries: [],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          }
+        ])
+      const operation =
+        mode === 'start'
+          ? owner.start({
+              sideSessionId: id,
+              parentSessionId: 'main',
+              projectId: 'project',
+              text: 'Question'
+            })
+          : owner.send({ sideSessionId: id, text: 'Continue' })
+      const failed = expect(operation).rejects.toThrow('Provider startup failed')
+      await vi.waitFor(() => expect(openSession).toHaveBeenCalledOnce())
+      const profile = join(temporaryRoot, 'runtime-support', 'side-chat', id)
+      await writeFile(join(profile, 'sentinel'), 'owned')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await owner.close({ sideSessionId: id })
+        startup.reject(new Error('Provider startup failed'))
+        await failed
+        await flushImmediate()
+        expect(owner.list().chats).toEqual([])
+        await owner.sweepStaleProfiles()
+        expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('owned')
+        if (gate === 'project') await owner.invalidateProject('project')
+        else if (gate === 'parent') await owner.invalidateParents(['main'])
+        else await owner.suspendAll()
+        expect(shutdown).toHaveBeenCalledTimes(2)
+        await expect(access(profile)).rejects.toThrow()
+      } finally {
+        await owner.shutdown()
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it('starts sibling shutdown while a user-closed runtime is still being reaped', async () => {
+    temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-close-sibling-'))
+    const cleanup = deferred<void>()
+    const siblingShutdown = vi.fn(async () => ({ reaped: true }))
+    let runtimeNumber = 0
+    const owner = new SideChatRuntimeOwner({
+      appVersion: 'test',
+      configRoot: temporaryRoot,
+      captureTarget: async () => target,
+      resolveTarget: async () => backend(claudeCodeFramework),
+      relay: createRelayOwner(),
+      onEvent: vi.fn(),
+      createRuntime: (options) => {
+        const first = ++runtimeNumber === 1
+        return {
+          createSession: async () => ({ sessionId: `provider-${runtimeNumber}` }),
+          sendPrompt: async (request: { sessionId: string }) => {
+            options.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+            return { stopReason: 'end_turn' }
+          },
+          deleteSession: async () => ({}),
+          shutdownForQuit: first
+            ? async () => {
+                await cleanup.promise
+                return { reaped: true }
+              }
+            : siblingShutdown
+        } as never
+      }
+    })
+    const first = await owner.start({ parentSessionId: 'main-a', projectId: 'project', text: 'A' })
+    await owner.start({ parentSessionId: 'main-b', projectId: 'project', text: 'B' })
+    await owner.close({ sideSessionId: first.sideSessionId })
+    const shutdown = owner.shutdown()
+    try {
+      await flushImmediate()
+      expect(siblingShutdown).toHaveBeenCalledOnce()
+    } finally {
+      cleanup.resolve()
+      await shutdown
+    }
+  })
+
+  it('acknowledges close before process cleanup and retries failures without restoring the chat', async () => {
+    temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-background-close-'))
+    const persistence = createPersistence()
+    const onEvent = vi.fn()
+    const paused = vi.fn()
+    const cleanup = deferred<void>()
+    const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+      reaped: true
+    }))
+    shutdownForQuit.mockImplementationOnce(async () => {
+      await cleanup.promise
+      return { reaped: false }
+    })
+    const owner = new SideChatRuntimeOwner({
+      appVersion: 'test',
+      configRoot: temporaryRoot,
+      captureTarget: async () => target,
+      resolveTarget: async () => backend(claudeCodeFramework),
+      relay: createRelayOwner(),
+      persistence,
+      onEvent,
+      setParentInteractionsPaused: paused,
+      createRuntime: (options) =>
+        ({
+          createSession: async () => ({ sessionId: 'provider-background-close' }),
+          sendPrompt: async (request: { sessionId: string }) => {
+            options.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+            return { stopReason: 'end_turn' }
+          },
+          deleteSession: async () => ({}),
+          shutdownForQuit
+        }) as never
+    })
+    const started = await owner.start({
+      parentSessionId: 'main',
+      projectId: 'project',
+      text: 'Question'
+    })
+    const profile = join(temporaryRoot, 'runtime-support', 'side-chat', started.sideSessionId)
+    await writeFile(join(profile, 'sentinel'), 'owned')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const close = owner.close({ sideSessionId: started.sideSessionId })
+    let acknowledged = false
+    void close.then(
+      () => {
+        acknowledged = true
+      },
+      () => undefined
+    )
+    try {
+      await flushImmediate()
+      expect(acknowledged).toBe(true)
+      expect(owner.list().chats).toEqual([])
+      expect(owner.hasForParent('main')).toBe(false)
+      expect(paused).toHaveBeenLastCalledWith('main', false)
+      expect(
+        onEvent.mock.calls.filter(([envelope]) => envelope.event.kind === 'closed')
+      ).toHaveLength(1)
+      expect(persistence.clear).not.toHaveBeenCalled()
+      await owner.sweepStaleProfiles()
+      expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('owned')
+      cleanup.resolve()
+      await flushImmediate()
+      expect(owner.list().chats).toEqual([])
+      await vi.advanceTimersToNextTimerAsync()
+      await vi.waitFor(() => expect(persistence.clear).toHaveBeenCalledOnce())
+      await owner.shutdown()
+      expect(shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(
+        onEvent.mock.calls.filter(([envelope]) => envelope.event.kind === 'closed')
+      ).toHaveLength(1)
+      await expect(access(profile)).rejects.toThrow()
+    } finally {
+      cleanup.resolve()
+      await close.catch(() => undefined)
+      await owner.shutdown().catch(() => undefined)
+      vi.useRealTimers()
+    }
+  })
+
   it('rejects oversized initial prompts before creating provider state', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-input-limit-'))
     const captureTarget = vi.fn(async () => target)
@@ -372,9 +624,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       owner.start({
         parentSessionId: 'main-oversized',
         projectId: 'project-1',
-        text: 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT + 1)
+        text: 'x'.repeat(SIDE_CHAT_INPUT_LIMIT + 1)
       })
-    ).rejects.toThrow('must not exceed 12,000 characters')
+    ).rejects.toThrow('must not exceed 128,000 characters')
     expect(captureTarget).not.toHaveBeenCalled()
     expect(owner.hasForParent('main-oversized')).toBe(false)
   })
@@ -405,7 +657,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -419,9 +673,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     await expect(
       owner.send({
         sideSessionId: started.sideSessionId,
-        text: 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT + 1)
+        text: 'x'.repeat(SIDE_CHAT_INPUT_LIMIT + 1)
       })
-    ).rejects.toThrow('must not exceed 12,000 characters')
+    ).rejects.toThrow('must not exceed 128,000 characters')
 
     expect(sendPrompt).toHaveBeenCalledOnce()
     expect(owner.list().chats[0]?.entries).toEqual(entriesBefore)
@@ -545,8 +799,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         return { stopReason: 'end_turn' as const }
       })
       const deleteSession = vi.fn(async () => ({ sessionIds: [] }))
-      const shutdownForQuit = vi.fn(async () => {
+      const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => {
         closeOrder.push('runtime')
+        return { reaped: true }
       })
       const owner = new SideChatRuntimeOwner({
         appVersion: '0.11.0',
@@ -645,6 +900,7 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       reconnectedRelay?.restore()
 
       await owner.closeForParent('main-session-1')
+      await owner.suspendAll()
 
       if (subscription) expect(unregisterHostMessageSession).not.toHaveBeenCalled()
       else expect(unregisterHostMessageSession).toHaveBeenCalledWith('provider-session-1')
@@ -716,7 +972,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -777,13 +1035,36 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           entries: expect.arrayContaining([
             expect.objectContaining({
               id: 'assistant-coalesced',
-              text:
-                '[Earlier message content truncated]\n' + 'x'.repeat(SIDE_CHAT_MESSAGE_LIMIT - 36)
+              text: 'x'.repeat(20_000)
             })
           ])
         })
       })
     )
+
+    const previous = persistence.save.mock.lastCall![0].sideChat.entries
+    const appendReply = (id: string, text: string): void => {
+      runtimeOptions!.callbacks?.onEvent?.({
+        sessionId: 'provider-coalesce',
+        kind: 'message',
+        role: 'assistant',
+        id,
+        text
+      } as AcpRuntimeEvent)
+    }
+    // Escaping takes this entry over the JSON budget even though its text is shorter.
+    const oversized = '"'.repeat(SIDE_CHAT_TRANSCRIPT_JSON_LIMIT / 2)
+    appendReply('oversized', oversized)
+    await vi.waitFor(() => expect(persistence.save).toHaveBeenCalledTimes(3))
+    expect(persistence.save.mock.lastCall![0].sideChat.entries).toEqual(previous)
+    expect(owner.list().chats[0].entries.at(-1)).toMatchObject({ text: oversized })
+
+    appendReply('later', 'Continue')
+    await vi.waitFor(() => expect(persistence.save).toHaveBeenCalledTimes(4))
+    expect(persistence.save.mock.lastCall![0].sideChat.entries).toEqual([
+      ...previous,
+      expect.objectContaining({ id: 'later', text: 'Continue' })
+    ])
 
     await owner.close({ sideSessionId: started.sideSessionId })
   })
@@ -823,7 +1104,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -856,7 +1139,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     const captureTarget = vi.fn(() => pendingTarget)
     const sendPrompt = vi.fn()
     const deleteSession = vi.fn(async () => ({ sessionIds: [] }))
-    const shutdownForQuit = vi.fn(async () => undefined)
+    const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+      reaped: true
+    }))
     const owner = new SideChatRuntimeOwner({
       appVersion: '0.11.0',
       configRoot: temporaryRoot,
@@ -895,6 +1180,66 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'side-session-starting' })
     expect(shutdownForQuit).toHaveBeenCalledOnce()
   })
+
+  it.each([false, true])(
+    'drains sibling cleanup after deletion fails (separate parents: %s)',
+    async (separateParents) => {
+      temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-deletion-drain-'))
+      const gate = deferred<void>()
+      const started = deferred<void>()
+      const profileRoot = join(temporaryRoot, 'runtime-support', 'side-chat')
+      profileRemoval.failPath = join(profileRoot, 'side-chat-failed')
+      profileRemoval.path = join(profileRoot, 'side-chat-blocked')
+      profileRemoval.wait = async () => {
+        started.resolve()
+        await gate.promise
+      }
+      await mkdir(profileRemoval.failPath, { recursive: true })
+      await mkdir(profileRemoval.path, { recursive: true })
+      const owner = new SideChatRuntimeOwner({
+        appVersion: 'test',
+        configRoot: temporaryRoot,
+        captureTarget: vi.fn(),
+        resolveTarget: vi.fn(),
+        relay: createRelayOwner(),
+        persistence: createPersistence(),
+        onEvent: vi.fn()
+      })
+      owner.hydrate(
+        ['side-chat-failed', 'side-chat-blocked'].map((id, index) => ({
+          projectId: 'project',
+          parentSessionId: separateParents ? `parent-${index}` : 'parent-0',
+          sideChat: {
+            version: 1,
+            id,
+            lifecycle: 'open',
+            frameworkId: 'claude-code',
+            historyPreamble: '',
+            entries: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        }))
+      )
+      let settled = false
+      const cleanup = owner
+        .invalidateParents(['parent-0', ...(separateParents ? ['parent-1'] : [])])
+        .catch((error: unknown) => {
+          settled = true
+          return error
+        })
+      await started.promise
+      try {
+        await flushImmediate()
+        expect(settled).toBe(false)
+      } finally {
+        gate.resolve()
+      }
+      await expect(cleanup).resolves.toEqual(new Error('simulated profile removal failure'))
+      profileRemoval.failPath = ''
+      await owner.shutdown()
+    }
+  )
 
   it('rejects a preflighted start after authoritative parent deletion wins the race', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-invalid-parent-'))
@@ -1174,7 +1519,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession,
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1228,7 +1575,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
         deleteSession: vi.fn(async () => ({ sessionIds: [] })),
         respondToPermission: vi.fn(async () => undefined),
-        shutdownForQuit: vi.fn(async () => undefined)
+        shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+          reaped: true
+        }))
       } as never
     })
     let runtimeOptions: AcpRuntimeOptions | undefined
@@ -1374,7 +1723,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1440,7 +1791,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1500,7 +1853,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1522,9 +1877,18 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       }
     ])
 
+    const profile = join(
+      temporaryRoot,
+      'runtime-support',
+      'side-chat',
+      'side-chat-resume-save-retry'
+    )
+    await mkdir(profile, { recursive: true })
+    await writeFile(join(profile, 'sentinel'), 'provider history')
     await expect(
       owner.send({ sideSessionId: 'side-chat-resume-save-retry', text: 'First attempt' })
     ).rejects.toThrow('Session file is busy')
+    expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('provider history')
     expect(sendPrompt).not.toHaveBeenCalled()
     expect(owner.list().chats).toContainEqual(
       expect.objectContaining({
@@ -1569,7 +1933,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1636,7 +2002,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1701,7 +2069,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession,
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         }) as never
     })
     owner.hydrate([
@@ -1829,7 +2199,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
           requestProviderReconnect,
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1884,6 +2256,7 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     )
 
     await owner.close({ sideSessionId: started.sideSessionId })
+    await owner.suspendAll()
     expect(unregisterHostMessageSession).toHaveBeenCalledWith('side-session-reconfigure')
     expect(unregisterHostMessageSession).toHaveBeenCalledWith('provider-session-reconfigured')
   })
@@ -1940,7 +2313,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
           requestProviderReconnect: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -1980,7 +2355,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       return { stopReason: 'cancelled' as const }
     })
     const deleteSession = vi.fn(async () => ({ sessionIds: [] }))
-    const shutdownForQuit = vi.fn(async () => undefined)
+    const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+      reaped: true
+    }))
     const owner = new SideChatRuntimeOwner({
       appVersion: '0.11.0',
       configRoot: temporaryRoot,
@@ -2111,7 +2488,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           }),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -2154,7 +2533,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     }>()
     const resumeSession = vi.fn(() => resumed.promise)
     const sendPrompt = vi.fn()
-    const shutdownForQuit = vi.fn(async () => undefined)
+    const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+      reaped: true
+    }))
     const owner = new SideChatRuntimeOwner({
       appVersion: '0.11.0',
       configRoot: temporaryRoot,
@@ -2279,6 +2660,102 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     }
   )
 
+  it.each([
+    { mode: 'degraded', retry: 'background' },
+    { mode: 'rejected', retry: 'background' },
+    { mode: 'degraded', retry: 'shutdown' },
+    { mode: 'rejected', retry: 'shutdown' }
+  ] as const)(
+    'retains durable state and physical ownership after $mode direct close for $retry retry',
+    async ({ mode, retry }) => {
+      temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-direct-close-retry-'))
+      const persistence = createPersistence()
+      const onEvent = vi.fn()
+      const state: AcpStateSnapshot = {
+        status: 'closed',
+        cwd: temporaryRoot,
+        sessionIds: [],
+        pendingPermissions: [],
+        permissionProfiles: {},
+        permissionGrants: {},
+        contextUsageBySession: {},
+        promptInFlight: false,
+        promptInFlightSessionIds: [],
+        events: []
+      }
+      const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+        reaped: true
+      }))
+      if (mode === 'rejected')
+        shutdownForQuit.mockRejectedValueOnce(new Error('provider process remains alive'))
+      else shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      const owner = new SideChatRuntimeOwner({
+        appVersion: 'test',
+        configRoot: temporaryRoot,
+        captureTarget: async () => target,
+        resolveTarget: async () => backend(claudeCodeFramework),
+        relay: createRelayOwner(),
+        persistence,
+        onEvent,
+        createRuntime: (options) =>
+          ({
+            createSession: async () => ({
+              sessionId: 'provider-close-retry',
+              frameworkId: 'claude-code'
+            }),
+            resumeSession: async () => ({
+              sessionId: 'provider-close-retry',
+              frameworkId: 'claude-code'
+            }),
+            sendPrompt: async (request) => {
+              options.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+              return { stopReason: 'end_turn' }
+            },
+            cancelPrompt: async () => state,
+            deleteSession: async () => state,
+            respondToPermission: async () => state,
+            requestProviderReconnect: async () => undefined,
+            shutdownForQuit
+          }) satisfies SideChatRuntimePort
+      })
+      const started = await owner.start({
+        parentSessionId: 'main-close-retry',
+        projectId: 'project',
+        text: 'Initial turn'
+      })
+      const profile = join(temporaryRoot, 'runtime-support', 'side-chat', started.sideSessionId)
+      await writeFile(join(profile, 'sentinel'), 'owned')
+      const close = (): Promise<void> => owner.close({ sideSessionId: started.sideSessionId })
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await expect(close()).resolves.toBeUndefined()
+        await flushImmediate()
+        expect(owner.list().chats).toEqual([])
+        expect(persistence.clear).not.toHaveBeenCalled()
+        expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('owned')
+        expect(onEvent.mock.calls.some(([event]) => event.event.kind === 'closed')).toBe(true)
+        await expect(
+          owner.send({ sideSessionId: started.sideSessionId, text: 'Too early' })
+        ).rejects.toThrow('not active')
+        await owner.sweepStaleProfiles()
+        expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('owned')
+        if (retry === 'background') {
+          await vi.advanceTimersToNextTimerAsync()
+          await vi.waitFor(() => expect(persistence.clear).toHaveBeenCalledOnce())
+        }
+        await owner.shutdown()
+        expect(shutdownForQuit).toHaveBeenCalledTimes(2)
+        expect(persistence.clear).toHaveBeenCalledOnce()
+        await expect(access(profile)).rejects.toThrow()
+        expect(owner.hasForParent('main-close-retry')).toBe(false)
+      } finally {
+        await owner.shutdown().catch(() => undefined)
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it.each(['session', 'parent'] as const)(
     'retries a failed Side chat suspension through the %s close entry',
     async (entry) => {
@@ -2325,11 +2802,13 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         entry === 'session'
           ? owner.close({ sideSessionId: started.sideSessionId })
           : owner.closeForParent('main-shutdown-save-fail')
-      await expect(close()).rejects.toThrow('Side chat')
+      await expect(close()).resolves.toBeUndefined()
+      await flushImmediate()
+      expect(owner.list().chats).toEqual([])
       expect(shutdownForQuit).toHaveBeenCalledTimes(2)
       expect(persistence.clear).not.toHaveBeenCalled()
       shutdownForQuit.mockResolvedValue({ reaped: true })
-      await expect(close()).resolves.toBeUndefined()
+      await expect(owner.suspendAll()).resolves.toBeUndefined()
       expect(shutdownForQuit.mock.calls.length).toBeGreaterThanOrEqual(3)
       expect(persistence.clear).toHaveBeenCalledOnce()
       expect(owner.hasForParent('main-shutdown-save-fail')).toBe(false)
@@ -2340,7 +2819,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-shutdown-save-fail-'))
     const persistence = createPersistence()
     let runtimeOptions: AcpRuntimeOptions | undefined
-    const shutdownForQuit = vi.fn(async () => undefined)
+    const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+      reaped: true
+    }))
     const owner = new SideChatRuntimeOwner({
       appVersion: '0.11.0',
       configRoot: temporaryRoot,
@@ -2420,7 +2901,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession,
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         }) as never
     })
     const started = await owner.start({
@@ -2429,23 +2912,26 @@ describe('SideChatRuntimeOwner lifecycle', () => {
       text: 'Hello'
     })
 
-    const closeFailure = expect(
-      owner.close({ sideSessionId: started.sideSessionId })
-    ).rejects.toThrow('Session file is busy')
+    await expect(owner.close({ sideSessionId: started.sideSessionId })).resolves.toBeUndefined()
     await clearStarted.promise
     const invalidationFailure = expect(owner.invalidateProject('project-1')).rejects.toThrow(
       'Side chat Project invalidation failed: project-1'
     )
     failClear.resolve()
 
-    await Promise.all([closeFailure, invalidationFailure])
-    expect(deleteSession).not.toHaveBeenCalled()
+    await invalidationFailure
+    expect(deleteSession).toHaveBeenCalledOnce()
     owner.restoreProject('project-1')
-    expect(owner.list().chats).toContainEqual(
-      expect.objectContaining({ sideSessionId: started.sideSessionId })
-    )
+    await expect(
+      owner.start({
+        parentSessionId: 'main-close-retry',
+        projectId: 'project-1',
+        sideSessionId: started.sideSessionId,
+        text: 'Too early'
+      })
+    ).rejects.toThrow('already open')
 
-    await owner.close({ sideSessionId: started.sideSessionId })
+    await owner.suspendAll()
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'provider-close-retry' })
     expect(owner.list().chats).toEqual([])
   })
@@ -2467,7 +2953,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         createRuntime: (options) => {
           runtimeNumber += 1
           const sideSessionId = `side-session-${runtimeNumber}`
-          const shutdownForQuit = vi.fn(async () => undefined)
+          const shutdownForQuit = vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
           shutdowns.push(shutdownForQuit)
           return {
             createSession: vi.fn(async () => ({
@@ -2518,7 +3006,7 @@ describe('SideChatRuntimeOwner lifecycle', () => {
 
       await owner.close({ sideSessionId: first.sideSessionId })
 
-      expect(shutdowns[0]).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(shutdowns[0]).toHaveBeenCalledOnce())
       expect(shutdowns[1]).not.toHaveBeenCalled()
       expect(owner.list().chats).toEqual([
         expect.objectContaining({
@@ -2527,6 +3015,7 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         })
       ])
       await owner.close({ sideSessionId: second.sideSessionId })
+      await owner.shutdown()
     }
   )
 
@@ -2564,7 +3053,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
           requestProviderReconnect,
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -2579,8 +3070,8 @@ describe('SideChatRuntimeOwner lifecycle', () => {
 
   it('does not reuse a Side chat ID until asynchronous teardown finishes', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'open-science-side-chat-close-drain-'))
-    let finishShutdown!: () => void
-    const shutdown = new Promise<void>((resolve) => {
+    let finishShutdown!: (result: { reaped: boolean }) => void
+    const shutdown = new Promise<{ reaped: boolean }>((resolve) => {
       finishShutdown = resolve
     })
     let runtimeOptions: AcpRuntimeOptions | undefined
@@ -2626,8 +3117,9 @@ describe('SideChatRuntimeOwner lifecycle', () => {
         text: 'Too early'
       })
     ).rejects.toThrow('already open')
-    finishShutdown()
+    finishShutdown({ reaped: true })
     await close
+    await owner.shutdown()
   })
 })
 
@@ -2701,7 +3193,9 @@ describe('Side chat recovery and preflight regressions', () => {
           requestProviderReconnect: vi.fn(async () => undefined),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         } as never
       }
     })
@@ -2894,7 +3388,7 @@ describe('Side chat recovery and preflight regressions', () => {
       historyPreamble: 'Old Main details. '.repeat(1000) + 'LATEST_MAIN_RESULT'
     })
     const preamble = sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
-    expect(preamble.length).toBeLessThanOrEqual(SIDE_CHAT_MESSAGE_LIMIT)
+    expect(preamble.length).toBeLessThanOrEqual(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
     expect(preamble).toContain('Main conversation snapshot:')
     expect(preamble).toContain('LATEST_MAIN_RESULT')
     expect(preamble).toContain('Side chat transcript before this follow-up:')
@@ -3023,7 +3517,9 @@ describe('Side chat conversation model selection', () => {
           cancelPrompt: vi.fn(async () => ({ stopReason: 'cancelled' })),
           deleteSession: vi.fn(async () => ({ sessionIds: [] })),
           respondToPermission: vi.fn(async () => undefined),
-          shutdownForQuit: vi.fn(async () => undefined)
+          shutdownForQuit: vi.fn<SideChatRuntimePort['shutdownForQuit']>(async () => ({
+            reaped: true
+          }))
         }
         runtimes.push(runtime)
         return runtime as never
@@ -3392,6 +3888,68 @@ describe('Side chat without durable recovery', () => {
 })
 
 describe('Side chat profile cleanup barriers', () => {
+  it.each(['history', 'profile'] as const)(
+    'retries dormant %s cleanup without restoring a user-closed chat',
+    async (failure) => {
+      temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-dormant-close-'))
+      const id = 'side-chat-dormant-close'
+      const profile = join(temporaryRoot, 'runtime-support', 'side-chat', id)
+      await mkdir(profile, { recursive: true })
+      await writeFile(join(profile, 'sentinel'), 'owned')
+      const persistence = createPersistence()
+      if (failure === 'history')
+        persistence.clear.mockRejectedValueOnce(new Error('Session file is busy'))
+      else profileRemoval.failPath = profile
+      const onEvent = vi.fn()
+      const owner = new SideChatRuntimeOwner({
+        appVersion: 'test',
+        configRoot: temporaryRoot,
+        captureTarget: vi.fn(),
+        resolveTarget: vi.fn(),
+        relay: createRelayOwner(),
+        persistence,
+        onEvent
+      })
+      owner.hydrate([
+        {
+          projectId: 'project',
+          parentSessionId: 'main',
+          sideChat: {
+            version: 1,
+            id,
+            lifecycle: 'open',
+            frameworkId: 'claude-code',
+            historyPreamble: '',
+            entries: [],
+            createdAt: 1,
+            updatedAt: 1
+          }
+        }
+      ])
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await Promise.all([owner.close({ sideSessionId: id }), owner.closeForParent('main')])
+        await flushImmediate()
+        expect(owner.list().chats).toEqual([])
+        expect(owner.hasForParent('main')).toBe(false)
+        expect(onEvent).toHaveBeenCalledOnce()
+        expect(onEvent.mock.calls[0][0].event).toEqual({ kind: 'closed', reason: 'closed' })
+        await owner.sweepStaleProfiles()
+        expect(await readFile(join(profile, 'sentinel'), 'utf8')).toBe('owned')
+        profileRemoval.failPath = ''
+        await vi.advanceTimersToNextTimerAsync()
+        await owner.suspendAll()
+        await expect(access(profile)).rejects.toThrow()
+        expect(owner.list().chats).toEqual([])
+        expect(onEvent).toHaveBeenCalledOnce()
+      } finally {
+        profileRemoval.failPath = ''
+        await owner.shutdown()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('waits for an in-flight deletion before reusing a profile identity and shutting down', async () => {
     temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-profile-race-'))
     const profile = join(temporaryRoot, 'runtime-support', 'side-chat', 'side-chat-reused')
@@ -3499,5 +4057,1136 @@ describe('Side chat profile cleanup barriers', () => {
     await shutdown
     expect(shutdownSettled).toBe(true)
     await expect(access(blockedProfile)).rejects.toThrow()
+  })
+})
+
+describe('shared restricted Side chats', () => {
+  const pooledFrameworks = [
+    'opencode',
+    'open-science-agent',
+    'pi',
+    'codex',
+    'codex-subscription'
+  ] as const
+  type Framework = (typeof pooledFrameworks)[number]
+  const bridge = (): NonNullable<ResolvedAgentBackend['responsesTransportLease']> => ({
+    selectSkills: vi.fn(async () => []),
+    registerReviewerSession: vi.fn(),
+    unregisterReviewerSession: vi.fn(() => false),
+    registerHostMessageSession: vi.fn(),
+    unregisterHostMessageSession: vi.fn(() => true),
+    release: vi.fn(async () => undefined)
+  })
+  class SharedChatFixture {
+    constructor(public variant: Framework | 'claude-code') {}
+    get frameworkId(): Exclude<Framework, 'codex-subscription'> | 'claude-code' {
+      return this.variant === 'codex-subscription' ? 'codex' : this.variant
+    }
+    subscriptionTransport: 'https' | 'websocket' = 'https'
+    subscriptionConfig = '{}'
+    readonly modelWindows = new Map<string, number>()
+    beforeResolve?: () => Promise<void>
+    destination = 'account-a'
+    readonly bridges: ReturnType<typeof bridge>[] = []
+    private port = 4100
+    private secret = 'first'
+    managedBridge = false
+    supported = true
+    readonly release = vi.fn(async () => undefined)
+    readonly relay = createRelayOwner()
+
+    readonly recordUsage = vi.fn(async () => undefined)
+    private blocked: Promise<void> | undefined
+    readonly createRuntime = vi.fn((options: AcpRuntimeOptions) => {
+      const callbacks = options.callbacks!
+      const routes = new Map<string, string>()
+      const connected = Promise.resolve(
+        options.resolveBackend!({ forcedSkillIds: [], systemPromptAppends: [] })
+      )
+      const attach = async (request: {
+        cwd?: string
+        sessionId?: string
+      }): Promise<AcpCreateSessionResponse> => {
+        const initial = await connected
+        await this.blocked
+        const id = request.sessionId ?? request.cwd!.split(/[\\/]/).at(-2)!
+        routes.set('route-' + id, id)
+        return {
+          sessionId: id,
+          providerSessionId: 'provider-' + id,
+          frameworkId: initial.framework.id,
+          backendId: initial.backendId,
+          contextReset: !!request.sessionId
+        }
+      }
+      return {
+        connected,
+        options,
+        routes,
+        sideChatSessionForRoute: (route: string) => routes.get(route),
+        createSession: vi.fn(attach),
+        resumeSession: vi.fn(attach),
+        sendPrompt: vi.fn(
+          async (request: { sessionId: string; text: string; historyPreamble?: string }) => {
+            callbacks.onProviderPromptAccepted?.(request.sessionId)
+            callbacks.onEvent?.({
+              kind: 'message',
+              role: 'assistant',
+              sessionId: request.sessionId,
+              id: 'reply-' + request.text,
+              text: 'Answer ' + request.text
+            } as AcpRuntimeEvent)
+            return { stopReason: 'end_turn' as const }
+          }
+        ),
+        respondToPermission: vi.fn(async () => true),
+        cancelPrompt: vi.fn(async () => ({}) as AcpStateSnapshot),
+        deleteSession: vi.fn(async ({ sessionId }: { sessionId: string }) => {
+          routes.delete('route-' + sessionId)
+          return {} as AcpStateSnapshot
+        }),
+        requestProviderReconnect: vi.fn(async () => undefined),
+        shutdownForQuit: vi.fn(async () => ({ reaped: true }))
+      }
+    })
+    readonly owner = new SideChatRuntimeOwner({
+      configRoot: temporaryRoot!,
+      appVersion: '1',
+      relay: this.relay,
+      onEvent: vi.fn(),
+      recordUsage: this.recordUsage,
+      captureTarget: async (selection) => ({
+        ...target,
+        frameworkId: this.frameworkId,
+        ...(this.variant === 'codex-subscription'
+          ? { providerId: 'builtin-codex-subscription' }
+          : {}),
+        model: { kind: 'required', id: selection?.model ?? 'model-a' }
+      }),
+      resolveTarget: async (target): Promise<ResolvedAgentBackend> => {
+        await this.beforeResolve?.()
+        const model = target.model.kind === 'required' ? target.model.id : 'model-a'
+        const contextWindow = this.modelWindows.get(model)
+        const n = ++this.port
+        if (this.frameworkId !== 'opencode') {
+          const base = {
+            ...backend(getAgentFramework(this.frameworkId)),
+            contextWindow,
+            sessionModel: model,
+            contextUsageModel: model,
+            restrictedLaunchKey: this.secret
+          }
+          if (this.variant === 'claude-code') return base
+          if (this.variant === 'codex-subscription') {
+            return {
+              ...base,
+              providerId: target.providerId,
+              modelRoute: 'codex-responses' as const,
+              codexSubscriptionTransport: this.subscriptionTransport,
+              codexHistoryReplayDestination: this.destination,
+              env: {
+                CODEX_HOME: join(temporaryRoot!, 'codex-subscription'),
+                CODEX_CONFIG: this.subscriptionConfig
+              }
+            }
+          }
+          if (this.frameworkId === 'codex') {
+            const responsesTransportLease = bridge()
+            this.bridges.push(responsesTransportLease)
+            return {
+              ...base,
+              responsesTransportLease,
+              providerContinuityToken: 'bridge-' + n,
+              providerConfiguration: {
+                providerId: 'openai' as const,
+                apiType: 'openai' as const,
+                baseUrl: 'http://127.0.0.1:' + n,
+                headers: { authorization: 'Bearer ' + n }
+              },
+              env: { CODEX_CONFIG: JSON.stringify({ port: n }) }
+            }
+          }
+          const providerTransportLease = { setTarget: () => false, release: this.release }
+          if (this.frameworkId === 'pi') {
+            const agent = join(temporaryRoot!, 'generation-' + n)
+            await mkdir(agent)
+            await writeFile(join(agent, 'models.json'), '{}')
+            return {
+              ...base,
+              providerTransportLease,
+              args: ['--agent-dir', agent, '--session-dir', 'sessions']
+            }
+          }
+          return {
+            ...base,
+            providerTransportLease,
+            authentication: { methodId: 'managed', _meta: { token: String(n) } }
+          }
+        }
+        return {
+          ...backend(opencodeFramework, {
+            OPENCODE_SERVER_PASSWORD: String(n),
+            API_KEY: this.secret
+          }),
+          ...(this.managedBridge
+            ? {
+                restrictedLaunchKey: this.secret,
+                opencodeConfigFiles: [{ path: 'managed', content: 'http://127.0.0.1:' + n }],
+                providerTransportLease: { setTarget: () => true, release: this.release }
+              }
+            : {}),
+          opencodeDesktopPlugin: this.supported ? 'supported' : undefined,
+          opencodeMajorVersion: 1,
+          contextWindow,
+          sessionModel: model,
+          contextUsageModel: model,
+          args: ['acp', '--port', String(n), '--hostname', '127.0.0.1'],
+          opencodeUsageApi: { baseUrl: 'http://127.0.0.1:' + n, authorization: String(n) }
+        }
+      },
+      createRuntime: (options) => this.createRuntime(options) as unknown as SideChatRuntimePort
+    })
+    readonly start = (
+      id: string,
+      projectId = 'project'
+    ): ReturnType<SideChatRuntimeOwner['start']> =>
+      this.owner.start({
+        projectId,
+        parentSessionId: 'parent-' + id,
+        sideSessionId: 'side-chat-' + id,
+        text: 'question-' + id
+      })
+    readonly send = (id: string, model?: string): Promise<void> =>
+      this.owner.send({
+        sideSessionId: 'side-chat-' + id,
+        text: 'next-' + id,
+        ...(model ? { modelSelection: { providerId: 'provider-a', model } } : {})
+      })
+    readonly processAt = (index = 0): ReturnType<SharedChatFixture['createRuntime']> =>
+      this.createRuntime.mock.results[index].value as ReturnType<SharedChatFixture['createRuntime']>
+    readonly block = (gate: Promise<void>): void => {
+      this.blocked = gate
+    }
+    readonly rotate = (): void => {
+      this.secret = 'second'
+    }
+  }
+  async function fixture(
+    frameworkId: Framework | 'claude-code' = 'opencode'
+  ): Promise<SharedChatFixture> {
+    temporaryRoot = await mkdtemp(join(tmpdir(), 'side-chat-shared-'))
+    return new SharedChatFixture(frameworkId)
+  }
+
+  describe('pooled Side chat idle suspension', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const idleMs = 10 * 60_000
+    it.each([...pooledFrameworks, 'claude-code'] as const)(
+      '%s resets the ten-minute idle timer on a completed turn and queues a follow-up during teardown',
+      async (framework) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const first = processAt()
+        const gate = deferred<void>()
+        first.shutdownForQuit.mockImplementationOnce(async () => {
+          await gate.promise
+          return { reaped: true }
+        })
+        await vi.advanceTimersByTimeAsync(idleMs - 1)
+        expect(first.shutdownForQuit).not.toHaveBeenCalled()
+        await send('a')
+        await vi.advanceTimersByTimeAsync(idleMs - 1)
+        expect(first.shutdownForQuit).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(first.shutdownForQuit).toHaveBeenCalledOnce()
+        expect(owner.parentFor('side-chat-a')).toEqual({
+          parentSessionId: 'parent-a',
+          projectId: 'project'
+        })
+        const entries = owner.list().chats[0].entries
+        const sending = owner.send({ sideSessionId: 'side-chat-a', text: 'after sleep' })
+        await expect(send('a')).rejects.toThrow(/already running/)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        gate.resolve()
+        await sending
+        expect(processAt(1).sendPrompt).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            text: 'after sleep',
+            historyPreamble: expect.stringContaining('Answer question-a')
+          })
+        )
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+          'Answer next-a'
+        )
+        expect(owner.list().chats[0].entries.slice(0, entries.length)).toEqual(entries)
+        await owner.shutdown()
+        expect(vi.getTimerCount()).toBe(0)
+      }
+    )
+
+    it.each(['cancel', 'close'] as const)(
+      'honors %s while a message waits for idle cleanup',
+      async (action) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const gate = deferred<void>()
+        processAt().shutdownForQuit.mockImplementationOnce(async () => {
+          await gate.promise
+          return { reaped: true }
+        })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        const rejected = expect(send('a')).rejects.toThrow(
+          action === 'cancel' ? /cancelled/ : /not active/
+        )
+        await owner[action]({ sideSessionId: 'side-chat-a' })
+        gate.resolve()
+        await rejected
+        expect(createRuntime).toHaveBeenCalledOnce()
+        if (action === 'close') expect(owner.parentFor('side-chat-a')).toBeUndefined()
+        await owner.shutdown()
+      }
+    )
+
+    it.each(pooledFrameworks)(
+      '%s releases just the idle lease while another turn is still running',
+      async (framework) => {
+        const { owner, start, send, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await start('b')
+        const p = processAt()
+        const gate = deferred<void>()
+        p.sendPrompt.mockImplementationOnce(async ({ sessionId }) => {
+          p.options.callbacks?.onProviderPromptAccepted?.(sessionId)
+          await gate.promise
+          return { stopReason: 'end_turn' }
+        })
+        await send('b')
+        await vi.advanceTimersByTimeAsync(idleMs + 30_000)
+        expect(p.deleteSession).toHaveBeenCalledExactlyOnceWith({ sessionId: 'side-chat-a' })
+        expect(p.shutdownForQuit).not.toHaveBeenCalled()
+        expect(p.cancelPrompt).not.toHaveBeenCalled()
+        gate.resolve()
+        await vi.advanceTimersByTimeAsync(idleMs + 1)
+        expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+        await owner.shutdown()
+      }
+    )
+
+    it.each([0, 1])('checks the exact replay limit with %i extra characters', async (extra) => {
+      const { owner, start, send, processAt } = await fixture('open-science-agent')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const header = 'Main conversation snapshot:\n'
+      const transcript = [
+        'Side chat transcript before this follow-up:\nUser: question-a',
+        'Assistant: Answer question-a',
+        'User: next',
+        'Assistant: Answer next'
+      ].join('\n\n')
+      const main = 'x'.repeat(
+        SIDE_CHAT_FALLBACK_HISTORY_LIMIT - header.length - 2 - transcript.length + extra
+      )
+      await owner.send({ sideSessionId: 'side-chat-a', text: 'next', historyPreamble: main })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      expect(processAt().shutdownForQuit).toHaveBeenCalledTimes(extra ? 0 : 1)
+      if (!extra) {
+        await send('a')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(
+          header + main + '\n\n' + transcript
+        )
+      }
+      await owner.shutdown()
+    })
+
+    it.each(['transcript', 'snapshot'])(
+      'keeps the process when the %s would be truncated',
+      async (source) => {
+        const { owner, start, processAt } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({
+          sideSessionId: 'side-chat-a',
+          text: source === 'transcript' ? 'x'.repeat(6100) : 'short',
+          historyPreamble:
+            source === 'snapshot' ? 'y'.repeat(SIDE_CHAT_FALLBACK_HISTORY_LIMIT - 100) : ''
+        })
+        await vi.advanceTimersByTimeAsync(idleMs * 2)
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    it.each(pooledFrameworks)(
+      '%s keeps the full Side chat when Main grows during sleep',
+      async (framework) => {
+        const { owner, start, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({ sideSessionId: 'side-chat-a', text: 'x'.repeat(4000) })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        await owner.send({
+          sideSessionId: 'side-chat-a',
+          text: 'continue',
+          historyPreamble: 'y'.repeat(9000) + 'latest main message'
+        })
+        const history = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble
+        expect(history).toContain('latest main message')
+        expect(history).toContain('User: question-a')
+        expect(history).toContain('Answer ' + 'x'.repeat(4000))
+        expect(history!.length).toBeLessThanOrEqual(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
+        await owner.shutdown()
+      }
+    )
+
+    it.each(['count', 'size'])(
+      'skips suspension when tool entry %s exceeds the snapshot limit',
+      async (limit) => {
+        const { owner, start, processAt } = await fixture('open-science-agent')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        const p = processAt()
+        for (let i = 0; i < (limit === 'count' ? 1000 : 1); i++) {
+          p.options.callbacks?.onEvent?.({
+            sessionId: 'side-chat-a',
+            kind: 'tool',
+            toolCallId: 'tool-' + i,
+            title: limit === 'size' ? 'x'.repeat(512_000) : 'tool'
+          } as AcpRuntimeEvent)
+        }
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(p.shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    it('wakes on a new lease and retries a failed idle reap at shutdown', async () => {
+      const { owner, start, send, processAt } = await fixture('open-science-agent')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const first = processAt()
+      first.shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await send('a')
+      expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+        'Answer question-a'
+      )
+      await owner.shutdown()
+      expect(first.shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('keeps a locked OpenCode profile for cleanup without reusing it on wake', async () => {
+      const { owner, start, send, processAt } = await fixture('opencode')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      const original = processAt().options.defaultCwd
+      profileRemoval.failPath = original
+      try {
+        await vi.advanceTimersByTimeAsync(idleMs)
+        await send('a')
+        const next = processAt(1)
+        expect(next.options.defaultCwd).not.toBe(original)
+        expect(next.sendPrompt.mock.lastCall?.[0].historyPreamble).toContain('Answer question-a')
+        await access(original)
+      } finally {
+        profileRemoval.failPath = ''
+        await owner.shutdown()
+      }
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(access(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it.each(pooledFrameworks)(
+      '%s keeps a long transcript live when the context window is unknown',
+      async (framework) => {
+        const { owner, start, processAt } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await start('a')
+        await owner.send({ sideSessionId: 'side-chat-a', text: 'long'.repeat(2000) })
+        await vi.advanceTimersByTimeAsync(idleMs * 2)
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await owner.shutdown()
+      }
+    )
+
+    it.each(['pi', 'open-science-agent', 'claude-code'] as const)(
+      '%s reserves the next message before suspending even below the legacy character cap',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 8192)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        await f.start('a')
+        await f.owner.send({ sideSessionId: 'side-chat-a', text: '文'.repeat(680) })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await f.send('a')
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        await f.owner.shutdown()
+      }
+    )
+    it('rejects excess UTF-8 bytes before creating a worker and frees the candidate bridge', async () => {
+      const f = await fixture('codex')
+      f.modelWindows.set('model-a', 8_192)
+      const request = {
+        sideSessionId: 'side-chat-a',
+        parentSessionId: 'parent',
+        projectId: 'project'
+      }
+      const exact = '文'.repeat(682) + 'ab'
+      await expect(f.owner.start({ ...request, text: exact + 'x' })).rejects.toThrow(
+        'too long for the selected model'
+      )
+      expect(f.createRuntime).not.toHaveBeenCalled()
+      expect(f.bridges[0].release).toHaveBeenCalledOnce()
+      expect(f.owner.list().chats).toEqual([])
+      await f.owner.start({ ...request, text: exact })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].text).toBe(exact)
+      await f.owner.shutdown()
+    })
+
+    it('keeps the 32k fallback when the window is missing and accepts 128k on a large target', async () => {
+      const f = await fixture('opencode')
+      const request = {
+        sideSessionId: 'side-chat-a',
+        parentSessionId: 'parent',
+        projectId: 'project'
+      }
+      await expect(f.owner.start({ ...request, text: 'x'.repeat(32_001) })).rejects.toThrow(
+        'window is unknown'
+      )
+      expect(f.createRuntime).not.toHaveBeenCalled()
+      f.modelWindows.set('model-a', 512_000)
+      const text = 'x'.repeat(128_000)
+      await f.owner.start({ ...request, text })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].text).toBe(text)
+      await f.owner.shutdown()
+    })
+
+    it.each(pooledFrameworks)(
+      '%s rejects repeated overflows before dispatch, leaving both chats usable',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 8192).set('smaller', 4096)
+        await f.start('a')
+        await f.start('b')
+        const before = f.owner.list()
+        const sideSessionId = 'side-chat-a'
+        for (let i = 0; i < 2; i++) {
+          await expect(f.owner.send({ sideSessionId, text: 'x'.repeat(2049) })).rejects.toThrow(
+            'too long for the selected model'
+          )
+        }
+        await expect(
+          f.owner.send({
+            sideSessionId,
+            text: 'x'.repeat(1025),
+            modelSelection: { providerId: 'provider-a', model: 'smaller' }
+          })
+        ).rejects.toThrow('too long for the selected model')
+        expect(f.owner.list()).toEqual(before)
+        expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+        expect(f.processAt().deleteSession).not.toHaveBeenCalled()
+        await f.send('a')
+        await f.send('b')
+        expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(4)
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        await f.owner.shutdown()
+      }
+    )
+
+    it('counts existing turns and the new input together before sending or switching', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 8_192).set('medium', 8_192).set('large', 131_072)
+      const sideSessionId = 'side-chat-a'
+      await f.start('a')
+      await f.owner.send({ sideSessionId, text: 'x'.repeat(2048) })
+      const before = f.owner.list()
+      // Each message fits 25%, but together with both earlier replies they exceed 75%.
+      for (const model of [undefined, 'medium']) {
+        await expect(
+          f.owner.send({
+            sideSessionId,
+            text: 'y'.repeat(2048),
+            ...(model ? { modelSelection: { providerId: 'provider-a', model } } : {})
+          })
+        ).rejects.toThrow('exceeds the target replay budget')
+      }
+      expect(f.owner.list()).toEqual(before)
+      expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      await f.send('a', 'large')
+      expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(
+        'Answer next-a'
+      )
+      await f.owner.shutdown()
+    })
+
+    const longTurn = '研究数据'.repeat(1600)
+    const longTranscript = [
+      'Side chat transcript before this follow-up:\nUser: question-a',
+      'Assistant: Answer question-a',
+      'User: ' + longTurn,
+      'Assistant: Answer ' + longTurn
+    ].join('\n\n')
+
+    describe.each(pooledFrameworks)('%s long history', (framework) => {
+      const sideSessionId = 'side-chat-a'
+
+      it('replays every turn at the exact byte limit and keeps the latest Main context', async () => {
+        const { owner, start, processAt, modelWindows } = await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const main = 'main'.repeat(30)
+        const capacity = Buffer.byteLength(
+          'Main conversation snapshot:\n' + main + '\n\n' + longTranscript
+        )
+        modelWindows.set('model-a', capacity * 2)
+        await start('a')
+        await owner.send({ sideSessionId, text: longTurn, historyPreamble: main })
+        expect(processAt().sendPrompt).toHaveBeenCalledTimes(2)
+        expect(processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(main)
+        expect(processAt().createSession).toHaveBeenCalledOnce()
+        expect(processAt().resumeSession).not.toHaveBeenCalled()
+        expect(processAt().deleteSession).not.toHaveBeenCalled()
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        await owner.send({
+          sideSessionId,
+          text: 'continue',
+          historyPreamble: '文'.repeat(300) + 'latest'
+        })
+        const replay = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+        expect(replay).toContain('latest\n\n' + longTranscript)
+        expect(replay).not.toContain('\uFFFD')
+        expect(Buffer.byteLength(replay) + 'continue'.length).toBeLessThanOrEqual(
+          Math.floor(capacity * 1.5)
+        )
+        await owner.shutdown()
+      })
+
+      it('keeps the old lease on overflow and can retry on a larger model', async () => {
+        const f = await fixture(framework)
+        const { owner, start, send, processAt, modelWindows, createRuntime } = f
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const tooSmall = 2 * (Buffer.byteLength(longTranscript) - 1)
+        modelWindows
+          .set('model-a', tooSmall)
+          .set('small', Math.floor((Buffer.byteLength(longTranscript) * 4) / 3))
+          .set('large', 131_072)
+        await start('a')
+        await owner.send({ sideSessionId, text: longTurn })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        const before = owner.list()
+        await expect(send('a', 'small')).rejects.toThrow('exceeds the target replay budget')
+        expect(owner.list()).toEqual(before)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+        expect(processAt().deleteSession).not.toHaveBeenCalled()
+        if (framework === 'codex') {
+          expect(f.bridges[1].release).toHaveBeenCalledOnce()
+          expect(f.bridges[0].release).not.toHaveBeenCalled()
+        }
+        await send('a')
+        expect(processAt().sendPrompt).toHaveBeenCalledTimes(3)
+        await send('a', 'large')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(
+          longTranscript + '\n\nUser: next-a\n\nAssistant: Answer next-a'
+        )
+        await owner.shutdown()
+      })
+
+      it('rejects a smaller target while dormant without starting a worker', async () => {
+        const { owner, start, send, processAt, modelWindows, createRuntime } =
+          await fixture(framework)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        modelWindows.set('model-a', 131_072).set('small', 8192)
+        await start('a')
+        await owner.send({ sideSessionId, text: longTurn })
+        const liveRevision = owner.list().revision
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        // Process shutdown precedes asynchronous profile cleanup and dormant registration.
+        await vi.waitFor(() => expect(owner.list().revision).toBeGreaterThan(liveRevision))
+        const before = owner.list()
+        await expect(send('a', 'small')).rejects.toThrow('exceeds the target replay budget')
+        expect(owner.list()).toEqual(before)
+        expect(createRuntime).toHaveBeenCalledOnce()
+        await send('a')
+        expect(processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(longTranscript)
+        await owner.shutdown()
+      })
+    })
+
+    it.each([
+      ['open-science-agent', 'pi'],
+      ['pi', 'open-science-agent'],
+      ['opencode', 'open-science-agent'],
+      ['codex', 'pi']
+    ] as const)(
+      'protects full history on a %s to %s reconnect with the same model',
+      async (from, to) => {
+        const f = await fixture(from)
+        const sideSessionId = 'side-chat-a'
+        f.modelWindows.set('model-a', 131_072)
+        await f.start('a')
+        await f.owner.send({ sideSessionId, text: longTurn })
+        f.variant = to
+        await f.owner.requestProviderReconnect()
+        const before = f.owner.list()
+
+        // A framework switch retires the lease even when the model selection is unchanged.
+        f.modelWindows.delete('model-a')
+        await expect(f.send('a')).rejects.toThrow('exceeds the target replay budget')
+        f.modelWindows.set('model-a', 8192)
+        await expect(f.send('a')).rejects.toThrow('exceeds the target replay budget')
+        expect(f.owner.list()).toEqual(before)
+        expect(f.createRuntime).toHaveBeenCalledOnce()
+        expect(f.processAt().deleteSession).not.toHaveBeenCalled()
+
+        f.modelWindows.set('model-a', 131_072)
+        await f.send('a')
+        expect((await f.processAt(1).connected).framework.id).toBe(to)
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(longTranscript)
+        expect(f.owner.parentFor(sideSessionId)).toEqual({
+          parentSessionId: 'parent-a',
+          projectId: 'project'
+        })
+        await f.owner.shutdown()
+      }
+    )
+
+    it('does not tear down the original chat when a model change is cancelled during preflight', async () => {
+      const f = await fixture('codex')
+      f.modelWindows.set('model-a', 131_072).set('large', 131_072)
+      await f.start('a')
+      const resolving = deferred<void>()
+      const gate = deferred<void>()
+      f.beforeResolve = () => {
+        resolving.resolve()
+        return gate.promise
+      }
+      const pending = f.send('a', 'large')
+      await resolving.promise
+      await f.owner.cancel({ sideSessionId: 'side-chat-a' })
+      gate.resolve()
+      await expect(pending).rejects.toThrow('cancelled')
+      expect(f.bridges[1].release).toHaveBeenCalledOnce()
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      expect(f.createRuntime).toHaveBeenCalledOnce()
+      expect(f.processAt().sendPrompt).toHaveBeenCalledTimes(2)
+      await f.owner.shutdown()
+    })
+
+    it.each(pooledFrameworks)(
+      '%s bounds a saved Main snapshot when switching to an unknown window',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 131_072)
+        const sideSessionId = 'side-chat-a'
+        const historyPreamble = '文'.repeat(6000) + 'latest'
+        await f.start('a')
+        await f.owner.send({ sideSessionId, text: 'second', historyPreamble })
+        expect(f.processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(historyPreamble)
+
+        await f.send('a', 'unknown')
+        const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+        const main = replay
+          .split('\n\nSide chat transcript')[0]
+          .replace('Main conversation snapshot:\n', '')
+        expect(Buffer.byteLength(main)).toBe(SIDE_CHAT_FALLBACK_HISTORY_LIMIT)
+        expect(historyPreamble.endsWith(main)).toBe(true)
+        expect(replay).toContain('User: question-a\n\nAssistant: Answer question-a')
+        expect(replay).toContain('User: second\n\nAssistant: Answer second')
+
+        await f.owner.send({ sideSessionId, text: 'continue', historyPreamble })
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toBe(main)
+        await f.owner.shutdown()
+      }
+    )
+
+    it('shrinks Main first on switch and rejects unknown long replay windows', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 131_072).set('medium', 20_000)
+      await f.start('a')
+      await f.owner.send({ sideSessionId: 'side-chat-a', text: 'x'.repeat(6500) })
+      await expect(f.send('a', 'unknown')).rejects.toThrow('exceeds the target replay budget')
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.owner.send({
+        sideSessionId: 'side-chat-a',
+        text: 's'.repeat(1000),
+        historyPreamble: '文'.repeat(2000) + 'latest',
+        modelSelection: { providerId: 'provider-a', model: 'medium' }
+      })
+      const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(replay).toContain('User: question-a')
+      expect(replay).toContain('Assistant: Answer ' + 'x'.repeat(6500))
+      expect(replay).toContain('latest')
+      expect(replay).not.toContain('\uFFFD')
+      expect(Buffer.byteLength(replay) + 1000).toBeLessThanOrEqual(15_000)
+      await f.owner.shutdown()
+    })
+
+    it.each(pooledFrameworks)(
+      '%s keeps 32k prompts and larger replies intact through idle and model changes',
+      async (framework) => {
+        const f = await fixture(framework)
+        f.modelWindows.set('model-a', 262_144).set('large', 262_144)
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const sideSessionId = 'side-chat-a'
+        const text = 'x'.repeat(32_000)
+        await f.owner.start({
+          sideSessionId,
+          parentSessionId: 'parent',
+          projectId: 'project',
+          text
+        })
+        await vi.advanceTimersByTimeAsync(idleMs)
+        expect(f.processAt().shutdownForQuit).toHaveBeenCalledOnce()
+        await f.send('a')
+        const transcript = 'User: ' + text + '\n\nAssistant: Answer ' + text
+        expect(f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(transcript)
+        await f.send('a', 'large')
+        expect(f.processAt(2).sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(transcript)
+        await f.owner.send({ sideSessionId, text })
+        expect(f.processAt(2).sendPrompt.mock.lastCall?.[0].text).toBe(text)
+        await f.owner.shutdown()
+      }
+    )
+
+    it('sizes the Main snapshot using the selected model on start and switch', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 131_072).set('medium', 32_768)
+      const mainText = '研究'.repeat(4000)
+      const command = createSideChatCommandOwner(f.owner, {
+        withParentAvailable: async (_id, operation) => operation(),
+        loadParentSession: async () =>
+          ({ messages: [{ role: 'user', content: mainText }] }) as never,
+        hasLiveParentSession: () => true
+      })
+      const sideSessionId = 'side-chat-a'
+      await command.start({
+        sideSessionId,
+        parentSessionId: 'parent',
+        projectId: 'project',
+        text: 'first'
+      })
+      expect(f.processAt().sendPrompt.mock.lastCall?.[0].historyPreamble).toContain(mainText)
+      await command.send({
+        sideSessionId,
+        text: 'second',
+        modelSelection: { providerId: 'provider-a', model: 'medium' }
+      })
+      const replay = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(replay).toContain('研究')
+      expect(replay).toContain('User: first\n\nAssistant: Answer first')
+      expect(Buffer.byteLength(replay)).toBeLessThanOrEqual(16_384)
+      await command.send({ sideSessionId, text: 'third' })
+      const main = f.processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble ?? ''
+      expect(main).toContain('研究')
+      expect(Buffer.byteLength(main)).toBeLessThanOrEqual(Math.floor(32_768 / 5))
+      await f.owner.shutdown()
+    })
+
+    it('keeps the live chat when an assistant response exceeds the total snapshot limit', async () => {
+      const f = await fixture('opencode')
+      f.modelWindows.set('model-a', 2_000_000).set('large', 2_000_000)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await f.start('a')
+      f.processAt().options.callbacks?.onEvent?.({
+        sessionId: 'side-chat-a',
+        kind: 'message',
+        role: 'assistant',
+        id: 'oversized',
+        text: 'x'.repeat(SIDE_CHAT_TRANSCRIPT_JSON_LIMIT)
+      } as AcpRuntimeEvent)
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await expect(f.send('a', 'large')).rejects.toThrow('snapshot limit')
+      expect(f.processAt().shutdownForQuit).not.toHaveBeenCalled()
+      await f.send('a')
+      expect(f.createRuntime).toHaveBeenCalledOnce()
+      await f.owner.shutdown()
+    })
+
+    it('reaps a failed Claude worker before reusing its private profile on wake', async () => {
+      const { owner, start, send, processAt } = await fixture('claude-code')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await start('a')
+      processAt().shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await send('a')
+      expect(processAt().shutdownForQuit).toHaveBeenCalledTimes(2)
+      expect(processAt(1).resumeSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerSessionId: 'provider-side-chat-a'
+        })
+      )
+      await owner.shutdown()
+    })
+  })
+
+  it('releases the unused bridge and keeps a rotated upstream credential separate', async () => {
+    const f = await fixture()
+    f.managedBridge = true
+    await Promise.all([f.start('a'), f.start('b')])
+    expect(f.createRuntime).toHaveBeenCalledOnce()
+    expect(f.release).toHaveBeenCalledOnce()
+    f.rotate()
+    await f.start('c')
+    expect(f.createRuntime).toHaveBeenCalledTimes(2)
+    await f.owner.shutdown()
+  })
+
+  it('uses independent restricted profiles when the provider version is not certified', async () => {
+    const f = await fixture()
+    f.supported = false
+    await Promise.all([f.start('a'), f.start('b')])
+    expect(f.createRuntime).toHaveBeenCalledTimes(2)
+    const profiles = await Promise.all([f.processAt().connected, f.processAt(1).connected])
+    expect(profiles[0].env.XDG_DATA_HOME).not.toBe(profiles[1].env.XDG_DATA_HOME)
+    await f.owner.shutdown()
+  })
+
+  it('registers each Codex sender on the live bridge and only removes the closing sender', async () => {
+    const { start, owner, bridges, send } = await fixture('codex')
+    await start('a')
+    await start('b')
+    const [live, unused] = bridges
+    expect(unused.release).toHaveBeenCalledOnce()
+    expect(unused.registerHostMessageSession).not.toHaveBeenCalled()
+    for (const id of ['a', 'b']) {
+      expect(live.registerHostMessageSession).toHaveBeenCalledWith(
+        'provider-side-chat-' + id,
+        expect.any(Array),
+        { failClosedUnknownKeys: true }
+      )
+    }
+    await owner.closeForParent('parent-a')
+    await vi.waitFor(() =>
+      expect(live.unregisterHostMessageSession).toHaveBeenCalledExactlyOnceWith(
+        'provider-side-chat-a'
+      )
+    )
+    await send('b')
+    await owner.shutdown()
+    expect(live.unregisterHostMessageSession).toHaveBeenCalledWith('provider-side-chat-b')
+  })
+
+  it('separates native subscriptions by account, transport and native configuration', async () => {
+    const f = await fixture('codex-subscription')
+    await f.start('a')
+    await f.start('b')
+    expect(f.createRuntime).toHaveBeenCalledOnce()
+    expect(f.bridges).toHaveLength(0)
+    f.destination = 'account-b'
+    await f.start('c')
+    f.subscriptionTransport = 'websocket'
+    await f.start('d')
+    f.subscriptionConfig = JSON.stringify({ model_context_window: 32000 })
+    await f.start('e')
+    expect(f.createRuntime).toHaveBeenCalledTimes(4)
+    await f.send('a')
+    expect(f.processAt().sendPrompt.mock.lastCall?.[0].sessionId).toBe('side-chat-a')
+    await f.owner.shutdown()
+  })
+
+  it('never treats an unbound or mixed subscription as a native shared connection', () => {
+    const native: ResolvedAgentBackend = {
+      ...backend(codexFramework),
+      providerId: 'builtin-codex-subscription',
+      modelRoute: 'codex-responses',
+      codexSubscriptionTransport: 'auto',
+      codexHistoryReplayDestination: 'account-a',
+      restrictedLaunchKey: 'configuration'
+    }
+    expect(canShareSideChat(native)).toBe(true)
+    expect(canShareSideChat({ ...native, restrictedLaunchKey: undefined })).toBe(false)
+    expect(canShareSideChat({ ...native, codexHistoryReplayDestination: undefined })).toBe(false)
+    expect(canShareSideChat({ ...native, responsesTransportLease: bridge() })).toBe(false)
+    expect(canShareSideChat({ ...native, providerId: 'provider-a' })).toBe(false)
+  })
+
+  it('keeps unverified transports, Claude and CodeBuddy dedicated', () => {
+    for (const id of pooledFrameworks)
+      expect(
+        canShareSideChat(backend(getAgentFramework(id === 'codex-subscription' ? 'codex' : id)))
+      ).toBe(false)
+    for (const framework of [codeBuddyFramework, claudeCodeFramework]) {
+      expect(
+        canShareSideChat({
+          ...backend(framework),
+          restrictedLaunchKey: 'same',
+          providerTransportLease: { setTarget: () => true, release: vi.fn() }
+        })
+      ).toBe(false)
+    }
+    expect(
+      canShareSideChat({
+        ...backend(codexFramework),
+        restrictedLaunchKey: 'same',
+        responsesTransportLease: { ...bridge(), unregisterHostMessageSession: undefined }
+      })
+    ).toBe(false)
+  })
+
+  describe.each(pooledFrameworks)('%s', (frameworkId) => {
+    it('pins a single launch across concurrent starts, and routes messages and usage by the current binding', async () => {
+      const { owner, start, createRuntime, processAt, block, relay, recordUsage } =
+        await fixture(frameworkId)
+      const gate = deferred<void>()
+      block(gate.promise)
+      const starts = Promise.all([start('a'), start('b')])
+      await vi.waitFor(() => expect(processAt().createSession).toHaveBeenCalledTimes(2))
+      expect(createRuntime).toHaveBeenCalledOnce()
+      gate.resolve()
+      await starts
+      const p = processAt()
+      expect(p.createSession.mock.calls[0][0].cwd).not.toBe(p.createSession.mock.calls[1][0].cwd)
+      const send = p.options.sideChat!.sendMessage
+      await Promise.all(
+        ['a', 'b'].map((id) =>
+          send('route-side-chat-' + id, { target: 'main', text: 'note-' + id })
+        )
+      )
+      for (const id of ['a', 'b']) {
+        expect(relay.claim('parent-' + id)?.messages.map((m) => m.text)).toEqual(['note-' + id])
+        const chat = owner.list().chats.find((c) => c.sideSessionId === 'side-chat-' + id)
+        expect(JSON.stringify(chat?.entries)).toContain('Answer question-' + id)
+        expect(JSON.stringify(chat?.entries)).not.toContain(
+          'Answer question-' + (id === 'a' ? 'b' : 'a')
+        )
+      }
+      await p.options.auxiliaryUsage!.record({ sessionId: 'side-chat-b' } as never)
+      expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'parent-b' }))
+      await owner.closeForParent('parent-a')
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      await expect(send('route-side-chat-a', { target: 'main', text: 'late' })).rejects.toThrow()
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(access(p.options.defaultCwd)).rejects.toThrow()
+    })
+
+    it('keeps an admitted sibling usable when another Session fails during startup', async () => {
+      const { owner, start, send, processAt } = await fixture(frameworkId)
+      await start('a')
+      const p = processAt()
+      p.createSession.mockRejectedValueOnce(new Error('creation failed'))
+      await expect(start('b')).rejects.toThrow('creation failed')
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      await send('a')
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('waits for an outstanding Session release before reaping the last lease', async () => {
+      const { owner, start, processAt } = await fixture(frameworkId)
+      await Promise.all([start('a'), start('b')])
+      const p = processAt()
+      const barrier = deferred<void>()
+      p.deleteSession.mockImplementationOnce(async () => {
+        await barrier.promise
+        return {} as AcpStateSnapshot
+      })
+      const stop = owner.suspendAll()
+      await vi.waitFor(() => expect(p.deleteSession).toHaveBeenCalled())
+      expect(p.shutdownForQuit).not.toHaveBeenCalled()
+      barrier.resolve()
+      await stop
+      expect(p.shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it('separates projects and changed launch credentials even with identical models', async () => {
+      const { owner, start, createRuntime, rotate } = await fixture(frameworkId)
+      await start('a')
+      await start('b', 'other')
+      rotate()
+      await start('c')
+      expect(createRuntime).toHaveBeenCalledTimes(3)
+      await owner.shutdown()
+    })
+
+    it('moves only the edited chat to another model and replays only its own transcript', async () => {
+      const { owner, start, send, processAt, createRuntime } = await fixture(frameworkId)
+      await Promise.all([start('a'), start('b')])
+      await send('a', 'model-b')
+      await send('b')
+      expect(createRuntime).toHaveBeenCalledTimes(2)
+      expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+      expect(processAt().sendPrompt.mock.lastCall?.[0].sessionId).toBe('side-chat-b')
+      expect((await processAt(1).connected).sessionModel).toBe('model-b')
+      const history = processAt(1).sendPrompt.mock.lastCall?.[0].historyPreamble
+      expect(history).toContain('Answer question-a')
+      expect(history).not.toContain('question-b')
+      await owner.shutdown()
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+    })
+
+    it.each(['suspend', 'crash', 'reconnect'])(
+      'reattaches siblings once after %s and rejects obsolete senders',
+      async (mode) => {
+        const { owner, start, send, processAt, createRuntime } = await fixture(frameworkId)
+        await Promise.all([start('a'), start('b')])
+        const old = processAt()
+        if (mode === 'crash') {
+          old.options.callbacks?.onStateChanged?.({ status: 'error' } as never)
+          old.options.callbacks?.onStateChanged?.({ status: 'closed' } as never)
+          await vi.waitFor(() =>
+            expect(owner.list().chats.filter((c) => c.notice === 'connection-ended')).toHaveLength(
+              2
+            )
+          )
+        } else if (mode === 'suspend') await owner.suspendAll()
+        else await owner.requestProviderReconnect()
+        await Promise.all([send('a'), send('b')])
+        expect(createRuntime).toHaveBeenCalledTimes(2)
+        expect(old.shutdownForQuit).toHaveBeenCalledOnce()
+        expect(processAt(1).resumeSession).toHaveBeenCalledTimes(2)
+        for (const [request] of processAt(1).sendPrompt.mock.calls) {
+          expect(request.historyPreamble).toContain('Answer question-' + request.sessionId.at(-1))
+        }
+        await expect(
+          old.options.sideChat!.sendMessage('route-side-chat-a', { target: 'main', text: 'late' })
+        ).rejects.toThrow()
+        await owner.shutdown()
+        expect(processAt(1).shutdownForQuit).toHaveBeenCalledOnce()
+      }
+    )
+
+    it('drains unfinished starts on exit before reaping the shared process', async () => {
+      const { owner, start, block, processAt } = await fixture(frameworkId)
+      const gate = deferred<void>()
+      block(gate.promise)
+      const starts = Promise.allSettled([start('a'), start('b')])
+      await vi.waitFor(() => expect(processAt().createSession).toHaveBeenCalledTimes(2))
+      const quitting = owner.shutdown()
+      await flushImmediate()
+      expect(processAt().shutdownForQuit).not.toHaveBeenCalled()
+      gate.resolve()
+      await quitting
+      expect((await starts).every((s) => s.status === 'rejected')).toBe(true)
+      expect(processAt().shutdownForQuit).toHaveBeenCalledOnce()
+      await expect(start('c')).rejects.toThrow('shutting down')
+    })
+    it('does not report a failed reap as success or remove its profile before retry', async () => {
+      const { owner, start, processAt } = await fixture(frameworkId)
+      await start('a')
+      const p = processAt()
+      // The mock does not spawn the harness that normally creates the session directory.
+      await mkdir(p.options.defaultCwd, { recursive: true })
+      p.shutdownForQuit.mockResolvedValueOnce({ reaped: false })
+      await expect(owner.shutdown()).rejects.toThrow()
+      await access(p.options.defaultCwd)
+      await owner.shutdown()
+      expect(p.shutdownForQuit).toHaveBeenCalledTimes(2)
+      await expect(access(p.options.defaultCwd)).rejects.toThrow()
+    })
   })
 })

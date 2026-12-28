@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { completeNativePanelParagraphs, completeNativePairedPanelTails } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-panel-paragraphs.mjs')).href
+  pathToFileURL(resolve('resources/figure/panel-paragraphs.mjs')).href
 )
 
 const pairedTails = (fault = ''): ReturnType<typeof JSON.parse> => {
@@ -284,7 +284,7 @@ it.each(['source', 'panel', 'body', 'caption', 'table', 'line-gap', 'font'])(
 )
 
 const { nativeCaptionedSideKeyRasterPair } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
 )
 
 const leftKeyPair = (fault = ''): ReturnType<typeof JSON.parse> => {

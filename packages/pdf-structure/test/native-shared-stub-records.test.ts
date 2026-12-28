@@ -1,11 +1,9 @@
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeSegmentedStubRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-shared-stub-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-shared-stub-record-grid.mjs')).href
 )
 const token = (text: string, x: number, y: number, width = 30): ReturnType<typeof JSON.parse> => ({
   text,

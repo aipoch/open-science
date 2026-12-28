@@ -5,7 +5,7 @@ import {
   boundedExponentialBackoff,
   connectorRetryDelay,
   withTimeoutSignal
-} from './request-policy'
+} from './index'
 
 afterEach(() => {
   vi.restoreAllMocks()

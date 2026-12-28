@@ -2,11 +2,9 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverRuledRecordFaces } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
 )
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/ruled-scientific-record-with-missing-model-row.jsonl'))
@@ -60,10 +58,10 @@ it.each([
 })
 
 const { recoverUnownedSourceRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const { groupSourceRowsWithScripts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
 function closedSharedRecordFixture(): ReturnType<typeof readPdfFixture> {
   const items = [],

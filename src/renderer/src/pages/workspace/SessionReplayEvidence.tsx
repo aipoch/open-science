@@ -7,7 +7,7 @@ import { useNearViewport } from './previews/useNearViewport'
 import { ReplayFileRow } from './replay/ReplayFileRow'
 import { readReplayResource, type ReplayPreparedResource } from './replay/replay-resources'
 import { SessionReviewerPanel } from './SessionReviewerPanel'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   Select,
   SelectContent,
@@ -164,15 +164,17 @@ const RecordedNotebook = ({
   }, [source.projectId, source.sessionId, source.workspaceCwd, source.fingerprint, index, attempt])
   if (error)
     return (
-      <ErrorNotice
-        tone="amber"
+      <Alert
+        level="warning"
         description={t('The recorded evidence is unavailable.')}
-        primaryButton={{
-          label: t('Retry'),
-          onClick: () => {
-            setRun(undefined)
-            setError(false)
-            setAttempt((value) => value + 1)
+        actions={{
+          primary: {
+            label: t('Retry'),
+            onClick: () => {
+              setRun(undefined)
+              setError(false)
+              setAttempt((value) => value + 1)
+            }
           }
         }}
       />
@@ -211,12 +213,14 @@ export const SessionReplayEvidence = ({
   step,
   resources,
   onBack,
+  onBackToConversation,
   onOpenResource
 }: {
   source: ReplaySourceIdentity
   step: ReplayStep
   resources: ReplayResource[]
   onBack: () => void
+  onBackToConversation?: () => void
   onOpenResource: (resource: ReplayResource) => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -253,7 +257,12 @@ export const SessionReplayEvidence = ({
       </header>
       <div className="min-h-0 flex-1 space-y-5 overflow-auto p-4">
         {step.review ? (
-          <SessionReviewerPanel review={step.review} activeFindingId={undefined} historical />
+          <SessionReviewerPanel
+            review={step.review}
+            activeFindingId={undefined}
+            historical
+            onBackToConversation={onBackToConversation}
+          />
         ) : null}
         {step.message ? (
           <article className="space-y-2">

@@ -1,3 +1,4 @@
+import type { ClassifiedFailure } from './failure/contract'
 export type PersistedSessionStatus =
   'idle' | 'running' | 'waiting-for-user' | 'waiting-permission' | 'waiting-plan-approval' | 'error'
 
@@ -8,7 +9,7 @@ export type PersistedActiveRun = {
 
 export type PersistedSessionResumeRecovery = {
   kind: 'resume-required'
-  cause: 'app-restart' | 'cancelled' | 'connection-lost'
+  cause: 'app-restart' | 'cancelled' | 'connection-lost' | 'notebook-authority-lost'
   // References a user Message on the active Branch. Optional for interrupted control operations
   // such as compaction, where there is no prompt to annotate.
   promptMessageId?: string
@@ -27,7 +28,7 @@ export type PersistedPromptPreparation = {
   previousState: {
     status: PersistedSessionStatus
     error?: string
-    errorReportable?: boolean
+    failure?: ClassifiedFailure
     resumeRecovery?: PersistedSessionResumeRecovery
   }
   // Immutable Main-owned display evidence written on every prepare-prompt (new send, Resume,

@@ -4,11 +4,9 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { reconcileCategoricalComparisons } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
     'test/fixtures/source-grids/centered-comparisons-across-complete-category-sections.jsonl'

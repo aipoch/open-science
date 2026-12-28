@@ -59,6 +59,7 @@ type PreloadApi = {
   sessions: {
     loadAll: () => unknown
     loadOne: (request: unknown) => unknown
+    loadHistoryPage: (request: unknown) => unknown
     filterPdfContextCandidates: (request: unknown) => Promise<unknown>
     linkPdfContext: (request: unknown) => Promise<unknown>
     unlinkPdfContext: (request: unknown) => Promise<unknown>
@@ -119,6 +120,10 @@ type PreloadApi = {
     listSkillSources: () => unknown
     addSkillSource: (request: unknown) => unknown
     removeSkillSource: (request: unknown) => unknown
+    listSkillMarketplaceSources: () => unknown
+    inspectSkillMarketplaceSource: (request: unknown) => unknown
+    addSkillMarketplaceSource: (request: unknown) => unknown
+    removeSkillMarketplaceSource: (request: unknown) => unknown
     previewGitHubSkill: (request: unknown) => unknown
     previewAgentHomeSkill: (request: unknown) => unknown
     exportSkill: (request: unknown) => unknown
@@ -189,6 +194,10 @@ type PreloadApi = {
     }) => void
     announceWindowFindReady?: () => unknown
     announceWindowFindContentReady?: () => void
+    announceWindowFindQueryReady?: (ready: { queryId: number; reexpanded?: boolean }) => void
+    onWindowFindQuery?: (listener: (query: { queryId: number; text: string }) => void) => unknown
+    refreshWindowFind?: (phase: 'reset' | 'scan') => void
+    onWindowFindRefreshDone?: (listener: (phase: 'reset' | 'scan') => void) => unknown
     onCloseActivePane: (listener: () => void) => () => void
   }
 }
@@ -270,6 +279,7 @@ describe('preload bridge — public surface inventory', () => {
       'acp.compactSession',
       'acp.connect',
       'acp.continueInterruptedTurn',
+      'acp.continueNotebookExecution',
       'acp.createSession',
       'acp.deleteSession',
       'acp.discardUnavailablePlan',
@@ -288,6 +298,7 @@ describe('preload bridge — public surface inventory', () => {
       'acp.revokePermissionGrant',
       'acp.saveAsSkill',
       'acp.sendPrompt',
+      'acp.setForegroundSessions',
       'acp.setPermissionProfile',
       'acp.steerFollowUp',
       'artifacts.cancelReproducibilityCheck',
@@ -312,6 +323,7 @@ describe('preload bridge — public surface inventory', () => {
       'artifacts.listReproducibilityReceipts',
       'artifacts.onReproducibilityCheckChanged',
       'artifacts.openFile',
+      'artifacts.openInBrowser',
       'artifacts.readPreview',
       'artifacts.readReproducibilityOutput',
       'artifacts.reconcilePendingArtifacts',
@@ -327,24 +339,37 @@ describe('preload bridge — public surface inventory', () => {
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
       'cancelArtifactSave',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'cli.getStatus',
       'cli.install',
       'cli.uninstall',
+      'compute.accountStatus',
       'compute.bookmarksGet',
       'compute.bookmarksSet',
+      'compute.cancelAccountConnection',
       'compute.changeAuthentication',
       'compute.concurrencySet',
+      'compute.connectAccount',
       'compute.create',
+      'compute.createHostedTarget',
+      'compute.createKubernetesTarget',
+      'compute.createModalTarget',
       'compute.createPassword',
+      'compute.createRayTarget',
       'compute.delete',
       'compute.deletionStatus',
       'compute.detailsGet',
       'compute.detailsSave',
+      'compute.disconnectAccount',
       'compute.download',
       'compute.enabledHostsGet',
       'compute.enabledHostsSet',
       'compute.executionModeSet',
       'compute.get',
+      'compute.getComputePythonRuntime',
       'compute.hostEnabledSet',
       'compute.hostSelectedSet',
       'compute.jobsCancel',
@@ -356,11 +381,18 @@ describe('preload bridge — public surface inventory', () => {
       'compute.jobsTransitionAnalysis',
       'compute.list',
       'compute.listDir',
+      'compute.listHostedTargets',
+      'compute.listKubernetesTargets',
+      'compute.listModalTargets',
+      'compute.listRayTargets',
+      'compute.listRayTokens',
       'compute.onApprovalRequest',
       'compute.onApprovalSettled',
       'compute.onJobUpdated',
       'compute.passwordCapability',
       'compute.probe',
+      'compute.readOutputPreview',
+      'compute.removeRayToken',
       'compute.replayApproval',
       'compute.replayPendingApprovals',
       'compute.resetPassword',
@@ -368,7 +400,12 @@ describe('preload bridge — public surface inventory', () => {
       'compute.revealInFolder',
       'compute.scratchClear',
       'compute.scratchSet',
+      'compute.selectComputePythonRuntime',
+      'compute.setRayToken',
       'compute.sshConfigAliases',
+      'compute.updateTarget',
+      'compute.useLocalAccount',
+      'compute.verifyTarget',
       'databaseStartup.getState',
       'databaseStartup.onStateChanged',
       'databaseStartup.quit',
@@ -376,6 +413,7 @@ describe('preload bridge — public surface inventory', () => {
       'desktopRuntime.getState',
       'desktopRuntime.onStateChanged',
       'desktopRuntime.quit',
+      'desktopRuntime.quitAndReopen',
       'desktopRuntime.reconciled',
       'desktopRuntime.reconnect',
       'diagnostics.reportRendererFailure',
@@ -385,11 +423,17 @@ describe('preload bridge — public surface inventory', () => {
       'handoff.list',
       'handoff.onChanged',
       'handoff.retry',
+      'imageTasks.cancel',
+      'imageTasks.get',
+      'imageTasks.list',
+      'imageTasks.start',
       'lifecycle.claimRuntimeWriter',
       'lifecycle.getClientId',
       'literature.addPdf',
       'literature.cancelPdfImport',
+      'literature.cancelRelated',
       'literature.citationStyles',
+      'literature.collect',
       'literature.completeMetadata',
       'literature.exportRecord',
       'literature.formatDocument',
@@ -403,28 +447,37 @@ describe('preload bridge — public surface inventory', () => {
       'literature.journals',
       'literature.lookupMetadata',
       'literature.onChanged',
+      'literature.overviewBatch',
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
+      'literature.studySnapshot',
       'literature.supplementAttachment',
       'literature.supplementAttachmentProgress',
       'literature.supplements',
+      'literature.team',
       'literature.transact',
       'localFs.getRoots',
       'localFs.grantRoot',
       'localFs.listDir',
       'localFs.listDrives',
       'localFs.listGrantedRoots',
+      'localFs.openInBrowser',
       'localFs.openPath',
       'localFs.readPreview',
       'localFs.removeGrantedRoot',
       'localFs.reveal',
       'localFs.setGrantedRootAccess',
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
+      'localModels.setOcrLanguages',
+      'localModels.transcribe',
       'locale.initialize',
       'locale.onChanged',
       'locale.setPreference',
@@ -434,6 +487,7 @@ describe('preload bridge — public surface inventory', () => {
       'managedFileVersions.cancelDiff',
       'managedFileVersions.diffText',
       'managedFileVersions.inspect',
+      'managedFileVersions.saveBinaryEdit',
       'managedFileVersions.saveTextEdit',
       'memory.clearAll',
       'memory.createCategory',
@@ -450,6 +504,7 @@ describe('preload bridge — public surface inventory', () => {
       'network.onSystemResumed',
       'notebook.abortCodeCell',
       'notebook.appendCodeCell',
+      'notebook.backgroundTasks',
       'notebook.beginCodeCell',
       'notebook.cancelBackgroundRun',
       'notebook.execute',
@@ -457,17 +512,29 @@ describe('preload bridge — public surface inventory', () => {
       'notebook.exportIpynbAll',
       'notebook.finishCodeCell',
       'notebook.getBackgroundRun',
+      'notebook.getMemoryPolicyState',
+      'notebook.getProcessMonitor',
       'notebook.getProjectActivity',
+      'notebook.getProjectResources',
       'notebook.getReference',
+      'notebook.getResourceRelease',
       'notebook.inspectNamespace',
       'notebook.onAvailable',
       'notebook.onChanged',
+      'notebook.onExecutionRefused',
+      'notebook.onMemoryPolicyChanged',
+      'notebook.onMemoryRejected',
       'notebook.readInputPreview',
+      'notebook.releaseSessionResources',
       'notebook.restart',
+      'notebook.retryResourceRelease',
       'notebook.runCell',
+      'notebook.runEvidence',
+      'notebook.runFigure',
       'notebook.runIndex',
       'notebook.shutdown',
       'notebook.state',
+      'notebook.terminateMonitoredProcess',
       'notebookEnv.cancel',
       'notebookEnv.getStatus',
       'notebookEnv.onProgress',
@@ -490,6 +557,14 @@ describe('preload bridge — public surface inventory', () => {
       'officePreview.onState',
       'officePreview.open',
       'officePreview.reportState',
+      'packageAttachments.cancelDroppedPaths',
+      'packageAttachments.delete',
+      'packageAttachments.expandDroppedPaths',
+      'packageAttachments.list',
+      'packageAttachments.preparePreview',
+      'packageAttachments.read',
+      'packageAttachments.resourceStatus',
+      'packageAttachments.stageForChat',
       'packagePresentation.cancelTransfer',
       'packagePresentation.getState',
       'packagePresentation.onStateChanged',
@@ -525,13 +600,24 @@ describe('preload bridge — public surface inventory', () => {
       'permissions.restore',
       'permissions.restoreDefaults',
       'permissions.revoke',
+      'pptxDraft.accept',
+      'pptxDraft.get',
+      'pptxDraft.onChanged',
+      'pptxDraft.reject',
+      'pptxEdit.apply',
+      'pptxEdit.close',
+      'pptxEdit.open',
+      'pptxEdit.save',
       'preview.delete',
       'preview.load',
       'preview.save',
       'previewContextMenu.onRequested',
       'previewResources.acquire',
+      'previewResources.cancelResearchVideoExport',
+      'previewResources.exportResearchVideo',
       'previewResources.readRange',
       'previewResources.release',
+      'previewResources.researchVideoExportProgress',
       'projectFiles.getOverview',
       'projectFiles.listArtifactGroups',
       'projectFiles.listFiles',
@@ -540,6 +626,7 @@ describe('preload bridge — public surface inventory', () => {
       'projectFiles.repairIndex',
       'projectFiles.resolveFile',
       'projectFiles.searchArtifacts',
+      'projects.cancelPromptOptimization',
       'projects.create',
       'projects.delete',
       'projects.get',
@@ -549,6 +636,8 @@ describe('preload bridge — public surface inventory', () => {
       'projects.onDeleted',
       'projects.onDeletionCleanupChanged',
       'projects.onUpdated',
+      'projects.optimizePrompt',
+      'projects.recordOptimizationEvent',
       'projects.retryDeletionCleanup',
       'projects.update',
       'projects.updateArchive',
@@ -558,10 +647,25 @@ describe('preload bridge — public surface inventory', () => {
       'remoteAccess.getSnapshot',
       'remoteAccess.onChanged',
       'remoteAccess.probe',
+      'remoteAccess.refreshOffer',
       'remoteAccess.reject',
       'remoteAccess.revokeBrowser',
       'remoteAccess.revokeBrowsers',
+      'remoteAccess.selectLanAddress',
       'remoteAccess.setMode',
+      'remoteAccess.setPinggyRegion',
+      'remoteAccess.setPinggyToken',
+      'researchVideo.acquirePreview',
+      'researchVideo.activeSessions',
+      'researchVideo.cancel',
+      'researchVideo.onActivityChanged',
+      'researchVideo.remove',
+      'researchVideo.start',
+      'researchVideo.status',
+      'resourceRecording.getState',
+      'resourceRecording.onChanged',
+      'resourceRecording.start',
+      'resourceRecording.stop',
       'reviewer.abortFixLoop',
       'reviewer.getForSession',
       'reviewer.getReviewLog',
@@ -593,6 +697,13 @@ describe('preload bridge — public surface inventory', () => {
       'saveManagedFile',
       'saveProjectArtifacts',
       'saveSessionArtifacts',
+      'schedules.create',
+      'schedules.delete',
+      'schedules.edit',
+      'schedules.get',
+      'schedules.history',
+      'schedules.list',
+      'schedules.onChanged',
       'sessionReplay.get',
       'sessionReplay.getSelectionSnapshot',
       'sessionReplay.list',
@@ -615,26 +726,39 @@ describe('preload bridge — public surface inventory', () => {
       'sessions.list',
       'sessions.listRuntimeTerminalFailures',
       'sessions.loadAll',
+      'sessions.loadHistoryPage',
       'sessions.loadOne',
       'sessions.loadUsage',
+      'sessions.onCatalogChanged',
       'sessions.onCreated',
       'sessions.onDeleted',
       'sessions.onFlushAborted',
       'sessions.onFlushRequest',
+      'sessions.onOrgCaseDownload',
       'sessions.onPackageOperation',
       'sessions.onUpdated',
       'sessions.openRecoveryFolder',
+      'sessions.orgCaseCancelImport',
+      'sessions.orgCaseDetail',
+      'sessions.orgCaseImport',
+      'sessions.orgCasesList',
       'sessions.packageOperation',
+      'sessions.rename',
       'sessions.retryRuntimeTerminalCommit',
       'sessions.saveManifest',
       'sessions.saveSession',
       'sessions.searchMessages',
       'sessions.sendFlushResponse',
       'sessions.setDelegationPolicy',
+      'sessions.setPinned',
       'sessions.unlinkPdfContext',
       'sessions.updateArchive',
       'sessions.useCaseCatalog',
+      'sessions.useCaseHasAttachments',
+      'sessions.useCaseIntroduction',
       'settings.addCustomServer',
+      'settings.addOnboardingKiloProvider',
+      'settings.addSkillMarketplaceSource',
       'settings.addSkillSource',
       'settings.authenticateCustomServer',
       'settings.authenticateDeviceCredential',
@@ -645,8 +769,10 @@ describe('preload bridge — public surface inventory', () => {
       'settings.cancelDeviceCredentialAuthentication',
       'settings.cancelIsolatedClaudeLogin',
       'settings.cancelNotebookNetworkSetup',
+      'settings.cancelSpeechTest',
       'settings.cancelXaiOAuthLogin',
       'settings.checkEnvironment',
+      'settings.codeBuddyAccount',
       'settings.createDeviceCredential',
       'settings.createSkill',
       'settings.createWslSupportHandoff',
@@ -663,6 +789,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.getClassification',
       'settings.getConnectorDetail',
       'settings.getGitHubTokenStatus',
+      'settings.getImageModels',
       'settings.getLocalShellRuntimePreference',
       'settings.getNotebookNetworkStatus',
       'settings.getPackageMirror',
@@ -671,28 +798,41 @@ describe('preload bridge — public surface inventory', () => {
       'settings.getSkillDetail',
       'settings.getSkillMarketplaceBatch',
       'settings.getSkillMarketplaceDetail',
+      'settings.getSourceLinkImage',
+      'settings.getSourceLinkMetadata',
+      'settings.getSpeechModels',
       'settings.getWsl2BashPreviewStatus',
       'settings.getWslSetupStatus',
       'settings.importAgentHomeSkills',
       'settings.importSkill',
       'settings.importSkillZip',
       'settings.importSkillZipBatch',
+      'settings.inspectSkillMarketplaceSource',
       'settings.installClaude',
       'settings.installCodeBuddy',
       'settings.installCodex',
       'settings.installMissingWslDependencies',
       'settings.installNotebookNetwork',
       'settings.installOpencode',
+      'settings.installPi',
       'settings.installRecommendedWslDistro',
       'settings.installSkillMarketplace',
       'settings.installWslPlatform',
       'settings.isEncryptionAvailable',
       'settings.isNpmAvailable',
+      'settings.labBeginLogin',
+      'settings.labCancelLogin',
+      'settings.labCheck',
+      'settings.labLogout',
+      'settings.labRefresh',
+      'settings.labSetServer',
+      'settings.labWaitLogin',
       'settings.listAgentHomeSkills',
       'settings.listAppIcons',
       'settings.listConnectors',
       'settings.listDeviceCredentials',
       'settings.listSkillMarketplace',
+      'settings.listSkillMarketplaceSources',
       'settings.listSkillSources',
       'settings.listSkills',
       'settings.loginIsolatedClaude',
@@ -714,18 +854,22 @@ describe('preload bridge — public surface inventory', () => {
       'settings.onSkillCatalogChanged',
       'settings.onSkillImportApprovalRequest',
       'settings.onSkillImportApprovalSettled',
+      'settings.onTeamNotificationsChanged',
       'settings.onWslSetupChanged',
       'settings.openWslTerminal',
+      'settings.organizationSkill',
       'settings.previewAgentHomeSkill',
       'settings.previewCustomServerTemplateExport',
       'settings.previewGitHubSkill',
       'settings.previewSkillZip',
       'settings.probeWslSetup',
+      'settings.refreshImageModelCatalog',
       'settings.refreshProviderModels',
       'settings.removeCustomServer',
       'settings.removeDeviceCredential',
       'settings.removeGitHubToken',
       'settings.removeNotebookNetwork',
+      'settings.removeSkillMarketplaceSource',
       'settings.removeSkillSource',
       'settings.replayConnectorApproval',
       'settings.replayPendingConnectorApprovals',
@@ -735,6 +879,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.respondConnectorApproval',
       'settings.respondConnectorCredentialRequest',
       'settings.respondSkillImportApproval',
+      'settings.restoreCodexSubscriptionTransport',
       'settings.retryConnectorProjection',
       'settings.retryCustomServer',
       'settings.reviewNotebookPrivateDestination',
@@ -760,9 +905,9 @@ describe('preload bridge — public surface inventory', () => {
       'settings.setOpenAlexCredential',
       'settings.setPackageMirror',
       'settings.setProjectFilesFilter',
+      'settings.setPromptOptimizationModel',
       'settings.setReasoningEffort',
       'settings.setReviewerModel',
-      'settings.setSemanticScholarCredential',
       'settings.setSessionDetailsModel',
       'settings.setShowNotificationContent',
       'settings.setSkillEnabled',
@@ -773,15 +918,28 @@ describe('preload bridge — public surface inventory', () => {
       'settings.startSkillMarketplaceBatch',
       'settings.stopSkillMarketplaceBatch',
       'settings.switchLocalShellToPowerShell',
+      'settings.teamCallPoints',
+      'settings.teamNotificationsAckSkillChanges',
+      'settings.teamNotificationsGetDetail',
+      'settings.teamNotificationsGetSnapshot',
+      'settings.teamNotificationsLoadMore',
+      'settings.teamNotificationsMarkRead',
+      'settings.teamNotificationsNotifyOnline',
+      'settings.teamNotificationsRefresh',
       'settings.testClassification',
+      'settings.testImageModel',
+      'settings.testSpeechModel',
       'settings.uninstallClaude',
       'settings.uninstallCodeBuddy',
       'settings.uninstallCodex',
       'settings.uninstallOpencode',
+      'settings.uninstallPi',
       'settings.updateClassification',
       'settings.updateCustomServer',
       'settings.updateDeviceCredential',
+      'settings.updateImageModels',
       'settings.updateSkill',
+      'settings.updateSpeechModels',
       'settings.upsertProvider',
       'settings.useWsl2Bash',
       'settings.validateOpenAlexCredential',
@@ -808,6 +966,7 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.exportContributionTemplate',
       'specialist.exportSpecialist',
       'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
       'specialist.inspectGitHubMarketplaceSource',
       'specialist.installMarketplace',
@@ -830,9 +989,13 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update',
+      'speech.cancelReadAnswer',
+      'speech.readAnswerPcmChunk',
+      'speech.readAnswerSegment',
       'storage.acceptMissingDataRoot',
       'storage.ackDataRootHandoffFlush',
       'storage.cancelMigrate',
+      'storage.clearNotebookCache',
       'storage.commitAndRelaunch',
       'storage.detectActive',
       'storage.discardMigratedCopy',
@@ -862,9 +1025,11 @@ describe('preload bridge — public surface inventory', () => {
       'update.getStatus',
       'update.onProgress',
       'update.onStatus',
+      'update.openProcessManager',
       'update.recheck',
       'update.recover',
       'update.revealInstaller',
+      'update.setAutomaticDownloads',
       'uploads.abortTransfer',
       'uploads.appendTransfer',
       'uploads.beginTransfer',
@@ -878,14 +1043,17 @@ describe('preload bridge — public surface inventory', () => {
       'uploads.recoverDraft',
       'uploads.stageLocalFile',
       'uploads.stageLocalPath',
+      'window.announceInterfaceScaleShortcutReady',
       'window.announceWindowFindAppearance',
       'window.announceWindowFindContentReady',
+      'window.announceWindowFindQueryReady',
       'window.announceWindowFindReady',
       'window.clearFind',
       'window.close',
       'window.closeFind',
       'window.findInPage',
       'window.isFullScreen',
+      'window.microphoneAccess',
       'window.onCloseActivePane',
       'window.onCloseConfirmDismiss',
       'window.onCloseConfirmRequest',
@@ -894,8 +1062,14 @@ describe('preload bridge — public surface inventory', () => {
       'window.onFullScreenChanged',
       'window.onHideWindowFind',
       'window.onInterfaceScaleShortcut',
+      'window.onInterfaceScaleShortcutIntent',
       'window.onShowWindowFind',
       'window.onWindowFindAppearance',
+      'window.onWindowFindQuery',
+      'window.onWindowFindRefreshDone',
+      'window.openConnectMobile',
+      'window.openMicrophoneSettings',
+      'window.refreshWindowFind',
       'window.sendCloseConfirmResponse',
       'window.setZoomFactor',
       'window.showTitleBarMenu',
@@ -1001,6 +1175,7 @@ describe('preload bridge — core renderer contract catalog', () => {
       'literature',
       'memory',
       'logs',
+      'resource-recording',
       'managed-file-versions',
       'network',
       'notifications',
@@ -1016,6 +1191,7 @@ describe('preload bridge — core renderer contract catalog', () => {
       'remote-access',
       'reviewer',
       'sessions',
+      'speech',
       'side-chat',
       'storage',
       'update',
@@ -1039,7 +1215,12 @@ describe('preload bridge — core renderer contract catalog', () => {
     for (const contract of requestContracts) {
       invokeMock.mockClear()
       getPathForFileMock.mockReturnValue('/data/catalog.csv')
-      const args = contract.publicPath === 'uploads.stageLocalFile' ? [localFile, {}] : []
+      const args =
+        contract.publicPath === 'uploads.stageLocalFile'
+          ? [localFile, {}]
+          : contract.publicPath === 'packageAttachments.expandDroppedPaths'
+            ? [[localFile], 'd4f45196-6602-4358-ab3d-eb258ec85bcc']
+            : []
 
       await getApiCallable(contract.publicPath)(...args)
 
@@ -1232,6 +1413,22 @@ describe('preload bridge — core renderer contract catalog', () => {
     expect(invokeMock).toHaveBeenCalledWith('sessions:save-session', { id: 'session-1' })
   })
 
+  it.each([
+    'session-size-limit',
+    'session-revision-conflict',
+    'desktop-runtime-disconnected',
+    'desktop-runtime-not-submitted'
+  ])('keeps %s in a contextBridge-safe Session rejection', async (code) => {
+    const failure = { code, message: 'Reviewed Session failure.' }
+    invokeMock.mockResolvedValueOnce({ ok: false, error: failure })
+    const rejected = await Promise.resolve(api.sessions.saveSession({ id: 'session-1' })).catch(
+      (error: unknown) => error
+    )
+    expect(rejected).not.toBeInstanceOf(Error)
+    expect(rejected).toEqual(failure)
+    expect(JSON.parse(JSON.stringify(rejected))).toEqual(failure)
+  })
+
   it('restores a details-conflict rejection from the Session edit IPC outcome', async () => {
     invokeMock.mockResolvedValueOnce({
       ok: false,
@@ -1351,6 +1548,42 @@ describe('preload bridge — window find IPC channels', () => {
     api.window.announceWindowFindContentReady?.()
 
     expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-content-ready')
+  })
+
+  it('forwards window find query events and readiness acks', () => {
+    const queryListener = vi.fn()
+    api.window.onWindowFindQuery?.(queryListener)
+    api.window.announceWindowFindQueryReady?.({ queryId: 7, reexpanded: true })
+
+    expect(onMock).toHaveBeenCalledWith('window:find-query', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-query-ready', {
+      queryId: 7,
+      reexpanded: true
+    })
+
+    const wrappedQueryListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-query'
+    )?.[1] as ((event: unknown, query: unknown) => void) | undefined
+    const payload = { queryId: 7, text: 'needle' }
+    wrappedQueryListener?.({}, payload)
+
+    expect(queryListener).toHaveBeenCalledWith(payload)
+  })
+
+  it('forwards window find highlight refresh triggers and completion notifications', () => {
+    const doneListener = vi.fn()
+    api.window.onWindowFindRefreshDone?.(doneListener)
+    api.window.refreshWindowFind?.('reset')
+
+    expect(onMock).toHaveBeenCalledWith('window:find-refresh-done', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-refresh', 'reset')
+
+    const wrappedDoneListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-refresh-done'
+    )?.[1] as ((event: unknown, phase: unknown) => void) | undefined
+    wrappedDoneListener?.({}, 'scan')
+
+    expect(doneListener).toHaveBeenCalledWith('scan')
   })
 
   it('forwards renderer theme changes to main as a typed appearance payload', () => {
@@ -1508,6 +1741,12 @@ const cases: ForwardingCase[] = [
     invoke: (a) => a.sessions.loadAll(),
     channel: 'sessions:load-all',
     args: []
+  },
+  {
+    name: 'sessions.loadHistoryPage → sessions:load-history-page',
+    invoke: (a) => a.sessions.loadHistoryPage(sampleDeleteSession),
+    channel: 'sessions:load-history-page',
+    args: [sampleDeleteSession]
   },
   {
     name: 'sessions.loadOne → sessions:load-one',
@@ -1780,6 +2019,30 @@ const cases: ForwardingCase[] = [
     invoke: (a) => a.settings.removeSkillSource({ id: 'saved' }),
     channel: 'settings:remove-skill-source',
     args: [{ id: 'saved' }]
+  },
+  {
+    name: 'settings.listSkillMarketplaceSources',
+    invoke: (a) => a.settings.listSkillMarketplaceSources(),
+    channel: 'settings:list-skill-marketplace-sources',
+    args: []
+  },
+  {
+    name: 'settings.inspectSkillMarketplaceSource',
+    invoke: (a) => a.settings.inspectSkillMarketplaceSource({ url: 'o/r' }),
+    channel: 'settings:inspect-skill-marketplace-source',
+    args: [{ url: 'o/r' }]
+  },
+  {
+    name: 'settings.addSkillMarketplaceSource',
+    invoke: (a) => a.settings.addSkillMarketplaceSource({ candidateToken: 'tok' }),
+    channel: 'settings:add-skill-marketplace-source',
+    args: [{ candidateToken: 'tok' }]
+  },
+  {
+    name: 'settings.removeSkillMarketplaceSource',
+    invoke: (a) => a.settings.removeSkillMarketplaceSource({ sourceId: 'github-1' }),
+    channel: 'settings:remove-skill-marketplace-source',
+    args: [{ sourceId: 'github-1' }]
   },
   // command-line launcher install/uninstall/status
   {

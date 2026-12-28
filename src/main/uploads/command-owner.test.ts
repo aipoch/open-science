@@ -53,6 +53,42 @@ describe('upload command owner', () => {
     await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true })))
   })
 
+  it('issues a Web receipt only after verifying the copied draft', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'verified-draft-'))
+    temporaryRoots.push(root)
+    const sourcePath = join(root, 'notes.txt')
+    await writeFile(sourcePath, 'note')
+    const owner = createUploadCommandOwner(new UploadRepository(root))
+    const leases = new ApplicationCallerLeaseRegistry()
+    const context = createWebCallerContext('attachment-browser')
+    const caller = { context, ownedLease: leases.acquire(context) }
+    const request = { transferId: 'verified-note', sourcePath, name: 'notes.txt', size: 4 }
+    const staged = await owner.stageVerifiedDraft(
+      invocationFor(caller, [request]),
+      async (draft) => {
+        expect(draft.draftReceipt).toBeUndefined()
+        expect(await readFile(draft.path, 'utf8')).toBe('note')
+      }
+    )
+    expect(staged.draftReceipt).toBeTruthy()
+    await expect(
+      owner.recoverDraft(invocationFor(caller, [{ receipt: staged.draftReceipt! }]))
+    ).resolves.toMatchObject({ id: staged.id })
+
+    let rejectedPath: string | undefined
+    await expect(
+      owner.stageVerifiedDraft(
+        invocationFor(caller, [{ ...request, transferId: 'rejected-note' }]),
+        async (draft) => {
+          rejectedPath = draft.path
+          throw new Error('Verification rejected the staged draft.')
+        }
+      )
+    ).rejects.toThrow('Verification rejected the staged draft.')
+    expect(rejectedPath).toBeDefined()
+    await expect(stat(rejectedPath!)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('revalidates completed draft uploads only for the original Web client and current file identity', async () => {
     const root = await mkdtemp(join(tmpdir(), 'draft-receipt-'))
     temporaryRoots.push(root)

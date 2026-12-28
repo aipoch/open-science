@@ -1,8 +1,10 @@
-import { EventEmitter } from 'node:events'
-import { closeSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
+import { closeSync, openSync, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -17,6 +19,7 @@ import {
   isProcessAlive,
   openLaunchLog,
   parseCliArgs,
+  readLogTail,
   runCli,
   reportCliError,
   statusCommand,
@@ -35,6 +38,8 @@ import {
   TOKEN_FILE
 } from './config-root.mjs'
 import { connectToOpenScience } from '../packages/open-science/index.mjs'
+
+import { startLaunchLogReader } from '../packages/open-science/launch-log.mjs'
 
 // A running daemon's on-disk state, as findServiceState would return it.
 const RUNNING_STATE = { pid: 4242, port: 44100, configRoot: '/tmp/os-config' }
@@ -224,7 +229,14 @@ describe('C01 automatic service discovery', () => {
       await withCandidates(preferred, async ({ deps, devRoot }) => {
         await statusCommand({ json: true, configRoot: devRoot }, deps)
         if (preferred === 'dead')
-          expect(JSON.parse(deps.log.mock.calls[0][0])).toEqual({ running: false })
+          expect(JSON.parse(deps.log.mock.calls[0][0])).toMatchObject({
+            running: false,
+            upgrade: {
+              profile: devRoot,
+              backend: { status: 'stopped', instance: null },
+              registry: { status: 'unchecked' }
+            }
+          })
         else
           expect(JSON.parse(deps.log.mock.calls[0][0])).toMatchObject({
             configRoot: devRoot,
@@ -406,6 +418,129 @@ describe('terminateDaemon', () => {
 })
 
 describe('headless startup', () => {
+  it('keeps the requested Profile when backend discovery fails', async () => {
+    const profile = join(tmpdir(), 'missing-backend-profile')
+    const deps = {
+      ...makeDeps({ findServiceState: vi.fn().mockResolvedValue(undefined) }),
+      locateBackend: vi.fn().mockRejectedValue(new Error('Private backend discovery detail'))
+    }
+    await expect(startCommand({ configRoot: profile, open: false }, deps)).rejects.toMatchObject({
+      code: 'service_start_blocked',
+      configRoot: profile,
+      next: [expect.objectContaining({ argv: expect.arrayContaining(['--profile', profile]) })],
+      message: expect.not.stringContaining('Private backend discovery detail')
+    })
+  })
+
+  it('pins the reader bootstrap at launch and ignores executable paths in control messages', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'launch-log-bootstrap-'))
+    const entry = join(root, 'out/backend/index.cjs')
+    const injected = join(root, 'injected.cjs')
+    const marker = join(root, 'executed')
+    await writeFile(
+      join(root, 'installation-startup.cjs'),
+      "exports.protectInstallationStartup=()=>{throw Error('invalid owner')}"
+    )
+    await writeFile(
+      injected,
+      `require('node:fs').writeFileSync(${JSON.stringify(marker)},'executed')`
+    )
+    const fd = openSync(join(root, 'log'), 'w')
+    const reader = await startLaunchLogReader(process.execPath, fd, {
+      entryPath: entry,
+      packaged: true
+    })
+    try {
+      const reply = once(reader.control, 'data')
+      reader.control.write(
+        JSON.stringify({ bootstrapPath: injected, entryPath: injected, owner: {} }) + '\n'
+      )
+      expect(String((await reply)[0])).toBe('failed\n')
+      expect(existsSync(marker)).toBe(false)
+      reader.input.write('diagnostics survive rejected ownership')
+    } finally {
+      reader.input.end()
+      reader.control.destroy()
+      await reader.closed
+      expect(await readFile(join(root, 'log'), 'utf8')).toContain(
+        'diagnostics survive rejected ownership'
+      )
+      closeSync(fd)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('caps combined native output and drains the writer after its launcher exits', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'open-science-detached-log-'))
+    const path = join(directory, 'launch.log')
+    const writer = join(directory, 'writer.cjs')
+    try {
+      await writeFile(
+        writer,
+        `
+        const fs = require('node:fs')
+        const deadline = Date.now() + 10000
+        const timer = setInterval(() => {
+          if (Date.now() > deadline) process.exit(1)
+          if (!fs.existsSync('go')) return
+          clearInterval(timer)
+          process.stdout.write(Buffer.alloc(3 * 1024 * 1024, 65), () => {
+            process.stderr.write(Buffer.alloc(4 * 1024 * 1024, 66), () => fs.writeFileSync('done', 'ok'))
+          })
+        }, 20)
+      `
+      )
+      const moduleUrl = pathToFileURL(resolve('packages/open-science/launch-log.mjs')).href
+      const launcher = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `
+        import { spawn } from 'node:child_process'
+        import { closeSync, openSync } from 'node:fs'
+        import { startLaunchLogReader } from ${JSON.stringify(moduleUrl)}
+        const fd = openSync('launch.log', 'wx', 0o600)
+        const capture = await startLaunchLogReader(process.execPath, fd, {entryPath: 'writer.cjs', packaged: true})
+        closeSync(fd)
+        const child = spawn(process.execPath, ['writer.cjs'], {
+          detached: true, windowsHide: true, stdio: ['ignore', capture.input, capture.input]
+        })
+        child.unref()
+        capture.input.destroy()
+        capture.control.destroy()
+      `
+        ],
+        { cwd: directory, stdio: 'ignore', windowsHide: true }
+      )
+      expect(await once(launcher, 'exit')).toEqual([0, null])
+      await writeFile(join(directory, 'go'), '')
+      await vi.waitFor(
+        async () => expect(await readFile(join(directory, 'done'), 'utf8')).toBe('ok'),
+        { timeout: 5000 }
+      )
+      const output = await readFile(path)
+      expect(output.length).toBe(5 * 1024 * 1024)
+      expect(output[0]).toBe(65)
+      expect(output.at(-1)).toBe(66)
+    } finally {
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 })
+    }
+  }, 15000)
+
+  it('bounds startup diagnostics even when the daemon emits one long line', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'open-science-cli-tail-'))
+    const path = join(directory, 'daemon.log')
+    try {
+      await writeFile(path, 'x'.repeat(128 * 1024) + '\r\nlatest error')
+      const tail = await readLogTail(path)
+      expect(tail.length).toBeLessThanOrEqual(64 * 1024)
+      expect(tail).toMatch(/x\nlatest error$/)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('refuses to overwrite another launch diagnostic log', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'open-science-cli-log-'))
     const logPath = join(directory, 'cli-daemon.log')
@@ -464,6 +599,24 @@ describe('headless startup', () => {
     ).toEqual(['backend.cjs', '--development', '--password-store=gnome-libsecret', '--serve=44100'])
   })
 
+  it('allows a cold service to become ready after thirty seconds', async () => {
+    let now = 0
+    const deps = makeDeps({
+      now: vi.fn(() => now),
+      sleep: vi.fn(async (ms: number) => {
+        now += ms
+      }),
+      findServiceState: vi.fn(async () => (now >= 45_000 ? RUNNING_STATE : undefined))
+    })
+    await expect(waitForStartup('/tmp/os-config', new EventEmitter(), deps)).resolves.toEqual({
+      kind: 'ready',
+      state: RUNNING_STATE
+    })
+    expect(now).toBe(45_000)
+    expect(parseCliArgs(['start', '--timeout-ms', '60000']).options.timeoutMs).toBe(60_000)
+    expect(() => parseCliArgs(['start', '--timeout-ms', '1', '--cancel-on-timeout'])).toThrow()
+  })
+
   it('stops waiting as soon as the packaged app exits', async () => {
     const child = new EventEmitter()
     const deps = makeDeps({
@@ -499,12 +652,14 @@ describe('headless startup', () => {
     expect(findServiceState).toHaveBeenCalledTimes(2)
   })
 
-  it('reports the actual Node startup error without Chromium workaround advice', () => {
+  it('reports the Node process exit and keeps raw startup details in the local log', () => {
     const message = formatStartupFailure(
       { kind: 'exit', code: 1, signal: null },
       'OS vault is locked'
     )
-    expect(message).toContain('OS vault is locked')
+    expect(message).toContain('exit code 1')
+    expect(message).toContain('Inspect the local startup log for details.')
+    expect(message).not.toContain('OS vault is locked')
     expect(message).not.toContain('--no-sandbox')
   })
 })

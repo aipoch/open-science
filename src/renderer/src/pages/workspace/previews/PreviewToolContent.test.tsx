@@ -75,8 +75,27 @@ vi.mock('../NotebookPreview', () => ({
 vi.mock('../ProjectFilesView', () => ({
   ProjectFilesView: (): React.JSX.Element => <div data-testid="project-files">files</div>
 }))
+vi.mock('../SessionArtifactsPreview', () => ({
+  SessionArtifactsPreview: ({
+    item,
+    isActive
+  }: {
+    item: PreviewToolItem
+    isActive?: boolean
+  }): React.JSX.Element => (
+    <div
+      data-testid="session-artifacts-preview"
+      data-session={item.sessionId}
+      data-active={isActive}
+    />
+  )
+}))
 vi.mock('../ProjectComputeInbox', () => ({
-  ProjectComputeInbox: (): React.JSX.Element => <div data-testid="project-compute">compute</div>
+  ProjectComputeInbox: ({ isActive }: { isActive: boolean }): React.JSX.Element => (
+    <div data-testid="project-compute" data-active={isActive}>
+      compute
+    </div>
+  )
 }))
 vi.mock('../SessionReviewerPanel', () => ({
   SessionReviewerPanel: ({
@@ -163,6 +182,20 @@ describe('PreviewToolContent', () => {
     expect(render(createItem({ toolKind: 'files' }))).toContain('data-testid="project-files"')
   })
 
+  it('routes the Session Artifacts tool to the session-scoped view with its visibility', () => {
+    const item = createItem({
+      toolKind: 'session-artifacts',
+      projectId: 'project-1',
+      sessionId: 'session-9'
+    })
+    expect(renderToStaticMarkup(<PreviewToolContent item={item} isActive={false} />)).toContain(
+      'data-testid="session-artifacts-preview" data-session="session-9" data-active="false"'
+    )
+    expect(renderToStaticMarkup(<PreviewToolContent item={item} isActive={true} />)).toContain(
+      'data-active="true"'
+    )
+  })
+
   it('passes the project and inactive state through the lazy Library boundary', async () => {
     const container = document.createElement('div')
     const root = createRoot(container)
@@ -188,7 +221,13 @@ describe('PreviewToolContent', () => {
   })
 
   it('routes Project Compute through a project-scoped remount boundary', () => {
-    expect(render(createItem({ toolKind: 'compute' }))).toContain('data-testid="project-compute"')
+    const compute = createItem({ toolKind: 'compute' })
+    expect(renderToStaticMarkup(<PreviewToolContent item={compute} isActive={false} />)).toContain(
+      'data-testid="project-compute" data-active="false"'
+    )
+    expect(renderToStaticMarkup(<PreviewToolContent item={compute} isActive={true} />)).toContain(
+      'data-testid="project-compute" data-active="true"'
+    )
   })
 
   it('shows the reviewer empty state when the requested session has no reviews', () => {

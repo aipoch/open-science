@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { act, useImperativeHandle, type ReactNode, type Ref } from 'react'
 import type { SettingsPageHandle } from './pages/settings/SettingsPage'
+import type { SessionWriteIssue } from './lib/session-persistence/session-write-recovery'
 import { createRoot, type Root } from 'react-dom/client'
 import { i18next } from './i18n'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { WindowsTitleBar } from '@/components/WindowsTitleBar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../shared/web-caller-location'
+import {
+  WEB_EVENTS_OPEN_EVENT,
+  WEB_EVENT_SURFACE_ATTRIBUTE,
+  WEB_EVENT_CONSUMERS_READY_EVENT
+} from '../../shared/web-event-connection'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 
 const mocks = vi.hoisted(() => {
@@ -79,6 +86,7 @@ const mocks = vi.hoisted(() => {
       panelState: 'collapsed' as 'open' | 'collapsed'
     },
     projects: [{ id: 'project-1', archivedAt: undefined }],
+    projectLoadError: undefined as string | undefined,
     loadProjects: vi.fn().mockResolvedValue(undefined),
     loadDeletionCleanup: vi.fn().mockResolvedValue(undefined),
     deepLinkNavigation: vi.fn(),
@@ -89,6 +97,7 @@ const mocks = vi.hoisted(() => {
     })),
     initUpdates: vi.fn(),
     openSessionById: vi.fn(),
+    openSession: vi.fn(),
     requestSettingsLeave: vi.fn((leave: () => void) => leave()),
     notificationNudgeBox,
     notifications: {
@@ -126,8 +135,13 @@ const mocks = vi.hoisted(() => {
       loadWarning: undefined as string | undefined,
       writeError: undefined as string | undefined,
       writeErrorRetryable: true,
+      isCheckingWrites: false,
+      isRetryingWrites: false,
+      writeIssues: [] as SessionWriteIssue[],
+      discardWrite: vi.fn().mockResolvedValue(undefined),
       persistenceBlockedSessionIds: [] as string[],
       reportSessionSizeLimit: vi.fn(),
+      reviewWriteIssues: vi.fn(),
       dismissLoadWarning: vi.fn(),
       dismissWriteWarning: vi.fn(),
       startNewConversationAfterSizeLimit: vi.fn(),
@@ -158,7 +172,6 @@ const mocks = vi.hoisted(() => {
     closeActiveModal: {
       handler: undefined as (() => 'handled' | 'close-preview' | 'close-base') | undefined
     },
-    sideChatParentSessionIds: new Set<string>(),
     presentationProps: {
       settings: undefined as
         { sessionLoadError?: string; onRetryCatalogRecovery?: () => void } | undefined,
@@ -172,6 +185,9 @@ const mocks = vi.hoisted(() => {
         | {
             isPreviewPresentationActive?: boolean
             persistenceBlockedSessionIds?: readonly string[]
+            persistenceWriteIssues?: readonly SessionWriteIssue[]
+            onRetryPersistence?: (target: string) => void
+            onDiscardPersistence?: (issue: SessionWriteIssue) => void
             onSessionSizeLimit?: (sessionId: string) => void
           }
         | undefined
@@ -217,7 +233,11 @@ vi.mock('@/stores/navigation-store', () => ({
     <T,>(selector: (state: typeof mocks.navigation) => T): T => selector(mocks.navigation),
     // Notification navigation reaches the store imperatively (outside React) via getState().
     {
-      getState: () => ({ ...mocks.navigation, openSessionById: mocks.openSessionById }),
+      getState: () => ({
+        ...mocks.navigation,
+        openSessionById: mocks.openSessionById,
+        openSession: mocks.openSession
+      }),
       subscribe: (
         listener: (state: typeof mocks.navigation, previousState: typeof mocks.navigation) => void
       ) => {
@@ -251,19 +271,23 @@ vi.mock('@/stores/project-store', () => ({
   useProjectStore: <T,>(
     selector: (state: {
       projects: typeof mocks.projects
+      loadError: typeof mocks.projectLoadError
       loadProjects: typeof mocks.loadProjects
       loadDeletionCleanup: typeof mocks.loadDeletionCleanup
     }) => T
   ): T =>
     selector({
       projects: mocks.projects,
+      loadError: mocks.projectLoadError,
       loadProjects: mocks.loadProjects,
       loadDeletionCleanup: mocks.loadDeletionCleanup
     })
 }))
 vi.mock('@/stores/settings-store', () => ({
-  useSettingsStore: <T,>(selector: (state: typeof mocks.settings) => T): T =>
-    selector(mocks.settings)
+  useSettingsStore: Object.assign(
+    <T,>(selector: (state: typeof mocks.settings) => T): T => selector(mocks.settings),
+    { getState: () => mocks.settings }
+  )
 }))
 vi.mock('@/stores/skill-import-store', () => ({
   useSkillImportStore: <T,>(selector: (state: typeof mocks.skillImport) => T): T =>
@@ -326,6 +350,7 @@ vi.mock('@/components/PermissionUndoSnackbar', () => ({
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   WorkspaceAgentRuntimeProvider: ({ children }: { children: ReactNode }): ReactNode => children,
   useWorkspaceAgentRuntime: () => ({
+    sessionCleanups: {},
     pendingPermissions: [],
     promptInFlightSessionIds: [],
     sendPreparationInFlightSessionIds: [],
@@ -444,12 +469,18 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
   WorkspacePage: ({
     isSessionPersistenceReady,
     persistenceBlockedSessionIds,
+    persistenceWriteIssues,
+    onRetryPersistence,
+    onDiscardPersistence,
     onSessionSizeLimit,
     canDeleteConversations,
     isPreviewPresentationActive
   }: {
     isSessionPersistenceReady: boolean
     persistenceBlockedSessionIds?: readonly string[]
+    persistenceWriteIssues?: readonly SessionWriteIssue[]
+    onRetryPersistence?: (target: string) => void
+    onDiscardPersistence?: (issue: SessionWriteIssue) => void
     onSessionSizeLimit?: (sessionId: string) => void
     canDeleteConversations: boolean
     isPreviewPresentationActive?: boolean
@@ -459,6 +490,9 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
         mocks.presentationProps.workspace = {
           isPreviewPresentationActive,
           persistenceBlockedSessionIds,
+          persistenceWriteIssues,
+          onRetryPersistence,
+          onDiscardPersistence,
           onSessionSizeLimit
         }
       }}
@@ -469,8 +503,7 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
   )
 }))
 vi.mock('@/pages/workspace/use-side-chat-controller', () => ({
-  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children,
-  useOpenSideChatParentSessionIds: (): ReadonlySet<string> => mocks.sideChatParentSessionIds
+  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children
 }))
 
 import { useStorageInfoStore } from '@/stores/storage-info-store'
@@ -503,6 +536,7 @@ describe('App startup routing', () => {
     mocks.settings.isLoaded = false
     mocks.settings.isLoading = false
     mocks.settings.loadError = undefined
+    mocks.projectLoadError = undefined
     mocks.settings.onboardingCompletedAt = undefined
     mocks.settings.isSettingsOpen = false
     mocks.settings.load.mockReset().mockResolvedValue(true)
@@ -537,6 +571,12 @@ describe('App startup routing', () => {
     mocks.sessionPersistence.loadWarning = undefined
     mocks.sessionPersistence.writeError = undefined
     mocks.sessionPersistence.writeErrorRetryable = true
+    mocks.sessionPersistence.isCheckingWrites = false
+    mocks.sessionPersistence.isRetryingWrites = false
+    mocks.sessionPersistence.writeIssues = []
+    mocks.sessionPersistence.discardWrite.mockClear()
+    mocks.sessionPersistence.reviewWriteIssues.mockClear()
+    mocks.openSession.mockClear()
     mocks.sessionPersistence.persistenceBlockedSessionIds = []
     mocks.sessionPersistence.reportSessionSizeLimit.mockClear()
     mocks.update.isDialogOpen = false
@@ -629,7 +669,6 @@ describe('App startup routing', () => {
     mocks.literaturePage.renderCount = 0
     mocks.homePage.props = undefined
     mocks.closeActiveModal.handler = undefined
-    mocks.sideChatParentSessionIds.clear()
     for (const key of Object.keys(mocks.presentationProps) as Array<
       keyof typeof mocks.presentationProps
     >) {
@@ -1088,6 +1127,14 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.skillImportApproval?.active).toBe(false)
   })
 
+  it('replays pending connector credentials after the Web event stream reconnects', async () => {
+    await render()
+    const replay = vi.mocked(window.api.settings.replayPendingConnectorCredentialRequests!)
+    expect(replay).toHaveBeenCalledOnce()
+    window.dispatchEvent(new Event(WEB_EVENTS_OPEN_EVENT))
+    expect(replay).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps Session credential recovery in the workspace and reserves the dialog for sessionless calls', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
@@ -1106,10 +1153,9 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.workspace?.isPreviewPresentationActive).toBe(false)
   })
 
-  it('presents main approvals even when a Side chat is open', async () => {
+  it('keeps the workspace and global search inactive during a main approval', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
-    mocks.sideChatParentSessionIds.add('side-chat-session')
     mocks.compute.pendingApprovals = [{ id: 'compute', sessionId: 'side-chat-session' }]
     await render()
 
@@ -1152,6 +1198,47 @@ describe('App startup routing', () => {
     dialog.remove()
     expect(mocks.settings.openSettings).toHaveBeenCalledOnce()
   })
+
+  it.each([
+    ['darwin', 'Dismiss'],
+    ['linux', 'Dismiss'],
+    ['linux', 'View updates']
+  ] as const)(
+    'handles an interrupted %s open with %s and clears its launch marker',
+    async (platform, action) => {
+      const originalUrl = window.location.href
+      const { jsdom } = globalThis as unknown as {
+        jsdom: { reconfigure: (options: { url: string }) => void }
+      }
+      try {
+        jsdom.reconfigure({ url: 'file:///app/index.html#update-open-interrupted' })
+        window.api.platform = platform
+        mocks.settings.isLoaded = true
+        await render()
+        const message = Array.from(container.querySelectorAll('[role="status"]')).find((node) =>
+          node.textContent?.includes('Reopen your file or link')
+        )
+        const notice = platform === 'linux' ? message?.closest('[data-bottom-notice]') : message
+        expect(
+          notice?.closest(
+            platform === 'linux' ? '[data-bottom-notice-stack]' : '[data-action-toast-stack]'
+          )
+        ).toBeTruthy()
+        expect(mocks.update.isDialogOpen).toBe(false)
+        const button = Array.from(notice!.querySelectorAll('button')).find(
+          (entry) => entry.getAttribute('aria-label') === action || entry.textContent === action
+        )
+        await act(async () => button!.click())
+        expect(notice!.isConnected).toBe(false)
+        expect(window.location.hash).toBe('')
+        if (action === 'View updates')
+          expect(mocks.settings.openSettingsToPanel).toHaveBeenCalledWith('general')
+        else expect(mocks.settings.openSettingsToPanel).not.toHaveBeenCalled()
+      } finally {
+        jsdom.reconfigure({ url: originalUrl })
+      }
+    }
+  )
 
   it('loads the update owner on first activation and retains it for its close lifecycle', async () => {
     mocks.settings.isLoaded = true
@@ -1399,11 +1486,15 @@ describe('App startup routing', () => {
       'min-h-svh',
       'items-center',
       'justify-center',
-      'bg-background'
+      'bg-transparent'
     ]) {
       expect(shell?.classList.contains(className)).toBe(true)
     }
     expect(container.querySelector('[data-testid="onboarding-page"]')).toBeNull()
+
+    const home = container.querySelector('[data-testid="home-page"]')
+    expect(home).not.toBeNull()
+    expect(home?.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
 
     await act(async () => {
       mocks.onboarding.pending = undefined
@@ -1459,8 +1550,12 @@ describe('App startup routing', () => {
 
     await render()
 
-    const shell = container.querySelector('[role="alert"]')
-    expect(shell?.textContent).toContain('Open-Science could not load settings. Retry to continue.')
+    const summary = container.querySelector('[role="alert"]')
+    const shell = summary?.closest('main')
+    expect(summary?.textContent).toContain(
+      'Open-Science could not load settings. Retry to continue.'
+    )
+    expect(summary?.querySelector('button, details')).toBeNull()
     expect(shell?.textContent).not.toContain('settings IPC unavailable')
     expect(shell?.querySelector('section > svg[aria-hidden="true"]')).not.toBeNull()
     expect(shell?.classList.contains('min-h-svh')).toBe(true)
@@ -1489,10 +1584,10 @@ describe('App startup routing', () => {
 
     await render()
 
-    expect(mocks.deepLinkNavigation).toHaveBeenCalledWith({
-      isHydrated: false,
-      isReady: false
-    })
+    expect(mocks.deepLinkNavigation).toHaveBeenCalledWith(
+      { isHydrated: false, isReady: false },
+      expect.any(Function)
+    )
   })
 
   it('allows navigation and target-validated deletion after a partial session load', async () => {
@@ -1508,10 +1603,10 @@ describe('App startup routing', () => {
     expect(mocks.lifecycleSync).toHaveBeenCalledWith({
       isSessionPersistenceHydrated: true
     })
-    expect(mocks.deepLinkNavigation).toHaveBeenCalledWith({
-      isHydrated: true,
-      isReady: false
-    })
+    expect(mocks.deepLinkNavigation).toHaveBeenCalledWith(
+      { isHydrated: true, isReady: false },
+      expect.any(Function)
+    )
     expect(
       container.querySelector<HTMLElement>('[data-testid="home-page"]')?.dataset.canDeleteProjects
     ).toBe('true')
@@ -1553,7 +1648,7 @@ describe('App startup routing', () => {
     expect(alert).not.toBeNull()
     expect(alert?.closest('[data-action-toast-stack]')).toBeNull()
     expect(alert?.classList.contains('bottom-3')).toBe(true)
-    expect(alert?.querySelector('section')?.classList.contains('bg-card')).toBe(true)
+    expect(alert?.querySelector('section')?.classList.contains('alert-card')).toBe(true)
     expect(alert?.classList.contains('bg-bg-000')).toBe(false)
     expect(alert?.classList.contains('bg-bg-100')).toBe(false)
     expect(container.querySelector('[data-testid="home-page"]')).not.toBeNull()
@@ -1563,6 +1658,7 @@ describe('App startup routing', () => {
     mocks.settings.isLoaded = true
     mocks.sessionPersistence.isHydrated = true
     mocks.sessionPersistence.isReady = false
+    mocks.projectLoadError = 'project list unavailable'
     mocks.loadProjects.mockClear()
 
     await render()
@@ -1716,7 +1812,7 @@ describe('App startup routing', () => {
     expect(mocks.settings.openSettingsToPanel).toHaveBeenCalledWith('runtimes')
   })
 
-  it('routes first-run users to onboarding after settings hydration', async () => {
+  it('shows onboarding over an inert home page after settings hydration', async () => {
     mocks.settings.isLoaded = true
     mocks.startupView = 'onboarding'
 
@@ -1727,7 +1823,31 @@ describe('App startup routing', () => {
     expect(envBanner).not.toBeNull()
     await act(async () => envBanner?.click())
     expect(mocks.environment.retry).toHaveBeenCalledOnce()
-    expect(container.querySelector('[data-testid="home-page"]')).toBeNull()
+    const home = container.querySelector('[data-testid="home-page"]')
+    expect(home).not.toBeNull()
+    expect(home?.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
+    expect(home?.getAttribute('data-can-delete-projects')).toBe('false')
+  })
+
+  it('connects local Web events during first-run setup after session hydration for safe data-root changes', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const ready = vi.fn()
+    window.addEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+    try {
+      mocks.startupView = 'onboarding'
+      mocks.settings.isLoaded = true
+      mocks.sessionPersistence.isHydrated = false
+      await render()
+      expect(ready).not.toHaveBeenCalled()
+      mocks.sessionPersistence.isHydrated = true
+      await act(async () => root.render(<App />))
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+    } finally {
+      window.removeEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+    }
   })
 
   it('uses lightweight storage status at startup and defers the full scan to onboarding', async () => {
@@ -1788,6 +1908,7 @@ describe('App startup routing', () => {
   })
 
   it('continues the startup animation while the initial session snapshot loads', async () => {
+    mocks.navigation.view = 'workspace'
     await render()
 
     const settingsLogo = container.querySelector<HTMLCanvasElement>(
@@ -1811,6 +1932,29 @@ describe('App startup routing', () => {
       shell?.querySelector<HTMLCanvasElement>('canvas[data-testid="open-science-logo-loader"]')
     ).toBe(settingsLogo)
     expect(container.querySelector('[data-testid="home-page"]')).toBeNull()
+  })
+
+  it('renders Home while the Session catalog hydrates', async () => {
+    mocks.settings.isLoaded = true
+    mocks.sessionPersistence.isHydrated = false
+    mocks.sessionPersistence.isLoading = true
+    mocks.sessionPersistence.isReady = false
+    mocks.sessionPersistence.canDeleteSessionsAndProjects = true
+    mocks.sessionPersistence.hasCompleteSessionCatalog = true
+
+    await render()
+
+    expect(container.querySelector('[data-testid="home-page"]')).not.toBeNull()
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="home-page"]')?.dataset.canDeleteProjects
+    ).toBe('false')
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="home-page"]')?.dataset
+        .hasCompleteSessionCatalog
+    ).toBe('false')
+    expect(
+      container.querySelector('[data-testid="session-persistence-startup-loading"]')
+    ).toBeNull()
   })
 
   it('loads startup services and renders Home with the shared overlays', async () => {
@@ -1928,6 +2072,128 @@ describe('App startup routing', () => {
 
     container.querySelector<HTMLButtonElement>('[data-testid="session-persistence-retry"]')?.click()
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a background Session storage check out of the global alert', async () => {
+    mocks.settings.isLoaded = true
+    mocks.sessionPersistence.isCheckingWrites = true
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:other',
+        sessionId: 'other',
+        projectId: 'project-1',
+        title: 'Background research',
+        kind: 'connection',
+        state: 'checking'
+      }
+    ]
+    await render()
+    expect(container.querySelector('[data-testid="session-persistence-alert"]')).toBeNull()
+    expect(mocks.openSession).not.toHaveBeenCalled()
+  })
+
+  it('requires an explicit confirmation to discard a particular Session’s retained changes', async () => {
+    mocks.settings.isLoaded = true
+    mocks.sessionPersistence.writeError =
+      'Some conversation changes could not be confirmed as saved.'
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:other',
+        sessionId: 'other',
+        projectId: 'project-1',
+        title: 'Background research',
+        kind: 'connection',
+        state: 'failed',
+        canDiscard: true
+      }
+    ]
+    mocks.navigation.view = 'workspace'
+    await render()
+    await act(async () =>
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
+    )
+    const dialog = document.querySelector('[data-testid="session-write-discard-dialog"]')!
+    expect(dialog.textContent).toContain('Background research')
+    expect(mocks.sessionPersistence.discardWrite).not.toHaveBeenCalled()
+    const confirm = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent === 'Discard changes'
+    )!
+    await act(async () => confirm.click())
+    expect(mocks.sessionPersistence.discardWrite).toHaveBeenCalledExactlyOnceWith('session:other')
+    expect(document.querySelector('[data-testid="session-write-discard-dialog"]')).toBeNull()
+  })
+
+  it('covers and resumes retained-write discard confirmation during Compute approval', async () => {
+    mocks.settings.isLoaded = true
+    mocks.sessionPersistence.writeError =
+      'Some conversation changes could not be confirmed as saved.'
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:other',
+        sessionId: 'other',
+        projectId: 'project-1',
+        title: 'Other conversation',
+        kind: 'connection',
+        state: 'failed',
+        canDiscard: true
+      }
+    ]
+    mocks.navigation.view = 'workspace'
+    await render()
+    await act(async () =>
+      mocks.presentationProps.workspace?.onDiscardPersistence?.(
+        mocks.sessionPersistence.writeIssues[0]
+      )
+    )
+    expect(document.querySelector('[data-testid="session-write-discard-dialog"]')).not.toBeNull()
+
+    mocks.compute.pendingApprovals = [{ id: 'compute', sessionId: 'compute-session' }]
+    await act(async () => root.render(<App />))
+    await vi.waitFor(() => expect(mocks.presentationProps.computeApproval?.active).toBe(true))
+    expect(document.querySelector('[data-testid="session-write-discard-dialog"]')).toBeNull()
+    expect(mocks.sessionPersistence.discardWrite).not.toHaveBeenCalled()
+
+    mocks.compute.pendingApprovals = []
+    await act(async () => root.render(<App />))
+    const dialog = document.querySelector('[data-testid="session-write-discard-dialog"]')!
+    expect(dialog.textContent).toContain('Other conversation')
+    await act(async () =>
+      [...dialog.querySelectorAll<HTMLButtonElement>('button')]
+        .find((button) => button.textContent === 'Discard changes')!
+        .click()
+    )
+    expect(mocks.sessionPersistence.discardWrite).toHaveBeenCalledExactlyOnceWith('session:other')
+  })
+
+  it('keeps the owning recovery command available in Workspace after dismissing a write warning', async () => {
+    mocks.settings.isLoaded = true
+    mocks.navigation.view = 'workspace'
+    mocks.sessionPersistence.writeError = undefined
+    mocks.sessionPersistence.persistenceBlockedSessionIds = ['session-1']
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:session-1',
+        sessionId: 'session-1',
+        projectId: 'project-1',
+        title: 'Conversation',
+        kind: 'conflict',
+        state: 'failed',
+        canDiscard: true,
+        reviewRequired: true
+      }
+    ]
+    await render()
+    expect(container.querySelector('[data-testid="session-persistence-alert"]')).toBeNull()
+    expect(mocks.presentationProps.workspace?.persistenceWriteIssues).toEqual(
+      mocks.sessionPersistence.writeIssues
+    )
+    mocks.presentationProps.workspace?.onRetryPersistence?.('session:session-1')
+    expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledExactlyOnceWith(
+      'session:session-1'
+    )
+    expect(mocks.sessionPersistence.discardWrite).not.toHaveBeenCalled()
   })
 
   it('offers a new conversation instead of retrying a Session size-limit failure', async () => {
@@ -2258,6 +2524,7 @@ describe('App startup routing', () => {
 
   const notificationUnavailableErrors = [
     "No handler registered for 'notifications:peek-pending-open-session'",
+    "Error invoking remote method 'notifications:peek-pending-open-session': DesktopRuntimeWriteNotSubmittedError: Desktop runtime is disconnected.",
     "Error invoking remote method 'notifications:peek-pending-open-session': Error: Desktop is recovering. This operation was not submitted."
   ]
 
@@ -2572,7 +2839,29 @@ describe('App startup routing', () => {
     mocks.settings.isLoaded = true
 
     await render()
+    mocks.sessionPersistence.writeIssues = [
+      {
+        target: 'session:one',
+        sessionId: 'one',
+        title: 'First notebook',
+        kind: 'storage',
+        state: 'failed'
+      },
+      {
+        target: 'session:two',
+        sessionId: 'two',
+        title: 'Second notebook',
+        kind: 'connection',
+        state: 'checking'
+      }
+    ]
     act(() => notifyFlushAborted({ reason: 'conflict' }))
+    expect(container.textContent).toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
+    mocks.sessionPersistence.writeIssues = mocks.sessionPersistence.writeIssues.slice(1)
+    await act(async () => root.render(<App />))
+    expect(container.textContent).not.toContain('First notebook')
+    expect(container.textContent).toContain('Second notebook')
 
     expect(container.textContent).toContain('Quit was canceled')
     expect(container.textContent).toContain(
@@ -2582,9 +2871,10 @@ describe('App startup routing', () => {
     const retry = container.querySelector<HTMLButtonElement>(
       '[data-testid="session-persistence-retry"]'
     )
-    act(() => retry?.click())
+    await act(async () => retry?.click())
     expect(mocks.sessionPersistence.retryWrites).toHaveBeenCalledOnce()
-    expect(container.textContent).not.toContain('Quit was canceled')
+    expect(container.textContent).toContain('Quit was canceled')
+    expect(container.textContent).toContain('Second notebook')
   })
 
   it('keeps quit recovery controls interactive while Settings covers the base presentation', async () => {

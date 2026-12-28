@@ -1,34 +1,67 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/package-note-check.ts",
+    "src/renderer/src/components/package-note-references.test.ts",
+    "src/renderer/src/components/package-note-references.ts",
+    "src/renderer/src/components/package-note-references.worker.ts",
+    "src/renderer/src/components/PackageNoteStatus.tsx",
+    "src/renderer/src/components/use-package-note-check.ts",
+    "src/renderer/src/components/package-category-drag.test.ts",
+    "src/renderer/src/components/package-category-drag.ts",
+    "src/renderer/src/components/AttachmentCategoryList.tsx",
+    "src/renderer/src/components/PackageAttachmentResourceTab.tsx",
+    "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
+    "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
+    "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
+    "src/renderer/src/components/package-attachment-drop.ts",
+    "src/renderer/src/components/package-resource-upload-error.ts",
+    "src/renderer/src/components/package-resource-upload-error.test.ts",
+    "src/renderer/src/components/PackageAttachmentRow.tsx",
+    "src/renderer/src/components/PackageAttachmentSelection.tsx",
+    "src/renderer/src/components/PackageNoteEditor.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.test.tsx",
     "src/renderer/src/components/PackageImportSelection.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.test.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.tsx",
+    "src/renderer/src/components/WorkspacePackageDropZone.tsx",
+    "src/renderer/src/components/PackageDropOverlay.tsx",
+    "src/renderer/src/components/use-package-intake.tsx",
     "src/renderer/src/components/SessionPackageImportError.tsx",
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
     "src/renderer/src/components/session-package-import-menu-model.test.ts",
-    "src/renderer/src/components/session-package-import-menu-model.ts"
+    "src/renderer/src/components/session-package-import-menu-model.ts",
+    "src/renderer/src/components/PackageWebOmissions.tsx",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
   "interfacePaths": [
+    "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.tsx",
+    "src/renderer/src/components/WorkspacePackageDropZone.tsx",
     "src/renderer/src/components/SessionPackageImportError.tsx",
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
-    "src/renderer/src/components/session-package-import-menu-model.ts"
+    "src/renderer/src/components/session-package-import-menu-model.ts",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
-  "consumerModules": [],
+  "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
+      "src/renderer/src/components/package-note-references.test.ts",
+      "src/renderer/src/components/package-category-drag.test.ts",
+      "src/renderer/src/components/PackageAttachmentResizeHandle.test.tsx",
+      "src/renderer/src/components/PackageAttachmentSelection.test.tsx",
+      "src/renderer/src/components/package-resource-upload-error.test.ts",
       "src/renderer/src/components/PackageImportSelection.test.tsx",
       "src/renderer/src/components/ProjectPackageDropZone.test.tsx",
       "src/renderer/src/components/session-package-import-menu-model.test.ts"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [
+      "src/renderer/src/stores/package-attachment-draft-save.test.ts",
       "src/renderer/src/App.test.tsx",
       "src/renderer/src/components/DeferredPresentationOwner.test.tsx",
       "src/renderer/src/components/LegacyDataMoveDialog.render.test.tsx",
@@ -36,10 +69,10 @@
       "src/renderer/src/components/SessionPackageOperation.test.tsx",
       "src/renderer/src/components/WindowsTitleBar.test.tsx",
       "src/renderer/src/components/diff-viewer.test.tsx",
-      "src/renderer/src/components/error-notice.test.tsx",
+      "src/renderer/src/components/ui/alert/alert.test.tsx",
       "src/renderer/src/components/global-search/GlobalSearchDialog.i18n.render.test.tsx",
       "src/renderer/src/components/global-search/GlobalSearchDialog.test.tsx",
-      "src/renderer/src/components/notice.test.tsx",
+      "src/renderer/src/components/ui/alert/alert-layout.test.tsx",
       "src/renderer/src/components/streamdown/AgentMarkdown.lazy-failure.test.tsx",
       "src/renderer/src/components/streamdown/AgentMarkdown.media.test.tsx",
       "src/renderer/src/components/streamdown/AgentMarkdown.streaming.render.test.tsx",
@@ -240,5 +273,6 @@
     ]
   },
   "capabilityOverlays": [],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Portable Web evidence adds a policy omission surface shared by package transfer and conversation history; retain full validation until this expanded source boundary is reviewed and reclassified."
 }

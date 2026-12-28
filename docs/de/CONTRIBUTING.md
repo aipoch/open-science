@@ -265,6 +265,6 @@ Die [englische Anleitung](../../CONTRIBUTING.md) ist die verbindliche Referenz f
 
 - `packages/` enthält eigenständige Domänenpakete und native Helfer. Isolierte Paketprüfungen installieren deklarierte Tarballs in sauberen Verbrauchern; Online-Installation ist Standard, `--offline` benötigt einen vollständigen Cache. Stabile Releases enthalten fünf eigenständige CLI-Archive; automatische npm-Veröffentlichung bleibt zurückgestellt.
 
-- Alle acht Übersetzungen sind erforderlich: de, es, fr, zh-Hans, zh-Hant, ja, ko und ru. Terminologie und Kontextregeln stehen in [AGENTS.md](../../AGENTS.md) und im [Glossar](../i18n-glossary.md).
+- Alle acht Übersetzungen sind erforderlich: de, es, fr, zh-Hans, zh-Hant, ja, ko und ru. Terminologie und Kontextregeln stehen im [Glossar](../i18n-glossary.md).
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

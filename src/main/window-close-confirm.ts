@@ -200,10 +200,8 @@ export const createCloseConfirm = (
   }
 }
 
-// Native fallback when the renderer can't render the modal (dead/hung, or no window — e.g. macOS
-// after the window was closed but the app stays resident). The coordinator only reaches this with
-// work running (an empty quit list fast-paths to 'quit'), so every reachable variant still asks. A
-// destroyed window can't parent a dialog, so fall back to a windowless one.
+// Use a native dialog when the renderer cannot show the modal. A destroyed window cannot parent
+// the dialog, so the fallback can also run without a window.
 const nativeFallback = async (
   getWindow: () => BrowserWindow | undefined,
   variant: CloseConfirmVariant,
@@ -237,7 +235,11 @@ const nativeFallback = async (
           }
         : {
             type: 'question' as const,
-            buttons: [translate('Minimize to tray'), translate('Quit', { context: 'verb' })],
+            buttons: [
+              translate('Cancel'),
+              translate('Minimize to tray'),
+              translate('Quit', { context: 'verb' })
+            ],
             defaultId: 0,
             cancelId: 0,
             title: 'Open-Science',
@@ -255,8 +257,9 @@ const nativeFallback = async (
     return { choice: response === 1 ? 'retry' : response === 2 ? 'force-quit' : 'cancel' }
   }
   if (variant === 'quit') return { choice: response === 1 ? 'quit' : 'cancel' }
+  if (response !== 1 && response !== 2) return { choice: 'cancel' }
   return {
-    choice: response === 1 ? 'quit' : 'minimize',
+    choice: response === 1 ? 'minimize' : 'quit',
     remember: checkboxChecked
   }
 }

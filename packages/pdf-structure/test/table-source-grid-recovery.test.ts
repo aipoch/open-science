@@ -3,22 +3,20 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverEnrichmentGrid, recoverAlignedNumericGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-aligned-numeric-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/aligned-numeric-grid.mjs')).href
 )
 const { recoverEstimateIntervalGrid, recoverMixedCohortGrid, recoverStratifiedIntervalGrid } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-wrapped-summary-grid.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/grids/wrapped-summary-grid.mjs')).href)
 const { recoverDeviationGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-deviation-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/deviation-grid.mjs')).href
 )
 const { recoverRuledEffectGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-effect-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-effect-grid.mjs')).href
 )
 const { recoverRegressionGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-regression-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/regression-grid.mjs')).href
 )
 type Fixture = {
   cropRect: number[]

@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · component: Specialist appearance picker · genre: modern-minimal · theme: Open-Science Settings
  * states: default · hover · focus · active · disabled · loading · error · success
  * contrast: uses the project semantic foreground, muted, ring, destructive, and success tokens
@@ -8,7 +8,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { AlertCircle, Check, CheckCircle2, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { APP_ICON_GROUPS } from '@/components/app-icons/registry'
 import { cn } from '@/lib/utils'
 import { SpecialistAvatar } from './specialist-avatar'
@@ -162,13 +162,15 @@ const SpecialistAppearancePicker = ({
           ) : null}
         </button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={t('Change appearance for {{name}}', { name })}
         side="right"
         align="start"
         sideOffset={6}
         collisionPadding={16}
         onWheel={handleWheel}
-        className="w-64 max-w-[var(--radix-popover-content-available-width)] rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-menu"
+        className="w-64 max-w-[var(--radix-popover-content-available-width)]"
+        bodyClassName="p-2.5"
       >
         <p className="text-xs font-semibold text-foreground">{t('Appearance')}</p>
 
@@ -276,9 +278,9 @@ const SpecialistAppearancePicker = ({
                 <span>{t('Saved')}</span>
               </>
             ) : saveState === 'error' ? (
-              <Notice
-                inline
+              <Alert
                 level="error"
+                variant="inline"
                 className="w-full"
                 description={
                   revisionConflict
@@ -287,17 +289,19 @@ const SpecialistAppearancePicker = ({
                       )
                     : t('Appearance wasn’t saved. Try again.')
                 }
-                primaryButton={{
-                  label: t('Try again'),
-                  onClick: () => {
-                    if (pendingPatch) void save(pendingPatch)
+                actions={{
+                  primary: {
+                    label: t('Try again'),
+                    onClick: () => {
+                      if (pendingPatch) void save(pendingPatch)
+                    }
                   }
                 }}
               />
             ) : null}
           </div>
         ) : null}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

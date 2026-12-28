@@ -2,8 +2,11 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { captionKind, startsDetachedTableCaption, startsDetachedTextColumn } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { startsDetachedTableCaption, startsDetachedTextColumn } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 
 it.each([

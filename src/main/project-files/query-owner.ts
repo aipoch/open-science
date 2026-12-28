@@ -8,6 +8,7 @@ import type {
   ListProjectFilesRequest,
   ReadProjectExportFilesRequest,
   ProjectFileItem,
+  ProjectFilesIndexStatus,
   ProjectFilesOverview,
   ProjectFilesPage,
   ResolveProjectFileRequest,
@@ -35,7 +36,10 @@ import {
 } from './query-support'
 import { normalizeArtifactFilename } from '../artifacts/provenance-version-writer'
 
-type ProjectFilesIndexCompletenessReader = (projectId: string) => boolean
+type ProjectFilesIndexStatusReader = (
+  projectId: string,
+  sessionId?: string
+) => ProjectFilesIndexStatus
 
 const isExplicitVersionVisible = async (
   client: ProjectFilesClient,
@@ -102,26 +106,34 @@ const isExplicitVersionVisible = async (
 class ProjectFilesQueryOwner {
   constructor(
     private readonly getClient: ProjectFilesClientProvider,
-    private readonly readIndexComplete: ProjectFilesIndexCompletenessReader
+    private readonly readIndexStatus: ProjectFilesIndexStatusReader
   ) {}
 
   async getOverview(
     request: string | GetProjectFilesOverviewRequest
   ): Promise<ProjectFilesOverview> {
-    const { projectId, search: rawSearch } =
-      typeof request === 'string' ? { projectId: request, search: undefined } : request
+    const {
+      projectId,
+      sessionId,
+      search: rawSearch
+    } = typeof request === 'string' ? { projectId: request } : request
     requireIdentifier(projectId, 'projectId')
+    if (sessionId !== undefined) requireIdentifier(sessionId, 'sessionId')
     const search = normalizeSearch(rawSearch)
     const client = await this.getClient()
     const [totalCount, uploadCount, artifactCount, artifactGroupCount] =
-      await getAuthoritativeOverviewCounts(client, projectId, search)
+      await getAuthoritativeOverviewCounts(client, projectId, {
+        source: sessionId === undefined ? undefined : 'artifact',
+        sessionId,
+        search
+      })
 
     return {
       totalCount,
       uploadCount,
       artifactCount,
       artifactGroupCount,
-      isIndexComplete: this.readIndexComplete(projectId)
+      ...this.readIndexStatus(projectId, sessionId)
     }
   }
 
@@ -195,7 +207,7 @@ class ProjectFilesQueryOwner {
     requireIdentifier(request.projectId, 'projectId')
     if (request.sessionId !== undefined) requireIdentifier(request.sessionId, 'sessionId')
     const client = await this.getClient()
-    if (!this.readIndexComplete(request.projectId)) {
+    if (!this.readIndexStatus(request.projectId, request.sessionId).isIndexComplete) {
       throw new Error('Some Project Files could not be indexed yet.')
     }
     // A single SQL statement fixes both membership and immutable Version IDs. Never traverse live
@@ -390,8 +402,8 @@ class ProjectFilesQueryOwner {
             : undefined
       },
       other: otherRows.map(toItem),
-      isIndexComplete: [...primaryProjectIds, ...otherProjectIds].every((projectId) =>
-        this.readIndexComplete(projectId)
+      isIndexComplete: [...primaryProjectIds, ...otherProjectIds].every(
+        (projectId) => this.readIndexStatus(projectId).isIndexComplete
       )
     }
   }
@@ -750,7 +762,7 @@ class ProjectFilesQueryOwner {
 }
 
 export { ProjectFilesQueryOwner }
-export type { ProjectFilesIndexCompletenessReader }
+export type { ProjectFilesIndexStatusReader }
 
 // Exact finalized Artifact Version metadata used by reviewer staleness. Deliberately independent of
 // the published catalog projection, which only exposes each lineage's current version.

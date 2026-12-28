@@ -328,4 +328,96 @@ describe('PDF structure result cache', () => {
     expect(report.retained).toHaveLength(1)
     expect(await readFile(join(staging, 'input.pdf'), 'utf8')).toBe('original')
   })
+
+  it('removes its own half-written publish staging even when the manifest is unreadable', async () => {
+    const syncFile = defaultFileDurability.syncFile
+    vi.spyOn(defaultFileDurability, 'syncFile').mockImplementation(async (path) => {
+      if (path.endsWith('.png')) {
+        // Simulate a torn manifest: the previous recovery path could not inspect it.
+        await writeFile(join(path, '..', '..', 'structure.json'), '{"trunc')
+        throw new Error('disk failure')
+      }
+      await syncFile(path)
+    })
+    await expect(cache.publish(result(), images(), signal())).rejects.toThrow('disk failure')
+    expect(await readdir(join(root, 'pdf-structure', 'v1', 'staging'))).toEqual([])
+  })
+
+  describe('staging recovery', () => {
+    const stagingRoot = (): string => join(root, 'pdf-structure', 'v1', 'staging')
+    const receipt = (overrides: Record<string, unknown> = {}): string =>
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: 'job',
+        instanceId: '11111111-1111-4111-8111-111111111111',
+        hostPid: 101,
+        worker: { pid: 102 },
+        createdAt: new Date(0).toISOString(),
+        ...overrides
+      })
+    const recovering = (alive: (pid: number) => boolean): PdfStructureCache =>
+      new PdfStructureCache({
+        dataRoot: () => root,
+        staging: {
+          instanceId: '22222222-2222-4222-8222-222222222222',
+          hostPid: process.pid,
+          isAlive: alive
+        }
+      })
+
+    it('removes dead job and half-written publish staging through their known inventories', async () => {
+      const job = join(stagingRoot(), 'job-abc123')
+      await mkdir(join(job, 'extractor', 'thumbnails'), { recursive: true })
+      await writeFile(join(job, '.owner.json'), receipt())
+      await writeFile(join(job, 'input.pdf'), 'pdf')
+      await writeFile(join(job, 'extractor', 'structure.pending.json'), '{')
+      await writeFile(join(job, 'extractor', 'thumbnails', 'p1-figure-1.png'), 'png')
+      const publish = join(stagingRoot(), 'publish-33333333-3333-4333-8333-333333333333')
+      await mkdir(join(publish, 'thumbnails'), { recursive: true })
+      await writeFile(join(publish, '.owner.json'), receipt({ kind: 'publish', worker: null }))
+      await writeFile(join(publish, 'structure.json'), '{"trunc')
+      await writeFile(join(publish, 'thumbnails', 'image-1.png'), 'png')
+      const report = await recovering(() => false).recoverStaging()
+      expect(report).toEqual({ removedBytes: 3 + 1 + 3 + 7 + 3, retained: [] })
+      expect(await readdir(stagingRoot())).toEqual([])
+    })
+
+    it('keeps staging with an invalid receipt, foreign kind, or unexpected scratch', async () => {
+      const invalid = join(stagingRoot(), 'job-bad001')
+      await mkdir(invalid, { recursive: true })
+      await writeFile(join(invalid, '.owner.json'), '{"schemaVersion":1')
+      await writeFile(join(invalid, 'input.pdf'), 'pdf')
+      const mismatch = join(stagingRoot(), 'job-bad002')
+      await mkdir(mismatch)
+      await writeFile(join(mismatch, '.owner.json'), receipt({ kind: 'publish' }))
+      const scratch = join(stagingRoot(), 'job-bad003')
+      await mkdir(join(scratch, 'extractor'), { recursive: true })
+      await writeFile(join(scratch, '.owner.json'), receipt())
+      await writeFile(join(scratch, 'input.pdf'), 'pdf')
+      await writeFile(join(scratch, 'extractor', 'user-notes.txt'), 'keep')
+      const report = await recovering(() => false).recoverStaging()
+      expect(report.removedBytes).toBe(0)
+      expect(report.retained.map(({ entry }) => entry).sort()).toEqual(
+        [invalid, mismatch, scratch].sort()
+      )
+      expect(await readFile(join(invalid, 'input.pdf'), 'utf8')).toBe('pdf')
+      expect(await readFile(join(scratch, 'input.pdf'), 'utf8')).toBe('pdf')
+      expect(await readFile(join(scratch, 'extractor', 'user-notes.txt'), 'utf8')).toBe('keep')
+    })
+
+    it('treats every liveness failure other than an exited pid as alive', async () => {
+      const job = join(stagingRoot(), 'job-abc123')
+      await mkdir(job, { recursive: true })
+      await writeFile(join(job, '.owner.json'), receipt({ hostPid: 101, worker: { pid: 102 } }))
+      const checked: number[] = []
+      const report = await recovering((pid) => {
+        checked.push(pid)
+        return pid === 102
+      }).recoverStaging()
+      expect(checked).toEqual([101, 102])
+      expect(report.retained).toEqual([
+        { entry: job, reason: 'Staging worker process is still running.' }
+      ])
+    })
+  })
 })

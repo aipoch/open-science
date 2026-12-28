@@ -7,6 +7,7 @@ import {
 import { createLogger, diagnosticErrorFields, type Logger } from '@aipoch/diagnostics/node'
 
 type SessionDeletionRuntime = {
+  pendingDeletionProjectId?(sessionId: string): string | undefined
   deleteSession(request: { sessionId: string }): Promise<AcpRuntimeState>
   liveSessionProjectId(sessionId: string): string | undefined
 }
@@ -97,7 +98,9 @@ class SessionDeletionOwner {
   }
 
   private async run(request: DeleteSessionRequest): Promise<SessionDeletionResult> {
-    const runtimeProjectId = this.runtime.liveSessionProjectId(request.sessionId)
+    const runtimeProjectId =
+      this.runtime.liveSessionProjectId(request.sessionId) ??
+      this.runtime.pendingDeletionProjectId?.(request.sessionId)
     if (runtimeProjectId !== undefined && runtimeProjectId !== request.projectId) {
       this.log.warn('Session deletion runtime owner does not match the requested Project', {
         operation: 'delete-session',
@@ -130,7 +133,13 @@ class SessionDeletionOwner {
         outcome: 'failed',
         ...diagnosticErrorFields(error)
       })
-      return { status: 'failed', reason: 'runtime', runtimeDetached: false }
+      return {
+        status: 'failed',
+        reason: 'runtime',
+        runtimeDetached:
+          runtimeProjectId === request.projectId &&
+          this.runtime.liveSessionProjectId(request.sessionId) === undefined
+      }
     }
 
     if (snapshot.sessionIds.includes(request.sessionId)) {

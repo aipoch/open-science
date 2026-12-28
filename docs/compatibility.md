@@ -19,6 +19,14 @@ These promises apply on the documented supported platforms and with the required
 credentials available. They do not guarantee identical model responses, third-party service
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
+In the v1 attachment index, `introductionFormat` defaults to `md` (`introduction.md`).
+A selected `introduction.html` requires `attachment-introduction-html-v1` and runs
+in a sandbox (8 MiB limit).
+
+Directory packages declare `attachment-introduction-directory-v1` and store the entry
+only in `attachment/introduction/`, even without assets. Flat packages keep it in
+`attachment/`. Both use one filename in the v1 index.
+
 ## Version and deprecation rules
 
 - **Patch (`1.x.y`):** backward-compatible fixes, including security fixes.
@@ -41,6 +49,18 @@ interface. Security fixes that change documented valid use still follow the vers
 An experimental interface must be explicitly identified in its owning documentation when introduced,
 with its limitations and versioning expectations. Existing stable interfaces cannot be relabeled
 experimental to bypass this policy. Nightly and other prerelease builds are not stable contracts.
+
+## Updating from an affected 1.3.0 client
+
+An affected 1.3.0 client can report its own launch-log `node` process as `foreign-process`.
+A fixed target package cannot change the updater already running in that client. For the first
+upgrade, fully stop Open-Science and its background service, then install the downloaded package
+manually. Merely reopening the old version creates the same unregistered reader again. Existing
+profiles and research data do not require migration or deletion for this workaround.
+
+The next fix release must include this transition limitation in its release notes. New helper
+registration uses the existing installation records and lifetime locks; it does not adopt old,
+unregistered running readers or exempt unrelated Node processes.
 
 ## Historical data and upgrade direction
 

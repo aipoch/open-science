@@ -1,0 +1,18 @@
+{
+  "ownerPaths": [
+    "packages/providers/src/protocols/responses/stream.ts",
+    "packages/providers/src/protocols/responses/stream.test.ts"
+  ],
+  "interfacePaths": ["packages/providers/src/protocols/responses/stream.ts"],
+  "testFiles": {
+    "owner": ["packages/providers/src/protocols/responses/stream.test.ts"],
+    "contract": ["packages/providers/src/boundaries.test.ts"],
+    "consumer": [
+      "src/main/settings/provider-protocol-regressions.test.ts",
+      "src/main/settings/xai-oauth-provider-bridge.test.ts"
+    ]
+  },
+  "consumerModules": ["providers_package", "settings_backend_resolution"],
+  "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],
+  "fallbackCapability": "main_runtime"
+}

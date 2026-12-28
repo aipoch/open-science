@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useTranslation } from 'react-i18next'
 
 import { APP } from '../../../shared/app-config'
@@ -11,14 +11,19 @@ const DataRootWarning = (): React.JSX.Element => {
   const { t } = useTranslation()
 
   return (
-    <InlineNotice>
-      <span>
-        {t(
-          "{{appName}} manages this folder. Don't move, rename, or delete files inside it — doing so can break your projects and history.",
-          { appName: APP.name }
-        )}
-      </span>
-    </InlineNotice>
+    <Alert
+      level="warning"
+      variant="inline"
+      role="note"
+      description={
+        <span>
+          {t(
+            "{{appName}} manages this folder. Don't move, rename, or delete files inside it — doing so can break your projects and history.",
+            { appName: APP.name }
+          )}
+        </span>
+      }
+    />
   )
 }
 

@@ -4,13 +4,13 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const { removeEmptySeparatorColumns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-grid-normalize.mjs')).href
+  pathToFileURL(resolve('resources/table/grid-normalize.mjs')).href
 )
 const { detectTableContinuationTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-continuation.mjs')).href
+  pathToFileURL(resolve('resources/table/continuation.mjs')).href
 )
 
 it('rejects a damaged equation crop even when a caption is attached', () => {
@@ -30,6 +30,33 @@ it('rejects a damaged equation crop even when a caption is attached', () => {
     repairs: []
   }
   expect(hasTableEvidence(table, { lines: ['Table 1. Supplementary derivation.'] })).toBe(false)
+})
+
+it('keeps a mixed table and adjacent prose candidate on the conservative path', () => {
+  const table = {
+    cropRect: [0, 0, 600, 220],
+    grid: [['Setting'], ['Value']],
+    cells: [],
+    rows: [],
+    unassigned: [
+      'the neighboring figure explains the trend',
+      'is better than baseline',
+      'additional prose'
+    ],
+    clipped: Array.from({ length: 4 }, (_, i) => ({
+      text: `fragment ${i}`,
+      rect: [0, 0, 1, 1]
+    })),
+    issues: ['text-crosses-crop-boundary', 'unassigned-source-text'],
+    repairs: []
+  }
+  const before = structuredClone(table)
+  expect(
+    hasTableEvidence(table, {
+      lines: ['Table 1 and Figure 2. Evaluation results.']
+    })
+  ).toBe(false)
+  expect(table).toEqual(before)
 })
 
 it('routes a captioned prose card away from table evidence', () => {

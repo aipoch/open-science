@@ -16,8 +16,8 @@ const stringLiteral = (node, label) => {
 }
 
 // prettier-ignore
-const invokeProfiles = new Set(['WEB', 'LOCAL', 'MAPPED_ELECTRON', 'MAPPED_NATIVE', 'DELEGATED_NATIVE'])
-const eventProfiles = new Set(['EVENT'])
+const invokeProfiles = new Set(['WEB', 'LOCAL', 'LOCAL_METHOD', 'MAPPED_ELECTRON', 'MAPPED_NATIVE', 'DELEGATED_NATIVE'])
+const eventProfiles = new Set(['EVENT', 'LOCAL_EVENT'])
 // prettier-ignore
 const unprojectedProfiles = new Set(['ELECTRON', 'SEND', 'WINDOW_FIND_READY', 'ELECTRON_EVENT', 'CLOSE_PANE_EVENT', 'NATIVE'])
 

@@ -1,3 +1,5 @@
+import { classifyFailure } from '../../../../shared/failure/classify'
+import type { TeamTurnBilling } from '../../../../shared/team'
 import {
   ACP_APP_CONTINUATION_FAILED_EVENT_TITLE,
   ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE,
@@ -24,9 +26,8 @@ import {
   type ReconcilePendingArtifactsRequest,
   type ReconcilePendingArtifactsResult
 } from '../../../../shared/artifacts'
-import { isMediaOverflowError } from '../../../../shared/media-overflow'
+import type { RendererFailureContext } from '../../../../shared/diagnostics'
 import type { ReviewRunNotStartedReason, ReviewRunRequest } from '../../../../shared/reviewer'
-import { isClaudeApiResponseInterruption } from '../../../../shared/run-error-classification'
 import {
   INTERRUPTED_TURN_ERROR,
   isHiddenControlMessage,
@@ -42,6 +43,7 @@ import { useNavigationStore } from '../../stores/navigation-store'
 import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import type { ChatSession, ToolActivity } from '../../stores/session-store-contract'
+import { reportHandledRendererFailure } from '../handled-failure-diagnostics'
 import {
   hydratePersistedSessionIfPresent,
   loadPersistedSession,
@@ -62,7 +64,10 @@ import {
   isRuntimeChatMessageEvent,
   type RuntimeChatMessageEvent
 } from './chat-events'
-import { reportWorkspaceOperationError } from './workspace-operation-error'
+import {
+  reportWorkspaceElicitationFailure,
+  reportWorkspaceOperationError
+} from './workspace-operation-error'
 
 // One seam for per-chunk metrics so the single and batch apply paths cannot drift apart.
 const recordAppliedTextChunk = (
@@ -92,6 +97,7 @@ type PendingArtifactTurnUsage = {
   turnUsage?: AcpTurnTokenUsage
   turnUsageUnavailable?: true
   modelCallUsage?: readonly AcpModelCallUsage[]
+  teamTurnBilling?: TeamTurnBilling
 }
 
 // The runtime deliberately publishes generated files immediately before its stop event. Providers may
@@ -285,7 +291,8 @@ const attachArtifactEvent = (
     artifacts: event.artifacts,
     turnUsage: turnUsage?.turnUsage,
     turnUsageUnavailable: turnUsage?.turnUsageUnavailable,
-    modelCallUsage: turnUsage?.modelCallUsage
+    modelCallUsage: turnUsage?.modelCallUsage,
+    ...(turnUsage?.teamTurnBilling ? { teamTurnBilling: turnUsage.teamTurnBilling } : {})
   })
 
 const finalizeArtifactEvent = async (
@@ -545,13 +552,14 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 // default is off, so a session is auto-reviewed only when the switch was explicitly turned on. Uses
 // the shared assembleReviewRunRequest helper so the auto and manual paths pick the same turn and
 // assemble the same request fields.
-// Fire-and-forget: errors are caught and silently dropped so the main session is never blocked.
+// The main conversation can continue while this task starts or records a failed start.
 const triggerAutoReview = async (
   sessionId: string,
   saveSession: NonNullable<WorkspaceRuntimeEventDependencies['saveSession']>,
   canProject?: () => boolean,
   committedTurnMessageId?: string
 ): Promise<void> => {
+  let failureContext: RendererFailureContext = 'reviewer-auto-start'
   try {
     if (autoReviewsSuppressedForQuit || canProject?.() === false) return
 
@@ -593,7 +601,9 @@ const triggerAutoReview = async (
     // intentionally cadence-limited, so a fixed debounce can still expose the previous message graph.
     // This runs inside the fire-and-forget auto-review task: the main turn remains settled while only
     // Reviewer waits for this Session's terminal Message and stop metadata to become readable.
+    failureContext = 'reviewer-auto-save'
     await saveSession(toPersistedSession(session, useSessionStore.getState().streamingMessages))
+    failureContext = 'reviewer-auto-start'
 
     // Retry a started:false a bounded number of times, but ONLY for reasons a persistence race can
     // produce (the session may not be flushed to disk yet). Every other reason is terminal for the auto
@@ -608,12 +618,29 @@ const triggerAutoReview = async (
     for (let attempt = 0; attempt < AUTO_REVIEW_START_ATTEMPTS; attempt++) {
       if (autoReviewsSuppressedForQuit || canProject?.() === false) return
       const result = await window.api.reviewer.run({ ...request, origin: 'auto' })
-      if (result?.started !== false) return
-      if (!result.reason || !RETRYABLE_START_FAILURE_REASONS.has(result.reason)) return
-      if (attempt < AUTO_REVIEW_START_ATTEMPTS - 1) await delay(AUTO_REVIEW_RETRY_DELAY_MS)
+      const reason = result?.reason
+      if (
+        result?.started !== false ||
+        reason === 'already-in-flight' ||
+        reason === 'already-reviewed'
+      )
+        return
+      if (
+        !reason ||
+        !RETRYABLE_START_FAILURE_REASONS.has(reason) ||
+        attempt === AUTO_REVIEW_START_ATTEMPTS - 1
+      ) {
+        reportHandledRendererFailure(
+          'Automatic review did not start',
+          new Error(reason ?? 'No start reason was reported.'),
+          failureContext
+        )
+        return
+      }
+      await delay(AUTO_REVIEW_RETRY_DELAY_MS)
     }
-  } catch {
-    // Reviewer errors must never surface to the main session.
+  } catch (error) {
+    reportHandledRendererFailure('Automatic review could not start', error, failureContext)
   }
 }
 
@@ -799,6 +826,30 @@ const applyWorkspaceRuntimeEvent = async (
 
   // Tool calls become visible activity rows, including web-search query/result payloads.
   if (event.kind === 'tool' && event.sessionId && event.toolCallId) {
+    const sessionBeforeToolEvent = store.sessions.find((session) => session.id === event.sessionId)
+    if (event.appOwned && event.webInvocation) {
+      const graph = sessionBeforeToolEvent?.conversationGraph
+      const frame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+      // Main's separate Web observations include their owning scope. A cancellation can still
+      // settle on the original branch in durable history after the selection has changed.
+      if (
+        frame &&
+        ((event.agentFrameId && event.agentFrameId !== frame.id) ||
+          (event.messageBranchId && event.messageBranchId !== frame.activeBranchId))
+      )
+        return true
+      // The terminal tool event owns the final attempt metadata even if live progress arrives late.
+      const invocationId = event.executionInvocationId ?? event.toolCallId
+      if (
+        event.status === 'in_progress' &&
+        sessionBeforeToolEvent?.activities?.some(
+          ({ id, executionInvocationId, status }) =>
+            (executionInvocationId ?? id) === invocationId &&
+            (status === 'completed' || status === 'failed')
+        )
+      )
+        return true
+    }
     if (!isActivityGroupControlEvent(event)) {
       recordToolEventApplied(event.toolCallId, event.title)
     }
@@ -810,7 +861,6 @@ const applyWorkspaceRuntimeEvent = async (
       return true
     }
 
-    const sessionBeforeToolEvent = store.sessions.find((session) => session.id === event.sessionId)
     store.upsertToolActivity({
       sessionId: event.sessionId,
       toolCallId: event.toolCallId,
@@ -822,6 +872,7 @@ const applyWorkspaceRuntimeEvent = async (
       status: event.status,
       toolDisposition: event.toolDisposition,
       executionInvocationId: event.executionInvocationId,
+      webInvocation: event.webInvocation,
       appOwned: event.appOwned,
       providerToolName: event.providerToolName,
       toolKind: event.toolKind,
@@ -861,17 +912,24 @@ const applyWorkspaceRuntimeEvent = async (
       pendingArtifactTurnUsageBySession.delete(event.sessionId)
       return true
     }
-    if (event.text === 'cancelled') {
+    const interruptionCause =
+      event.interruptionCause === 'notebook-authority-lost'
+        ? 'notebook-authority-lost'
+        : event.text === 'cancelled'
+          ? 'cancelled'
+          : undefined
+    if (interruptionCause) {
       deferredArtifactEventsBySession.delete(event.sessionId)
       pendingArtifactTurnUsageBySession.delete(event.sessionId)
       store.interruptRun(
         event.sessionId,
-        'cancelled',
+        interruptionCause,
         INTERRUPTED_TURN_ERROR,
         terminalPromptMessageId,
         contextWindowSample,
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
       return true
     }
@@ -899,7 +957,8 @@ const applyWorkspaceRuntimeEvent = async (
       event.turnUsage,
       terminalPromptMessageId,
       contextWindowSample,
-      event.modelCallUsage
+      event.modelCallUsage,
+      ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
     )
 
     const terminalSession = useSessionStore
@@ -943,7 +1002,8 @@ const applyWorkspaceRuntimeEvent = async (
         ...(event.turnUsage
           ? { turnUsage: event.turnUsage }
           : { turnUsageUnavailable: true as const }),
-        modelCallUsage: event.modelCallUsage
+        modelCallUsage: event.modelCallUsage,
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
       if (pendingByPrompt.size > MAX_PENDING_ARTIFACT_TURNS_PER_SESSION) {
         const oldestPromptMessageId = pendingByPrompt.keys().next().value
@@ -1099,14 +1159,14 @@ const applyWorkspaceRuntimeEvent = async (
       // the current conversation. Hidden controls also have no transcript notice or Attention.
       const graph = activeSession?.conversationGraph
       const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
-      const currentQuestionContinuationFailed =
+      const failedQuestion =
         event.title === ACP_APP_CONTINUATION_FAILED_EVENT_TITLE &&
         activeSession &&
         event.promptMessageId &&
         event.promptMessageId === getCurrentPromptMessageId(activeSession) &&
         (!event.agentFrameId || event.agentFrameId === activeFrame?.id) &&
         (!event.messageBranchId || event.messageBranchId === activeFrame?.activeBranchId) &&
-        activeSession.activities?.some(
+        activeSession.activities?.find(
           ({ promptMessageId, elicitation, updatedAt }) =>
             elicitation?.durable?.kind === 'agent-user-choice' &&
             (promptMessageId ?? elicitation.durable.promptMessageId) === event.promptMessageId &&
@@ -1119,19 +1179,31 @@ const applyWorkspaceRuntimeEvent = async (
             )
         )
       if (
-        (currentQuestionContinuationFailed || (prompt && isHiddenControlMessage(prompt))) &&
+        (failedQuestion || (prompt && isHiddenControlMessage(prompt))) &&
         !event.terminalCommitFailure
-      )
-        reportWorkspaceOperationError(event.sessionId, getEventErrorText(event))
+      ) {
+        const error = getEventErrorText(event)
+        const question = failedQuestion ? failedQuestion.elicitation : undefined
+        if (
+          question?.durable &&
+          question.continuationPending &&
+          (question.state === 'answered' || question.state === 'declined')
+        ) {
+          reportWorkspaceElicitationFailure(event.sessionId, question.durable.requestId, error)
+          // Credential recovery belongs to Settings even while the question owns the failure.
+          if (
+            classifyFailure({ origin: 'operation', text: error }).reason ===
+            'configuration/auth-failed'
+          )
+            reportWorkspaceOperationError(event.sessionId, error)
+        } else reportWorkspaceOperationError(event.sessionId, error)
+      }
       return true
     }
     const isCompacting = activeSession?.compacting
-    // Same overflow detection the recovery effect uses (marker first, message as a fallback), so the two
-    // agree on which errors are recoverable.
+    // Use the same structured recovery facts as the recovery effect.
     const isOverflow =
-      event.recoverable === 'context-overflow' ||
-      isMediaOverflowError(event.text) ||
-      isMediaOverflowError(event.title)
+      event.recoverable === 'context-overflow' || event.failure?.reason === 'input/context-overflow'
     const isSessionLost = event.recoverable === 'session-lost'
 
     if ((isOverflow || isSessionLost) && isCompacting) {
@@ -1144,7 +1216,7 @@ const applyWorkspaceRuntimeEvent = async (
     // an app defect: settle the partial projection and reuse the durable, user-triggered Resume path.
     // Require both the structural provider tag and the fixed wrapper so unrelated provider failures
     // keep their existing terminal-error behavior.
-    if (event.providerError && isClaudeApiResponseInterruption(errorText)) {
+    if (event.failure?.reason === 'service/response-interrupted') {
       store.interruptRun(
         event.sessionId,
         'connection-lost',
@@ -1152,20 +1224,16 @@ const applyWorkspaceRuntimeEvent = async (
         event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
         getTerminalContextWindowSample(event),
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
     } else {
-      // A model-provider failure (upstream LLM/HTTP error the agent relayed, tagged structurally in the
-      // runtime) keeps its message but is not a bug worth a GitHub issue — hide the report button. For
-      // everything else, defer to failRun's text tier (undefined) rather than forcing reportable=true: a
-      // non-recovered overflow reaches here (repeat inside cooldown, nothing to replay, detached session)
-      // with providerError=false but IS a client-side/size failure the text tier recognizes as expected —
-      // forcing true here would wrongly show and persist the report button over it. Opaque ACP-layer
-      // failures still fall through the text tier to reportable.
+      // Preserve the runtime's classification, including overflow failures that could not recover.
       store.failRun(event.sessionId, errorText, {
-        reportable: event.providerError ? false : undefined,
+        failure: event.failure,
         promptMessageId: event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
-        contextWindowSample: getTerminalContextWindowSample(event)
+        contextWindowSample: getTerminalContextWindowSample(event),
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
     }
     const failedSession = useSessionStore
@@ -1183,7 +1251,9 @@ const applyWorkspaceRuntimeEvent = async (
     event.title === ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE &&
     event.sessionId
   ) {
-    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event))
+    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event), {
+      failure: event.failure?.reason === 'environment/notebook-stop' ? event.failure : undefined
+    })
     return true
   }
 

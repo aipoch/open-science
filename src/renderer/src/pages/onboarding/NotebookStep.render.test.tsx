@@ -73,6 +73,23 @@ describe('NotebookStep', () => {
     expect(completeOnboarding).toHaveBeenCalledOnce()
   })
 
+  it('hands completion back to the onboarding shell when supplied', async () => {
+    const completeOnboarding = vi.fn().mockResolvedValue(undefined)
+    const onComplete = vi.fn()
+    useSettingsStore.setState({ completeOnboarding })
+
+    await act(async () => {
+      root.render(<NotebookStep onBack={vi.fn()} onComplete={onComplete} />)
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    await act(async () => finishButton()?.click())
+
+    expect(onComplete).toHaveBeenCalledOnce()
+    expect(completeOnboarding).not.toHaveBeenCalled()
+  })
+
   it('returns to the provider step from the Back button', async () => {
     const onBack = vi.fn()
 
@@ -82,9 +99,23 @@ describe('NotebookStep', () => {
     expect(onBack).toHaveBeenCalledOnce()
   })
 
-  it('reuses the complete Settings runtimes panel with Python and R logos', async () => {
+  it('shows Python and R without checking optional WSL setup on Windows', async () => {
+    window.api.platform = 'win32'
+    const getWsl2BashPreviewStatus = vi
+      .fn()
+      .mockResolvedValue({ available: true, reason: 'available' })
+    Object.assign(window.api, {
+      settings: {
+        getWsl2BashPreviewStatus,
+        getLocalShellRuntimePreference: vi.fn().mockResolvedValue(undefined),
+        getWslSetupStatus: vi.fn().mockResolvedValue({ revision: 0, operation: { state: 'idle' } }),
+        probeWslSetup: vi.fn().mockResolvedValue({ state: 'failed', distros: [] })
+      }
+    })
     await renderStep()
 
+    expect(container.textContent).not.toContain('Local Shell: WSL2 Bash Preview')
+    expect(getWsl2BashPreviewStatus).not.toHaveBeenCalled()
     const panel = container.querySelector('section[aria-label="Notebook runtime (optional)"]')
     expect(panel?.querySelector('h2')?.textContent).toBe('Notebook runtime (optional)')
     expect(panel?.textContent).toContain(

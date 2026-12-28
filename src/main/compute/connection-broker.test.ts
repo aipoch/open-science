@@ -1,10 +1,12 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { platform, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
 import { configureTestElectronHost } from '../../../test/runtime-host'
+import * as runtimeMetadata from '../runtime-metadata'
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => process.cwd() }
@@ -68,6 +70,43 @@ const askAskpass = (env: NodeJS.ProcessEnv, prompt: string): Promise<Record<stri
   })
 
 describe('ComputeConnectionBroker SSH configuration compatibility', () => {
+  it('preserves requested remote command results while retaining default and transport failure classification', async () => {
+    const refused = {
+      exitCode: 1,
+      stdout: '',
+      stderr: 'slurm_load_jobs error: Connection refused',
+      timedOut: false,
+      truncated: false
+    }
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce(refused)
+      .mockResolvedValueOnce(refused)
+      .mockResolvedValueOnce({ ...refused, exitCode: 255 })
+      .mockResolvedValueOnce({ ...refused, timedOut: true })
+      .mockResolvedValueOnce({
+        ...refused,
+        exitCode: 255,
+        stderr: 'Permission denied (publickey,password).'
+      })
+    const broker = new SshConfigComputeConnectionBroker({
+      getHost: async () => host,
+      runner: { run },
+      resolveTarget: async () => target
+    })
+    const lease = await broker.acquire(host.providerId, { intent: 'job_poll' })
+    await expect(lease.run('squeue', { timeoutMs: 1000 })).rejects.toMatchObject({
+      code: 'host_unreachable'
+    })
+    const options = { timeoutMs: 1000, preserveRemoteCommandErrors: true }
+    await expect(lease.run('squeue', options)).resolves.toBe(refused)
+    await expect(lease.run('squeue', options)).rejects.toMatchObject({ code: 'host_unreachable' })
+    await expect(lease.run('squeue', options)).rejects.toMatchObject({ code: 'timeout' })
+    await expect(lease.run('squeue', options)).rejects.toMatchObject({
+      code: 'authentication_failed'
+    })
+  })
+
   it.runIf(platform() === 'win32')(
     'returns one matching password through the constrained Windows askpass helper',
     async () => {
@@ -117,6 +156,31 @@ describe('ComputeConnectionBroker SSH configuration compatibility', () => {
         expect(askpass.wasUnsupportedPromptRejected?.()).toBe(true)
       } finally {
         await askpass.dispose()
+      }
+    }
+  )
+
+  it.runIf(platform() !== 'win32')(
+    'launches the bundled password helper in packaged standalone Node',
+    async () => {
+      const metadata = vi.spyOn(runtimeMetadata, 'runtimeMetadata').mockReturnValue({
+        ...runtimeMetadata.runtimeMetadata(),
+        packaged: true,
+        resourcesPath: join(process.cwd(), 'resources')
+      })
+      const password = 'standalone fixture password'
+      const askpass = await createAskpassEnvironment(password, ['researcher@cluster'])
+      try {
+        const result = await promisify(execFile)(
+          askpass.env['SSH_ASKPASS']!,
+          ["researcher@cluster's password:"],
+          { env: askpass.env }
+        )
+        expect(result.stdout).toBe(password)
+        expect(askpass.wasAnswered()).toBe(true)
+      } finally {
+        await askpass.dispose()
+        metadata.mockRestore()
       }
     }
   )

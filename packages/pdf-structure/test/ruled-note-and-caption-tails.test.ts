@@ -2,11 +2,10 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const moduleUrl = (name: string): string =>
-  pathToFileURL(resolve('resources/literature-pdf-' + name + '.mjs')).href
-const { associateTableNotes } = await import(moduleUrl('table-notes'))
-const { associateTableCaptions } = await import(moduleUrl('association'))
-const { findCaptionCandidates } = await import(moduleUrl('caption-group'))
+const moduleUrl = (name: string): string => pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const { associateTableNotes } = await import(moduleUrl('table/notes/associate'))
+const { associateTableCaptions } = await import(moduleUrl('figure/association'))
+const { findCaptionCandidates } = await import(moduleUrl('caption/group'))
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
 it('retains statistic definitions beyond the native footer despite padded model rows', () => {

@@ -1,7 +1,9 @@
 import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  RecoverableLocalRpcListener,
   fetchLocalRpc,
   fetchLongLivedLocalRpc,
   listenForLocalRpc,
@@ -22,6 +24,40 @@ afterEach(async () => {
 })
 
 describe('local RPC transport', () => {
+  it('restores the listening port while a previously admitted request is still running', async () => {
+    const admitted = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const serve = vi.fn(async (url: string | undefined) => {
+      if (url === '/slow') {
+        admitted.resolve()
+        await finish.promise
+      }
+    })
+    const server = createServer((request, response) => {
+      void serve(request.url).then(() => response.end('ok'))
+    })
+    servers.push(server)
+    const listener = new RecoverableLocalRpcListener(
+      server,
+      { name: 'busy-test', transport: 'tcp' },
+      vi.fn()
+    )
+    try {
+      const { endpoint } = await listener.ensureListening()
+      const running = fetch(endpoint + '/slow').then((r) => r.text())
+      await admitted.promise
+      const listening = once(server, 'listening')
+      server.close()
+      await listening
+      expect(await (await fetch(endpoint + '/next')).text()).toBe('ok')
+      finish.resolve()
+      await expect(running).resolves.toBe('ok')
+      expect(serve.mock.calls).toEqual([['/slow'], ['/next']])
+    } finally {
+      finish.resolve()
+      await listener.stopRecovery()
+    }
+  })
   it('posts JSON through a local socket without loopback TCP', async () => {
     const server = createServer((request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' })

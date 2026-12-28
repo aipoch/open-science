@@ -4,19 +4,20 @@ import * as processTree from '../process-tree'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { AcpPermissionResponse } from '../../shared/acp'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type { AcpDelegateExecutionCallbacks, AcpDelegateRuntime } from './acp-execution'
 import {
   createCodexDelegateExecution,
   assertCodexLaunchIsolated,
-  getCodexNativeDelegationAudit,
   type PreparedCodexDelegateExecution
 } from './codex-execution'
 import {
   delegatedWorkCertificationContract,
   type DelegatedWorkCertificationDriver
 } from './certification-contract.test'
-import { createInMemoryDelegatedWorkRecords } from './durable-delegated-work'
+import {
+  DurableDelegatedWorkError,
+  createInMemoryDelegatedWorkRecords
+} from './durable-delegated-work'
 import { createTestDurableDelegatedWork as createDurableDelegatedWork } from './durable-delegated-work-test-fixture'
 import type { DelegateExecutionInput } from './execution-port'
 
@@ -50,7 +51,7 @@ type CertificationHarness = Readonly<{
   driver: DelegatedWorkCertificationDriver
   scopes: PreparedCodexDelegateExecution[]
   processSpawns: string[]
-  agentProcesses: ChildProcessWithoutNullStreams[]
+  agentProcesses: Array<ChildProcessWithoutNullStreams | undefined>
   runtimeConnections: AcpDelegateRuntime[]
 }>
 
@@ -62,12 +63,11 @@ const makeCertificationAdapter = (
   const inputs: DelegateExecutionInput[] = []
   const scopes: PreparedCodexDelegateExecution[] = []
   const processSpawns: string[] = []
-  const agentProcesses: ChildProcessWithoutNullStreams[] = []
+  const agentProcesses: Array<ChildProcessWithoutNullStreams | undefined> = []
   const runtimeConnections: AcpDelegateRuntime[] = []
   let processId = 8_000
   const adapter = createCodexDelegateExecution({
     capacity,
-    runtime: { nativeVersion: CODEX_VERSION, adapterVersion: CODEX_ACP_VERSION },
     framework: {
       spawn: ({ env }) => {
         processSpawns.push(`${++processId}:${env.CODEX_HOME}`)
@@ -90,6 +90,7 @@ const makeCertificationAdapter = (
         workspace: { cwd: `/workspace/${input.frameId}` },
         runtimeHome,
         capability: { revoke: async () => undefined },
+        codexCapabilities: { key: 'fixture', assertCurrent: vi.fn() },
         spawn: {
           executablePath: '/runtime/codex-acp',
           args: [],
@@ -106,7 +107,7 @@ const makeCertificationAdapter = (
       scopes.push(scope)
       return scope
     },
-    createRuntime(scope, callbacks, agentProcess): AcpDelegateRuntime {
+    createRuntime(scope, callbacks, agentProcess?): AcpDelegateRuntime {
       agentProcesses.push(agentProcess)
       if (failure === 'throw') throw new Error('runtime construction failed')
       if (failure === 'reuse' && runtimeConnections[0]) return runtimeConnections[0]
@@ -200,40 +201,15 @@ const makeCertificationAdapter = (
   return { adapter, driver, scopes, processSpawns, agentProcesses, runtimeConnections }
 }
 
-describe('Codex delegated-work production adapter', () => {
-  it.each([CODEX_VERSION])(
-    'audits reviewed runtime %s and fails closed for an unreviewed pair',
-    (nativeVersion) => {
-      expect(
-        getCodexNativeDelegationAudit({
-          nativeVersion,
-          adapterVersion: CODEX_ACP_VERSION
-        })
-      ).toEqual([
-        { entryPoint: 'task', status: 'not-present' },
-        { entryPoint: 'agent', status: 'not-present' },
-        { entryPoint: 'multi-agent', status: 'disabled' }
-      ])
-
-      expect(
-        getCodexNativeDelegationAudit({
-          nativeVersion: 'future',
-          adapterVersion: CODEX_ACP_VERSION
-        })
-      ).toEqual([
-        { entryPoint: 'task', status: 'unknown' },
-        { entryPoint: 'agent', status: 'unknown' },
-        { entryPoint: 'multi-agent', status: 'unknown' }
-      ])
-    }
-  )
-})
-
 delegatedWorkCertificationContract((options) => {
   const harness = makeCertificationAdapter(options?.capacity)
   return {
     execution: harness.adapter.execution,
-    nativeEntryPoints: harness.adapter.nativeEntryPoints,
+    nativeEntryPoints: [
+      { entryPoint: 'task', status: 'not-present' },
+      { entryPoint: 'agent', status: 'not-present' },
+      { entryPoint: 'multi-agent', status: 'disabled' }
+    ],
     driver: harness.driver
   }
 })
@@ -257,8 +233,7 @@ describe('Codex delegated-work isolation evidence', () => {
               })
             }
           },
-          runtimeHome,
-          { nativeVersion: CODEX_VERSION, adapterVersion: CODEX_ACP_VERSION }
+          runtimeHome
         )
       ).toThrow('Codex native multi-agent features must be disabled.')
     }
@@ -299,21 +274,13 @@ describe('Codex delegated-work isolation evidence', () => {
   )
 
   it('rejects uncertified runtimes and unavailable providers before durable admission', async () => {
-    for (const candidate of [
-      {
-        runtime: { nativeVersion: 'unreviewed', adapterVersion: CODEX_ACP_VERSION }
-      },
-      {
-        runtime: { nativeVersion: CODEX_VERSION, adapterVersion: CODEX_ACP_VERSION },
-        assertProviderAvailable: () => {
-          throw new Error('provider configuration is unavailable')
-        }
-      }
-    ]) {
+    for (const stage of ['provider', 'probe']) {
       const prepare = vi.fn()
       const adapter = createCodexDelegateExecution({
         capacity: 1,
-        ...candidate,
+        assertProviderAvailable: () => {
+          if (stage === 'provider') throw new Error('provider configuration is unavailable')
+        },
         prepare,
         createRuntime: () => {
           throw new Error('must not create a runtime')
@@ -328,6 +295,9 @@ describe('Codex delegated-work isolation evidence', () => {
       const work = createDurableDelegatedWork({
         execution: adapter.execution,
         records,
+        certifyBackend: async () => {
+          throw new DurableDelegatedWorkError('unsupported_framework', 'probe failed')
+        },
         assertAvailable: adapter.assertAvailable
       })
 

@@ -21,12 +21,14 @@ type SaveManagedVersionFileRequest = {
 }
 
 type SavePathFileRequest = {
-  source: 'notebook-input' | 'literature' | 'local'
+  source: 'compute-output' | 'notebook-input' | 'literature' | 'local'
   path: string
   suggestedName: string
 }
 
-type SaveManagedFileRequest = SaveManagedVersionFileRequest | SavePathFileRequest
+type SaveManagedFileRequest = (SaveManagedVersionFileRequest | SavePathFileRequest) & {
+  compactResearchFilm?: true
+}
 
 type SaveManagedFileResult = SaveBlobFileResult
 

@@ -3,6 +3,7 @@ import { Check, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -125,6 +126,7 @@ const LiteratureCitationPanel = ({
                 {styleOptions.map((option) => (
                   <SelectItem key={option.id} value={option.id}>
                     {option.title}
+                    {option.source === 'team' ? <Badge variant="outline">{t('Team')}</Badge> : null}
                   </SelectItem>
                 ))}
               </SelectContent>

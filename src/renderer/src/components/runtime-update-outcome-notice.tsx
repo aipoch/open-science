@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActionToast } from '@/components/ActionToast'
+import { Alert } from '@/components/ui/alert'
+import { useSettingsStore } from '@/stores/settings-store'
 import { useUpdateStore } from '@/stores/update-store'
 import type { UpdateStatus } from '../../../shared/update'
 
@@ -44,5 +46,52 @@ const RuntimeUpdateCompletedNotice = ({
         onDismiss={() => setDismissed(true)}
       />
     </div>
+  )
+}
+
+export const InterruptedUpdateOpenNotice = ({
+  platform
+}: {
+  platform: 'darwin' | 'linux'
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const [visible, setVisible] = useState(
+    () =>
+      window.api?.platform === platform &&
+      window.location.protocol === 'file:' &&
+      window.location.hash === '#update-open-interrupted'
+  )
+  if (!visible) return null
+  const dismiss = (): void => {
+    window.location.replace('#')
+    setVisible(false)
+  }
+  const viewUpdates = (): void => {
+    dismiss()
+    useSettingsStore.getState().openSettingsToPanel('general')
+  }
+  const message = t('The update did not finish. Reopen your file or link after updating.')
+  if (platform === 'linux')
+    return (
+      <div data-bottom-notice className="pointer-events-auto">
+        <Alert
+          level="info"
+          role="status"
+          description={message}
+          actions={{ secondary: { label: t('View updates'), onClick: viewUpdates } }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={dismiss}
+        />
+      </div>
+    )
+  return (
+    <ActionToast
+      className="[&>span]:whitespace-normal"
+      title={message}
+      actionLabel={t('View updates')}
+      onAction={viewUpdates}
+      dismissLabel={t('Dismiss')}
+      onDismiss={dismiss}
+    />
   )
 }

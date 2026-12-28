@@ -95,6 +95,7 @@ describe('Provider runtime projection ownership', () => {
       'resolveActiveModel',
       'resolveProvider',
       'resolveProviderApiEndpoints',
+      'resolveProviderTarget',
       'resolveRuntimeModelCatalog',
       'resolveRuntimeReasoningEffortProfile',
       'resolveRuntimeTarget',
@@ -119,9 +120,13 @@ describe('Provider runtime projection ownership', () => {
     ])
   })
 
-  it('keeps the internal owner behind ProviderAccountsModule and in its impact set', () => {
+  it('keeps projection behind account, harness and isolated backend owners and in its impact set', () => {
+    // Draft validation resolves an in-memory candidate without entering account persistence.
     expect(productionSources().filter(importsOwner).map(portablePath)).toEqual([
-      'src/main/settings/provider-accounts.ts'
+      'src/main/settings/backend-resolver.ts',
+      'src/main/settings/harness-session-owner.ts',
+      'src/main/settings/provider-accounts.ts',
+      'src/main/settings/team-account-owner.ts'
     ])
     const manifest = loadModuleImpactManifest(manifestPath)
     // The complete inventory is guarded by settings-backend.architecture.test.ts.

@@ -3,7 +3,6 @@ import type { PromptResponse } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import { claudeCodeFramework } from '../agent-framework'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
 import { DelegateMessagePreAcceptanceError, type DelegateExecutionInput } from './execution-port'
@@ -75,7 +74,9 @@ describe('production delegated framework factory composition', () => {
       'claude-code',
       'opencode',
       'codex',
-      'codebuddy'
+      'codebuddy',
+      'pi',
+      'open-science-agent'
     ])
   })
 
@@ -92,10 +93,7 @@ describe('production delegated framework factory composition', () => {
           assertProviderAvailable: async () => undefined,
           ...(frameworkId === 'codex'
             ? {
-                codexRuntime: {
-                  nativeVersion: CODEX_VERSION,
-                  adapterVersion: CODEX_ACP_VERSION
-                },
+                certifyBackend: vi.fn(),
                 codexFramework: {
                   spawn: () => ({ kill: vi.fn() }) as unknown as ChildProcessWithoutNullStreams
                 }
@@ -136,6 +134,7 @@ describe('production delegated framework factory composition', () => {
                 : frameworkId === 'codex'
                   ? {
                       ...base,
+                      codexCapabilities: { key: 'fixture', assertCurrent: vi.fn() },
                       spawn: {
                         executablePath: '/codex-acp.js',
                         args: [],
@@ -190,7 +189,13 @@ describe('production delegated framework factory composition', () => {
       }
     })
 
-    for (const frameworkId of ['claude-code', 'opencode', 'codex', 'codebuddy'] as const) {
+    for (const frameworkId of [
+      'claude-code',
+      'opencode',
+      'codex',
+      'codebuddy',
+      'open-science-agent'
+    ] as const) {
       const selected = await frameworks.forSession(session(frameworkId))
       await selected.assertAvailable()
       const reservation = await selected.execution.reserve(1)
@@ -208,8 +213,20 @@ describe('production delegated framework factory composition', () => {
       )
     }
 
-    expect(prepared).toEqual(['claude-code', 'opencode', 'codex', 'codebuddy'])
-    expect(runtimes).toEqual(['claude-code', 'opencode', 'codex', 'codebuddy'])
+    expect(prepared).toEqual([
+      'claude-code',
+      'opencode',
+      'codex',
+      'codebuddy',
+      'open-science-agent'
+    ])
+    expect(runtimes).toEqual([
+      'claude-code',
+      'opencode',
+      'codex',
+      'codebuddy',
+      'open-science-agent'
+    ])
   })
 
   it('rejects an unsafe fresh framework audit before workspace preparation or runtime creation', async () => {
@@ -235,29 +252,21 @@ describe('production delegated framework factory composition', () => {
     expect(createRuntime).not.toHaveBeenCalled()
   })
 
-  it('rejects unsafe Codex launch configuration during fresh pre-admission certification', async () => {
+  it('rejects Codex without a capability probe before resolving the model', async () => {
     const prepare = vi.fn()
     const createRuntime = vi.fn()
     const frameworks = createProductionDelegatedFrameworks({
       capacity: 1,
       certify: async () => ({
         frameworkId: 'codex',
-        codexRuntime: {
-          nativeVersion: CODEX_VERSION,
-          adapterVersion: CODEX_ACP_VERSION
-        },
-        assertProviderAvailable: async () => {
-          throw new Error('Codex native multi-agent features must be disabled')
-        },
+        assertProviderAvailable: async () => undefined,
         prepare,
         createRuntime
       })
     })
 
     const selected = await frameworks.forSession(session('codex'))
-    await expect(selected.assertAvailable()).rejects.toThrow(
-      'native multi-agent features must be disabled'
-    )
+    await expect(selected.assertAvailable()).rejects.toThrow('capability probe is unavailable')
     expect(prepare).not.toHaveBeenCalled()
     expect(createRuntime).not.toHaveBeenCalled()
   })

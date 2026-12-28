@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverWrappedMeanSeRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-mean-se.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-mean-se.mjs')).href
 )
 
 type Token = {

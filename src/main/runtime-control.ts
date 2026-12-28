@@ -1,5 +1,5 @@
 import { processBirthIdentity } from './process-birth-identity'
-import type { LocalServiceLifetime } from './local-service-lifetime'
+import type { LocalServiceLifetime, ServiceRestartAdmission } from './local-service-lifetime'
 import { z } from 'zod'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from './desktop-runtime-info'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
@@ -21,8 +21,7 @@ export type RuntimeOwnerRecord = Readonly<{
   desktop?: DesktopEndpoint
 }>
 
-// Config-directory ownership must already be held. This endpoint only starts the existing Web
-// transport; it never accepts business commands or process-termination requests.
+// Config-directory ownership must already be held. This transport handles only local lifecycle.
 export async function startRuntimeControl(
   configRoot: string,
   host: RuntimeOwnerRecord['host'],
@@ -30,7 +29,13 @@ export async function startRuntimeControl(
   desktop?: DesktopEndpoint,
   startupOptions?: RuntimeStartupOptions,
   isStopping?: () => boolean,
-  service?: { lifetime: LocalServiceLifetime; entryPath: string; launch: 'desktop' | 'cli' }
+  service?: {
+    lifetime: LocalServiceLifetime
+    entryPath: string
+    launch: 'desktop' | 'cli'
+    inspectRestart?: () => ServiceRestartAdmission
+    holdRestartAdmission?: () => () => void
+  }
 ): Promise<{ close(): Promise<void> }> {
   const verifiedOptions = startupOptions
     ? runtimeStartupOptionsSchema.parse(startupOptions)
@@ -57,11 +62,18 @@ export async function startRuntimeControl(
         JSON.stringify({
           generation,
           pid: process.pid,
+          ...(desktop?.version ? { appVersion: desktop.version } : {}),
           ...(service
             ? {
                 entryPath: service.entryPath,
                 launch: service.launch,
-                lifetime: service.lifetime.snapshot()
+                lifetime: service.lifetime.snapshot(),
+                ...(service.inspectRestart && service.holdRestartAdmission
+                  ? {
+                      restartAdmission:
+                        service.lifetime.restartAdmission?.(service.inspectRestart) ?? 'unknown'
+                    }
+                  : {})
               }
             : {}),
           ...(isStopping?.() ? { stopping: true } : {}),
@@ -78,9 +90,14 @@ export async function startRuntimeControl(
     if (
       service &&
       request.method === 'POST' &&
-      ['/service/start', '/service/stop', '/service/force-stop', '/service/retire'].includes(
-        url.pathname
-      )
+      [
+        '/service/start',
+        '/service/stop',
+        '/service/force-stop',
+        '/service/retire',
+        '/service/stop-if-idle',
+        '/service/stop-for-restart'
+      ].includes(url.pathname)
     ) {
       if (
         (request.headers['content-length'] && request.headers['content-length'] !== '0') ||
@@ -88,6 +105,46 @@ export async function startRuntimeControl(
       ) {
         response.writeHead(400).end()
         return
+      }
+      if (
+        url.pathname === '/service/stop-if-idle' ||
+        url.pathname === '/service/stop-for-restart'
+      ) {
+        const { inspectRestart, holdRestartAdmission } = service
+        if (!inspectRestart || !holdRestartAdmission || !service.lifetime.stopForRestart) {
+          response.writeHead(404).end()
+          return
+        }
+        const serviceGeneration = request.headers['x-open-science-service-generation']
+        if (typeof serviceGeneration !== 'string') {
+          response.writeHead(400).end()
+          return
+        }
+        void service.lifetime
+          .stopForRestart?.({
+            force: url.pathname === '/service/stop-for-restart',
+            reason: url.pathname === '/service/stop-if-idle' ? 'update' : 'restart',
+            generation: serviceGeneration,
+            inspect: inspectRestart,
+            holdAdmission: holdRestartAdmission
+          })
+          .then(
+            (result) => {
+              const accepted = 'lifetime' in result
+              response.writeHead(accepted ? 200 : 409, { 'content-type': 'application/json' })
+              response.end(JSON.stringify({ generation, pid: process.pid, ...result }))
+            },
+            () => response.writeHead(500).end()
+          )
+        return
+      }
+      if (url.pathname === '/service/force-stop') {
+        const expected = request.headers['x-open-science-service-generation']
+        if (expected !== service.lifetime.snapshot().generation) {
+          response.writeHead(409, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ generation, pid: process.pid, code: 'state_conflict' }))
+          return
+        }
       }
       const operation =
         url.pathname === '/service/start'

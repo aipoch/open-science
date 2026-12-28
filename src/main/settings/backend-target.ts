@@ -3,6 +3,10 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 
 import type { AgentFrameworkId } from '../../shared/settings'
 
+export type EmptyOutputRecovery =
+  | Readonly<{ mode: 'observe'; onRequest: (recoverableTargetId?: string) => void }>
+  | Readonly<{ mode: 'disable-thinking'; targetId: string }>
+
 export type ExplicitAgentBackendTarget = Readonly<{
   frameworkId: AgentFrameworkId
   providerId: string

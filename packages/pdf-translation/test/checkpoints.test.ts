@@ -1,7 +1,7 @@
 /* Fixture builders preserve inferred mock signatures for behavioral assertions. */
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { expect, it } from 'vitest'
-import { PdfTranslationCheckpoints } from '../src/checkpoints.js'
+import { PdfTranslationCheckpoints } from '../src/storage/checkpoints.js'
 import { memoryCheckpoints } from './support/checkpoint-memory.js'
 function setup() {
   const memory = memoryCheckpoints()

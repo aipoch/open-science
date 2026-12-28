@@ -4,11 +4,15 @@ import {
   configureComposerDraftStorage,
   readComposerDraft,
   writeComposerDraft,
+  writeComposerDraftSettings,
+  readComposerDraftSettings,
+  removeComposerDraftSettings,
   revokeComposerDraftStorage,
   removeComposerDrafts,
   flushComposerDrafts,
   preserveComposerDraftsForRecovery
 } from './composer-draft-storage'
+import { createSessionDiscussionAnnotation } from './session-discussion-annotation'
 import type { ComposerDraft } from './workspace-composer-upload-controller'
 const draft = (text: string): ComposerDraft => ({
   doc: { nodes: [{ type: 'text', text }] },
@@ -41,6 +45,26 @@ describe('composer refresh storage', () => {
     writeComposerDraft('project', 'session', draft(''))
     configureComposerDraftStorage('desktop-profile', 'profile')
     expect(readComposerDraft('project', 'session', 'retry')).toBeUndefined()
+  })
+  it('retains settings across empty content writes and clears them when a draft key is reused', () => {
+    const key = 'new:project'
+    const settings = {
+      permission: 'ask' as const,
+      autoReview: true,
+      enabledHosts: ['host'],
+      selectedHosts: ['host'],
+      delegation: 'deny' as const
+    }
+    configureComposerDraftStorage('profile', 'profile')
+    writeComposerDraftSettings('project', key, settings)
+    writeComposerDraft('project', key, draft(''))
+    configureComposerDraftStorage('profile', 'profile')
+    expect(readComposerDraftSettings('project', key)).toEqual(settings)
+    expect(readComposerDraft('project', key, 'retry')).toBeUndefined()
+    removeComposerDraftSettings('project', key)
+    configureComposerDraftStorage('profile', 'profile')
+    expect(readComposerDraftSettings('project', key)).toBeUndefined()
+    expect(flushComposerDrafts().count).toBe(0)
   })
   it('restores long paste text, pending states and receipts without trusting saved attachment paths', () => {
     configureComposerDraftStorage('host/principal')
@@ -119,6 +143,53 @@ describe('composer refresh storage', () => {
     removeComposerDrafts('p')
     writeComposerDraft('p', 'new:p', draft('late'))
     expect(flushComposerDrafts().count).toBe(0)
+  })
+  it('removes deleted replay steps from parked and recovery drafts, even after a late write', () => {
+    configureComposerDraftStorage('scope', 'profile')
+    const step = (
+      projectId: string,
+      sourceSessionId: string
+    ): ComposerDraft['annotations'][number] =>
+      createSessionDiscussionAnnotation(
+        {
+          projectId,
+          sourceSessionId,
+          sourceTitle: 'Research',
+          stepTitle: 'Selected step',
+          branchId: 'main',
+          stepId: 'step',
+          stepOffsetMs: 0,
+          fingerprint: 'fp',
+          excerpt: 'Selected evidence',
+          evidence: [{ kind: 'message', id: 'msg', projectId, sessionId: sourceSessionId }]
+        },
+        'snapshot'
+      )!
+    const deleted = step('p', 'import-a')
+    const other = step('p', 'import-b')
+    const foreign = step('q', 'import-a')
+    const saved = draft('Keep my question')
+    saved.annotations = [deleted, other, foreign]
+    saved.attachmentTransfers.push({
+      transferId: 'file',
+      name: 'data.csv',
+      totalBytes: 8,
+      receivedBytes: 1,
+      status: 'uploading'
+    })
+    writeComposerDraft('p', 'new:p', saved)
+    writeComposerDraft('p', 'only-step', { ...draft(''), annotations: [deleted] })
+    preserveComposerDraftsForRecovery()
+    removeComposerDrafts('p', 'import-a')
+    writeComposerDraft('p', 'new:p', saved)
+    expect(readComposerDraft('p', 'new:p', 'retry')?.annotations).toEqual([other, foreign])
+    configureComposerDraftStorage('scope', 'profile')
+    expect(readComposerDraft('p', 'only-step', 'retry')).toBeUndefined()
+    expect(readComposerDraft('p', 'new:p', 'retry')).toMatchObject({
+      doc: saved.doc,
+      annotations: [other, foreign],
+      attachmentTransfers: [expect.objectContaining({ name: 'data.csv' })]
+    })
   })
   it('retains exportable text when storage refuses writes', () => {
     configureComposerDraftStorage('scope')

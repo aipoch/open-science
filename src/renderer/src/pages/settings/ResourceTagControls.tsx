@@ -1,4 +1,4 @@
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { Check, Plus, Search, Tags, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { TAG_NAME_MAX_LENGTH, type TagResourceRef } from '../../../../shared/tags'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -239,10 +239,11 @@ const ResourceTagMenu = ({
               )}
             </PopoverTrigger>
           </TooltipTrigger>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
             align="end"
             aria-label={t('Manage Tags')}
-            className="z-[130] w-64 max-w-[calc(100vw-1rem)] overflow-hidden border border-border bg-popover p-1 text-popover-foreground shadow-menu"
+            className="z-[130] w-64 max-w-[calc(100vw-1rem)] overflow-hidden p-1"
             onOpenAutoFocus={(event) => {
               event.preventDefault()
               inputRef.current?.focus()
@@ -349,16 +350,16 @@ const ResourceTagMenu = ({
               })}
             </div>
             {error ? (
-              <Notice
-                inline
-                id={errorId}
+              <Alert
                 level="error"
+                variant="inline"
+                id={errorId}
                 role="alert"
                 className="mx-1 my-1"
                 description={error}
               />
             ) : null}
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
         <TooltipContent>{t('Manage Tags')}</TooltipContent>
       </Tooltip>
@@ -605,7 +606,13 @@ const ResourceTagBadges = ({
         ) : null}
       </div>
       {error ? (
-        <Notice inline level="error" role="alert" className="basis-full" description={error} />
+        <Alert
+          level="error"
+          variant="inline"
+          role="alert"
+          className="basis-full"
+          description={error}
+        />
       ) : null}
     </>
   )

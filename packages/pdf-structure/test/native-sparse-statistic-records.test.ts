@@ -5,8 +5,7 @@ import { readPdfFixture } from './read-fixture'
 const module = await import(
   pathToFileURL(
     resolve(
-      process.env.PDF_QUESTION_GRID_MODULE ??
-        'resources/literature-pdf-long-question-record-grid.mjs'
+      process.env.PDF_QUESTION_GRID_MODULE ?? 'resources/table/grids/long-question-record-grid.mjs'
     )
   ).href
 )

@@ -1,3 +1,4 @@
+import { isOfficialOpenAiResponsesBase } from '../../shared/provider-url-policy'
 import { nodeRuntimeEnvironment } from '../node-process-host'
 import {
   spawn,
@@ -7,6 +8,7 @@ import {
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import type { SessionModeState } from '@agentclientprotocol/sdk'
+import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
   PermissionProfileUnavailableError,
@@ -30,31 +32,65 @@ import {
   type SessionSetupContext
 } from './types'
 import { isProductionDelegatedWorkFramework } from '../delegation/production-readiness'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID, isCodexSubscriptionProvider } from '../../shared/settings'
-import { prepareCodexRuntimeHomeAuthentication } from '../settings/codex-auth'
+import {
+  CODEX_SUBSCRIPTION_PROVIDER_ID,
+  isCodexSubscriptionProvider
+} from '../../shared/settings-runtime'
+import {
+  CODEX_PROVIDER_CONFIG_TOML,
+  prepareCodexRuntimeHomeAuthentication
+} from '../settings/codex-auth'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../settings/codex-paths'
 import { CODEX_VERSION, spawnCodexWithInstallAdmission } from '../settings/managed-codex'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
-import { clearSystemProxyEnvironment } from '../settings/system-proxy'
-import { registerOwnedPosixProcessGroup } from '../process-tree'
+import {
+  clearSystemProxyEnvironment,
+  hasProxyServer,
+  loopbackProxyBypassEnvironment
+} from '../settings/system-proxy'
+import { createPosixProcessTreeOwnership, trackOwnedPosixProcessTree } from '../process-tree'
 import codexNativeModelInstructions from './codex-native-model-instructions.md?raw'
 import { modelFacingAppMcpToolName } from './app-mcp-names'
-import {
-  createSkillRuntimeAcpServerConfig,
-  OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
-} from '../skills/runtime-mcp-server'
+import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-config'
+import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 
+// Native subscriptions have no bridge to bind a Session to an account. Only
+// the resolver can attest the app-owned login and its effective replay route.
+export const nativeCodexSharingKey = (backend: ResolvedAgentBackend): string | undefined => {
+  if (
+    backend.framework.id !== 'codex' ||
+    backend.providerId !== CODEX_SUBSCRIPTION_PROVIDER_ID ||
+    backend.modelRoute !== 'codex-responses' ||
+    !backend.restrictedLaunchKey ||
+    !backend.codexSubscriptionTransport ||
+    !backend.codexHistoryReplayDestination ||
+    backend.responsesTransportLease ||
+    backend.providerTransportLease ||
+    backend.messagesBridgeLease ||
+    backend.providerConfiguration ||
+    backend.authentication
+  )
+    return undefined
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        backend.restrictedLaunchKey,
+        backend.codexHistoryReplayDestination,
+        backend.codexSubscriptionTransport,
+        backend.args,
+        backend.env,
+        backend.sessionOptions
+      ])
+    )
+    .digest('hex')
+}
+
+const log = createLogger('codex')
 const CODEX_PROVIDER_ID = 'open-science'
-// Catalog model used only for Codex's local metadata; the Responses bridge rewrites it to the selected
-// upstream provider model, so it never appears in the provider UI and does not decide which model
-// answers. It MUST be a classic tool-mode entry (tool_mode unset), not a `code_mode_only` model like
-// the gpt-5.6-* family: code-mode models advertise no function tools and instead drive an
-// OpenAI-hosted code-execution host that a custom Chat Completions gateway cannot provide, so Codex
-// sends zero tools and the agent can only chat. gpt-5.4 advertises the `shell_command` function tool
-// and accepts a 1M context override, while the bridge forwards those tools to Chat Completions.
-// (apply_patch is still a freeform tool the bridge
-// filters, so file edits route through shell rather than the dedicated patch tool.)
-export const CODEX_BRIDGE_MODEL = 'gpt-5.4'
+// The bridge needs a bundled classic-tool model to expose function-shaped MCP tools. The native
+// 0.166.0 catalog lists gpt-5.5 in classic mode. The bridge sends the selected upstream model ID.
+export const CODEX_BRIDGE_MODEL = 'gpt-5.5'
+const CODEX_BRIDGE_BUNDLED_CONTEXT_WINDOW = 272_000
 const CODEX_EFFECTIVE_CONTEXT_WINDOW_PERCENT = 95
 const CODEX_AUTO_COMPACT_CONTEXT_WINDOW_PERCENT = 90
 const CODEX_NATIVE_MODEL_CATALOG_FILENAME_PREFIX = 'model-catalog-'
@@ -72,6 +108,8 @@ const CODEX_BUNDLED_MODEL_IDS_BY_VERSION = {
   ],
   [CODEX_VERSION]: [
     'gpt-6-astra',
+    'gpt-6.1-sol',
+    'gpt-6.1-terra',
     'gpt-6-sol',
     'gpt-6-luna',
     'gpt-daybreak-blue-latest',
@@ -80,17 +118,10 @@ const CODEX_BUNDLED_MODEL_IDS_BY_VERSION = {
     'gpt-5.6-terra',
     'gpt-5.6-luna',
     'gpt-5.5',
-    'gpt-5.4',
-    'gpt-5.4-mini',
-    'gpt-5.2',
     'codex-auto-review'
   ]
 } satisfies Record<string, readonly string[]>
-const CODEX_MODE_IDS = {
-  ask: 'read-only',
-  auto: 'agent',
-  full: 'agent-full-access'
-} as const satisfies Record<PermissionProfileId, string>
+const CODEX_READ_ONLY_MODE = 'read-only'
 
 // Open-Science owns delegation lifecycle, authority, permission, and evidence. Keep both the stable
 // and preview Codex implementations off in every profile so native children cannot bypass that Host
@@ -123,7 +154,11 @@ const CODEX_CHAT_BRIDGE_FEATURES = Object.freeze({
   // Plan namespace in each request when that MCP capability is actually registered; the bridge
   // still exposes no Plan tools for Sessions whose request does not contain this namespace.
   code_mode: {
-    direct_only_tool_namespaces: ['mcp__skills', CODEX_PLAN_BRIDGE_NAMESPACE]
+    direct_only_tool_namespaces: [
+      'mcp__skills',
+      CODEX_PLAN_BRIDGE_NAMESPACE,
+      'mcp__open_science_schedule'
+    ]
   }
 })
 const CODEX_DISABLED_NATIVE_MEMORY = Object.freeze({
@@ -210,15 +245,6 @@ const resolveResponsesBaseUrl = (provider: {
   })
 }
 
-const isOfficialOpenAiResponsesBase = (value: string | undefined): boolean => {
-  if (!value) return false
-  try {
-    return new URL(value).hostname.toLowerCase() === 'api.openai.com'
-  } catch {
-    return false
-  }
-}
-
 // Model settings shared by API and subscription sessions, with no provider plumbing.
 // The bridge path layers the open-science custom provider on top of this; the codex-isolated path
 // uses it on its own so codex-acp can drive the ChatGPT subscription with the user's selected
@@ -276,7 +302,7 @@ const buildCodexConfig = (provider: {
   return {
     ...buildCodexModelOptions(provider),
     // Model metadata can enable native delegation even when both feature flags are off.
-    // Codex 0.157.1 config::multi_agent_version_override requires agents.enabled=false.
+    // Codex config::multi_agent_version_override requires agents.enabled=false.
     agents: { enabled: false },
     features: CODEX_DISABLED_NATIVE_FEATURES,
     memories: CODEX_DISABLED_NATIVE_MEMORY,
@@ -429,17 +455,24 @@ const buildSpawnEnvironment = (
   const env = augmentedPathEnv(sourceEnv)
 
   for (const key of CODEX_ENV_KEYS) delete env[key]
-  // A resolved proxy or DIRECT decision is authoritative. A resolver failure uses `inherit` so a
-  // working proxy supplied by the process launcher remains available as the fallback.
+  // A resolved proxy or DIRECT decision replaces all inherited proxy variables.
   if (input.proxyEnvironmentMode === 'replace') {
     clearSystemProxyEnvironment(env)
   }
 
-  return {
+  const childEnv: NodeJS.ProcessEnv = {
     ...env,
     ...input.env,
+    // Keep native edits on the host approval path for new and resumed sessions.
+    INITIAL_AGENT_MODE: CODEX_READ_ONLY_MODE,
+    // AIR is negotiated for failure reporting. The host does not request model-generated suggestions.
+    CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
     ...nodeRuntimeEnvironment()
   }
+
+  // The native HTTP client can discover a system proxy even without HTTP_PROXY.
+  // Merge last so a provider override cannot drop the app's loopback MCP routes.
+  return { ...childEnv, ...loopbackProxyBypassEnvironment(childEnv) }
 }
 
 const mapCodexPermissionProfile = (
@@ -447,38 +480,20 @@ const mapCodexPermissionProfile = (
   modes: SessionModeState | null | undefined
 ): PermissionProfileApplication => {
   const availableModeIds = modes?.availableModes.map((mode) => mode.id) ?? []
-  const modeId = CODEX_MODE_IDS[profile]
-  const available = availableModeIds.includes(modeId)
-  const conservativeModeId = CODEX_MODE_IDS.ask
-  const conservativeModeAvailable = availableModeIds.includes(conservativeModeId)
-  const fullAccessAvailable = availableModeIds.includes(CODEX_MODE_IDS.full)
-
-  // Ask is the safety baseline: without read-only the selected posture cannot be enforced. Full is
-  // likewise explicit privilege. Auto may still use the app's conservative review fallback.
-  if (
-    ((profile === 'ask' || profile === 'full') && !available) ||
-    (profile === 'auto' && !available && !conservativeModeAvailable)
-  ) {
+  if (!availableModeIds.includes(CODEX_READ_ONLY_MODE)) {
     throw new PermissionProfileUnavailableError(profile)
   }
 
-  const appliedModeId =
-    profile === 'auto' && !available ? conservativeModeId : available ? modeId : undefined
-
   return {
-    modeId: appliedModeId,
+    // Correct an existing attachment once. Profile switches stay in the Permission Broker.
+    ...(modes?.currentModeId !== CODEX_READ_ONLY_MODE ? { modeId: CODEX_READ_ONLY_MODE } : {}),
     state: {
       selectedProfile: profile,
       effectiveProfile: profile,
-      currentModeId: appliedModeId ?? modes?.currentModeId,
+      currentModeId: CODEX_READ_ONLY_MODE,
       availableModeIds,
-      ...(profile === 'auto'
-        ? { autoReviewStrategy: available ? ('native' as const) : ('conservative' as const) }
-        : {}),
-      fullAccessAvailable,
-      ...(!available
-        ? { message: `The Codex runtime does not advertise its ${modeId} permission mode.` }
-        : {})
+      ...(profile === 'auto' ? { autoReviewStrategy: 'conservative' as const } : {}),
+      fullAccessAvailable: true
     }
   }
 }
@@ -514,12 +529,19 @@ export const createCodexFramework = ({
         ? `"${input.executablePath}"`
         : input.executablePath
     const args = isJavaScript ? [input.executablePath, ...input.args] : input.args
+    const env = buildSpawnEnvironment(input, sourceEnv)
+    const ownership = createPosixProcessTreeOwnership(env, platform)
 
+    log.info('MCP proxy environment', {
+      proxyEnvironmentMode: input.proxyEnvironmentMode ?? 'inherit',
+      hasProxyEnvironment: hasProxyServer(env),
+      loopbackBypassEnabled: env.NO_PROXY?.split(',').includes('127.0.0.1') ?? false
+    })
     const child = spawnCodexWithInstallAdmission(
       [input.executablePath, ...(input.env.CODEX_PATH ? [input.env.CODEX_PATH] : [])],
       () =>
         (input.spawnProcess ?? spawnProcess)(command, args, {
-          env: buildSpawnEnvironment(input, sourceEnv),
+          env: ownership.env,
           stdio: 'pipe',
           // Keep a terminal/dev-runner SIGINT aimed at the Electron application's foreground process
           // group from killing Codex before the app's awaited ACP teardown can mark and reap it. Piped
@@ -531,7 +553,7 @@ export const createCodexFramework = ({
           shell: needsShell
         })
     )
-    if (platform !== 'win32') registerOwnedPosixProcessGroup(child)
+    if (platform !== 'win32') trackOwnedPosixProcessTree(child, ownership.token)
     return child
   },
 
@@ -581,7 +603,7 @@ export const createCodexFramework = ({
             }
           : {}),
         // Model metadata can enable native delegation even when both feature flags are off.
-        // Codex 0.157.1 config::multi_agent_version_override requires agents.enabled=false.
+        // Codex config::multi_agent_version_override requires agents.enabled=false.
         agents: { enabled: false },
         features: CODEX_DISABLED_NATIVE_FEATURES,
         memories: CODEX_DISABLED_NATIVE_MEMORY,
@@ -626,8 +648,18 @@ export const createCodexFramework = ({
         : undefined
 
     const codexHome = codexStorageDir(ctx.storageRoot)
+    // The classic tool model caps the native context at 272k even when model_context_window
+    // requests more. A larger upstream window needs its own immutable catalog entry.
     const modelCatalog = useChatBridge
-      ? undefined
+      ? provider.contextWindow && provider.contextWindow > CODEX_BRIDGE_BUNDLED_CONTEXT_WINDOW
+        ? buildCodexNativeModelCatalog({
+            model: CODEX_BRIDGE_MODEL,
+            contextWindow: provider.contextWindow,
+            supportsImageInput: provider.supportsImageInput,
+            reasoningEffort: ctx.reasoningEffort,
+            reasoningEfforts: ctx.reasoningEfforts
+          })
+        : undefined
       : buildCodexNativeModelCatalog(
           {
             ...provider,
@@ -680,7 +712,9 @@ export const createCodexFramework = ({
       configFiles: [
         {
           path: join(codexStorageDir(ctx.storageRoot), 'config.toml'),
-          content: 'cli_auth_credentials_store = "ephemeral"\n',
+          content: CODEX_PROVIDER_CONFIG_TOML,
+          // All providers publish identical startup bytes to this shared path.
+          contentAddressed: true,
           mode: 0o600
         },
         ...(modelCatalogPath && modelCatalogContent

@@ -16,16 +16,26 @@ import type { AgentFrameworkId } from '../../shared/settings'
 import type { AgentFramework } from '../agent-framework'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { canonicalAppMcpServerName } from '../agent-framework/app-mcp-names'
+import {
+  OPENCODE_REVIEWER_MODE_ID,
+  OPENCODE_REVIEWER_TOOL_NAMES
+} from '../agent-framework/opencode'
+import { HARNESS_EPHEMERAL_SESSION } from '../harness-acp/config'
+import { trustedMcpToolIdentity } from './permission-policy'
+import type { PiPermissionContext, PiPermissionState } from './pi-permission-correlation'
 import { extractProviderToolName } from './runtime-events'
-import { REVIEWER_MCP_PROXY_ARG } from '../mcp-server-args'
+import {
+  createReviewerMcpSocketConfig,
+  readReviewerMcpStdioProxyConfig,
+  type ReviewerMcpSocket
+} from '../agent-framework/reviewer-mcp-transport'
 
 const log = createLogger('acp')
 
 const REVIEWER_SESSION_ROLE = 'reviewer' as const
+const REVIEWER_SESSION_CLOSE_TIMEOUT_MS = 5_000
 
-const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(
-  Object.values(REVIEWER_MCP_TOOLS).map((toolName) => `${REVIEWER_MCP_SERVER_NAME}_${toolName}`)
-)
+const REVIEWER_MCP_OPENCODE_TOOL_NAMES = new Set(OPENCODE_REVIEWER_TOOL_NAMES)
 const REVIEWER_MCP_LEAF_TOOL_NAMES = new Set<string>(Object.values(REVIEWER_MCP_TOOLS))
 const REVIEWER_MCP_SERVER_NAME_SANITIZED = REVIEWER_MCP_SERVER_NAME.replace(/[^a-zA-Z0-9]/g, '_')
 const REVIEWER_MCP_CLAUDE_TOOL_NAMES = new Set(
@@ -34,6 +44,9 @@ const REVIEWER_MCP_CLAUDE_TOOL_NAMES = new Set(
       (serverName) => `mcp__${serverName}__${toolName}`
     )
   )
+)
+const REVIEWER_MCP_TOOL_IDENTITIES: ReadonlySet<string> = new Set(
+  Object.values(REVIEWER_MCP_TOOLS).map((toolName) => `${REVIEWER_MCP_SERVER_NAME}/${toolName}`)
 )
 const REVIEWER_MCP_PROVIDER_TOOL_NAMES = new Set([
   ...REVIEWER_MCP_OPENCODE_TOOL_NAMES,
@@ -69,6 +82,7 @@ export type ReviewerSessionRole = typeof REVIEWER_SESSION_ROLE
 
 export type ReviewerSessionRequest = {
   cwd: string
+  signal?: AbortSignal
   mcpServers: McpServer[]
   systemPromptAppend?: string
 }
@@ -78,12 +92,26 @@ export type ReviewerSessionResult = {
   cwd: string
   promptPrefix?: string
   role: ReviewerSessionRole
+  cancelReviewerPrompt?: () => Promise<void>
+  initialOutputTruncated?: () => Promise<boolean>
 }
 
 export type ReviewerSessionDisposition = {
   rejectedToolCalls: number
   // Undefined for frameworks/providers that do not traverse the Responses bridge.
   reviewerBridgeScoped: boolean | undefined
+  providerClosed?: Promise<void>
+}
+
+// An ordinary cleanup failure can occur after this session's scope was checked.
+export class ReviewerSessionDisposalError extends Error {
+  constructor(
+    cause: unknown,
+    readonly disposition: ReviewerSessionDisposition
+  ) {
+    super(errorMessage(cause), { cause })
+    void disposition.providerClosed?.catch(() => undefined)
+  }
 }
 
 export type ReviewerSessionSnapshot = {
@@ -109,6 +137,7 @@ type ReviewerSessionIdentityReservationResult =
   | { reservation?: never; collision: Error }
 
 type ActiveReviewerSessionOwner = ReviewerSessionContext & {
+  closeProvider?: () => Promise<void>
   cwd: string
   session: ActiveSession
   sessionId: string
@@ -122,6 +151,7 @@ export type ReviewerSessionOwnerDependencies = {
   currentSessionSetup: () => {
     framework: AgentFramework
     sessionOptions: Record<string, unknown> | undefined
+    supportsSessionClose: boolean
   }
   currentStartupGeneration: () => number
   isPrimarySessionIdClaimed: (sessionId: string) => boolean
@@ -132,14 +162,45 @@ export type ReviewerSessionOwnerDependencies = {
 }
 
 export type ReviewerSessionCreateCapability = Readonly<{
+  configureModel?: (connection: ClientConnection, session: ActiveSession) => Promise<void>
   ensureConnected: (cwd: string) => Promise<ClientConnection>
 }>
+
+const applyOpencodeReviewerMode = async (
+  connection: ClientConnection,
+  session: ActiveSession
+): Promise<void> => {
+  const mode = session.newSessionResponse.configOptions?.find(
+    (option) => option.type === 'select' && option.category === 'mode'
+  )
+  if (!mode) {
+    await connection.agent.request(acp.methods.agent.session.setMode, {
+      sessionId: session.sessionId,
+      modeId: OPENCODE_REVIEWER_MODE_ID
+    })
+    return
+  }
+
+  const response = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+    sessionId: session.sessionId,
+    configId: mode.id,
+    value: OPENCODE_REVIEWER_MODE_ID
+  })
+  const confirmed = response.configOptions.some(
+    (option) =>
+      option.type === 'select' &&
+      option.id === mode.id &&
+      option.currentValue === OPENCODE_REVIEWER_MODE_ID
+  )
+  if (!confirmed) throw new Error('OpenCode did not confirm the Reviewer mode.')
+}
 
 // Owns every ephemeral Reviewer startup, identity, and resource. Runtime supplies only current
 // connection/setup facts plus narrow collision, bridge, cleanup, and startup-blocker ports.
 export class ReviewerSessionOwner {
   private readonly activeById = new Map<string, ActiveReviewerSessionOwner>()
   private readonly activeBySession = new WeakMap<ActiveSession, ActiveReviewerSessionOwner>()
+  private readonly clearedBySession = new WeakMap<ActiveSession, ReviewerSessionDisposition>()
   private readonly pendingIds = new Map<string, symbol>()
   private readonly rejectedToolCalls = new Map<string, number>()
 
@@ -149,10 +210,21 @@ export class ReviewerSessionOwner {
     request: ReviewerSessionRequest,
     capability: ReviewerSessionCreateCapability
   ): Promise<ReviewerSessionResult> {
-    const mcpServerNames = this.validateRequest(request)
+    request.signal?.throwIfAborted()
+    const { server, socket } = this.validateRequest(request)
+    const mcpServerNames = [REVIEWER_MCP_SERVER_NAME]
     const connection = await capability.ensureConnected(request.cwd)
+    request.signal?.throwIfAborted()
     this.dependencies.assertCurrentConnection(connection)
-    const { framework, sessionOptions } = this.dependencies.currentSessionSetup()
+    const { framework, sessionOptions, supportsSessionClose } =
+      this.dependencies.currentSessionSetup()
+    let mcpServer = server
+    if (socket && !framework.acceptsStdioMcp) {
+      if (!framework.acceptsReviewerMcpSocket) {
+        throw new Error('The selected Reviewer backend does not support the MCP socket transport.')
+      }
+      mcpServer = createReviewerMcpSocketConfig(socket)
+    }
     const startupGeneration = this.dependencies.currentStartupGeneration()
     const reviewerCwd = await mkdtemp(join(tmpdir(), 'open-science-reviewer-'))
     const setup = framework.buildSessionSetup({
@@ -161,6 +233,7 @@ export class ReviewerSessionOwner {
     })
     const reviewerMeta: Record<string, unknown> = {
       ...(setup.meta ?? {}),
+      ...(framework.id === 'open-science-agent' ? { [HARNESS_EPHEMERAL_SESSION]: true } : {}),
       // claude-agent-acp honors this legacy switch. Codex is independently restricted by the
       // Responses bridge and the strict permission decision below.
       disableBuiltInTools: true
@@ -181,10 +254,11 @@ export class ReviewerSessionOwner {
     }
 
     try {
+      request.signal?.throwIfAborted()
       const session = await connection.agent
         .buildSession({
           cwd: reviewerCwd,
-          mcpServers: request.mcpServers,
+          mcpServers: [mcpServer],
           _meta: reviewerMeta
         })
         .start()
@@ -194,9 +268,13 @@ export class ReviewerSessionOwner {
         throw reservationResult.collision
       }
       const reservation = reservationResult.reservation
+      const closeProvider = supportsSessionClose
+        ? () => this.closeProviderSession(connection, session.sessionId)
+        : undefined
       let identityActivated = false
 
       try {
+        request.signal?.throwIfAborted()
         const permission = framework.mapPermissionProfile('ask', session.modes)
         if (permission.modeId && permission.modeId !== session.modes?.currentModeId) {
           await connection.agent.request(acp.methods.agent.session.setMode, {
@@ -205,7 +283,17 @@ export class ReviewerSessionOwner {
           })
         }
 
-        this.activateIdentity(reservation, session, reviewerCwd, framework.id, mcpServerNames)
+        request.signal?.throwIfAborted()
+        await capability.configureModel?.(connection, session)
+        if (framework.id === 'opencode') await applyOpencodeReviewerMode(connection, session)
+        request.signal?.throwIfAborted()
+        this.activateIdentity(reservation, {
+          session,
+          cwd: reviewerCwd,
+          frameworkId: framework.id,
+          mcpServerNames,
+          closeProvider
+        })
         identityActivated = true
         this.dependencies.registerBridgeSession(session.sessionId)
 
@@ -213,13 +301,27 @@ export class ReviewerSessionOwner {
           session,
           cwd: reviewerCwd,
           promptPrefix: setup.promptPrefix,
+          ...(framework.id === 'codebuddy'
+            ? {
+                cancelReviewerPrompt: async () => {
+                  if (this.activeById.get(session.sessionId)?.token !== reservation.token)
+                    throw new Error('Reviewer session is no longer active.')
+                  this.dependencies.assertCurrentConnection(connection)
+                  await connection.agent.notify(acp.methods.agent.session.cancel, {
+                    sessionId: session.sessionId
+                  })
+                }
+              }
+            : {}),
           role: REVIEWER_SESSION_ROLE
         }
       } catch (error) {
         let startupError = error
+        let ownsProviderSession = identityActivated
         if (!identityActivated) {
           try {
             this.assertIdentityReservation(reservation)
+            ownsProviderSession = true
           } catch (supersededError) {
             startupError = supersededError
           }
@@ -240,6 +342,7 @@ export class ReviewerSessionOwner {
           }
         }
         this.disposeSessionAfterFailure(session, 'reviewer startup session disposal failed')
+        if (ownsProviderSession) await closeProvider?.()
         throw startupError
       }
     } catch (error) {
@@ -256,6 +359,29 @@ export class ReviewerSessionOwner {
       mcpServerNames: owner.mcpServerNames,
       role: owner.role
     }
+  }
+
+  // Pi admits a permission request only after binding it to an observed tool_call. A Reviewer
+  // session has no Main prompt, so its active owner record is both the turn and the capability
+  // revision; disposal makes every later event stale.
+  piPermissionContextFor(sessionId: string): PiPermissionContext | undefined {
+    const owner = this.activeById.get(sessionId)
+    if (!owner || owner.frameworkId !== 'pi') return undefined
+    const readCurrent = (): PiPermissionState | undefined =>
+      this.activeById.get(sessionId) === owner
+        ? {
+            appSessionId: sessionId,
+            providerSessionId: sessionId,
+            promptMessageId: `reviewer-${sessionId}`,
+            interactionSequence: 0,
+            capabilityRevision: owner,
+            mcpServerNames: owner.mcpServerNames,
+            allowedToolIdentities: REVIEWER_MCP_TOOL_IDENTITIES,
+            cancelled: false
+          }
+        : undefined
+    const current = readCurrent()
+    return current ? { ...current, readCurrent } : undefined
   }
 
   snapshot(): ReviewerSessionSnapshot[] {
@@ -312,13 +438,17 @@ export class ReviewerSessionOwner {
       REVIEWER_MCP_CLAUDE_TOOL_NAMES.has(reportedTitle)
         ? reportedTitle
         : undefined
+    // Pi tool names are provider supplied; only the identity bound by Pi correlation counts.
+    const piIdentity = trustedMcpToolIdentity(params)
     const isReviewerMcp =
       context.mcpServerNames.length === 1 &&
       context.mcpServerNames[0] === REVIEWER_MCP_SERVER_NAME &&
-      ((toolName != null && REVIEWER_MCP_PROVIDER_TOOL_NAMES.has(toolName)) ||
-        opencodeToolName != null ||
-        codexToolName != null ||
-        claudeToolName != null)
+      (context.frameworkId === 'pi'
+        ? piIdentity !== undefined && REVIEWER_MCP_TOOL_IDENTITIES.has(piIdentity)
+        : (toolName != null && REVIEWER_MCP_PROVIDER_TOOL_NAMES.has(toolName)) ||
+          opencodeToolName != null ||
+          codexToolName != null ||
+          claudeToolName != null)
 
     if (!isReviewerMcp) {
       const rejectOption =
@@ -374,17 +504,21 @@ export class ReviewerSessionOwner {
 
     const owner = this.activeBySession.get(session)
     this.activeBySession.delete(session)
+    const cleared = this.clearedBySession.get(session)
+    this.clearedBySession.delete(session)
     const ownsActiveIdentity =
       owner !== undefined && this.activeById.get(owner.sessionId)?.token === owner.token
     const rejectedToolCalls = ownsActiveIdentity
       ? (this.rejectedToolCalls.get(owner.sessionId) ?? 0)
-      : 0
-    let reviewerBridgeScoped: boolean | undefined
+      : (cleared?.rejectedToolCalls ?? 0)
+    let reviewerBridgeScoped = cleared?.reviewerBridgeScoped
     if (ownsActiveIdentity && owner) {
       this.activeById.delete(owner.sessionId)
+      const previousFailureCount = cleanupFailures.length
       reviewerBridgeScoped = runCleanup('bridge', () =>
         this.unregisterBridgeSession(owner.sessionId)
       )
+      if (cleanupFailures.length > previousFailureCount) reviewerBridgeScoped = false
       runCleanup('permission-correlations', () =>
         this.dependencies.clearPermissionCorrelations(owner.sessionId)
       )
@@ -400,14 +534,26 @@ export class ReviewerSessionOwner {
       disposeFailure = error
     }
 
+    const providerClosed = ownsActiveIdentity
+      ? runCleanup('provider', () => owner?.closeProvider?.())
+      : undefined
     if (owner) this.removeDirectory(owner.cwd)
     if (ownsActiveIdentity) {
       runCleanup('reconnect-retirement', () => this.dependencies.onActiveSessionReleased())
     }
 
-    if (disposeFailed) throw disposeFailure
-    if (cleanupFailures.length > 0) throw cleanupFailures[0]
-    return { rejectedToolCalls, reviewerBridgeScoped }
+    const disposition = {
+      rejectedToolCalls,
+      reviewerBridgeScoped,
+      ...(providerClosed ? { providerClosed } : {})
+    }
+    if (disposeFailed || cleanupFailures.length > 0) {
+      throw new ReviewerSessionDisposalError(
+        disposeFailed ? disposeFailure : cleanupFailures[0],
+        disposition
+      )
+    }
+    return disposition
   }
 
   invalidatePending(): void {
@@ -418,14 +564,22 @@ export class ReviewerSessionOwner {
   clear(): void {
     this.invalidatePending()
     for (const [sessionId, owner] of this.activeById) {
+      let reviewerBridgeScoped: boolean | undefined
       try {
-        this.unregisterBridgeSession(sessionId)
+        reviewerBridgeScoped = this.unregisterBridgeSession(sessionId)
       } catch (error) {
+        reviewerBridgeScoped = false
         safeLogError('reviewer bridge cleanup after connection close failed', {
           ...diagnosticErrorFields(error),
           sessionId
         })
       }
+      // A completed submission may still be awaiting this session's cleanup. Keep the lease's
+      // scope decision until the caller disposes that exact ActiveSession.
+      this.clearedBySession.set(owner.session, {
+        reviewerBridgeScoped,
+        rejectedToolCalls: this.rejectedToolCalls.get(sessionId) ?? 0
+      })
       this.removeDirectory(owner.cwd)
       try {
         this.dependencies.clearPermissionCorrelations(sessionId)
@@ -441,44 +595,27 @@ export class ReviewerSessionOwner {
     this.rejectedToolCalls.clear()
   }
 
-  private validateRequest(request: ReviewerSessionRequest): string[] {
-    const mcpServerNames = request.mcpServers
-      .map((server) => (server as { name?: unknown }).name)
-      .filter((name): name is string => typeof name === 'string')
-      .map(canonicalAppMcpServerName)
-    const reviewerMcp = request.mcpServers[0]
-    const reviewerMcpHttp =
-      reviewerMcp && 'type' in reviewerMcp && reviewerMcp.type === 'http' ? reviewerMcp : undefined
-    const reviewerMcpStdio = reviewerMcp && !('type' in reviewerMcp) ? reviewerMcp : undefined
-    let reviewerMcpUrl: URL | undefined
-    try {
-      reviewerMcpUrl = reviewerMcpHttp ? new URL(reviewerMcpHttp.url) : undefined
-    } catch {
-      reviewerMcpUrl = undefined
-    }
+  private validateRequest(request: ReviewerSessionRequest): {
+    server: McpServer
+    socket?: ReviewerMcpSocket
+  } {
+    const [server] = request.mcpServers
     if (
-      request.mcpServers.length !== 1 ||
-      mcpServerNames.length !== 1 ||
-      mcpServerNames[0] !== REVIEWER_MCP_SERVER_NAME ||
-      !(
-        (reviewerMcpHttp &&
-          reviewerMcpUrl?.protocol === 'http:' &&
-          reviewerMcpUrl.hostname === '127.0.0.1') ||
-        (reviewerMcpStdio &&
-          reviewerMcpStdio.args?.at(-1) === REVIEWER_MCP_PROXY_ARG &&
-          reviewerMcpStdio.env?.some(
-            (entry) => entry.name === 'OPEN_SCIENCE_REVIEWER_MCP_SOCKET_PATH' && entry.value
-          ) &&
-          reviewerMcpStdio.env.some(
-            (entry) => entry.name === 'OPEN_SCIENCE_REVIEWER_MCP_TOKEN' && entry.value
-          ))
-      )
+      request.mcpServers.length === 1 &&
+      typeof server?.name === 'string' &&
+      canonicalAppMcpServerName(server.name) === REVIEWER_MCP_SERVER_NAME
     ) {
-      throw new Error(
-        `Reviewer sessions require exactly one app-owned ${REVIEWER_MCP_SERVER_NAME} MCP server.`
-      )
+      if (!('type' in server)) {
+        const socket = readReviewerMcpStdioProxyConfig(server)
+        if (socket) return { server, socket }
+      } else if (server.type === 'http') {
+        const url = URL.parse(server.url)
+        if (url?.protocol === 'http:' && url.hostname === '127.0.0.1') return { server }
+      }
     }
-    return mcpServerNames
+    throw new Error(
+      `Reviewer sessions require exactly one app-owned ${REVIEWER_MCP_SERVER_NAME} MCP server.`
+    )
   }
 
   private reserveIdentity(
@@ -507,25 +644,22 @@ export class ReviewerSessionOwner {
 
   private activateIdentity(
     reservation: ReviewerSessionIdentityReservation,
-    session: ActiveSession,
-    cwd: string,
-    frameworkId: AgentFrameworkId,
-    mcpServerNames: readonly string[]
+    ownership: Pick<
+      ActiveReviewerSessionOwner,
+      'session' | 'cwd' | 'frameworkId' | 'mcpServerNames' | 'closeProvider'
+    >
   ): void {
     this.assertIdentityReservation(reservation)
     this.pendingIds.delete(reservation.sessionId)
     this.dependencies.removeStartupBlocker(reservation.token)
     const owner = {
-      cwd,
-      frameworkId,
-      mcpServerNames,
+      ...ownership,
       role: REVIEWER_SESSION_ROLE,
-      session,
       sessionId: reservation.sessionId,
       token: reservation.token
     } satisfies ActiveReviewerSessionOwner
     this.activeById.set(reservation.sessionId, owner)
-    this.activeBySession.set(session, owner)
+    this.activeBySession.set(ownership.session, owner)
     this.rejectedToolCalls.delete(reservation.sessionId)
   }
 
@@ -558,6 +692,26 @@ export class ReviewerSessionOwner {
       safeLogError(logMessage, {
         ...diagnosticErrorFields(cleanupError),
         sessionId: session.sessionId
+      })
+    }
+  }
+
+  private async closeProviderSession(
+    connection: ClientConnection,
+    sessionId: string
+  ): Promise<void> {
+    try {
+      await connection.agent.request(
+        acp.methods.agent.session.close,
+        { sessionId },
+        {
+          cancellationSignal: AbortSignal.timeout(REVIEWER_SESSION_CLOSE_TIMEOUT_MS)
+        }
+      )
+    } catch (error) {
+      safeLogWarn('reviewer provider session close failed', {
+        sessionId,
+        error: errorMessage(error)
       })
     }
   }

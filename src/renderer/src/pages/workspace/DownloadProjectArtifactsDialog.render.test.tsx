@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { unzipSync } from 'fflate'
 import { act } from 'react'
 import { i18next } from '../../i18n'
 import { createRoot, type Root } from 'react-dom/client'
@@ -6,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { Project } from '../../../../shared/projects'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
+import { downloadProjectArchive } from './browser-project-archive'
 import { DownloadProjectArtifactsDialog } from './DownloadProjectArtifactsDialog'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -77,6 +81,9 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
 })
 
 const renderDialog = async (
@@ -99,6 +106,121 @@ const checkboxes = (): HTMLInputElement[] => [
 ]
 
 describe('DownloadProjectArtifactsDialog', () => {
+  it('writes one ZIP from exact local Web versions and releases each lease', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const chunks: Uint8Array[] = []
+    const picker = vi.fn().mockResolvedValue({
+      createWritable: async () =>
+        new WritableStream<Uint8Array>({
+          write(chunk) {
+            chunks.push(chunk)
+          }
+        })
+    })
+    vi.stubGlobal('showSaveFilePicker', picker)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([42])))
+    )
+    const acquire = vi.fn(async ({ fileId }: { fileId: string }) => ({
+      id: fileId,
+      url: '/preview/' + fileId,
+      size: 1
+    }))
+    const release = vi.fn().mockResolvedValue(undefined)
+    Object.assign(window.api, { previewResources: { acquire, release } })
+    const onClose = vi.fn()
+    await renderDialog({ onClose })
+    await act(async () => {
+      confirmButton()?.click()
+    })
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(picker).toHaveBeenCalledWith({ suggestedName: 'Research project-artifacts.zip' })
+    expect(saveProjectArtifacts).not.toHaveBeenCalled()
+    for (const file of files) {
+      expect(acquire).toHaveBeenCalledWith({
+        projectId: file.projectId,
+        fileId: file.sourceFileId,
+        versionId: file.sourceVersionId,
+        source: file.source,
+        purpose: 'download'
+      })
+      expect(release).toHaveBeenCalledWith({ resourceId: file.sourceFileId })
+    }
+    const zip = unzipSync(Buffer.concat(chunks))
+    expect(Object.keys(zip)).toEqual([
+      'generated/report.csv',
+      'generated/figure.csv',
+      'uploads/dataset.csv'
+    ])
+    expect(Array.from(zip['uploads/dataset.csv'])).toEqual([42])
+  })
+
+  it('explains a batch size limit instead of reporting every file as failed', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    vi.stubGlobal('showSaveFilePicker', async () => ({
+      createWritable: async () => new WritableStream({ abort: vi.fn() })
+    }))
+    Object.assign(window.api, {
+      previewResources: {
+        acquire: async ({ fileId }: { fileId: string }) => ({
+          id: fileId,
+          url: '/preview/' + fileId,
+          size: 1024 ** 3 + 1
+        }),
+        release: vi.fn().mockResolvedValue(undefined)
+      }
+    })
+    const onClose = vi.fn()
+    await renderDialog({ onClose })
+    await act(async () => {
+      confirmButton()?.click()
+    })
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'The selected files are too large to download as one archive.'
+      )
+    )
+    expect(onClose).not.toHaveBeenCalled()
+    expect(saveProjectArtifacts).not.toHaveBeenCalled()
+  })
+
+  it.each(['cancel', 'truncated'] as const)(
+    'aborts the ZIP destination on %s and releases the lease',
+    async (failure) => {
+      const controller = new AbortController()
+      const abort = vi.fn()
+      const close = vi.fn()
+      vi.stubGlobal('showSaveFilePicker', async () => ({
+        createWritable: async () => new WritableStream({ abort, close })
+      }))
+      const release = vi.fn().mockResolvedValue(undefined)
+      Object.assign(window.api, {
+        previewResources: {
+          acquire: async () => ({ id: 'lease', size: 2, url: '/preview/lease' }),
+          release
+        }
+      })
+      vi.stubGlobal('fetch', async () => {
+        if (failure === 'cancel') controller.abort()
+        return new Response(new Uint8Array([1]))
+      })
+      const save = downloadProjectArchive(
+        project.name,
+        files.slice(0, 1),
+        controller.signal,
+        vi.fn()
+      )
+      if (failure === 'cancel') await expect(save).resolves.toMatchObject({ cancelled: true })
+      else await expect(save).rejects.toThrow('Incomplete file download')
+      expect(abort).toHaveBeenCalledOnce()
+      expect(close).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledWith({ resourceId: 'lease' })
+    }
+  )
+
   it('rebuilds the original checked ZIP selection after a partial export', async () => {
     saveProjectArtifacts.mockResolvedValueOnce({
       saved: true,

@@ -1,6 +1,5 @@
 import type {
   ArtifactFile,
-  ArtifactSourceFileObservation,
   ListPendingRunArtifactsRequest,
   ListProjectMessageArtifactsRequest,
   MovePendingRunArtifactsRequest,
@@ -16,7 +15,6 @@ import {
   ArtifactCompatibilityScanIncompleteError,
   ArtifactPublicationOwner,
   type ArtifactRunFinalizationMarker,
-  type BindPendingArtifactVersionRouting,
   type PendingArtifactRunPublication,
   type PendingArtifactVersionRoute,
   type PendingArtifactVersionRouting,
@@ -31,8 +29,7 @@ import {
   getProjectArtifactDir,
   type ArtifactStorageAccessDurability
 } from './storage-access'
-import type { FileDigest } from '../bounded-file-io'
-import type { PendingFileBudgetReservation } from './pending-file-transaction'
+import type { PendingFileOperation, PendingFileTransactionRequest } from './pending-file-contract'
 
 type ArtifactRepositoryWriteOptions = PendingFileTransactionOptions
 type ArtifactRepositoryStorage = ArtifactStorageAccessDurability
@@ -91,15 +88,9 @@ class ArtifactRepository {
   }
 
   async withPendingFileTransaction<Result>(
-    request: WritePendingArtifactFileRequest,
+    request: PendingFileTransactionRequest,
     options: ArtifactRepositoryWriteOptions,
-    operation: (
-      artifact: ArtifactFile,
-      sourceFileObservation: ArtifactSourceFileObservation | undefined,
-      bindVersionRouting: BindPendingArtifactVersionRouting,
-      fileDigest: FileDigest,
-      reservation: PendingFileBudgetReservation | undefined
-    ) => Promise<Result>
+    operation: PendingFileOperation<Result, PendingArtifactVersionRouting>
   ): Promise<Result> {
     return this.publicationOwner.withPendingFileTransaction(request, options, operation)
   }
@@ -112,8 +103,11 @@ class ArtifactRepository {
     return this.publicationOwner.prepareRunFinalization(request)
   }
 
-  async listPendingRunFiles(request: ListPendingRunArtifactsRequest): Promise<ArtifactFile[]> {
-    return this.publicationOwner.listPendingRunFiles(request)
+  async listPendingRunFiles(
+    request: ListPendingRunArtifactsRequest,
+    include?: (name: string) => boolean
+  ): Promise<ArtifactFile[]> {
+    return this.publicationOwner.listPendingRunFiles(request, include)
   }
 
   async listMessageFiles(request: ListProjectMessageArtifactsRequest): Promise<ArtifactFile[]> {
@@ -129,8 +123,17 @@ class ArtifactRepository {
     return this.publicationOwner.reconcilePendingArtifactPaths(request)
   }
 
-  async listPendingRunPublications(projectId: string): Promise<PendingArtifactRunPublication[]> {
+  listPendingRunPublications(projectId: string): Promise<PendingArtifactRunPublication[]> {
     return this.publicationOwner.listPendingRunPublications(projectId)
+  }
+  listPendingRunBudgetFiles(request: {
+    projectId: string
+    sessionId: string
+    runId: string
+  }): Promise<
+    Array<{ name: string; size: () => Promise<number>; isVersioned: () => Promise<boolean> }>
+  > {
+    return this.publicationOwner.listPendingRunBudgetFiles(request)
   }
 
   async resolveManagedFilePath(request: OpenArtifactFileRequest): Promise<string> {

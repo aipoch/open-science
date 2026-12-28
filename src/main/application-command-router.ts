@@ -32,6 +32,8 @@ type CommandResult<Command> =
 export type ApplicationCallerLease = Readonly<{
   leaseId: string
   generation: number
+  /** Stable ownership identity for a lease scoped to an invocation. */
+  owner?: object
   signal: AbortSignal
   isCurrent: () => boolean
 }>

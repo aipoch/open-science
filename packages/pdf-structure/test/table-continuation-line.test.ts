@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 
 it('retains a gap line that could continue the previous row or lead the next row', () => {

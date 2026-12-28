@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { associateContinuedTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/continued-lettered-notes.jsonl'))

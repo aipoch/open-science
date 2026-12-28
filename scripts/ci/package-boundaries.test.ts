@@ -1,3 +1,4 @@
+import { createModuleTestPlan } from './module-test-impact.mjs'
 import { readFileSync, readdirSync } from 'node:fs'
 import { builtinModules } from 'node:module'
 import { relative, resolve, sep } from 'node:path'
@@ -157,44 +158,53 @@ it('module evidence never pulls in upstream or unrelated package tests', async (
 
 // Cover packages still outside the independent-suite registry as well. Tests and
 // fixtures must not import host code, even when the test compiles a source string.
-it('all package tests and fixtures keep relative dependencies inside their package', () => {
-  const violations: string[] = []
-  for (const file of files('packages').filter(
-    (path) =>
-      /\.[cm]?[jt]sx?$/.test(path) &&
-      (/\.(test|spec)\./.test(path) || /\/(test|tests|test-fixtures)\//.test(path))
-  )) {
-    const root = resolve(file.split('/').slice(0, 2).join('/'))
-    const text = readFileSync(file, 'utf8')
-    const inspect = (source: string): void => {
-      for (const { fileName: specifier } of ts.preProcessFile(source, true, true).importedFiles) {
-        if (!specifier.startsWith('.')) continue
-        const target = relative(root, resolve(file, '..', specifier))
-          .split(sep)
-          .join('/')
-        if (target === '..' || target.startsWith('../')) violations.push(`${file} -> ${specifier}`)
+const packageRoots = readdirSync('packages', { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => `packages/${entry.name}`)
+
+it.each(packageRoots)(
+  '%s tests and fixtures keep relative dependencies inside their package',
+  (packageRoot) => {
+    const root = resolve(packageRoot)
+    const violations: string[] = []
+    for (const file of files(packageRoot).filter(
+      (path) =>
+        /\.[cm]?[jt]sx?$/.test(path) &&
+        (/\.(test|spec)\./.test(path) || /\/(test|tests|test-fixtures)\//.test(path))
+    )) {
+      const text = readFileSync(file, 'utf8')
+      const inspect = (source: string): void => {
+        for (const { fileName: specifier } of ts.preProcessFile(source, true, true).importedFiles) {
+          if (!specifier.startsWith('.')) continue
+          const target = relative(root, resolve(file, '..', specifier))
+            .split(sep)
+            .join('/')
+          if (target === '..' || target.startsWith('../'))
+            violations.push(`${file} -> ${specifier}`)
+        }
       }
-    }
-    inspect(text)
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
-    const visit = (node: ts.Node): void => {
-      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) inspect(node.text)
-      if (
-        ts.isCallExpression(node) &&
-        node.arguments[0] &&
-        ts.isStringLiteral(node.arguments[0]) &&
-        ['vi.mock', 'vi.doMock', 'vi.importActual', 'jest.mock'].includes(
-          node.expression.getText(source)
-        )
-      ) {
-        inspect(`import ${JSON.stringify(node.arguments[0].text)}`)
+      inspect(text)
+      const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+      const visit = (node: ts.Node): void => {
+        if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) inspect(node.text)
+        if (
+          ts.isCallExpression(node) &&
+          node.arguments[0] &&
+          ts.isStringLiteral(node.arguments[0]) &&
+          ['vi.mock', 'vi.doMock', 'vi.importActual', 'jest.mock'].includes(
+            node.expression.getText(source)
+          )
+        ) {
+          inspect(`import ${JSON.stringify(node.arguments[0].text)}`)
+        }
+        ts.forEachChild(node, visit)
       }
-      ts.forEachChild(node, visit)
+      visit(source)
     }
-    visit(source)
-  }
-  expect(violations).toEqual([])
-}, 60_000)
+    expect(violations).toEqual([])
+  },
+  60_000
+)
 
 it('module evidence follows independent package dependency direction', async () => {
   const { loadModuleImpactManifest } = await import('./load-module-impact.mjs')
@@ -294,6 +304,16 @@ it.each([
 })
 
 const hostBoundaryManifest = loadModuleImpactManifest()
+const hostPlans = new Map<string, ReturnType<typeof createModuleTestPlan>>()
+function hostModulePlan(id: string): ReturnType<typeof createModuleTestPlan> {
+  let plan = hostPlans.get(id)
+  if (!plan) {
+    plan = createModuleTestPlan(id, hostBoundaryManifest)
+    hostPlans.set(id, plan)
+  }
+  return plan
+}
+
 it('retains dedicated downstream host evidence while excluding independent upstream suites', async () => {
   const { createAffectedTestPlan, createModuleTestPlan } = await import('./module-test-impact.mjs')
   const manifest = structuredClone(hostBoundaryManifest)
@@ -332,22 +352,16 @@ const hostBoundaryCases = (
 })
 
 it('includes host modules with selective test plans', async () => {
-  const { createModuleTestPlan } = await import('./module-test-impact.mjs')
-  expect(
-    hostBoundaryCases.some(
-      ({ id }) => createModuleTestPlan(id, hostBoundaryManifest).mode === 'selective'
-    )
-  ).toBe(true)
+  expect(hostBoundaryCases.some(({ id }) => hostModulePlan(id).mode === 'selective')).toBe(true)
 })
 
 // Each module keeps its own timeout as the ownership manifest grows.
 it.each(hostBoundaryCases)(
   'host-only selective plans exclude independent upstream package suites: $id',
   async ({ id, source }) => {
-    const { createAffectedTestPlan, createModuleTestPlan } =
-      await import('./module-test-impact.mjs')
+    const { createAffectedTestPlan } = await import('./module-test-impact.mjs')
     for (const plan of [
-      createModuleTestPlan(id, hostBoundaryManifest),
+      hostModulePlan(id),
       createAffectedTestPlan(
         [{ path: source, status: 'modified' }],
         { status: 'not-requested', testFiles: [] },
@@ -379,28 +393,31 @@ it.each(hostBoundaryCases)(
   }
 )
 
-it('host source edits never select unchanged upstream PDF package implementation tests', async () => {
-  const { loadModuleImpactManifest } = await import('./load-module-impact.mjs')
-  const { createAffectedTestPlan } = await import('./module-test-impact.mjs')
-  const { modules } = loadModuleImpactManifest()
-  const violations: string[] = []
-  for (const [id, module] of Object.entries(modules) as [string, { ownerPaths: string[] }][]) {
-    if (module.ownerPaths.some((path) => path.startsWith('packages/pdf-'))) continue
-    const source = module.ownerPaths.find(
-      (path) => path.startsWith('src/') && !path.includes('.test.')
-    )
-    if (!source) continue
-    // Integrity retains historical registration evidence. Package boundaries apply to the
-    // executable plan, including stale graph suggestions, rather than to raw evidence records.
+it.each(
+  (Object.entries(hostBoundaryManifest.modules) as [string, { ownerPaths: string[] }][]).flatMap(
+    ([id, module]) => {
+      if (module.ownerPaths.some((path) => path.startsWith('packages/pdf-'))) return []
+      const source = module.ownerPaths.find(
+        (path) => path.startsWith('src/') && !path.includes('.test.')
+      )
+      return source ? [{ id, source }] : []
+    }
+  )
+)(
+  '$id host source edits never select unchanged upstream PDF package implementation tests',
+  async ({ source }) => {
+    const { createAffectedTestPlan } = await import('./module-test-impact.mjs')
+    // Integrity retains historical registration evidence. Check the executable plan, including
+    // stale graph suggestions, with one timeout per module as the ownership manifest grows.
     const plan = createAffectedTestPlan([{ path: source, status: 'modified' }], {
       status: 'not-used',
       testFiles: []
     })
-    for (const test of plan.testFiles)
-      if (/^packages\/pdf-(translation|structure)\//.test(test)) violations.push(`${id} -> ${test}`)
+    expect(
+      plan.testFiles.filter((test) => /^packages\/pdf-(translation|structure)\//.test(test))
+    ).toEqual([])
   }
-  expect(violations).toEqual([])
-})
+)
 
 it('Compute host edits never register or select upstream Compute units', async () => {
   const { loadModuleImpactManifest } = await import('./load-module-impact.mjs')
@@ -439,11 +456,14 @@ it('Compute host edits never register or select upstream Compute units', async (
     const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
     if (
       path.startsWith('src/main/literature/') ||
-      path.startsWith('src/renderer/src/pages/literature/')
+      path.startsWith('src/renderer/src/pages/literature/') ||
+      path === 'src/main/settings/document-store.ts'
     ) {
       expect(plan.mode, path).toBe('full')
       expect(plan.reasonChains).toContainEqual(
-        expect.stringMatching(/^(main_literature|page_literature) -> .+ -> full$/)
+        expect.stringMatching(
+          /^(main_literature|page_literature|settings_repository) -> .+ -> full$/
+        )
       )
       continue
     }
@@ -470,25 +490,19 @@ it('Compute host edits never register or select upstream Compute units', async (
   }
 })
 
-it('every module plan excludes unrelated upstream package tests', async () => {
-  const { loadModuleImpactManifest } = await import('./load-module-impact.mjs')
-  const { createModuleTestPlan } = await import('./module-test-impact.mjs')
-  const manifest = loadModuleImpactManifest()
-  const violations: string[] = []
-  // Validate executed coverage while the trusted retirement policy permits cleanup of
-  // historical redundant registrations. Full-validation owners retain their fallback.
-  for (const [id, module] of Object.entries(manifest.modules) as [
-    string,
-    { ownerPaths: string[] }
-  ][]) {
-    const plan = createModuleTestPlan(id, manifest)
-    if (plan.mode === 'full') continue
+it.each(Object.entries(hostBoundaryManifest.modules) as [string, { ownerPaths: string[] }][])(
+  '%s module plan excludes unrelated upstream package tests',
+  async (id, module) => {
+    // Validate executed coverage while the trusted retirement policy permits cleanup of
+    // historical redundant registrations. Full-validation owners retain their fallback.
+    const plan = hostModulePlan(id)
+    if (plan.mode === 'full') return
     const { excluded } = createPackageTestPlan(module.ownerPaths, registry)
-    for (const test of plan.testFiles)
-      if (excluded.some((root) => test.startsWith(root + '/'))) violations.push(`${id} -> ${test}`)
+    expect(
+      plan.testFiles.filter((test) => excluded.some((root) => test.startsWith(root + '/')))
+    ).toEqual([])
   }
-  expect(violations).toEqual([])
-})
+)
 
 it('selects durable file consumers downstream without testing unchanged prerequisites', async () => {
   const { createAffectedTestPlan, createModuleTestPlan, executeModuleTestPlan } =
@@ -519,11 +533,14 @@ it('selects durable file consumers downstream without testing unchanged prerequi
     const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
     if (
       path.startsWith('src/main/literature/') ||
-      path.startsWith('src/renderer/src/pages/literature/')
+      path.startsWith('src/renderer/src/pages/literature/') ||
+      path === 'src/main/settings/document-store.ts'
     ) {
       expect(plan.mode, path).toBe('full')
       expect(plan.reasonChains).toContainEqual(
-        expect.stringMatching(/^(main_literature|page_literature) -> .+ -> full$/)
+        expect.stringMatching(
+          /^(main_literature|page_literature|settings_repository) -> .+ -> full$/
+        )
       )
       continue
     }
@@ -571,9 +588,10 @@ it('selects durable file consumers downstream without testing unchanged prerequi
   expect(invocations.flat()).toContain('packages/durable-files/src/durable-json-file.test.ts')
 })
 
-it('routes download package changes downstream and host adapters without unchanged package units', async () => {
+it('routes download package changes downstream and honors full host owners', async () => {
   const { createAffectedTestPlan, executeModuleTestPlan } = await import('./module-test-impact.mjs')
   const graph = { status: 'not-used', testFiles: [] }
+  const localModels = loadModuleImpactManifest().modules.main_local_models
   const packageRoot = 'packages/resilient-download'
   for (const path of [
     `${packageRoot}/src/resilient-download.ts`,
@@ -582,29 +600,14 @@ it('routes download package changes downstream and host adapters without unchang
     `${packageRoot}/src/errors.ts`,
     `${packageRoot}/src/download-speed.ts`
   ]) {
-    expect(createPackageTestPlan([path], registry).selected, path).toEqual([packageRoot])
+    expect(createPackageTestPlan([path], registry).selected.sort(), path).toEqual(
+      [packageRoot, 'packages/literature-discovery', 'packages/literature-library'].sort()
+    )
     const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
-    expect(plan.mode).toBe('selective')
-    expect(plan.testFiles).toEqual(
-      expect.arrayContaining([
-        `${packageRoot}/src/resilient-download.test.ts`,
-        `${packageRoot}/src/transport.test.ts`,
-        'src/main/update/downloader.test.ts',
-        'src/main/local-models/download.test.ts',
-        'src/main/local-models/owner.test.ts',
-        'src/main/notebook/environment-download.contract.test.ts',
-        'src/main/notebook/windows-runtime-download.contract.test.ts',
-        'src/main/session-package/transfer.test.ts'
-      ])
+    expect(plan.mode).toBe('full')
+    expect(plan.reasonChains).toContain(
+      `resilient_download -> ${loadModuleImpactManifest().modules.resilient_download.fullTestReason} -> full`
     )
-    expect(plan.capabilityOverlays).toEqual(
-      expect.arrayContaining(['windows_sensitive', 'notebook_network_sandbox'])
-    )
-    for (const entry of registry.packages)
-      expect(
-        plan.testFiles.some((file) => file.startsWith(entry.root + '/')),
-        `${path} -> ${entry.root}`
-      ).toBe(entry.root === packageRoot)
   }
   for (const [path, test] of [
     ['src/main/update/downloader.ts', 'src/main/update/downloader.test.ts'],
@@ -615,6 +618,13 @@ it('routes download package changes downstream and host adapters without unchang
     ]
   ]) {
     const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
+    if (localModels.fullTestReason && path.startsWith('src/main/local-models/')) {
+      expect(plan.mode, path).toBe('full')
+      expect(plan.reasonChains).toContain(
+        `main_local_models -> ${localModels.fullTestReason} -> full`
+      )
+      continue
+    }
     expect(plan.mode).toBe('selective')
     expect(plan.testFiles).toContain(test)
     for (const entry of registry.packages)
@@ -757,10 +767,6 @@ it('keeps provider units upstream of host adapters and selects real downstream c
     [
       'src/main/settings/native-responses-compatibility.ts',
       'src/main/settings/native-responses-compatibility.test.ts'
-    ],
-    [
-      'src/main/literature/pdf-translation/local.ts',
-      'src/main/literature/pdf-translation/local.test.ts'
     ],
     [
       'src/main/literature/pdf-translation/text-generation.ts',

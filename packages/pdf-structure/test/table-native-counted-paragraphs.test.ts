@@ -1,9 +1,7 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = {
   table: {
     id: string
@@ -73,7 +71,7 @@ it('uses a native item-count baseline to keep long constructs independent of mer
   expect(t.unassigned).toEqual([])
 })
 const { recoverStudyParagraphGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 it.each(['item count heading', 'aligned count', 'closed native frame', 'whole narrative cell'])(
   'declines count-anchored paragraphs without %s',

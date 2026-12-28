@@ -9,6 +9,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
 import {
+  matchLegacyOpenCodeModel,
   matchSessionModelOption,
   resolveSessionEffortOption,
   type SessionModelSelection
@@ -160,16 +161,28 @@ export class AcpSessionConfigurator {
     return application.state
   }
 
-  private async applyModel(input: StartupConfiguration): Promise<ModelApplication> {
+  async applyModel(
+    input: Pick<StartupConfiguration, 'backend' | 'session' | 'connection'> & {
+      requireConfirmation?: boolean
+    }
+  ): Promise<ModelApplication> {
     const model = input.backend.session.model
     if (!model) return { appliedModel: undefined, configOptions: undefined }
+    const modelRequired = input.backend.session.modelRequired || input.requireConfirmation
     const configOptions = configOptionsOf(input.session)
     const selection = matchSessionModelOption(configOptions, model)
 
     if (!selection) {
+      if (input.requireConfirmation && input.backend.framework.id === 'opencode') {
+        const legacyModel = matchLegacyOpenCodeModel(input.session.newSessionResponse, model)
+        if (legacyModel) {
+          log.info('session model already current', this.deps.diagnosticContext(input.backend))
+          return { appliedModel: legacyModel, configOptions: configOptions ?? null }
+        }
+      }
       log.info('no matching session model option', this.deps.diagnosticContext(input.backend))
-      if (input.backend.session.modelRequired) {
-        throw new Error(`The selected model "${model}" is not available for this Codex account.`)
+      if (modelRequired) {
+        throw new Error(`The selected model "${model}" is not available for this account.`)
       }
       return { appliedModel: undefined, configOptions: undefined }
     }
@@ -184,6 +197,23 @@ export class AcpSessionConfigurator {
         acp.methods.agent.session.setConfigOption,
         { sessionId: input.session.sessionId, configId: selection.configId, value: selection.value }
       )) as { configOptions?: SessionConfigOption[] | null }
+      if (
+        input.requireConfirmation &&
+        !response.configOptions?.some(
+          (option) =>
+            option.type === 'select' &&
+            option.id === selection.configId &&
+            option.currentValue === selection.value
+        )
+      ) {
+        throw new Error('The agent did not confirm the requested model.')
+      }
+      if (
+        input.backend.modelRoute === 'codebuddy-subscription' &&
+        input.backend.session.modelRequired &&
+        !matchSessionModelOption(response?.configOptions, model)?.alreadyCurrent
+      )
+        throw new Error('CodeBuddy did not confirm the requested model.')
       log.info('session model applied', this.deps.diagnosticContext(input.backend))
       return {
         appliedModel: selection.value,
@@ -194,7 +224,7 @@ export class AcpSessionConfigurator {
         ...diagnosticErrorFields(error),
         ...this.deps.diagnosticContext(input.backend)
       })
-      if (input.backend.session.modelRequired) {
+      if (modelRequired) {
         const message = error instanceof Error ? error.message : String(error)
         throw new Error(`The selected model "${model}" could not be applied: ${message}`)
       }

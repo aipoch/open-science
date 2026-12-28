@@ -365,6 +365,6 @@ Le [guide anglais](../../CONTRIBUTING.md) fait autorité pour les règles compl�
 
 - `packages/` contient les paquets de domaine indépendants et les auxiliaires natifs. Les vérifications isolées installent les tarballs déclarés dans des consommateurs propres ; le mode en ligne est normal, `--offline` exige un cache complet. Les versions stables publient cinq archives CLI autonomes ; la publication npm automatique reste différée.
 
-- Les huit traductions sont requises : de, es, fr, zh-Hans, zh-Hant, ja, ko et ru. Consultez [AGENTS.md](../../AGENTS.md) et le [glossaire](../i18n-glossary.md) pour les termes et les contextes.
+- Les huit traductions sont requises : de, es, fr, zh-Hans, zh-Hant, ja, ko et ru. Consultez le [glossaire](../i18n-glossary.md) pour les termes et les contextes.
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

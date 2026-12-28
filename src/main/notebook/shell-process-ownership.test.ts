@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm, rename } from 'node:fs/promises'
 import * as fs from 'node:fs'
@@ -7,24 +7,39 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { registerOwnedPosixProcessGroup } from '../process-tree'
+import * as processTree from '../process-tree'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
+import { windowsProcessCommandLine } from '../windows-process-query'
 import type { ChildProcess } from 'node:child_process'
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>())
 }))
 
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>()
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) }
+vi.mock('../windows-process-query', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../windows-process-query')>()
+  return { ...actual, windowsProcessCommandLine: vi.fn(actual.windowsProcessCommandLine) }
 })
 
 const roots: string[] = []
+const trackedChildren: ChildProcess[] = []
 const BOOT_A = '11111111-1111-4111-8111-111111111111'
 const BOOT_B = '22222222-2222-4222-8222-222222222222'
+const captureProcessTreeIdentity = processTree.capturePosixProcessTreeIdentity
+
+vi.spyOn(processTree, 'capturePosixProcessTreeIdentity').mockImplementation((child) => {
+  if (child.pid === 4242)
+    return { birthToken: 'linux-proc-starttime:4242' } as ReturnType<
+      typeof captureProcessTreeIdentity
+    >
+  return captureProcessTreeIdentity(child)
+})
 
 afterEach(async () => {
+  await Promise.all(
+    trackedChildren.splice(0).map((child) => processTree.terminateProcessTree(child))
+  )
+  vi.unstubAllEnvs()
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
@@ -33,7 +48,8 @@ describe.runIf(process.platform === 'linux')('Shell process ownership recovery',
     const root = await mkdtemp(join(tmpdir(), 'shell-process-recovery-'))
     roots.push(root)
     const child = spawn('/bin/sh', ['-c', 'sleep 30'], { detached: true })
-    registerOwnedPosixProcessGroup(child)
+    processTree.trackOwnedPosixProcessTree(child)
+    trackedChildren.push(child)
     const firstInstance = new ShellProcessOwnershipRegistry(root)
     const release = firstInstance.claim(child, {
       runId: 'notebook-run-recovery-1',
@@ -50,16 +66,103 @@ describe.runIf(process.platform === 'linux')('Shell process ownership recovery',
 })
 
 describe('Shell process ownership receipt lifecycle', () => {
+  it.runIf(process.platform !== 'win32')(
+    'recovers a real legacy POSIX receipt when its current birth identity still matches',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-legacy-posix-'))
+      roots.push(root)
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      processTree.trackOwnedPosixProcessTree(child)
+      trackedChildren.push(child)
+      const original = new ShellProcessOwnershipRegistry(root)
+      const release = original.claim(child, {
+        runId: 'legacy-posix',
+        projectId: 'project',
+        sessionId: 'session',
+        platform: process.platform
+      })
+      const path = join(root, 'shell-process-ownership', 'legacy-posix.json')
+      const record = JSON.parse(await readFile(path, 'utf8'))
+      delete record.posixBirthToken
+      fs.writeFileSync(path, JSON.stringify(record))
+      const restarted = new ShellProcessOwnershipRegistry(root)
+      try {
+        expect(original.getLegacyRecovery()).toBeUndefined()
+        await restarted.recover()
+        expect(restarted.hasReceipts()).toBe(false)
+        expect(() => process.kill(child.pid!, 0)).toThrow(
+          expect.objectContaining({ code: 'ESRCH' })
+        )
+      } finally {
+        await processTree.terminateProcessTree(child)
+        release()
+      }
+    }
+  )
+
+  it.runIf(process.platform !== 'win32')(
+    'does not signal a legacy POSIX receipt when its start identity no longer matches',
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-legacy-posix-reused-'))
+      roots.push(root)
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      processTree.trackOwnedPosixProcessTree(child)
+      trackedChildren.push(child)
+      const original = new ShellProcessOwnershipRegistry(root)
+      const release = original.claim(child, {
+        runId: 'legacy-posix-reused',
+        projectId: 'project',
+        sessionId: 'session',
+        platform: process.platform
+      })
+      const path = join(root, 'shell-process-ownership', 'legacy-posix-reused.json')
+      const record = JSON.parse(await readFile(path, 'utf8'))
+      delete record.posixBirthToken
+      fs.writeFileSync(path, JSON.stringify(record))
+      const restarted = new ShellProcessOwnershipRegistry(root, {
+        processStartIdentity: () => 'different-start-identity'
+      })
+      try {
+        await restarted.recover()
+        expect(restarted.hasReceipts()).toBe(false)
+        expect(() => process.kill(child.pid!, 0)).not.toThrow()
+      } finally {
+        await processTree.terminateProcessTree(child)
+        release()
+      }
+    }
+  )
+
   it.each([
-    { name: 'timeout', status: null, signal: 'SIGTERM', code: 'ETIMEDOUT' },
-    { name: 'module import failure', status: 1, signal: null, code: undefined }
+    {
+      name: 'access failure',
+      read: (): string | undefined => {
+        throw new Error('Open process for query failed (5)')
+      },
+      detail: 'Open process for query failed (5)'
+    },
+    {
+      name: 'query failure',
+      read: (): string | undefined => {
+        throw new Error('Query process command line failed (0xC0000001)')
+      },
+      detail: 'Query process command line failed (0xC0000001)'
+    },
+    { name: 'unavailable command line', read: () => undefined, detail: 'command line unavailable' },
+    { name: 'blank command line', read: () => ' ', detail: 'command line unavailable' }
   ] as const)(
     'preserves the receipt and redacts identity-query $name',
-    async ({ status, signal, code }) => {
-      const root = await mkdtemp(join(tmpdir(), 'shell-query-timeout-'))
+    async ({ read, detail }) => {
+      const root = await mkdtemp(join(tmpdir(), 'shell-query-failure-'))
       roots.push(root)
       const host = new ShellProcessOwnershipRegistry(root).beginLaunch({
-        runId: 'timeout',
+        runId: 'failure',
         projectId: 'project',
         sessionId: 'session',
         platform: 'win32',
@@ -67,37 +170,16 @@ describe('Shell process ownership receipt lifecycle', () => {
       }).host!
       await rename(
         host.pendingPath,
-        join(root, 'shell-process-ownership', `timeout.active.12345.${host.receiptId}.json`)
+        join(root, 'shell-process-ownership', `failure.active.12345.${host.receiptId}.json`)
       )
-      vi.mocked(spawnSync).mockReturnValueOnce({
-        pid: 0,
-        output: [null, '', 'private-command-line'],
-        stdout: '',
-        stderr: 'private-command-line',
-        status,
-        signal,
-        error: code ? Object.assign(new Error('query timed out'), { code }) : undefined
-      })
+      vi.mocked(windowsProcessCommandLine).mockImplementationOnce(read)
       const restarted = new ShellProcessOwnershipRegistry(root, { processExists: () => true })
       await expect(restarted.recover()).rejects.toMatchObject({
         code: 'SHELL_PROCESS_RECOVERY_BLOCKED',
-        cause: {
-          message: `Windows host identity query failed: status=${status}, code=${code ?? 'none'}, receiptMatched=false`
-        }
+        cause: { message: `Windows host identity query failed: ${detail}` }
       })
       expect(restarted.hasReceipts()).toBe(true)
-      expect(vi.mocked(spawnSync)).toHaveBeenLastCalledWith(
-        expect.any(String),
-        [
-          '-NoLogo',
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          'Import-Module "$PSHOME\\Modules\\CimCmdlets\\CimCmdlets.psd1" -ErrorAction Stop; ' +
-            '(Get-CimInstance Win32_Process -Filter "ProcessId = 12345" -ErrorAction Stop).CommandLine'
-        ],
-        { encoding: 'utf8', windowsHide: true, timeout: 5000 }
-      )
+      expect(vi.mocked(windowsProcessCommandLine)).toHaveBeenLastCalledWith(12345)
     }
   )
 
@@ -147,9 +229,9 @@ describe('Shell process ownership receipt lifecycle', () => {
   })
 
   it.runIf(process.platform === 'win32').each(['owned', 'unrelated'] as const)(
-    'verifies the actual Windows host identity before recovery: %s',
+    'verifies the actual Windows host identity and recovers without system tools in PATH: %s',
     async (identity) => {
-      vi.mocked(spawnSync).mockClear()
+      vi.mocked(windowsProcessCommandLine).mockClear()
       const root = await mkdtemp(join(tmpdir(), 'shell-host-identity-'))
       roots.push(root)
       const host = new ShellProcessOwnershipRegistry(root).beginLaunch({
@@ -159,7 +241,11 @@ describe('Shell process ownership receipt lifecycle', () => {
         platform: 'win32',
         hosted: true
       }).host!
-      const command = [process.execPath, '-e', 'console.log("ready"); setInterval(() => {}, 1000)']
+      const command = [
+        process.execPath,
+        '-e',
+        'console.log(process.pid); setInterval(() => {}, 1000)'
+      ]
       const child =
         identity === 'owned'
           ? spawn(process.execPath, [host.path, host.pendingPath, host.receiptId, ...command], {
@@ -167,11 +253,15 @@ describe('Shell process ownership receipt lifecycle', () => {
               env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
             })
           : spawn(command[0], command.slice(1), { windowsHide: true })
+      let workloadPid: number | undefined
       try {
-        await new Promise<void>((resolve, reject) => {
+        workloadPid = await new Promise<number>((resolve, reject) => {
           child.once('error', reject)
-          child.stdout.once('data', () => resolve())
+          child.stdout.once('data', (output) => resolve(Number(output.toString().trim())))
         })
+        expect(Number.isSafeInteger(workloadPid)).toBe(true)
+        expect(workloadPid).toBeGreaterThan(0)
+        vi.stubEnv('PATH', root)
         if (identity === 'unrelated')
           await rename(
             host.pendingPath,
@@ -190,31 +280,39 @@ describe('Shell process ownership receipt lifecycle', () => {
             .poll(() => child.exitCode !== null || child.signalCode !== null, { timeout: 4_000 })
             .toBe(true)
           expect(restarted.hasReceipts()).toBe(false)
+          await expect
+            .poll(() => {
+              try {
+                process.kill(workloadPid!, 0)
+                return false
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+                throw error
+              }
+            })
+            .toBe(true)
         } else {
-          await expect(restarted.recover()).rejects.toMatchObject({
-            code: 'SHELL_PROCESS_RECOVERY_BLOCKED'
-          })
+          // A readable command line proves this PID no longer names the recorded host.
+          await restarted.recover()
+          await restarted.recover()
           expect(() => process.kill(child.pid!, 0)).not.toThrow()
-          expect(restarted.hasReceipts()).toBe(true)
+          expect(restarted.hasReceipts()).toBe(false)
         }
       } catch (error) {
         console.error(
           'Windows host identity query results',
-          vi.mocked(spawnSync).mock.results.map((entry) => {
-            if (entry.type !== 'return') return { type: entry.type }
-            const result = entry.value
-            return {
-              status: result.status,
-              signal: result.signal,
-              errorCode: (result.error as NodeJS.ErrnoException | undefined)?.code,
-              receiptMatched: result.stdout?.toString().includes(host.receiptId),
-              stderr: result.stderr?.toString().slice(0, 1000)
-            }
-          })
+          vi
+            .mocked(windowsProcessCommandLine)
+            .mock.results.map((entry) =>
+              entry.type === 'return'
+                ? { type: entry.type, receiptMatched: entry.value?.includes(host.receiptId) }
+                : { type: entry.type, error: (entry.value as Error | undefined)?.message }
+            )
         )
         throw error
       } finally {
-        if (child.exitCode === null) child.kill()
+        vi.unstubAllEnvs()
+        await processTree.terminateProcessTree(child)
       }
     },
     20_000
@@ -360,6 +458,25 @@ describe('Shell process ownership receipt lifecycle', () => {
     })
     return { root, release }
   }
+
+  it.each([
+    { platform: 'win32' },
+    { platform: 'freebsd' },
+    { posixBirthToken: 'linux-proc-starttime:100' },
+    { posixBirthToken: null },
+    { pid: 0 },
+    { state: 'unknown' },
+    { processStartIdentity: '' }
+  ])('keeps ineligible claimed receipts outside explicit legacy recovery: %j', async (change) => {
+    const { root } = await claimedReceipt()
+    const path = join(root, 'shell-process-ownership', 'notebook-run-receipt-1.json')
+    const record = JSON.parse(await readFile(path, 'utf8'))
+    fs.writeFileSync(path, JSON.stringify({ ...record, ...change }))
+    const registry = new ShellProcessOwnershipRegistry(root)
+    expect(registry.getLegacyRecovery()).toBeUndefined()
+    expect(() => registry.archiveLegacyLaunches('unreviewed')).toThrow('records changed')
+    expect(registry.hasReceipts()).toBe(true)
+  })
 
   it('retains an un-reaped receipt and retries cleanup idempotently', async () => {
     const { root } = await claimedReceipt()

@@ -39,6 +39,8 @@ export type ProjectFilesSearch = {
 
 export type GetProjectFilesOverviewRequest = {
   projectId: string
+  // When present, count only this Session's artifacts and report its index completeness.
+  sessionId?: string
   search?: ProjectFilesSearch
 }
 
@@ -64,6 +66,72 @@ export type ProjectFilesPage = {
   items: ProjectFileItem[]
   nextCursor?: string
   totalCount: number
+}
+
+export type ReadProjectFileRequest = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  offset?: number
+  limit?: number
+}
+
+export type ReadProjectFileResult = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  mimeType?: string
+  sizeBytes: number
+  checksum: string
+  offset: number
+  returnedBytes: number
+  truncated: boolean
+  nextOffset?: number
+  encoding: 'utf8' | 'base64'
+  content: string
+}
+
+export type UploadProjectFileRequest = {
+  projectId: string
+  sessionId: string
+  sourcePath: string
+  requestId: string
+  fileName?: string
+}
+
+export type UploadProjectFileResult = {
+  requestId: string
+  operationId: string
+  projectId: string
+  sessionId: string
+  source: 'upload'
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  sizeBytes: number
+  checksum: string
+  status: 'completed'
+  /** Suggested arguments when the user requested analysis. Add a new requestId and prompt. */
+  next?: [
+    {
+      action: 'start_run'
+      arguments: { projectId: string; sessionId: string; uploadVersionIds: string[] }
+      message: string
+    }
+  ]
+}
+
+export type ProjectFileUploadOperation = {
+  requestId: string
+  operationId: string
+  projectId: string
+  sessionId: string
+  status: 'pending' | 'completed' | 'failed' | 'unconfirmed'
+  result?: UploadProjectFileResult
+  error?: { code: string; message: string }
 }
 
 // Compatibility lookup for a restored preview tab. Hints identify metadata only; callers still
@@ -120,14 +188,17 @@ export type ArtifactGroupPage = {
   totalCount: number
 }
 
-export type ProjectFilesOverview = {
+export type ProjectFilesIndexStatus = {
+  isIndexComplete: boolean
+  // Omitted when another failure in this scope may still benefit from repair.
+  onlyUnsupportedLegacyArtifacts?: true
+}
+
+export type ProjectFilesOverview = ProjectFilesIndexStatus & {
   totalCount: number
   uploadCount: number
   artifactCount: number
   artifactGroupCount: number
-  // False means the current rows are usable but may be partial; the renderer must expose repair
-  // rather than treating a zero count as an authoritative empty project.
-  isIndexComplete: boolean
 }
 
 // Main-process invalidation event. A missing sessionId or reset kind invalidates every cursor layer;

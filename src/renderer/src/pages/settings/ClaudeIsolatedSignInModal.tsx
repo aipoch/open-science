@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 import { useEffect, useRef, useState } from 'react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
@@ -238,9 +238,7 @@ const ClaudeIsolatedSignInModalBody = ({
             </div>
 
             {submitError ? (
-              <InlineNotice level="error" role="alert">
-                {submitError}
-              </InlineNotice>
+              <Alert level="error" variant="inline" role="alert" description={submitError} />
             ) : null}
           </div>
         </div>

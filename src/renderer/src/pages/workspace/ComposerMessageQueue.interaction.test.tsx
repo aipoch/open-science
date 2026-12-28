@@ -12,6 +12,7 @@ let root: Root
 
 afterEach(() => {
   act(() => root?.unmount())
+  vi.useRealTimers()
   Reflect.deleteProperty(document, 'elementFromPoint')
 })
 
@@ -55,9 +56,30 @@ const QueueHarness = (
 }
 
 describe('ComposerMessageQueue', () => {
-  it.each([false, true])(
-    'announces failed work while collapsed (appended: %s)',
-    (messageAppended) => {
+  it.each([
+    [
+      false,
+      'The queued message was not admitted.',
+      'This message is still in the queue and has not been sent.'
+    ],
+    [
+      false,
+      'Authentication required',
+      'Check your model sign-in or API key before sending this message.'
+    ],
+    [
+      false,
+      'ApplicationCommandError: offline',
+      'Could not confirm delivery. Check the conversation before sending again.'
+    ],
+    [
+      true,
+      'The queued message was not admitted.',
+      'Could not confirm delivery. Check the conversation before sending again.'
+    ]
+  ] as const)(
+    'explains a queued failure when expanded (appended: %s, detail: %s)',
+    (messageAppended, detail, expected) => {
       container = document.createElement('div')
       root = createRoot(container)
       act(() =>
@@ -70,7 +92,7 @@ describe('ComposerMessageQueue', () => {
                 attachmentCount: 0,
                 phase: 'error',
                 messageAppended,
-                error: { kind: 'send', detail: 'offline' }
+                error: { kind: 'send', detail }
               }
             ]}
             announcement="Message added to queue."
@@ -85,15 +107,89 @@ describe('ComposerMessageQueue', () => {
         )
       )
       const trigger = container.querySelector('[data-testid="composer-queue-trigger"]')!
-      expect(trigger.textContent).toContain('Needs attention: 1')
-      expect(trigger.textContent?.includes('Not saved')).toBe(!messageAppended)
+      expect(trigger.textContent).toContain('Queue (1)')
+      expect(trigger.textContent).not.toContain('Not saved')
       expect(trigger.querySelector('[role="status"]')?.textContent).toContain('Needs attention: 1')
       expect(container.querySelector('[data-queue-error]')).toBeNull()
       click(trigger)
-      expect(container.querySelector('[data-queue-error]')?.textContent).toContain('offline')
-      expect(container.textContent?.includes('Unsent messages: 1.')).toBe(!messageAppended)
+      expect(container.querySelector('[data-queue-error]')?.textContent).toBe(expected)
+      const details = container.querySelector('details')
+      if (detail.startsWith('ApplicationCommandError') || messageAppended) {
+        expect(details?.open).toBe(false)
+        expect(details?.textContent).toContain(detail)
+      } else {
+        expect(details).toBeNull()
+      }
     }
   )
+
+  it('keeps an unconfirmed message available to copy or remove without offering send and edit', async () => {
+    container = document.createElement('div')
+    root = createRoot(container)
+    const actions = {
+      move: vi.fn(),
+      moveTo: vi.fn(),
+      remove: vi.fn(),
+      edit: vi.fn(),
+      sendNow: vi.fn(async () => undefined)
+    }
+    const text = 'Exclude the calibration samples.'
+    const writeText = vi.fn(async () => undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    try {
+      act(() =>
+        root.render(
+          <QueueHarness
+            items={[
+              {
+                id: 'unconfirmed',
+                text,
+                attachmentCount: 0,
+                phase: 'error',
+                error: { kind: 'delivery-unconfirmed' }
+              }
+            ]}
+            announcement="Could not confirm delivery. Check the conversation before sending again."
+            actions={actions}
+          />
+        )
+      )
+      const trigger = container.querySelector('[data-testid="composer-queue-trigger"]')!
+      expect(trigger.textContent).toContain('Needs attention: 1')
+      click(trigger)
+      expect(container.querySelector('[data-queue-error]')?.textContent).toContain(
+        'Could not confirm delivery. Check the conversation before sending again.'
+      )
+      expect(container.querySelector('p[title]')?.textContent).toBe(text)
+      expect(container.querySelector('[aria-label="Send now"]')).toBeNull()
+      expect(container.querySelector('[aria-label="Edit queued message 1"]')).toBeNull()
+      const copy = container.querySelector<HTMLButtonElement>('[aria-label="Copy message"]')!
+      vi.useFakeTimers()
+      await act(async () => copy.click())
+      expect(copy.getAttribute('aria-label')).toBe('Copied')
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text)
+      expect(container.querySelector('[data-queue-error] [role="status"]')?.textContent).toBe(
+        'Copied'
+      )
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      expect(copy.getAttribute('aria-label')).toBe('Copy message')
+      writeText.mockRejectedValueOnce(new Error('clipboard unavailable'))
+      await act(async () => copy.click())
+      expect(container.querySelector('[data-queue-error] [role="status"]')?.textContent).toContain(
+        'Select the text and copy it manually.'
+      )
+      click(container.querySelector('[aria-label="Remove queued message 1"]')!)
+      expect(actions.remove).toHaveBeenCalledExactlyOnceWith('unconfirmed')
+      expect(actions.edit).not.toHaveBeenCalled()
+      expect(actions.sendNow).not.toHaveBeenCalled()
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
 
   it('keeps Undo reachable when removing the last item empties the queue', () => {
     container = document.createElement('div')
@@ -160,7 +256,7 @@ describe('ComposerMessageQueue', () => {
 
     const trigger = container.querySelector('[data-testid="composer-queue-trigger"]')!
     expect(trigger.parentElement?.dataset.testid).toBe('notebook-bar')
-    expect(trigger.textContent).toContain('Not saved')
+    expect(trigger.textContent).toContain('Queue (1)')
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(container.querySelector('[data-testid="composer-queue-item"]')).toBeNull()
     click(trigger)
@@ -169,14 +265,15 @@ describe('ComposerMessageQueue', () => {
     expect(
       container.querySelector('[data-testid="composer"] [data-testid="composer-queue-item"]')
     ).not.toBeNull()
+    expect(container.querySelector('[aria-label="Reorder queued message 1"]')).toBeNull()
     const preview = container.querySelector('p[title]')!
     expect(preview.textContent).toContain('Analyze the next sample')
     expect(preview.className).toContain('truncate')
     expect(preview.parentElement?.className).toContain('overflow-hidden')
     expect(container.textContent).toContain('Attachments: 1')
 
-    click(container.querySelector('[title="Edit queued message"]')!)
-    click(container.querySelector('[title="Remove queued message"]')!)
+    click(container.querySelector('[aria-label="Edit queued message 1"]')!)
+    click(container.querySelector('[aria-label="Remove queued message 1"]')!)
     click(
       Array.from(container.querySelectorAll('button')).find((button) =>
         button.textContent?.includes('Send now')
@@ -187,41 +284,99 @@ describe('ComposerMessageQueue', () => {
     expect(actions.sendNow).toHaveBeenCalledWith('queued-a')
   })
 
-  it('shows a wait-until-idle hint on a deferred queued row', () => {
+  it('keeps the warning and removal without copying empty text for an attachment', () => {
     container = document.createElement('div')
     root = createRoot(container)
     act(() =>
       root.render(
-        <QueueHarness
+        <ComposerMessageQueueContent
+          expanded
           items={[
             {
-              id: 'queued-a',
-              text: 'Follow up after this run',
-              attachmentCount: 0,
-              phase: 'queued',
-              deferredUntilIdle: true
+              id: 'file',
+              text: '',
+              attachmentCount: 1,
+              phase: 'error',
+              error: { kind: 'delivery-unconfirmed' }
             }
           ]}
-          announcement="Queued message will send after the current run finishes."
+          announcement=""
           actions={{
             move: vi.fn(),
             moveTo: vi.fn(),
             remove: vi.fn(),
             edit: vi.fn(),
-            sendNow: vi.fn(async () => undefined)
+            sendNow: vi.fn()
           }}
         />
       )
     )
-    click(container.querySelector('[data-testid="composer-queue-trigger"]')!)
-    const row = container.querySelector('[data-testid="composer-queue-item"]')!
-    expect(row.textContent).toContain('Queued message will send after the current run finishes.')
-    expect(row.querySelector('[role="alert"]')).toBeNull()
-    expect(
-      Array.from(row.querySelectorAll('button')).some((button) =>
-        button.textContent?.includes('Send now')
+    expect(container.querySelector('[data-queue-error]')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Copy message"]')).toBeNull()
+    expect(container.querySelector('[aria-label="Remove queued message 1"]')).not.toBeNull()
+  })
+
+  it('briefly acknowledges each deferred Send now click and preserves the full announcement', () => {
+    vi.useFakeTimers()
+    container = document.createElement('div')
+    root = createRoot(container)
+    const actions = {
+      move: vi.fn(),
+      moveTo: vi.fn(),
+      remove: vi.fn(),
+      edit: vi.fn(),
+      sendNow: vi.fn(async () => undefined)
+    }
+    const announcement = 'Queued message will send after the current run finishes.'
+    const render = (deferredUntilIdle: boolean): void =>
+      act(() =>
+        root.render(
+          <QueueHarness
+            items={[
+              {
+                id: 'queued-a',
+                text: 'Follow up',
+                attachmentCount: 0,
+                phase: 'queued',
+                deferredUntilIdle
+              }
+            ]}
+            announcement={deferredUntilIdle ? announcement : ''}
+            actions={actions}
+          />
+        )
       )
-    ).toBe(true)
+    render(false)
+    const trigger = container.querySelector('[data-testid="composer-queue-trigger"]')!
+    click(trigger)
+    const row = container.querySelector('[data-testid="composer-queue-item"]')!
+    const send = row.querySelector<HTMLButtonElement>('[aria-label="Send now"]')!
+    click(send)
+    expect(row.textContent).not.toContain('Sends after this run')
+    render(true)
+    expect(row.textContent).toContain('Sends after this run')
+    expect(row.textContent).not.toContain(announcement)
+    expect(container.querySelector('[data-testid="composer"] [aria-live]')?.textContent).toBe(
+      announcement
+    )
+    expect(send.disabled).toBe(false)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    click(send)
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(row.textContent).toContain('Sends after this run')
+    act(() => {
+      vi.advanceTimersByTime(1500)
+    })
+    expect(row.textContent).not.toContain('Sends after this run')
+    expect(actions.sendNow).toHaveBeenCalledTimes(2)
+    click(send)
+    click(trigger)
+    click(trigger)
+    expect(container.querySelector('li')?.textContent).not.toContain('Sends after this run')
   })
 
   it('maps arrow keys on the drag handle to keyboard reordering', () => {

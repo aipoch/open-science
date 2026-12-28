@@ -1,12 +1,10 @@
+import { LiteratureOverview } from './LiteratureOverview'
 import { useTranslation } from 'react-i18next'
 import { JournalAttributes } from '../JournalAttributes'
 import { LiteratureSources } from '../LiteratureSources'
 
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import {
-  createLiteratureIdentifierUrl,
-  normalizeLiteratureIdentifierValue
-} from '@aipoch/literature-citations/contracts'
+import { LiteratureIdentifiers } from './LiteratureIdentifiers'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 
 import {
@@ -18,9 +16,13 @@ import {
 import { CollapsibleAbstract, CollapsibleAuthors } from './LiteratureDetailText'
 
 export function LiteratureBibliographicDetails({
-  selectedItem
+  selectedItem,
+  overviewRevision,
+  overviewBatchGenerating
 }: {
   selectedItem: LiteratureItemView
+  overviewRevision?: number
+  overviewBatchGenerating?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
   const selectedItemExternalUrl = getExternalLiteratureUrl(selectedItem.item.url)
@@ -48,6 +50,11 @@ export function LiteratureBibliographicDetails({
           <CollapsibleAbstract text={selectedItem.item.abstract} />
         </section>
       ) : null}
+      <LiteratureOverview
+        item={selectedItem}
+        overviewRevision={overviewRevision}
+        batchGenerating={overviewBatchGenerating}
+      />
       <JournalAttributes item={selectedItem.item} itemId={selectedItem.id} detail />
       {hasFields || selectedItem.item.identifiers.length > 0 ? (
         <section className="py-4">
@@ -78,39 +85,10 @@ export function LiteratureBibliographicDetails({
               ) : null}
             </dl>
           ) : null}
-          {selectedItem.item.identifiers.length > 0 ? (
-            <dl
-              className={`mt-3 flex flex-wrap gap-x-5 gap-y-2${hasFields ? ' border-t border-border-300/70 pt-3' : ''}`}
-            >
-              {selectedItem.item.identifiers.map((identifier) => {
-                const value = normalizeLiteratureIdentifierValue(
-                  identifier.scheme,
-                  identifier.value
-                )
-                const href = createLiteratureIdentifierUrl(identifier.scheme, value)
-                return (
-                  <div
-                    key={`${identifier.scheme}:${identifier.value}`}
-                    className="flex min-w-0 items-baseline gap-2"
-                  >
-                    <dt className="text-xs uppercase text-muted-foreground">{identifier.scheme}</dt>
-                    <dd className="min-w-0 break-all">
-                      {href ? (
-                        <ExternalTextLink
-                          href={href}
-                          aria-label={`${identifier.scheme.toUpperCase()}: ${value}`}
-                        >
-                          {value}
-                        </ExternalTextLink>
-                      ) : (
-                        value
-                      )}
-                    </dd>
-                  </div>
-                )
-              })}
-            </dl>
-          ) : null}
+          <LiteratureIdentifiers
+            identifiers={selectedItem.item.identifiers}
+            className={hasFields ? 'mt-3 border-t border-border-300/70 pt-3' : 'mt-3'}
+          />
         </section>
       ) : null}
       <LiteratureSources

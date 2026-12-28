@@ -5,7 +5,8 @@ import type {
   SessionDetailsUsageCapture
 } from './session'
 import { isRecord, asString, AGENT_FRAMEWORK_IDS, hasOnlyFields } from './primitives'
-import { type AgentFrameworkId, isReasoningEffort } from '../settings'
+import { isReasoningEffort } from '../model-preference-contract'
+import type { AgentFrameworkId } from '../settings'
 import { sanitizeAcpTurnTokenUsage } from '../acp'
 
 const SESSION_DETAILS_CLAIM_FIELDS = ['status', 'sourceMessageId', 'requestId', 'queuedAt'] as const

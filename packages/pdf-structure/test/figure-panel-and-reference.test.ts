@@ -3,13 +3,16 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { hasTableEvidence, refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
-const { findCaptionCandidates, captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { matchFigureSequence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-sequence.mjs')).href
+  pathToFileURL(resolve('resources/figure/sequence.mjs')).href
 )
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', `${name}.jsonl`))
@@ -51,7 +54,7 @@ it.each(['missing', 'duplicate', 'uncited', 'empty-plate'])(
   }
 )
 const { readingRotation } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 it.each([
   '(A, B, C)',

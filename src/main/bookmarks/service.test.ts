@@ -288,6 +288,7 @@ describe('BookmarkService', () => {
         projectId: 'project-1',
         sessionId: 'session-1',
         id: 'bookmark-1',
+        expectedNote: '',
         note: 'updated'
       })
     ).resolves.toEqual(saved)

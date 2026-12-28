@@ -5,7 +5,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { readPdfFixture } from './read-fixture'
 
 const { repairPdfSymbolText, splitPdfNumericRuns, removeBackgroundNumericPadding } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 
 it.each([
@@ -1605,7 +1605,7 @@ it.each([
 
 it('corrects the extra Tc advance from an empty leading TJ string using exact glyph alignment', async () => {
   const { repairSpacedTextOffsets } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+    pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
   )
   const item = (str: string, x: number): unknown => ({
     str,

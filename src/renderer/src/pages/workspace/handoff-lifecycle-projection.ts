@@ -1,13 +1,15 @@
-import type {
-  HandoffContinuationSummary,
-  HandoffLifecycleEvent,
-  HandoffLifecycleFailure,
-  HandoffLifecyclePhase,
-  HandoffTarget
+import {
+  compareHandoffEventOrder,
+  type HandoffContinuationSummary,
+  type HandoffLifecycleEvent,
+  type HandoffLifecycleFailure,
+  type HandoffLifecyclePhase,
+  type HandoffTarget
 } from '../../../../shared/handoff-lifecycle'
 
 export type HandoffTranscriptProjection = {
   id: string
+  handoffId: string
   sessionId: string
   originatingTurnId: string
   originatingUserMessageId: string
@@ -17,62 +19,46 @@ export type HandoffTranscriptProjection = {
   target: HandoffTarget
   provenance: Pick<HandoffLifecycleEvent['provenance'], 'attachmentIds' | 'artifactIds'>
   continuation?: HandoffContinuationSummary
+  cancelled?: true
   failure?: HandoffLifecycleFailure
 }
 
-type ProjectedHandoff = HandoffTranscriptProjection & { latestSequence: number }
-
-// Groups every lifecycle update under one original user turn. The renderer projects the coordinator
-// feed without manufacturing a second user message, mutating the captured context, or re-emitting
-// pre-handoff assistant text.
+// Keep one row per user turn, even when it owns several distinct handoffs.
 const projectHandoffLifecycle = (
   events: readonly HandoffLifecycleEvent[]
 ): HandoffTranscriptProjection[] => {
-  const handoffsByTurn = new Map<string, ProjectedHandoff>()
-
+  const turns = new Map<string, { latest: HandoffLifecycleEvent; timelineAt: number }>()
   for (const event of events) {
-    const key = `${event.sessionId}\u0000${event.provenance.originatingTurnId}`
-    const current = handoffsByTurn.get(key)
-
-    if (current && current.latestSequence >= event.sequence) continue
-
-    handoffsByTurn.set(key, {
-      id: `handoff:${event.sessionId}:${event.provenance.originatingTurnId}`,
-      sessionId: event.sessionId,
-      originatingTurnId: event.provenance.originatingTurnId,
-      originatingUserMessageId: event.provenance.originatingUserMessageId,
-      timelineAt: current?.timelineAt ?? event.observedAt,
-      phase: event.phase,
-      target: event.target,
-      provenance: {
-        attachmentIds: event.provenance.attachmentIds,
-        artifactIds: event.provenance.artifactIds
-      },
-      ...(event.continuation ? { continuation: event.continuation } : {}),
-      ...(event.failure ? { failure: event.failure } : {}),
-      latestSequence: event.sequence
-    })
+    const key = JSON.stringify([event.sessionId, event.provenance.originatingTurnId])
+    const turn = turns.get(key)
+    if (!turn) {
+      turns.set(key, { latest: event, timelineAt: event.observedAt })
+      continue
+    }
+    turn.timelineAt = Math.min(turn.timelineAt, event.observedAt)
+    const newer =
+      event.id === turn.latest.id
+        ? event.sequence > turn.latest.sequence
+        : compareHandoffEventOrder(event, turn.latest) > 0
+    if (newer) turn.latest = event
   }
-
-  const projections: HandoffTranscriptProjection[] = []
-  for (const handoff of Array.from(handoffsByTurn.values()).sort(
-    (left, right) => left.timelineAt - right.timelineAt || left.id.localeCompare(right.id)
-  )) {
-    projections.push({
-      id: handoff.id,
-      sessionId: handoff.sessionId,
-      originatingTurnId: handoff.originatingTurnId,
-      originatingUserMessageId: handoff.originatingUserMessageId,
-      timelineAt: handoff.timelineAt,
-      phase: handoff.phase,
-      target: handoff.target,
-      provenance: handoff.provenance,
-      ...(handoff.continuation ? { continuation: handoff.continuation } : {}),
-      ...(handoff.failure ? { failure: handoff.failure } : {})
-    })
-  }
-
-  return projections
+  return Array.from(turns.values(), ({ latest: event, timelineAt }) => ({
+    id: `handoff:${event.sessionId}:${event.provenance.originatingTurnId}`,
+    handoffId: event.id,
+    sessionId: event.sessionId,
+    originatingTurnId: event.provenance.originatingTurnId,
+    originatingUserMessageId: event.provenance.originatingUserMessageId,
+    timelineAt,
+    phase: event.phase,
+    target: event.target,
+    provenance: {
+      attachmentIds: event.provenance.attachmentIds,
+      artifactIds: event.provenance.artifactIds
+    },
+    ...(event.cancelled ? { cancelled: true as const } : {}),
+    ...(event.continuation ? { continuation: event.continuation } : {}),
+    ...(event.failure ? { failure: event.failure } : {})
+  })).sort((left, right) => left.timelineAt - right.timelineAt || left.id.localeCompare(right.id))
 }
 
 export { projectHandoffLifecycle }

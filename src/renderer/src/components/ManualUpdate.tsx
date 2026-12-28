@@ -7,7 +7,7 @@ import type { ManualUpdateController } from './use-manual-update'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
 import { ExternalTextLink } from './ExternalTextLink'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import { dialogHeaderClassName, dialogTitleClassName } from './ui/dialog-chrome'
 
 const textLink =
@@ -27,10 +27,14 @@ const useRevealLabel = (installer: UpdateInstaller | null): string => {
 
 export const ManualUpdateLinks = ({
   manual,
-  align = 'end'
+  align = 'end',
+  showGuide = true,
+  showDownload = true
 }: {
   manual: ManualUpdate
   align?: 'start' | 'end'
+  showGuide?: boolean
+  showDownload?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const revealLabel = useRevealLabel(manual.installer)
@@ -51,23 +55,33 @@ export const ManualUpdateLinks = ({
             {revealLabel}
           </button>
         ) : null}
-        <ExternalTextLink
-          href={APP.update.downloadPage}
-          className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {t('Download from website')}
-        </ExternalTextLink>
-        <button
-          type="button"
-          className={cn(textLink, 'min-h-8')}
-          onClick={manual.openGuide}
-          data-manual-update-origin={`${manual.originId}-links`}
-        >
-          {t('Installation instructions')}
-        </button>
+        {showDownload ? (
+          <ExternalTextLink
+            href={APP.update.downloadPage}
+            className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('Download from website')}
+          </ExternalTextLink>
+        ) : null}
+        {showGuide ? (
+          <button
+            type="button"
+            className={cn(textLink, 'min-h-8')}
+            onClick={manual.openGuide}
+            data-manual-update-origin={`${manual.originId}-links`}
+          >
+            {t('Installation instructions')}
+          </button>
+        ) : null}
       </div>
       {manual.feedback ? (
-        <ErrorNotice inline role="alert" description={manual.feedback} className="mt-1 text-xs" />
+        <Alert
+          level="warning"
+          variant="inline"
+          role="alert"
+          description={manual.feedback}
+          className="mt-1 text-xs"
+        />
       ) : null}
     </div>
   )
@@ -167,6 +181,10 @@ export const ManualUpdateGuide = ({
         return t(
           'Open the DMG. Drag Open-Science to Applications and choose Replace. Open it from Applications.'
         )
+      case 'app':
+        return t(
+          'Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.'
+        )
       case 'zip':
         return t(
           'Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.'
@@ -224,7 +242,13 @@ export const ManualUpdateGuide = ({
       ) : null}
       <div className="min-h-0 overflow-y-auto overscroll-contain p-5 text-[13px] leading-relaxed text-muted-foreground">
         {manual.feedback ? (
-          <ErrorNotice role="alert" inline description={manual.feedback} className="mb-4" />
+          <Alert
+            level="warning"
+            variant="inline"
+            role="alert"
+            description={manual.feedback}
+            className="mb-4"
+          />
         ) : null}
         <ol className="list-decimal space-y-6 pl-5 marker:text-muted-foreground [&>li]:pl-1 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground [&_p]:mt-1.5">
           <li>

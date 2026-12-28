@@ -32,12 +32,15 @@
     "src/main/composition/artifact-reproducibility.ts",
     "src/main/file-save.ts",
     "src/main/find-overlay-registry.ts",
+    "src/main/interface-scale-shortcut-readiness.ts",
     "src/main/github-ipc.ts",
     "src/main/logs-ipc.ts",
     "src/main/navigation-policy.ts",
     "src/main/source-preview-webview.test.ts",
     "src/main/source-preview-webview.ts",
-    "src/main/window-ipc.ts"
+    "src/main/window-ipc.ts",
+    "src/main/ipc-surfaces/resource-recording.ts",
+    "src/main/ipc-surfaces/resource-recording.test.ts"
   ],
   "interfacePaths": [
     "src/main/ipc-surfaces/adapter.ts",
@@ -108,7 +111,8 @@
     "src/main/window-ipc.ts",
     "test/runtime-host.ts",
     "test/runtime-metadata.ts",
-    "src/main/websocket-frame-sender.ts"
+    "src/main/websocket-frame-sender.ts",
+    "src/main/ipc-surfaces/resource-recording.ts"
   ],
   "consumerModules": ["main_web_service"],
   "testFiles": {
@@ -126,7 +130,8 @@
       "src/main/ipc-surfaces/session-persistence.test.ts",
       "src/main/ipc-surfaces/office-preview.test.ts",
       "src/main/session-package/desktop-composition.test.ts",
-      "src/main/source-preview-webview.test.ts"
+      "src/main/source-preview-webview.test.ts",
+      "src/main/ipc-surfaces/resource-recording.test.ts"
     ],
     "contract": [
       "src/main/artifacts/ipc.test.ts",
@@ -590,7 +595,6 @@
       "src/main/literature/pdf-translation/diagnostics.test.ts",
       "src/main/literature/pdf-translation/index.test.ts",
       "src/main/literature/pdf-translation/ipc.test.ts",
-      "src/main/literature/pdf-translation/local.test.ts",
       "src/main/literature/pdf-translation/pdf-cache.test.ts",
       "src/main/literature/pdf-translation/reader-ownership.test.ts",
       "src/main/literature/pdf-translation/usage.test.ts",
@@ -1069,5 +1073,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Explicit resource recording controls add desktop-only authenticated commands; retain full validation for the expanded command surface."
 }

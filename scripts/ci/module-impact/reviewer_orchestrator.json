@@ -146,6 +146,7 @@
       "src/main/acp/mcp-http-host.test.ts",
       "src/main/acp/native-follow-up-workflow.test.ts",
       "src/main/acp/opencode-immediate-handoff.integration.test.ts",
+      "src/main/acp/opencode-reviewer.integration.test.ts",
       "src/main/acp/opencode-immediate-handoff.test.ts",
       "src/main/acp/permission-broker-registry.test.ts",
       "src/main/acp/permission-wait-owner.test.ts",

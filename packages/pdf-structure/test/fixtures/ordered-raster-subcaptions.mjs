@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 export function anonymousRasterSubcaptions(mode = 'normal') {
   const width = 400,
     height = 300,

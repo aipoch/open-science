@@ -7,49 +7,79 @@ on:
     paths:
       - '.github/workflows/process-lifecycle.yml'
       - 'scripts/ci/process-lifecycle/**'
-      # Source owners, including the dynamically launched Notebook host.
+      # Direct lifecycle owners and their process identity/stop helpers, not whole business modules.
       - 'src/main/update/verification-process.ts'
-      - 'src/main/settings/workflows/connectors*.ts'
-      - 'packages/connector-mcp-client/**'
-      - 'src/main/delegation/**'
-      - 'src/main/process-tree*'
-      - 'packages/process-tree-native/**'
-      - 'src/main/notebook/*process*'
+      - 'src/main/settings/workflows/connectors.ts'
+      - 'packages/connector-mcp-client/src/client-manager.ts'
+      - 'packages/connector-mcp-client/src/index.ts'
+      # ACP launch, connection cleanup and companion-service lifecycle.
+      - 'src/main/acp/main-agent-process-ownership.ts'
+      - 'src/main/acp/agent-connection-adapter.ts'
+      - 'src/main/acp/connection-resource-owner.ts'
+      - 'src/main/acp/backend-generation-owner.ts'
+      - 'src/main/acp/opencode-service.ts'
+      - 'src/main/agent-framework/harness.ts'
+      - 'src/main/agent-framework/opencode.ts'
+      - 'src/main/agent-framework/codex.ts'
+      - 'src/main/settings/managed-codex.ts'
+      - 'src/main/settings/shell-path.ts'
+      - 'src/main/node-process-host.ts'
+      - 'src/main/delegation/process-ownership.ts'
+      - 'src/main/process-tree.ts'
+      - 'src/main/process-tree-windows.ts'
+      - 'src/main/process-birth-identity.ts'
+      - 'packages/process-tree-native/src/**'
+      - 'packages/process-tree-native/index.cjs'
+      - 'packages/process-tree-native/binding.gyp'
+      - 'packages/process-tree-native/package.json'
+      - 'src/main/notebook/kernel-process-identity.ts'
+      - 'src/main/notebook/kernel-process-lifecycle.windows-posix.ts'
+      - 'src/main/notebook/shell-process-ownership.windows-posix.ts'
+      - 'src/main/notebook/shell-process.ts'
       - 'resources/notebook/kernel_process_host.js'
-      - 'src/main/desktop-runtime*'
-      - 'src/main/desktop-connection*'
-      - 'src/main/desktop-startup-recovery*'
-      - 'src/main/runtime-*'
-      - 'src/main/backend-startup*'
-      - 'src/main/application-events*'
-      - 'src/main/credential-identity/**'
-      - 'src/main/legacy-service-termination*'
-      - 'src/main/windows-powershell*'
-      - 'src/main/system-boot-identity*'
-      - 'src/shared/desktop-runtime*'
-      # Dependency resolution, native preparation and dedicated Vitest setup.
-      - 'package.json'
-      - 'package-lock.json'
-      - '.nvmrc'
+      - 'src/main/desktop-runtime-launcher.ts'
+      - 'packages/open-science/launch-log.mjs'
+      - 'src/main/desktop-runtime-client.ts'
+      - 'src/main/desktop-runtime-recovery.ts'
+      - 'src/main/desktop-runtime-transport.ts'
+      - 'src/main/desktop-runtime-lifecycle.ts'
+      - 'src/main/desktop-runtime-info.ts'
+      - 'src/main/desktop-connection.ts'
+      - 'src/main/desktop-startup-recovery.ts'
+      - 'src/main/runtime-stop-confirmation.ts'
+      - 'src/main/runtime-ownership.ts'
+      - 'src/main/backend-startup.ts'
+      - 'src/main/local-service-lifetime.ts'
+      - 'src/main/service-process-recovery.ts'
+      - 'src/main/verified-service-stop.ts'
+      - 'src/main/lifecycle-shutdown.ts'
+      - 'src/main/lifecycle-settlement.ts'
+      - 'src/main/application-events.ts'
+      - 'src/main/credential-identity/identity-contract.ts'
+      - 'src/main/credential-identity/inventory-handoff.ts'
+      - 'src/main/legacy-service-termination.ts'
+      - 'src/main/windows-powershell.ts'
+      - 'src/main/windows-process-query.ts'
+      - 'src/main/system-boot-identity.ts'
+      - 'src/shared/desktop-runtime-recovery.ts'
+      # Direct harness setup. General dependency, patch and database changes run daily instead.
       - 'vitest.config.ts'
-      - 'test/setup-*.ts'
-      - 'tsconfig*.json'
-      - 'patches/**'
+      - 'test/setup-dotenv.ts'
+      - 'test/setup-jsdom-polyfills.ts'
+      - 'test/setup-i18n.ts'
       - 'scripts/ci/npm-ci.mjs'
-      - 'scripts/build-*packages*'
+      - 'scripts/build-dev-packages.mjs'
       - 'scripts/install-native-components.mjs'
-      - 'scripts/check-prisma-client.mjs'
       - 'build/native-components-lock.json'
-      - 'prisma/**'
   schedule:
-    - cron: '23 19 * * *' # UTC; 02:23 the next day in Asia/Saigon
+    - cron: '33 16 * * *' # UTC; 00:33 Asia/Singapore
   workflow_dispatch:
     inputs:
       mode:
         description: Focused no-publish dry-run (core includes detector negative controls)
         type: choice
         default: core
-        options: [core, detector]
+        options: [core, detector, update-occupancy]
       platform:
         description: Native runner selection
         type: choice
@@ -60,11 +90,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: process-lifecycle-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  group: process-lifecycle-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.mode || 'core' }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 
 jobs:
   lifecycle:
+    if: inputs.mode != 'update-occupancy'
     name: Lifecycle (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -109,7 +140,7 @@ jobs:
           node-version: 24
           cache: npm
       - name: Prepare independent OS observer
-        if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform
+        if: inputs.mode != 'update-occupancy' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform)
         run: |
           ${{ matrix.python }} -m venv .scratch/lifecycle-python
           ${{ matrix.python_path }} -m pip install psutil==7.1.0
@@ -117,20 +148,26 @@ jobs:
         if: (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform) && inputs.mode != 'detector'
         run: node scripts/ci/npm-ci.mjs
       - name: Run lifecycle checks
-        if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform
+        if: inputs.mode != 'update-occupancy' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform)
         run: node scripts/ci/process-lifecycle/run.mjs ${{ env.LIFECYCLE_MODE }}
       - name: Upload process evidence
         if: always() && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: process-lifecycle-${{ matrix.platform }}-${{ github.run_attempt }}
+          name: process-lifecycle-${{ inputs.mode || 'core' }}-${{ matrix.platform }}-${{ github.run_attempt }}
           path: test-results/process-lifecycle/**/*.json
           retention-days: 14
           if-no-files-found: error
 
+  update_occupancy:
+    if: github.event_name != 'pull_request' && inputs.mode != 'detector'
+    uses: ./.github/workflows/update-occupancy.yml
+    with:
+      platform: ${{ inputs.platform || 'all' }}
+
   report:
     name: Report scheduled outcome
-    needs: lifecycle
+    needs: [lifecycle, update_occupancy]
     if: ${{ always() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -147,7 +184,7 @@ jobs:
       - name: Open, refresh, or close the tracking issue
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          CONCLUSION: ${{ needs.lifecycle.result == 'success' && 'success' || 'failure' }}
+          CONCLUSION: ${{ needs.lifecycle.result == 'success' && needs.update_occupancy.result == 'success' && 'success' || 'failure' }}
         with:
           script: |
             const { reportScheduledOutcome } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/ci/report-scheduled-failure.mjs`)

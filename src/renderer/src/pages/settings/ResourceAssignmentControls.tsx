@@ -1,10 +1,10 @@
 import { Bot, ChevronRight, SlidersHorizontal } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { setResourceAssignments } from './resource-assignment-actions'
 import { SettingsToggle } from './SettingsLayout'
@@ -104,10 +104,11 @@ export const ResourceAssignmentControls = ({
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         align="end"
         aria-label={t('Manage access for {{name}}', { name: label })}
-        className="w-80 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+        className="w-80 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] overflow-x-hidden overflow-y-auto overscroll-contain p-1.5"
       >
         <div className="flex min-h-8 items-center gap-2 rounded-lg px-2 py-1.5">
           <span
@@ -231,25 +232,26 @@ export const ResourceAssignmentControls = ({
           </div>
         </div>
         {(error && !onErrorChange) || loadError || integrity.status !== 'ok' ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t('Could not update resource access. Refresh and try again.')}
-            primaryButton={
-              loadError || integrity.status !== 'ok'
-                ? {
-                    label: t('Retry'),
-                    onClick: () =>
-                      void run(() => useSpecialistStore.getState().load({ force: true })),
-                    loading: busy,
-                    disabled: busy
-                  }
-                : undefined
-            }
+            actions={{
+              primary:
+                loadError || integrity.status !== 'ok'
+                  ? {
+                      label: t('Retry'),
+                      onClick: () =>
+                        void run(() => useSpecialistStore.getState().load({ force: true })),
+                      loading: busy,
+                      disabled: busy
+                    }
+                  : undefined
+            }}
           />
         ) : null}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

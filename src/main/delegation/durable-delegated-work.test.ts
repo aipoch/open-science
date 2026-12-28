@@ -7,12 +7,17 @@ import type { ArtifactFile } from '../../shared/artifacts'
 import type { ReviewWithChecks } from '../../shared/reviewer'
 import { createSpecialistService } from '../specialist/service'
 import {
+  NotebookExecutionIntent,
+  notebookExecutionIntent,
+  withNotebookExecutionIntent
+} from '../notebook/execution-intent'
+import {
   createDeterministicDelegateExecution,
   type ExecutionControl
 } from './deterministic-execution'
 import { DelegateMessagePreAcceptanceError } from './execution-port'
 import { createAcpDelegateExecution } from './acp-execution'
-import { opencodeFramework } from '../agent-framework'
+import { codexFramework, opencodeFramework } from '../agent-framework'
 import {
   createInMemoryDelegatedWorkRecords,
   type AuthenticatedDelegateCaller,
@@ -52,6 +57,34 @@ const specialist = (overrides: Partial<SpecialistFixture> = {}): SpecialistFixtu
 })
 
 describe('durable delegated work', () => {
+  it('inherits the originating execution authority into Subagent dispatch and rechecks queued admission', async () => {
+    const execution = createDeterministicDelegateExecution()
+    const records = createInMemoryDelegatedWorkRecords({
+      session: caller.session,
+      rootFrameId: caller.frameId,
+      originMessageId: caller.originMessageId
+    })
+    const work = createDurableDelegatedWork({ execution, records })
+    const intent = new NotebookExecutionIntent(caller.session)
+    const parent = withNotebookExecutionIntent(caller, intent)
+    const outcome = await work.delegate(
+      parent,
+      { task: 'Read current outputs', name: 'Inspect' },
+      { wait: false }
+    )
+    await expect.poll(() => execution.controls()).toHaveLength(1)
+    expect(notebookExecutionIntent(execution.controls()[0].input)).toBe(intent)
+    intent.block('memory-pressure')
+    await expect(
+      work.delegate(
+        withNotebookExecutionIntent({ ...caller, toolInvocationId: 'changed-tool' }, intent),
+        { task: 'Same work through another child', name: 'Retry' },
+        { wait: false }
+      )
+    ).rejects.toThrow('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+    expect(outcome.kind).toBe('receipts')
+    await work.stopSession(caller.session)
+  })
   it.each([false, true])(
     'durably queues delegated user questions and resumes only after atomic confirmation (multiSelect: %s)',
     async (multiSelect) => {
@@ -151,6 +184,7 @@ describe('durable delegated work', () => {
         for (const value of [[], ['Strict', 'Strict'], ['unknown']]) {
           await expect(
             work.updateQuestionDraft(caller.session, {
+              expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 },
               requestId: 'question-request',
               draftAnswers: [{ questionIndex: 0, value }],
               questionIndex: 0
@@ -165,6 +199,7 @@ describe('durable delegated work', () => {
         }
       }
       await work.updateQuestionDraft(caller.session, {
+        expectedDraft: { draftAnswers: [], draftQuestionIndex: 0 },
         requestId: 'question-request',
         draftAnswers: [{ questionIndex: 0, value: answer }],
         questionIndex: 0
@@ -4237,9 +4272,13 @@ describe('durable delegated work', () => {
       originMessageId: caller.originMessageId
     })
     const workspaceFrames: string[] = []
+    const backend = { framework: codexFramework, executablePath: '/adapter', env: {} }
+    const release = vi.fn(async () => undefined)
+    const certifyBackend = vi.fn(async () => ({ backend, release }))
     const work = createDurableDelegatedWork({
       execution,
       records,
+      certifyBackend,
       resolveExecutionModel: async () => ({
         snapshot: {
           frameworkId: 'codex',
@@ -4276,6 +4315,11 @@ describe('durable delegated work', () => {
         children: [{ frameId, status: 'completed' }]
       })
 
+    certifyBackend.mockRejectedValueOnce(new Error('probe failed'))
+    await expect(
+      work.sendMessage({ ...caller, toolInvocationId: 'blocked-continuation' }, frameId, 'blocked')
+    ).rejects.toThrow('probe failed')
+    expect((await records.snapshot()).records[0].attempts).toHaveLength(1)
     const continued = await work.sendMessage(
       { ...caller, permissionPrompts: 'none', toolInvocationId: 'continuation-call' },
       frameId,
@@ -4296,6 +4340,7 @@ describe('durable delegated work', () => {
       frameId,
       task: 'Check a counterexample',
       continuation: true,
+      executionBackend: backend,
       executionModel: {
         providerId: 'stable-provider',
         model: 'stable-model',

@@ -3,13 +3,13 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const sample = (text: string): ReturnType<typeof JSON.parse> => ({
   pageNumber: 1,

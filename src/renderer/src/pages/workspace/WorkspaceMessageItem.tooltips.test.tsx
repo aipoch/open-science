@@ -3,11 +3,16 @@ import { act } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useSettingsStore } from '@/stores/settings-store'
+import type { TeamTurnBilling } from '../../../../shared/team'
 import { WorkspaceAssistantTurnCompletion } from './WorkspaceMessageItem'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const renderGroup = (): ReturnType<typeof render> =>
+const renderGroup = (
+  teamTurnBilling?: TeamTurnBilling,
+  onReadAloud?: (messageId: string, content: string) => void
+): ReturnType<typeof render> =>
   render(
     <TooltipProvider delayDuration={200} skipDelayDuration={300}>
       {['first', 'second'].map((id) => (
@@ -22,10 +27,13 @@ const renderGroup = (): ReturnType<typeof render> =>
             createdAt: 1710000000000,
             updatedAt: 1710000001000,
             completedAt: 1710000001000,
-            turnUsage: { inputTokens: 12, cacheTokens: 3, outputTokens: 4 }
+            ...(teamTurnBilling && id === 'first'
+              ? { teamTurnBilling }
+              : { turnUsage: { inputTokens: 12, cacheTokens: 3, outputTokens: 4 } })
           }}
           canBranchInNewSession
           onBranchInNewSession={() => {}}
+          onReadAloud={onReadAloud}
         />
       ))}
     </TooltipProvider>
@@ -45,8 +53,34 @@ const leave = (element: Element): void => {
 }
 afterEach(() => {
   cleanup()
+  useSettingsStore.setState({ team: undefined })
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+
+it.each([
+  [2.385, '2.385'],
+  [0, '0'],
+  [undefined, '—']
+] as const)(
+  'looks up Team points only while Calls is open and displays %s even without token usage',
+  async (value, displayed) => {
+    vi.useFakeTimers()
+    const teamCallPoints = vi.fn().mockResolvedValue(value)
+    vi.stubGlobal('api', { settings: { teamCallPoints } })
+    useSettingsStore.setState({ team: { state: 'authenticated', accountId: 'usr_1' } })
+    const recordRefs = ['req_abcdefghijklmnop', 'req_qrstuvwxyzABCDEF'].map(
+      (id) => `${'f'.repeat(64)}:${id}`
+    )
+    const view = renderGroup({ recordRefs })
+    await advance(1000)
+    expect(teamCallPoints).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: 'Token usage unavailable for this response' }))
+    await advance(150)
+    expect(teamCallPoints).toHaveBeenCalledExactlyOnceWith(recordRefs)
+    expect(view.getByText('Team points used').nextElementSibling?.textContent).toBe(displayed)
+  }
+)
 
 it('shares the skip window across messages and restores the initial delay after leaving', async () => {
   vi.useFakeTimers()
@@ -101,4 +135,41 @@ it('opens Calls on click or keyboard focus and dismisses it with Escape', async 
   expect(document.querySelector('[data-slot="turn-token-usage-popover"]')).toBeNull()
   fireEvent.focus(calls)
   expect(document.querySelector('[data-slot="turn-token-usage-popover"]')).not.toBeNull()
+})
+
+it('forwards read aloud from the standalone turn completion footer', async () => {
+  const onReadAloud = vi.fn()
+  const view = renderGroup(undefined, onReadAloud)
+  const buttons = view.getAllByRole('button', { name: 'Read aloud' })
+
+  fireEvent.click(buttons[0])
+
+  expect(onReadAloud).toHaveBeenCalledWith('first', 'Done')
+})
+
+it.each([
+  ['loading', 'Cancel reading', 'animate-spin'],
+  ['playing', 'Stop reading', 'animate-pulse']
+] as const)('distinguishes %s state in the read aloud control', (readStatus, label, animation) => {
+  const view = render(
+    <TooltipProvider>
+      <WorkspaceAssistantTurnCompletion
+        message={{
+          id: 'state-message',
+          role: 'agent',
+          content: 'Done',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1710000000000,
+          updatedAt: 1710000001000,
+          completedAt: 1710000001000
+        }}
+        onReadAloud={() => {}}
+        readStatus={readStatus}
+      />
+    </TooltipProvider>
+  )
+
+  const button = view.getByRole('button', { name: label })
+  expect(button.querySelector(`.${animation}`)).not.toBeNull()
 })

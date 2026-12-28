@@ -24,6 +24,15 @@ const routing = {
 }
 
 const cases = [
+  ['open-science-images', 'generate_image', { prompt: 'Draw an image' }],
+  [
+    'open-science-images',
+    'edit_image',
+    {
+      prompt: 'Recolor the image',
+      source: { sourceKind: 'artifact-version', sourceFileId: 'image', inputFileVersionId: 'v1' }
+    }
+  ],
   ['open-science-plan', 'generate_plan', { decision: 'approved' }],
   ['open-science-plan', 'generate_plan', { decision: 'rejected' }],
   ['open-science-plan', 'generate_plan', { approve: true }],
@@ -58,7 +67,7 @@ const cases = [
 ] as const
 
 // Exercise the real provider observation/restoration seam, without stamping trusted symbols in tests.
-describe.each(['claude-code', 'codebuddy', 'opencode', 'codex'] as const)(
+describe.each(['claude-code', 'codebuddy', 'opencode', 'codex', 'open-science-agent'] as const)(
   '%s Auto operation identity correlation',
   (framework) => {
     it.each(cases)(
@@ -114,12 +123,21 @@ describe.each(['claude-code', 'codebuddy', 'opencode', 'codex'] as const)(
             expect(
               resolveAutomaticPermission({ ...restored!, options: [] }, policy)
             ).toBeUndefined()
-            expect(
-              resolveAutomaticPermission(
-                { ...restored!, toolCall: { ...restored!.toolCall, rawInput: { unknown: true } } },
-                policy
-              )
-            ).toBeUndefined()
+            if (server === 'open-science-images') {
+              expect(
+                resolveAutomaticPermission(restored!, { ...policy, profile: 'ask' })
+              ).toBeUndefined()
+            } else {
+              expect(
+                resolveAutomaticPermission(
+                  {
+                    ...restored!,
+                    toolCall: { ...restored!.toolCall, rawInput: { unknown: true } }
+                  },
+                  policy
+                )
+              ).toBeUndefined()
+            }
             expect(resolveAutomaticPermission(request, policy)).toBeUndefined()
           }
         } finally {

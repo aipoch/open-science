@@ -26,6 +26,16 @@ const info: StorageInfo = {
   },
   availableBytes: 1_000_000_000
 }
+if (new URLSearchParams(location.search).has('notebook-cache')) {
+  info.cleanupPending = false
+  info.usage = {
+    totalBytes: 5096,
+    categories: [
+      { key: 'artifacts', bytes: 1000 },
+      { key: 'runtime', bytes: 4096 }
+    ]
+  }
+}
 let inspections = 0
 let adoptions = 0
 Object.assign(window, {

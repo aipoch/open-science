@@ -5,17 +5,20 @@ import type { ReactNode } from 'react'
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
 import type { Project } from '../../../../shared/projects'
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../../shared/pdf-annotations'
+import type { TeamView } from '../../../../shared/team'
 import type {
   LiteratureScopeReference,
   SessionPdfContextSource
 } from '../../../../shared/session-persistence'
-import type { ManagedPreviewResource } from '../../../../shared/preview-resources'
+import type {
+  ManagedPreviewResource,
+  ManagedPreviewSource
+} from '../../../../shared/preview-resources'
 import type {
   NcbiCredentialsView,
   OpenAlexCredentialView,
   OpenAlexCredentialValidation,
   SetOpenAlexCredentialRequest,
-  SetSemanticScholarCredentialRequest,
   ValidateOpenAlexCredentialRequest
 } from '../../../../shared/settings'
 
@@ -28,6 +31,7 @@ export type LiteraturePreviewFormat =
   | 'fasta'
   | 'html'
   | 'image'
+  | 'video'
   | 'tiff'
   | 'pdb'
   | 'molecule'
@@ -46,7 +50,7 @@ export type LiteraturePreviewItem = {
   title: string
   type: 'file'
   format: LiteraturePreviewFormat
-  source?: 'artifact' | 'upload' | 'notebook-input' | 'literature' | 'local'
+  source?: ManagedPreviewSource
   path: string
   name: string
   mimeType?: string
@@ -124,6 +128,13 @@ type SelectorStore<State> = {
   getState(): State
 }
 
+export type LiteratureTeamView = TeamView &
+  Readonly<{
+    // Treat a missing team role as a regular member.
+    role?: 'org_admin' | 'member'
+    orgName?: string
+  }>
+
 export type LiteratureRendererHost = {
   FileTypeIcon: ComponentType<{ name: string; mimeType?: string; className?: string }>
   getPreviewFormatForFile(file: { name: string; mimeType?: string }): LiteraturePreviewFormat
@@ -143,9 +154,9 @@ export type LiteratureRendererHost = {
   }>
   useSettingsStore: SelectorStore<{
     ncbi: NcbiCredentialsView
-    semanticScholar?: { hasApiKey: boolean }
     openAlex: OpenAlexCredentialView
     encryptionAvailable: boolean
+    team?: LiteratureTeamView
     loadConnectors(): Promise<void>
     validateOpenAlexCredential(
       request: ValidateOpenAlexCredentialRequest
@@ -153,7 +164,6 @@ export type LiteratureRendererHost = {
     setOpenAlexCredential(request: SetOpenAlexCredentialRequest): Promise<void>
     isSettingsOpen: boolean
     openSettingsToClassification(): void
-    setSemanticScholarCredential(request: SetSemanticScholarCredentialRequest): Promise<void>
   }>
   useProjectFormDialog(options?: {
     onCreated?: (project: LiteratureProject) => void

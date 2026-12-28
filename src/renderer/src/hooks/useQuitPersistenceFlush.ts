@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { previewLeaveGuards } from '../stores/preview-leave-guard'
+import { useSettingsStore } from '../stores/settings-store'
 
 import type {
   SessionPersistenceFlushAbortedEvent,
@@ -11,7 +12,10 @@ import {
   resumeAutoReviewsAfterQuitAbort,
   suppressAutoReviewsForQuit
 } from '../lib/acp/workspace-events'
-import { drainWorkspaceRuntimeEventsForPersistence } from '../lib/acp/useWorkspaceAgentRuntime'
+import {
+  drainWorkspaceRuntimeEventsForPersistence,
+  drainWorkspaceRuntimeEventsForQuit
+} from '../lib/acp/useWorkspaceAgentRuntime'
 import { flushPreviewPersistence } from '../lib/preview-persistence/preview-persistence'
 import { flushSessionPersistence } from '../lib/session-persistence/session-persistence'
 import { flushComposerDrafts } from '../pages/workspace/composer-draft-storage'
@@ -19,6 +23,18 @@ import { pendingWorkspaceQueueCount } from '../pages/workspace/workspace-message
 
 const flushDrafts = (): void => {
   if (flushComposerDrafts().failed) throw new Error('Draft storage is unavailable.')
+}
+
+const flushConversationWrites = async (offlineTerminalFailure?: boolean): Promise<void> => {
+  await flushSessionPersistence()
+  // Main owns terminal commits. A drained renderer queue cannot confirm a failed Main write.
+  // Only a terminal recovery reopen uses the failures already observed by Session persistence.
+  const failed =
+    offlineTerminalFailure ??
+    (await window.api.sessions.listRuntimeTerminalFailures?.())?.some(
+      ({ terminalCommitFailure }) => terminalCommitFailure === 'storage'
+    )
+  if (failed) throw new Error('A terminal conversation write has not been saved.')
 }
 
 type QuitPersistenceFlushDeps = {
@@ -46,6 +62,7 @@ export const completeQuitPersistenceFlush = async (
     await deps.drainRuntimeEvents()
     await deps.flushPersistence()
     await deps.flushPreviewPersistence()
+    await useSettingsStore.getState().flushProjectFilesFilter()
     flushDrafts()
     if (pendingWorkspaceQueueCount() > 0) throw new Error('Queued messages have not been sent.')
     // Tab persistence does not save edited file content. Reuse Main's existing retry/force-quit gate.
@@ -59,12 +76,14 @@ export const completeQuitPersistenceFlush = async (
   if (failure !== undefined) throw failure
 }
 
-export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
+export const useQuitPersistenceFlush = (
+  hasTerminalWriteFailure = false
+): QuitPersistenceFlushProjection => {
   const [notice, setNotice] = useState<SessionPersistenceFlushAbortedEvent>()
   const dismissNotice = useCallback(() => setNotice(undefined), [])
   const retryPersistence = useCallback(async (): Promise<void> => {
     await drainWorkspaceRuntimeEventsForPersistence()
-    await flushSessionPersistence()
+    await flushConversationWrites()
     await flushPreviewPersistence()
     flushDrafts()
     setNotice(undefined)
@@ -89,8 +108,11 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
         }
         await completeQuitPersistenceFlush(request, {
           suppressAutoReviews: suppressAutoReviewsForQuit,
-          drainRuntimeEvents: drainWorkspaceRuntimeEventsForPersistence,
-          flushPersistence: flushSessionPersistence,
+          drainRuntimeEvents: request.recoveryReopen
+            ? drainWorkspaceRuntimeEventsForQuit
+            : drainWorkspaceRuntimeEventsForPersistence,
+          flushPersistence: () =>
+            flushConversationWrites(request.recoveryReopen ? hasTerminalWriteFailure : undefined),
           flushPreviewPersistence,
           acknowledge: sendFlushResponse
         })
@@ -100,7 +122,7 @@ export const useQuitPersistenceFlush = (): QuitPersistenceFlushProjection => {
       removeFlushAborted?.()
       removeFlushRequest()
     }
-  }, [])
+  }, [hasTerminalWriteFailure])
 
   return { notice, dismissNotice, retryPersistence }
 }

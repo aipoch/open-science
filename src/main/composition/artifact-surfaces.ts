@@ -1,3 +1,4 @@
+import type { SessionPackageService } from '../session-package/service'
 import {
   createArtifactReproducibilityCommands,
   type ArtifactReproducibilityCommands
@@ -37,11 +38,13 @@ import {
   coordinateSessionPersistenceWithProjectDeletions,
   createDefaultReviewRepository,
   createDefaultSessionRepository,
-  createSessionPersistenceHandlersWithAttributionAuthority
+  createSessionPersistenceHandlersWithAttributionAuthority,
+  withSessionDeletionCleanup
 } from '../session-persistence/ipc'
 import { RuntimeWriterOwner } from '../session-persistence/runtime-writer'
 import { withDataRootWrite } from '../storage/migration-state'
 import { createUploadCommandOwner } from '../uploads/command-owner'
+import { createArtifactBrowserOpener } from '../artifacts/browser'
 
 export function composeArtifactSurfaces({
   reportReproducibilityCheck,
@@ -63,6 +66,7 @@ export function composeArtifactSurfaces({
   reviewRepository,
   archiveCoordinator,
   sessionPersistenceBackend,
+  sessionPackageService,
   notebookService,
   delegatedWork,
   runtime,
@@ -96,6 +100,7 @@ export function composeArtifactSurfaces({
   reviewRepository: ReturnType<typeof createDefaultReviewRepository>
   archiveCoordinator: ArchiveCoordinator
   sessionPersistenceBackend: ReturnType<typeof coordinateSessionPersistenceWithProjectDeletions>
+  sessionPackageService: SessionPackageService
   notebookService: NotebookRuntimeService
   delegatedWork: ReturnType<typeof createProductionDelegatedWorkComposition>
   runtime: ReturnType<typeof createAcpRuntime>
@@ -111,6 +116,7 @@ export function composeArtifactSurfaces({
   sessionDeletionOwner: SessionDeletionOwner
   runtimeWriter: RuntimeWriterOwner
 } {
+  const openArtifactInBrowser = createArtifactBrowserOpener()
   const artifactHandlers = createArtifactHandlers(artifactRepository, artifactRunRegistry, {
     onPublished: (artifacts) => {
       for (const artifact of artifacts) {
@@ -153,7 +159,8 @@ export function composeArtifactSurfaces({
     commitRecoveredArtifacts: (request, artifacts) =>
       sessionPersistenceCoordinator.commitRecoveredArtifactReferences(request, artifacts),
     recoverPendingArtifacts: (request) =>
-      sessionPersistenceCoordinator.retryArtifactFinalization(request)
+      sessionPersistenceCoordinator.retryArtifactFinalization(request),
+    openInBrowser: openArtifactInBrowser
   })
   artifactHandlersRef.current = artifactHandlers
   const reproducibilityCommands = createArtifactReproducibilityCommands(
@@ -195,9 +202,19 @@ export function composeArtifactSurfaces({
       notebookInputRegistry.readPreview(request)
     )
   })
+  const deleteSession = withSessionDeletionCleanup(
+    (projectId, sessionId) => sessionPersistenceBackend.deleteSession(projectId, sessionId),
+    (projectId, sessionId) =>
+      sessionPackageService.packageAttachments.removeSession({ projectId, sessionId })
+  )
   const sessionDeletionOwner = new SessionDeletionOwner({
     runtime,
-    backgroundResults: backgroundResultDelivery,
+    backgroundResults: {
+      prepareSessionDeletion: (p, s) => backgroundResultDelivery.prepareSessionDeletion(p, s),
+      abortSessionDeletion: (p, s) => backgroundResultDelivery.abortSessionDeletion(p, s),
+      commitSessionDeletion: (projectId, sessionId) =>
+        backgroundResultDelivery.commitSessionDeletion(projectId, sessionId)
+    },
     withStoppedWork: (request, operation) => {
       const owner = artifactReproducibilityAttemptOwnerRef.current
       return owner
@@ -208,9 +225,7 @@ export function composeArtifactSurfaces({
       archiveCoordinator.withSessionDeletionAdmissionById(request.sessionId, work),
     persistence: {
       deleteSession: (request) =>
-        withDataRootWrite(() =>
-          sessionPersistenceBackend.deleteSession(request.projectId, request.sessionId)
-        )
+        withDataRootWrite(() => deleteSession(request.projectId, request.sessionId))
     }
   })
   const runtimeWriter = new RuntimeWriterOwner()

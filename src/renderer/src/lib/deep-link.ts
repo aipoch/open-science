@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigationStore, type NavigationView } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
+import type { SettingsPanelId } from '@/lib/settings-navigation'
 
 type DeepLinkParams = {
   projectId: string | undefined
@@ -13,6 +14,8 @@ type DeepLinkNavigationReadiness = {
   isHydrated: boolean
   isReady: boolean
 }
+
+type SettingsDeepLinkPanel = Extract<SettingsPanelId, 'model' | 'runtimes'>
 
 const isWebLocation = (): boolean =>
   typeof window !== 'undefined' &&
@@ -48,7 +51,10 @@ const replaceNavigationParams = (
 
 // Opens already-hydrated targets during recovery, but retains unresolved initial parameters until a
 // complete Session scan can distinguish a missing target from one that was temporarily omitted.
-const useDeepLinkNavigation = ({ isHydrated, isReady }: DeepLinkNavigationReadiness): void => {
+const useDeepLinkNavigation = (
+  { isHydrated, isReady }: DeepLinkNavigationReadiness,
+  openSettings: (panel: SettingsDeepLinkPanel) => void
+): void => {
   const isProjectsLoaded = useProjectStore((state) => state.isLoaded)
   const projectLoadError = useProjectStore((state) => state.loadError)
   const initialParams = useRef<DeepLinkParams | undefined>(
@@ -56,6 +62,16 @@ const useDeepLinkNavigation = ({ isHydrated, isReady }: DeepLinkNavigationReadin
   )
   const initialized = useRef(!isWebLocation())
   const [isInitialized, setIsInitialized] = useState(() => !isWebLocation())
+
+  useEffect(() => {
+    if (!isWebLocation()) return
+    const url = new URL(window.location.href)
+    const panel = url.searchParams.get('settings')
+    if (panel !== 'runtimes' && panel !== 'model') return
+    url.searchParams.delete('settings')
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    openSettings(panel)
+  }, [openSettings])
 
   // While an initial target is deferred by partial recovery, an explicit in-app or notification
   // navigation takes control. Drop the stale target so later loading cannot override that choice.

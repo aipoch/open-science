@@ -1,3 +1,4 @@
+import { taskRunTracing } from './task-run-tracing'
 import type { ActiveSession, ClientConnection, McpServer } from '@agentclientprotocol/sdk'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -7,12 +8,14 @@ import type { ShellRuntimeAgentContract } from '../notebook/shell-runtime'
 import { shellRuntimeAgentContract } from '../notebook/shell-runtime'
 import {
   claudeCodeFramework,
+  getAgentFramework,
   codexFramework,
   opencodeFramework,
   type AgentFramework
 } from '../agent-framework'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
+import { ContextUsageTracker, type SessionEstimateInput } from './context-usage-tracker'
 import { AcpProviderSessionCreator } from './provider-session-creator'
 import {
   CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
@@ -46,10 +49,12 @@ const createHarness = (options: {
     appliedModel: undefined
     configOptions: undefined
   }>
+  traceReadiness?: () => Promise<{ ready: boolean }>
   registerSessionSpecialist?: () => void
   pushEvent?: () => void
   emitState?: () => void
   order?: string[]
+  role?: 'primary' | 'side-chat' | 'restricted-inference'
   descriptorCapabilities?: SessionCapabilityName[]
   framework?: AgentFramework
   nativeMcpEnabled?: boolean
@@ -77,6 +82,7 @@ const createHarness = (options: {
   }))
   const connection = {
     agent: {
+      request: options.traceReadiness,
       buildSession
     }
   } as unknown as ClientConnection
@@ -110,7 +116,7 @@ const createHarness = (options: {
     order.push('capability provision')
     const mcpServers = options.capabilityMcpServers ?? []
     const descriptor = {
-      role: 'primary' as const,
+      role: options.role ?? 'primary',
       delegation: 'denied' as const,
       transport: 'none' as const,
       capabilities: options.descriptorCapabilities ?? [],
@@ -158,7 +164,10 @@ const createHarness = (options: {
       })
     },
     capabilities: { provision },
-    capabilityPolicy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+    capabilityPolicy: {
+      ...CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      role: options.role ?? 'primary'
+    },
     resolveProjectAgentContext: options.projectAgentContextError
       ? vi.fn(async () => {
           throw options.projectAgentContextError
@@ -206,6 +215,108 @@ const createHarness = (options: {
 }
 
 describe('AcpProviderSessionCreator', () => {
+  it.each(['claude-code', 'open-science-agent'] as const)(
+    'refuses unavailable tracing before creating a %s session',
+    async (id) => {
+      const traceReadiness = vi.fn(async () => ({ ready: false }))
+      const harness = createHarness({ framework: getAgentFramework(id), traceReadiness })
+      const traced = { projectId: 'project', [taskRunTracing]: true }
+      await expect(harness.creator.create(traced)).rejects.toThrow(
+        id === 'open-science-agent' ? 'OTLP_TRACES_ENDPOINT' : 'built-in Open-Science Agent'
+      )
+      expect(traceReadiness).toHaveBeenCalledTimes(id === 'open-science-agent' ? 1 : 0)
+      expect(harness.provision).not.toHaveBeenCalled()
+      expect(harness.buildSession).not.toHaveBeenCalled()
+    }
+  )
+
+  it('counts the exact persistent instructions once per concurrent restricted Session', async () => {
+    const { creator, buildSession } = createHarness({
+      framework: getAgentFramework('open-science-agent'),
+      role: 'restricted-inference'
+    })
+    const contextUsage = new ContextUsageTracker({ count: (text) => text.length })
+    const estimateInput = (): SessionEstimateInput => ({
+      frameworkId: 'open-science-agent',
+      model: 'model-a',
+      persistentSections: [{ sectionId: 'tools', category: 'mcp', text: 'tools' }]
+    })
+    buildSession.mockImplementation(({ cwd }) => ({
+      start: async () => ({ sessionId: cwd, dispose: vi.fn() })
+    }))
+    const prompts = ['Classify.', 'Translate the following paragraph.']
+    await Promise.all(
+      prompts.map((instructions, i) =>
+        creator.create({ cwd: resolve('task-' + i) }, undefined, undefined, {
+          instructions,
+          contextUsage,
+          estimateInput
+        })
+      )
+    )
+    expect(buildSession).toHaveBeenCalledTimes(prompts.length)
+    for (const [index, instructions] of prompts.entries()) {
+      const cwd = resolve('task-' + index)
+      expect(buildSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cwd,
+          _meta: expect.objectContaining({ 'open-science-agent/instructions': instructions })
+        })
+      )
+      // Preflight and provider observations both initialize the same estimate again.
+      contextUsage.beginSession(cwd, estimateInput())
+      contextUsage.refreshUsage(cwd, 'preflight')
+      expect(contextUsage.usage(cwd)?.used).toBe(instructions.length + 'tools'.length)
+    }
+  })
+
+  it('leaves prompt-prefix instructions to normal turn accounting', async () => {
+    const { creator } = createHarness({
+      framework: opencodeFramework,
+      role: 'restricted-inference'
+    })
+    const beginSession = vi.fn()
+    await creator.create({}, undefined, undefined, {
+      instructions: 'Translate.',
+      contextUsage: { beginSession },
+      estimateInput: () => ({ frameworkId: 'opencode' })
+    })
+    expect(beginSession).not.toHaveBeenCalled()
+  })
+
+  it.each(['primary', 'side-chat', 'restricted-inference'] as const)(
+    'sets the built-in Agent session lifetime for %s',
+    async (role) => {
+      const harness = createHarness({ framework: getAgentFramework('open-science-agent'), role })
+      const beginSession = vi.fn()
+      await harness.creator.create({ projectId: 'project-a' }, undefined, undefined, {
+        instructions: 'Only classify this input.',
+        contextUsage: { beginSession },
+        estimateInput: () => ({ frameworkId: 'open-science-agent' })
+      })
+      const metadata = vi.mocked(harness.buildSession).mock.lastCall?.[0]._meta
+      if (role === 'restricted-inference') {
+        expect(beginSession).toHaveBeenCalledExactlyOnceWith('provider-session', {
+          frameworkId: 'open-science-agent',
+          persistentSystemPrompt: ['Only classify this input.']
+        })
+        expect(metadata).toMatchObject({
+          'open-science-agent/instructions': 'Only classify this input.',
+          'open-science-agent/ephemeral-session': true,
+          'open-science-agent/tool-less': true
+        })
+        expect(metadata).not.toHaveProperty('open-science-agent/owner')
+      } else {
+        expect(beginSession).not.toHaveBeenCalled()
+        expect(metadata['open-science-agent/instructions']).not.toContain(
+          'Only classify this input.'
+        )
+        expect(metadata).toHaveProperty('open-science-agent/owner', { projectId: 'project-a' })
+        expect(metadata).not.toHaveProperty('open-science-agent/ephemeral-session')
+      }
+    }
+  )
+
   it('merges framework-contributed MCP servers into session/new', async () => {
     const capabilityServer: McpServer = {
       type: 'http',
@@ -333,7 +444,7 @@ describe('AcpProviderSessionCreator', () => {
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
   })
 
-  it('waits for prepared setup authority cleanup when configuration fails', async () => {
+  it('returns the original error while retaining identity until setup cleanup settles', async () => {
     const failure = new Error('Configuration failed after setup preparation.')
     let finishCleanup!: () => void
     const release = vi.fn(
@@ -354,10 +465,29 @@ describe('AcpProviderSessionCreator', () => {
     })
 
     await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
-    expect(settled).toBe(false)
+    expect(settled).toBe(true)
+    expect(harness.registry.reserve({ sessionIds: ['provider-session'] }).collision).toBeDefined()
     expect(harness.registry.lookup('provider-session')).toBeUndefined()
     finishCleanup()
     expect(await creation).toBe(failure)
+    await vi.waitFor(() => {
+      const reserved = harness.registry.reserve({ sessionIds: ['provider-session'] })
+      expect(reserved.collision).toBeUndefined()
+      reserved.reservation?.release()
+    })
+  })
+
+  it('releases provisional capabilities without publishing a retired generation', async () => {
+    const harness = createHarness({})
+    const superseded = new Error('superseded')
+    await expect(
+      harness.creator.create({}, () => {
+        throw superseded
+      })
+    ).rejects.toBe(superseded)
+    expect(harness.registry.publish).not.toHaveBeenCalled()
+    expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
+    expect(harness.session.dispose).toHaveBeenCalledOnce()
   })
 
   it('disposes the provisional Session and releases capabilities when configuration fails', async () => {
@@ -391,6 +521,19 @@ describe('AcpProviderSessionCreator', () => {
     expect(harness.registry.lookup('provider-session')?.attachment?.session).toBe(harness.session)
     expect(harness.session.dispose).not.toHaveBeenCalled()
     expect(harness.release).not.toHaveBeenCalled()
+  })
+
+  it('leaves fresh Main context unconfirmed when capability commit fails', async () => {
+    const failure = new Error('Capability commit failed.')
+    const harness = createHarness({})
+    harness.commit.mockImplementationOnce(() => {
+      throw failure
+    })
+
+    await expect(harness.creator.create({ cwd: '/workspace' })).rejects.toBe(failure)
+
+    expect(harness.registry.lookup('provider-session')?.aggregate.isFreshMainContext()).toBe(false)
+    expect(harness.session.dispose).toHaveBeenCalledOnce()
   })
 
   it('builds prompt guidance from the effective provisioned capability descriptor', async () => {

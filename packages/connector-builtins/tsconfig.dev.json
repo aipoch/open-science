@@ -8,6 +8,9 @@
   "references": [
     {
       "path": "../connector-core/tsconfig.dev.json"
+    },
+    {
+      "path": "../research-sources/tsconfig.dev.json"
     }
   ]
 }

@@ -4,10 +4,11 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { assertNoInstalledElectron } from './backend-dependencies.mjs'
 import { verifyRuntimeSignatures } from './verify-runtime-signatures.mjs'
 import { currentRuntimeTarget } from '../packages/open-science/runtime-package.mjs'
 
@@ -125,17 +126,7 @@ console.log('Native dependencies load in ordinary Node');
   console.log((await exec(process.execPath, [probe], { cwd: prefix })).stdout.trim())
   const help = await npm('exec', '--prefix', prefix, '--offline', '--', 'open-science', '--help')
   assert.match(help.stdout, /open-science/)
-  const checkNoElectron = async (path) => {
-    for (const item of await readdir(path, { withFileTypes: true })) {
-      if (!item.isDirectory()) continue
-      assert.ok(
-        !/^(@electron|electron$|electron-builder$)/.test(item.name),
-        `Electron in installed closure: ${item.name}`
-      )
-      await checkNoElectron(join(path, item.name))
-    }
-  }
-  await checkNoElectron(join(prefix, 'node_modules'))
+  await assertNoInstalledElectron(join(prefix, 'node_modules'))
   if (process.platform === 'linux' && process.env.OPEN_SCIENCE_NPM_LIVE_TEST === '1') {
     const env = {
       ...process.env,

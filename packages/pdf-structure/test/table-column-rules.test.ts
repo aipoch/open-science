@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = {
   table: { cropRect: number[] }
   tokens: { text: string; rect: number[]; height: number; baseline: number }[]
@@ -13,7 +11,7 @@ type Fixture = {
   rules: number[][]
 }
 const { recoverVerticalRuleGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 type Cell = {
   row: number
@@ -137,7 +135,7 @@ it('recovers a clipped native header without moving existing model boxes in page
 
 it('does not extend a crop for an unruled or misaligned leading text band', async () => {
   const { recoverClippedColumnHeader } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = fixture('clipped-resource-header')
   // The production facade coalesces overlapping native underline segments.
@@ -162,7 +160,7 @@ it('does not extend a crop for an unruled or misaligned leading text band', asyn
 
 it('uses only valid token heights when recovering a clipped header', async () => {
   const { recoverClippedColumnHeader } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = fixture('clipped-resource-header')
   const invalid = Array.from({ length: f.tokens.length + 4 }, (_, index) => ({
@@ -234,7 +232,7 @@ it('recovers a borderless two-column header clipped above the detector crop', ()
 
 it('does not synthesize a header when a detector has no model rows', async () => {
   const { recoverClippedColumnHeader } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const table = {
     cropRect: [0, 20, 200, 100],
@@ -262,7 +260,7 @@ it('does not synthesize a header when a detector has no model rows', async () =>
 })
 
 const { hasHorizontalTableRuleBetween } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-rules.mjs')).href
+  pathToFileURL(resolve('resources/shared/table-rules.mjs')).href
 )
 
 it('keeps source-band endpoints open when checking intervening rules', () => {

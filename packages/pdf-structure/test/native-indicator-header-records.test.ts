@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, w: number): Token => ({
   text,
@@ -75,7 +73,7 @@ it('splits native measured leaf headings and includes every independently printe
 
 it('requires independent native measured headings and indicator-only records', async () => {
   const { recoverNativeIndicatorRecordPlan } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-complete-record-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/native-complete-record-grid.mjs')).href
   )
   const f = input()
   expect(

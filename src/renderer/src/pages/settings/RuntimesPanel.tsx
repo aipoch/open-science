@@ -1,5 +1,6 @@
-import { Notice } from '@/components/notice'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { HostPathButton } from '@/components/HostPathButton'
+import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · macrostructure: Workbench · genre: modern-minimal · tone: technical/austere
  * theme: existing Open-Science Settings tokens · enrichment: none · motion: existing controls only
@@ -19,7 +20,6 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -42,11 +42,12 @@ import { useNotebookEnvStore } from '@/stores/notebook-env-store'
 import { useRuntimeSettingsStore } from '@/stores/runtime-settings-store'
 import { type DiscoveredInterpreter, type EnvPackage } from '@aipoch/environment/contracts'
 import type { ImportArtifactEnvironmentLockResult } from '../../../../shared/artifact-reproducibility'
+import { fileToBase64 } from '../workspace/browser-artifact-download'
 import type { NotebookLanguage } from '../../../../shared/notebook-language-contract'
 import { isEnvEnabled, type RuntimeUsage } from '../../../../shared/notebook-runtime'
 import type { Wsl2BashPreviewStatus } from '../../../../shared/wsl-setup'
 import { provisionProgressText } from '../workspace/provision-progress-text'
-import { PythonIcon, RIcon } from './language-icons'
+import { PythonIcon, RIcon } from '@/components/language-icons'
 import { NotebookNetworkProtectionBanner } from './NotebookNetworkProtectionBanner'
 import { NotebookRecoveryNotice } from './NotebookRecoveryNotice'
 import { envReadyLine, managedLine, providerType } from './runtimes-panel-view'
@@ -132,6 +133,7 @@ type ManagedOperationView = {
 }
 
 type RuntimesPanelProps = {
+  showLocalShell?: boolean
   headingAs?: 'h2' | 'h3'
   title: string
   description: React.ReactNode
@@ -139,6 +141,7 @@ type RuntimesPanelProps = {
 }
 
 const RuntimesPanel = ({
+  showLocalShell = true,
   title,
   headingAs,
   description,
@@ -206,6 +209,7 @@ const RuntimesPanel = ({
     Partial<Record<NotebookLanguage, boolean>>
   >({})
   const [importingEnvironmentLock, setImportingEnvironmentLock] = useState(false)
+  const environmentLockFileInputRef = useRef<HTMLInputElement>(null)
   const [environmentLockImportResult, setEnvironmentLockImportResult] =
     useState<ImportArtifactEnvironmentLockResult>()
   // Set while confirming a disable that would affect live sessions (WS11): the runtime being disabled
@@ -236,7 +240,7 @@ const RuntimesPanel = ({
 
   useEffect(() => {
     let cancelled = false
-    if (window.api.platform !== 'win32') return () => undefined
+    if (!showLocalShell || window.api.platform !== 'win32') return
     void Promise.all([
       window.api.settings
         .getWsl2BashPreviewStatus()
@@ -255,7 +259,7 @@ const RuntimesPanel = ({
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [showLocalShell])
   const [packagesFilter, setPackagesFilter] = useState('')
   const packagesFilterRef = useRef<HTMLInputElement>(null)
   useSettingsSearchShortcut(packagesFilterRef, packagesEnv !== null)
@@ -329,14 +333,20 @@ const RuntimesPanel = ({
     }
   }
 
-  const importEnvironmentLock = async (): Promise<void> => {
+  const importEnvironmentLock = async (file?: File): Promise<void> => {
     const importBundle = window.api?.artifacts?.importEnvironmentLock
     if (!importBundle || importingEnvironmentLock) return
+    if (isLocalWebSurface() && !file) {
+      environmentLockFileInputRef.current?.click()
+      return
+    }
     setImportingEnvironmentLock(true)
     setEnvironmentLockImportResult(undefined)
     setError(null)
     try {
-      const result = await importBundle({})
+      const result = await importBundle(
+        file ? { archiveBase64: await fileToBase64(file, 16 * 1024 * 1024) } : {}
+      )
       setEnvironmentLockImportResult(result)
       if (result.imported) {
         try {
@@ -497,15 +507,20 @@ const RuntimesPanel = ({
     }
   }
 
-  const addInterpreter = async (language: NotebookLanguage): Promise<void> => {
+  const addInterpreter = async (
+    language: NotebookLanguage,
+    enteredPath?: string
+  ): Promise<void> => {
     if (languageOperationActive(language)) return
     setBusy(true)
     setError(null)
     try {
-      const path = await window.api.runtime.pickInterpreter()
+      const path = enteredPath ?? (await window.api.runtime.pickInterpreter())
       if (!path) return
-      // Add the picked path to the discovery catalog; it then surfaces as a (user-own) card once
-      // discovery probes it. It starts DISABLED (user-own default) — the user enables it explicitly.
+      // The native picker already checks the selected file. Validate a typed path with a
+      // bounded file read before registration writes it to the runtime settings.
+      if (enteredPath)
+        await window.api.localFs.readPreview({ path, maxBytes: 1, encoding: 'base64' })
       await window.api.runtime.registerInterpreter(language, path)
       const nextSnapshot = await recheckRuntimeSettings()
       // Best-effort: enable the just-added env so it is usable immediately.
@@ -657,9 +672,14 @@ const RuntimesPanel = ({
         className="rounded-lg border border-border bg-card p-3"
       >
         <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium text-foreground">{env.label}</span>
+              <span
+                className="min-w-0 truncate text-sm font-medium text-foreground"
+                title={env.label}
+              >
+                {env.label}
+              </span>
               <Badge variant="secondary">{providerType(env, t)}</Badge>
             </div>
             <div className="mt-0.5 flex items-center gap-1 text-[13px] text-muted-foreground">
@@ -686,16 +706,19 @@ const RuntimesPanel = ({
               </div>
             ) : null}
             {!operationActive && operation?.error ? (
-              <InlineNotice
+              <Alert
                 level="error"
+                variant="inline"
                 role="alert"
                 className="mt-1"
                 data-testid={`runtime-operation-error-${language}`}
-              >
-                {recoveryBlocked ? blockedLabel(language) : operation.error}
-              </InlineNotice>
+                description={recoveryBlocked ? blockedLabel(language) : operation.error}
+              />
             ) : null}
-            <code className="mt-1 block truncate text-xs text-muted-foreground">
+            <code
+              className="mt-1 block truncate text-xs text-muted-foreground"
+              title={env.interpreterPath}
+            >
               {env.interpreterPath}
             </code>
           </div>
@@ -894,17 +917,28 @@ const RuntimesPanel = ({
                       'If you have already set up a personal package folder in this R, select that folder here.'
                     )}
                   </p>
-                  <RuntimeDisabledHint reason={libraryHint} label={t('Choose library folder…')}>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
+                  {isLocalWebSurface() ? (
+                    <HostPathButton
+                      label={t('Choose library folder…')}
+                      title={t('Personal R package library')}
                       disabled={Boolean(libraryHint)}
-                      onClick={() => void chooseRLibrary(env)}
-                    >
-                      {t('Choose library folder…')}
-                    </Button>
-                  </RuntimeDisabledHint>
+                      onSelect={(path) =>
+                        setInstallLibraries((current) => ({ ...current, [env.envId]: path }))
+                      }
+                    />
+                  ) : (
+                    <RuntimeDisabledHint reason={libraryHint} label={t('Choose library folder…')}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isRemoteWebSurface() || Boolean(libraryHint)}
+                        onClick={() => void chooseRLibrary(env)}
+                      >
+                        {t('Choose library folder…')}
+                      </Button>
+                    </RuntimeDisabledHint>
+                  )}
                 </details>
               </div>
             ) : null}
@@ -930,6 +964,21 @@ const RuntimesPanel = ({
 
   return (
     <div className="p-5" data-testid="runtimes-panel">
+      {isLocalWebSurface() ? (
+        <input
+          ref={environmentLockFileInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) void importEnvironmentLock(file)
+          }}
+        />
+      ) : null}
       <SettingsSection
         data-settings-anchor="runtimes.runtimes"
         title={title}
@@ -1001,10 +1050,10 @@ const RuntimesPanel = ({
         }
       >
         {statusError ? (
-          <ErrorNotice
-            tone="amber"
+          <Alert
+            level="warning"
             title={t('Could not re-check runtimes.')}
-            errorCode={statusError}
+            diagnostics={{ mode: 'visible', text: statusError }}
           />
         ) : null}
         <NotebookRecoveryNotice recovery={recovery} />
@@ -1015,7 +1064,10 @@ const RuntimesPanel = ({
           />
         ) : null}
         {environmentLockImportResult?.imported ? (
-          <p role="status" className="text-sm text-status-info-foreground">
+          <p
+            role="status"
+            className="text-sm text-status-info-foreground dark:text-status-info-dark-foreground"
+          >
             {environmentLockImportResult.reused
               ? t('Environment {{name}} is already available.', {
                   name: environmentLockImportResult.environmentName
@@ -1026,13 +1078,19 @@ const RuntimesPanel = ({
           </p>
         ) : null}
         {error !== null && (
-          <InlineNotice level="error" role="alert" data-testid="runtimes-error">
-            {error === 'Could not load runtimes.'
-              ? t('Could not load runtimes.')
-              : error === 'Could not re-check runtimes.'
-                ? t('Could not re-check runtimes.')
-                : error}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            data-testid="runtimes-error"
+            description={
+              error === 'Could not load runtimes.'
+                ? t('Could not load runtimes.')
+                : error === 'Could not re-check runtimes.'
+                  ? t('Could not re-check runtimes.')
+                  : error
+            }
+          />
         )}
         {!loading && envs !== null ? (
           <SettingsRow
@@ -1088,31 +1146,40 @@ const RuntimesPanel = ({
                 icon={icon}
                 aria-label={t('{{label}} runtime', { label })}
                 action={
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={busy || languageOperationActive(id)}
-                          onClick={() => void addInterpreter(id)}
-                        >
-                          <FolderInput aria-hidden="true" />
-                          {t('Add interpreter…')}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-xs">
-                        {id === 'r'
-                          ? t(
-                              'Pick your Rscript executable — e.g. Rscript.exe (Windows) or bin/Rscript (macOS/Linux). Choose the file, not a folder.'
-                            )
-                          : t(
-                              'Pick your Python interpreter executable — e.g. python.exe (Windows) or bin/python (macOS/Linux). Choose the file, not a folder.'
-                            )}
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  isLocalWebSurface() ? (
+                    <HostPathButton
+                      label={t('Add interpreter…')}
+                      title={t('Add interpreter…')}
+                      disabled={busy || languageOperationActive(id)}
+                      onSelect={(path) => void addInterpreter(id, path)}
+                    />
+                  ) : (
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isRemoteWebSurface() || busy || languageOperationActive(id)}
+                            onClick={() => void addInterpreter(id)}
+                          >
+                            <FolderInput aria-hidden="true" />
+                            {t('Add interpreter…')}
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-xs">
+                          {id === 'r'
+                            ? t(
+                                'Pick your Rscript executable — e.g. Rscript.exe (Windows) or bin/Rscript (macOS/Linux). Choose the file, not a folder.'
+                              )
+                            : t(
+                                'Pick your Python interpreter executable — e.g. python.exe (Windows) or bin/python (macOS/Linux). Choose the file, not a folder.'
+                              )}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  )
                 }
               >
                 <div className="space-y-2" data-testid={`runtimes-cards-${id}`}>
@@ -1158,16 +1225,18 @@ const RuntimesPanel = ({
                             </div>
                           ) : null}
                           {!settingUp && langError ? (
-                            <InlineNotice
+                            <Alert
                               level="error"
+                              variant="inline"
                               role="alert"
                               className="mt-1"
                               data-testid={`runtimes-provision-error-${id}`}
-                            >
-                              {langError.includes('RUNTIME_RECOVERY_BLOCKED')
-                                ? blockedLabel(id)
-                                : langError}
-                            </InlineNotice>
+                              description={
+                                langError.includes('RUNTIME_RECOVERY_BLOCKED')
+                                  ? blockedLabel(id)
+                                  : langError
+                              }
+                            />
                           ) : null}
                         </div>
                         {preparing ? (
@@ -1228,7 +1297,7 @@ const RuntimesPanel = ({
           })
         )}
       </SettingsSection>
-      {wsl2Preview?.available || wsl2Preview?.needsPowerShellRecovery ? (
+      {showLocalShell && (wsl2Preview?.available || wsl2Preview?.needsPowerShellRecovery) ? (
         <WslLocalShellSection
           previewAvailable={wsl2Preview.available}
           developmentPreview={wsl2Preview.development}
@@ -1495,17 +1564,19 @@ const RuntimesPanel = ({
 
                   <div className="relative mt-2 max-h-[48vh] min-h-0 flex-1 overflow-y-auto rounded-md border border-border">
                     {packagesError !== null ? (
-                      <Notice
+                      <Alert
                         level="error"
                         role="alert"
                         className="m-3 w-auto"
                         description={packagesError}
-                        primaryButton={{
-                          label: t('Retry'),
-                          onClick: () => {
-                            setPackages(null)
-                            setPackagesError(null)
-                            setPackagesRetryNonce((nonce) => nonce + 1)
+                        actions={{
+                          primary: {
+                            label: t('Retry'),
+                            onClick: () => {
+                              setPackages(null)
+                              setPackagesError(null)
+                              setPackagesRetryNonce((nonce) => nonce + 1)
+                            }
                           }
                         }}
                       />

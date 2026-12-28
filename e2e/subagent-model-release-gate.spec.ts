@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 
 import { createProject, sendPrompt } from './certification/helpers'
 import { test } from './fixtures/electron-app'
-import { opencodeTransportProviderId } from '../src/main/agent-framework/opencode'
+import { opencodeTransportProviderId } from '../src/main/agent-framework/opencode-transport-provider'
 import { openSettingsPage } from './fixtures/settings-preferences'
 
 const TERMINAL_PROMPT = 'Run the production delegation terminal journey.'
@@ -62,7 +62,7 @@ test('routes a Settings UI fixed model through production Delegation and Usage',
   await model.click()
   await page
     .getByRole('option', {
-      name: `${SUBAGENT_MODEL} · ${SUBAGENT_PROVIDER_NAME}`
+      name: `${SUBAGENT_MODEL} / ${SUBAGENT_PROVIDER_NAME}`
     })
     .click()
   await expect(model).toContainText(SUBAGENT_MODEL)
@@ -279,7 +279,7 @@ test('fails closed, restores the fixed model, and routes Specialist but not Acti
     .click()
   await settings.getByRole('button', { name: 'Expand Subagent settings', exact: true }).click()
   await settings.getByRole('combobox', { name: 'Subagent model Model' }).click()
-  await page.getByRole('option', { name: `${SUBAGENT_MODEL} · ${SUBAGENT_PROVIDER_NAME}` }).click()
+  await page.getByRole('option', { name: `${SUBAGENT_MODEL} / ${SUBAGENT_PROVIDER_NAME}` }).click()
   await settings.getByRole('button', { name: 'Close settings' }).click()
   const recordsBeforeUnavailable = await page.evaluate(async () =>
     (await window.api.sessions.loadAll()).sessions.reduce(

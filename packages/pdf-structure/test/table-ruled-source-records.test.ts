@@ -3,14 +3,12 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverRuledColumnGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 const { recoverRuledCategoryGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 type Cell = {

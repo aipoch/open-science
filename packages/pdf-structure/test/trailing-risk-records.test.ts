@@ -3,11 +3,9 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverRepeatedRegressionGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-regression-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/regression-grid.mjs')).href
 )
 const cases = [
   ['trailing-risk-values-with-indented-reference-sections', 18, '1.62', '0.22-12.08'],

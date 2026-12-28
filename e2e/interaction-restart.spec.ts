@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
+import type { PendingElicitationRequest } from '../src/shared/acp'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
+import type { SessionPermissionRuntimeContext } from '../src/shared/session-runtime-context'
 import type { NotebookRunRecord } from '../src/shared/notebook'
 import { createProjectViaUi } from './fixtures/project'
 import { submitPromptViaUi } from './fixtures/conversation'
@@ -16,6 +18,74 @@ const scenarios = [
   { action: 'permission-allow', restart: true },
   { action: 'permission-deny', restart: true }
 ] as const
+
+for (const dataset of ['Alpha', 'Beta']) {
+  test(`answers a live form with dataset ${dataset}`, async ({ app }, testInfo) => {
+    await app.completeOnboarding()
+    const page = await app.configureFakeAgent()
+    await createProjectViaUi(page, 'Live form')
+    await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+    const pending = (): Promise<PendingElicitationRequest | undefined> =>
+      page.evaluate(async () =>
+        (await window.api.acp.getState()).pendingElicitations?.find(
+          (request) => request.toolCallId === 'e2e-live-dataset'
+        )
+      )
+    await expect.poll(pending).toMatchObject({
+      requestId: expect.stringMatching(/\S/),
+      message: 'Which dataset should I analyze?',
+      fields: [
+        {
+          id: 'dataset',
+          kind: 'single-select',
+          options: [
+            { label: 'Dataset Alpha', value: 'alpha' },
+            { label: 'Dataset Beta', value: 'beta' }
+          ]
+        }
+      ]
+    })
+    const request = await pending()
+    if (!request) throw new Error('The live dataset request disappeared before selection')
+    expect(request.durable).toBeUndefined()
+    const option = page.getByRole('radio', { name: `Dataset ${dataset}` })
+    await expect(option).toHaveCount(1)
+    await page.getByText(`Dataset ${dataset}`, { exact: true }).click()
+    await expect(option).toBeChecked()
+    if (dataset === 'Beta') {
+      const { sessionId, requestId } = request
+      await page.getByRole('button', { name: 'New', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'New conversation' })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, '你好？')
+      await expect(page.getByText('Monthly or yearly?', { exact: true })).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+      await submitPromptViaUi(page, 'Monthly, please.')
+      await expect(
+        page.getByText('Deterministic reply: Summarize the deterministic fixture.', { exact: true })
+      ).toBeVisible()
+      await expect(page.getByTestId('elicitation-composer')).toHaveCount(0)
+
+      await page
+        .getByRole('navigation', { name: 'Sessions' })
+        .locator(`[data-session-id="${sessionId}"] [data-slot="session-open-button"]`)
+        .click()
+      await expect(page.getByTestId('workspace-file-drop-zone')).toHaveAttribute(
+        'data-session-id',
+        sessionId
+      )
+      await expect(option).toHaveCount(1)
+      await expect(option).toBeChecked()
+      expect(await pending()).toMatchObject({ sessionId, requestId })
+    }
+    await page.screenshot({ path: testInfo.outputPath('selection.png') })
+    await page.getByRole('button', { name: 'Continue', exact: true }).click()
+    await expect(page.getByText(`Analyzing dataset ${dataset.toLowerCase()}.`)).toBeVisible()
+    await expect.poll(pending).toBeUndefined()
+    await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('answered.png') })
+  })
+}
 
 for (const transition of ['live', 'restart', 'crash'] as const) {
   test(`keeps native questions answerable after ${transition}`, async ({ app }, testInfo) => {
@@ -361,10 +431,36 @@ for (const secondDecision of ['allow', 'deny'] as const) {
       await expect(approval).toHaveText('Allow')
       await approval.click()
     }
-    await allowOnce()
+    const readRuns = async (): Promise<NotebookRunRecord[]> =>
+      page.evaluate(async (session) => {
+        const state = await window.api.notebook.state({
+          projectId: session.projectId,
+          sessionId: session.id,
+          workspaceCwd: session.cwd
+        })
+        return state.runs.filter((run) => run.script.includes('permission-handoff-'))
+      }, initial)
+    const continueParkedCall = async (
+      parked: SessionPermissionRuntimeContext,
+      completed: NotebookRunRecord[]
+    ): Promise<string> => {
+      // Settling the parked decision cannot restore its Notebook execution authority.
+      await allowOnce()
+      await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      expect(await readRuns()).toEqual(completed)
+      await submitPromptViaUi(page, 'Continue the pending permission handoff.')
+      await expect(page.getByTestId('permission-card')).toBeVisible()
+      const renewed = (await readSession()).runtimeContext!.permission!
+      expect(renewed.request.rawInput).toEqual(parked.request.rawInput)
+      expect(renewed.request.requestId).not.toBe(parked.request.requestId)
+      expect(renewed.originatingPromptMessageId).not.toBe(parked.originatingPromptMessageId)
+      expect(await readRuns()).toEqual(completed)
+      await allowOnce()
+      return renewed.originatingPromptMessageId
+    }
+    const resumedPrompt = await continueParkedCall(initial.runtimeContext!.permission!, [])
 
-    // Reproduce the production failure: the restored exact call succeeds, then a different
-    // provider-owned MCP call asks within the same continuation instead of silently being cancelled.
+    // The next provider-owned MCP call asks separately within the new human turn.
     await expect
       .poll(async () => (await readSession()).runtimeContext?.permission?.request.rawInput, {
         timeout: 40_000
@@ -375,18 +471,7 @@ for (const secondDecision of ['allow', 'deny'] as const) {
     const secondPermission = next.runtimeContext!.permission!
     expect(secondPermission.state).toBe('pending')
     expect(secondPermission.request.requestId).not.toBe(firstRequestId)
-    expect(secondPermission.originatingPromptMessageId).toBe(
-      initial.runtimeContext!.permission!.originatingPromptMessageId
-    )
-    const readRuns = async (): Promise<NotebookRunRecord[]> =>
-      page.evaluate(async (session) => {
-        const state = await window.api.notebook.state({
-          projectId: session.projectId,
-          sessionId: session.id,
-          workspaceCwd: session.cwd
-        })
-        return state.runs.filter((run) => run.script.includes('permission-handoff-'))
-      }, initial)
+    expect(secondPermission.originatingPromptMessageId).toBe(resumedPrompt)
     const beforeSecondDecision = await readRuns()
     expect(beforeSecondDecision).toHaveLength(1)
     expect(beforeSecondDecision[0]).toMatchObject({
@@ -408,10 +493,10 @@ for (const secondDecision of ['allow', 'deny'] as const) {
     const restored = await readSession()
     expect(restored.id).toBe(initial.id)
     expect(restored.runtimeContext?.permission).toEqual(secondPermission)
-    expect(restored.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+    expect(restored.messages.filter((message) => message.role === 'user')).toHaveLength(2)
     expect(await readRuns()).toEqual(beforeSecondDecision)
     await page.screenshot({ path: testInfo.outputPath('second-permission-restored.png') })
-    if (secondDecision === 'allow') await allowOnce()
+    if (secondDecision === 'allow') await continueParkedCall(secondPermission, beforeSecondDecision)
     else await page.getByTestId('permission-actions').getByTestId('deny-button').click()
     const answer =
       secondDecision === 'allow'
@@ -421,7 +506,9 @@ for (const secondDecision of ['allow', 'deny'] as const) {
     await expect.poll(async () => (await readSession()).status).toBe('idle')
     const final = await readSession()
     expect(final.runtimeContext?.permission).toBeUndefined()
-    expect(final.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+    expect(final.messages.filter((message) => message.role === 'user')).toHaveLength(
+      secondDecision === 'allow' ? 3 : 2
+    )
     const runs = await readRuns()
     expect(runs.filter((run) => run.script.includes('permission-handoff-first'))).toHaveLength(1)
     expect(runs.filter((run) => run.script.includes('permission-handoff-second'))).toHaveLength(
@@ -434,8 +521,10 @@ for (const secondDecision of ['allow', 'deny'] as const) {
       contentType: 'application/json'
     })
     // Session-title generation may use a separate provider Session. Count only this task's
-    // original prompt and its two hidden permission continuations, not auxiliary model work.
-    expect(providerPrompts.filter((entry) => entry.sessionId === initial.id)).toHaveLength(3)
+    // original prompt, its two restored decisions and explicit Notebook continuations.
+    expect(providerPrompts.filter((entry) => entry.sessionId === initial.id)).toHaveLength(
+      secondDecision === 'allow' ? 5 : 4
+    )
     await page.screenshot({ path: testInfo.outputPath('permission-handoff-finished.png') })
   })
 }
@@ -543,4 +632,44 @@ test('cancels an active provider turn on ordinary quit and resumes it after rest
       page.evaluate(async () => (await window.api.sessions.loadAll()).sessions[0]?.status)
     )
     .toBe('idle')
+})
+
+test('delivers consecutive live answers to the same Agent turn', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Monthly analysis')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze. Then ask for the period.')
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  const proceed = page.getByRole('button', { name: 'Continue', exact: true })
+  await page.getByText('Dataset Beta', { exact: true }).click()
+  await proceed.click()
+
+  const monthly = page.getByRole('radio', { name: 'Monthly' })
+  await expect(monthly).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'Dataset Beta' })).toHaveCount(0)
+  await expect(composer).toBeHidden()
+  await page.getByText('Monthly', { exact: true }).click()
+  await expect(monthly).toBeChecked()
+  await proceed.click()
+
+  await expect(page.getByText('Analyzing dataset beta monthly.')).toBeVisible()
+  await expect(monthly).toHaveCount(0)
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
+})
+
+test('returns decline to the Agent when a live dataset question is skipped', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Skip dataset')
+  await submitPromptViaUi(page, 'Ask which dataset to analyze.')
+  const option = page.getByRole('radio', { name: 'Dataset Beta' })
+  await expect(option).toBeVisible()
+  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+
+  await expect(page.getByText('Dataset selection: decline.')).toBeVisible()
+  await expect(option).toHaveCount(0)
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await expect(composer).toBeVisible()
+  await expect(composer).toBeEditable()
 })

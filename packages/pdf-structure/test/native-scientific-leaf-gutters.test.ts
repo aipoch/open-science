@@ -4,14 +4,12 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { proveNativeScientificLeafGutters, recoverNativeScientificLeafRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-scientific-leaf-gutters.mjs')).href
+  pathToFileURL(resolve('resources/table/native-scientific-leaf-gutters.mjs')).href
 )
 const { nativeWhitespaceGaps, splitPdfNumericRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
     resolve('test/fixtures/source-grids/native-repeated-leaf-gutters-with-joined-header.jsonl')

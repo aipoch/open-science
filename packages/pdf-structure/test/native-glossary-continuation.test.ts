@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const load = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/centered-native-glossary-continuation.jsonl'))
@@ -19,11 +19,9 @@ it('keeps a centered digit-prefixed glossary and its unfinished definition acros
   ])
 })
 const { recoverCenteredRuledGlossaries } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-note-blocks.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/note-blocks.mjs')).href
 )
-const { groupPageLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
-)
+const { groupPageLines } = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
 it.each([
   'missing closing',
   'uncited keys',

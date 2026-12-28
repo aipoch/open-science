@@ -84,9 +84,28 @@ const makeTreeRemovable = async (path: string): Promise<void> => {
   for (const child of await readdir(path)) await makeTreeRemovable(join(path, child))
 }
 
+const stagingName = /^.+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+// The delegation root lives in the data root, which this host owns exclusively for its lifetime.
+// Any staging folder that is not an in-flight prepare in this process was left by a crash. The set
+// is process-wide so a second workspace instance over the same root never reaps live staging.
+const activeStaging = new Set<string>()
+
 const createProductionFrameWorkspace = (
   options: ProductionFrameWorkspaceOptions
 ): ProductionFrameWorkspace => {
+  const sweepAbandonedStaging = async (stagingRoot: string): Promise<void> => {
+    const entries = await readdir(stagingRoot, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      const path = join(stagingRoot, entry.name)
+      if (!entry.isDirectory() || !stagingName.test(entry.name) || activeStaging.has(path)) continue
+      try {
+        await makeTreeRemovable(path)
+        await rm(path, { recursive: true, force: true })
+      } catch {
+        // Retried by the next prepare in this Session.
+      }
+    }
+  }
   const projectRoot = (projectId: string): string =>
     join(options.root, safeSegment(projectId, 'Project id'))
   const sessionRoot = (session: SessionKey): string =>
@@ -124,8 +143,10 @@ const createProductionFrameWorkspace = (
       const staging = join(root, '.staging', `${frameId}-${randomUUID()}`)
       const stagedInputs = join(staging, 'inputs')
       let resolved: ResolvedImmutableInput[] = []
-      await mkdir(stagedInputs, { recursive: true })
+      activeStaging.add(staging)
       try {
+        await sweepAbandonedStaging(join(root, '.staging'))
+        await mkdir(stagedInputs, { recursive: true })
         // A lease may resolve after another input fails; wait for it before closing the batch.
         const resolutions = await Promise.allSettled(
           inputs.map((identity) => resolve(identity, session))
@@ -158,6 +179,7 @@ const createProductionFrameWorkspace = (
         await Promise.all(resolved.map((input) => input.close?.().catch(() => undefined)))
         await chmod(stagedInputs, 0o755).catch(() => undefined)
         await rm(staging, { recursive: true, force: true }).catch(() => undefined)
+        activeStaging.delete(staging)
       }
     },
     async deleteAttemptRuntime(session: SessionKey, attemptId: string): Promise<void> {

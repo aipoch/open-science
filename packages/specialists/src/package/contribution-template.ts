@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto'
 import { strToU8, zipSync, type Zippable } from 'fflate'
 import { SPECIALIST_PACKAGE_SCHEMA_VERSION } from '../archive-contracts'
+
+export const CONTRIBUTION_TEMPLATE_FILENAME = 'open-science-specialist-template.zip'
 
 const assertValidAppVersion = (appVersion: string): void => {
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)/.exec(appVersion)
@@ -28,7 +29,7 @@ export const buildContributionTemplateZip = (input: {
   assertValidAppVersion(input.appVersion)
   const manifest = {
     schema_version: SPECIALIST_PACKAGE_SCHEMA_VERSION,
-    id: input.packageId ?? randomUUID(),
+    id: input.packageId ?? globalThis.crypto.randomUUID(),
     version: '0.1.0',
     exported_with_app_version: input.appVersion
   }

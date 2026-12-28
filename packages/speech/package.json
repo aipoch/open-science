@@ -1,0 +1,45 @@
+{
+  "name": "@aipoch/speech",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Shared speech synthesis, audio codecs and optional local inference",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts.d.ts",
+      "default": "./dist/contracts.js"
+    },
+    "./kokoro": {
+      "types": "./dist/kokoro.d.ts",
+      "default": "./dist/kokoro.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --config vitest.config.ts",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "sharp": "0.35.5",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "esbuild": "0.25.12",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}

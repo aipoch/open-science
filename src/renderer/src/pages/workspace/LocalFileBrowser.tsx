@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 // Local ("This computer") file browser. Rendered as one of the two containers the Files tab can show:
 // the source dropdown swaps between the artifacts list and this browser, so it owns no tab or modal
 // chrome of its own. Forked from the remote FileBrowserModal chrome (editable address bar, Go-to
@@ -8,12 +8,10 @@ import { InlineNotice } from '@/components/ui/inline-notice'
 //   - opening a file does NOT show an inline detail panel; it opens a standalone preview-workbench
 //     tab (source:'local') that renders through the shared preview pipeline with a dedicated header
 //   - bookmarks persist under the reserved LOCAL_BOOKMARKS_KEY in the compute bookmark store
-import { ErrorNotice } from '@/components/error-notice'
 import {
   ArrowLeft,
   ChevronDown,
   Folder,
-  File,
   HardDrive,
   Home,
   Pin,
@@ -65,6 +63,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
+import { LocalFileIcon } from './file-type-icon'
 import { createPreviewFileItemFromLocal, LOCAL_PREVIEW_SESSION_ID } from './preview-file-item'
 
 // Formats a byte count as a short human-readable string.
@@ -321,9 +320,13 @@ const LocalListing = ({
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       {state.truncated ? (
-        <InlineNotice className="m-2">
-          {t('Showing the first entries only — this directory is very large.')}
-        </InlineNotice>
+        <Alert
+          level="warning"
+          variant="inline"
+          role="note"
+          className="m-2"
+          description={t('Showing the first entries only — this directory is very large.')}
+        />
       ) : null}
       {state.entries.length === 0 ? (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -344,7 +347,11 @@ const LocalListing = ({
                   {entry.isDirectory ? (
                     <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
                   ) : (
-                    <File className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+                    <LocalFileIcon
+                      name={entry.name}
+                      strokeWidth={1.5}
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
                   )}
                   <span className="truncate">{entry.name}</span>
                 </span>
@@ -787,31 +794,34 @@ export const LocalFileBrowser = ({
       </TooltipProvider>
 
       {bookmarkError ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           description={bookmarkError}
-          tone="amber"
-          primaryButton={
-            bookmarks === null
-              ? {
-                  label: t('Retry'),
-                  onClick: () => {
-                    setBookmarkError(undefined)
-                    void loadBookmarks()
+          actions={{
+            primary:
+              bookmarks === null
+                ? {
+                    label: t('Retry'),
+                    onClick: () => {
+                      setBookmarkError(undefined)
+                      void loadBookmarks()
+                    }
                   }
-                }
-              : undefined
-          }
+                : undefined
+          }}
         />
       ) : null}
       {initializationError ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           description={initializationError}
-          tone="amber"
-          primaryButton={{
-            label: t('Retry'),
-            onClick: () => {
-              setInitializationError(undefined)
-              setInitializeNonce((n) => n + 1)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              onClick: () => {
+                setInitializationError(undefined)
+                setInitializeNonce((n) => n + 1)
+              }
             }
           }}
         />

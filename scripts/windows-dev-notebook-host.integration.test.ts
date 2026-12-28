@@ -61,6 +61,8 @@ it.skipIf(process.platform !== 'win32').each(['stale', 'missing', 'compiler-fail
         'dev must not start with an obsolete Notebook AppContainer host');
     `
       )
+      // Pi is unrelated to the Windows host ordering exercised by this fixture.
+      put('scripts/build-pi-acp.mjs', '')
       // Node renamed to cargo.exe is a portable external-compiler fixture. It executes the file
       // named "build", accepting the actual Cargo arguments supplied by the production build script.
       mkdirSync(join(fixture, 'bin'))
@@ -105,7 +107,8 @@ it.skipIf(process.platform !== 'win32').each(['stale', 'missing', 'compiler-fail
       expect(result.status, result.stdout + result.stderr).toBe(0)
       expect(readFileSync(join(fixture, helper), 'utf8')).toBe('current AppContainer host')
     } finally {
-      rmSync(fixture, { recursive: true, force: true })
+      // Windows can briefly retain a lock on the compiler fixture after its process exits.
+      rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   },
   45_000

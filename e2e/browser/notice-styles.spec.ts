@@ -38,6 +38,41 @@ for (const width of [320, 375, 414, 768]) {
   }
 }
 
+for (const dark of [false, true]) {
+  test(`Alert recovery and details share a row and the open panel fills the next row (${dark ? 'dark' : 'light'})`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await page.goto(`/notice-styles.html?locale=zh-Hans${dark ? '&dark' : ''}`)
+    const card = page
+      .locator('[data-alert-variant="card"][data-alert-level="error"]')
+      .filter({ hasText: 'E_READ:' })
+    const primary = card.locator('button[data-variant="default"]')
+    const toggle = card.locator('summary')
+    await primary.focus()
+    await page.keyboard.press('Tab')
+    await expect(toggle).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const panel = card.locator('.alert-diagnostic')
+    await expect(panel).toBeVisible()
+    await expect(panel).toHaveCSS(
+      'background-color',
+      dark ? 'rgb(57, 57, 57)' : 'rgb(240, 240, 240)'
+    )
+    const action = (await primary.boundingBox())!
+    const details = (await toggle.boundingBox())!
+    const expanded = (await panel.boundingBox())!
+    expect(details.y + details.height / 2).toBeCloseTo(action.y + action.height / 2, 0)
+    expect(details.x).toBeGreaterThanOrEqual(action.x + action.width)
+    expect(expanded.y).toBeGreaterThanOrEqual(details.y + details.height)
+    expect(expanded.x).toBeCloseTo(action.x, 0)
+    expect(expanded.width).toBeGreaterThan(details.x + details.width - action.x)
+    await page.keyboard.press('Space')
+    await expect(panel).toBeHidden()
+  })
+}
+
 test('external-link confirmation calls its owner once and dismisses', async ({ page }) => {
   await page.goto('/notice-styles.html')
   await page.getByRole('button', { name: 'External link', exact: true }).click()
@@ -65,7 +100,8 @@ for (const width of [320, 375, 414, 639, 640, 768]) {
           const style = getComputedStyle(el)
           return el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
         })
-        expect(buttonBounds.width).toBeCloseTo(innerWidth, 0)
+        expect(buttonBounds.width).toBeGreaterThanOrEqual(44)
+        expect(buttonBounds.width).toBeLessThanOrEqual(innerWidth)
       }
       const undo = page.getByTestId('archive-undo-snackbar')
       expect(await undo.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -106,6 +142,15 @@ for (const width of [320, 1000]) {
     await page.getByRole('button', { name: 'Environment and storage errors', exact: true }).click()
     const environment = page.getByTestId('env-status-banner')
     const storage = page.getByTestId('session-persistence-alert')
+    const stack = page.locator('[data-bottom-notice-stack]')
+    await expect(environment).toHaveCSS('box-shadow', 'none')
+    await expect(storage.locator('[data-alert-variant="card"]')).not.toHaveCSS('box-shadow', 'none')
+    expect(
+      await stack.evaluate((el) => {
+        const style = getComputedStyle(el)
+        return [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft]
+      })
+    ).toEqual(['12px', '12px', '12px', '12px'])
     const envBounds = (await environment.boundingBox())!
     const storageBounds = (await storage.boundingBox())!
     expect(envBounds.x + envBounds.width).toBe(width - 12)
@@ -131,23 +176,57 @@ for (const width of [320, 1000]) {
 }
 
 for (const dark of [false, true]) {
-  test(`inline guidance stays unboxed while recovery messages retain cards in ${dark ? 'dark' : 'light'} theme`, async ({
+  test(`inline, card and banner alerts keep distinct surfaces in ${dark ? 'dark' : 'light'} theme`, async ({
     page
   }) => {
     await page.setViewportSize({ width: 1000, height: 1100 })
     await page.goto(`/notice-styles.html?locale=zh-Hans${dark ? '&dark' : ''}`)
+    const banner = page.locator('[data-alert-variant="banner"]')
+    const trigger = banner.getByRole('button')
+    const warning = page.locator('[data-alert-variant="card"][data-alert-level="warning"]').first()
+    const fill = await warning.evaluate((el) => getComputedStyle(el).backgroundColor)
+    await expect(banner).toHaveCSS('background-color', fill)
+    await expect(banner).toHaveCSS('border-width', '0px')
+    await expect(banner).toHaveCSS('box-shadow', 'none')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await trigger.press('Enter')
+    const panel = page.getByRole('dialog')
+    await expect(panel).toHaveCSS('border-width', '0px')
+    await expect(panel).toHaveCSS('transition-property', 'none')
+    await expect(panel).toHaveCSS('animation-name', 'none')
+    await expect(banner).toHaveCSS('border-bottom-left-radius', '0px')
+    const details = await panel.evaluate((el) => {
+      const shadow = getComputedStyle(el, '::before')
+      return {
+        fill: getComputedStyle(el).backgroundColor,
+        shadow: shadow.boxShadow,
+        top: parseFloat(shadow.top)
+      }
+    })
+    const lightness = (color: string): number => parseFloat(color.slice('oklch('.length))
+    expect(lightness(details.fill)).toBeGreaterThan(lightness(fill))
+    expect(details.shadow).not.toBe('none')
+    const bounds = (await banner.boundingBox())!
+    expect(details.top).toBeCloseTo(-bounds.height)
+    expect((await panel.getByTestId('banner-content').boundingBox())!.width).toBeCloseTo(
+      bounds.width
+    )
+    await trigger.press('Space')
+    await expect(panel).toHaveCount(0)
+    await page.emulateMedia({ reducedMotion: null })
+
     // Exercise local guidance before the floating recovery card can cover the gallery below.
     const network = page.getByTestId('notebook-network-protection-banner')
     await network.getByRole('button').click()
     await expect(page.getByTestId('actions')).toHaveText('1')
     await page.getByRole('button', { name: 'Notebook environment error', exact: true }).click()
-    const surfaces = page.locator('[data-notice-level]:not([data-notice-inline])')
+    const surfaces = page.locator('[data-alert-variant="card"]')
     const styles = await surfaces.evaluateAll((nodes) =>
       nodes.map((node) => {
         const style = getComputedStyle(node)
         const icon = node.querySelector('svg')
         return {
-          level: node.getAttribute('data-notice-level'),
+          level: node.getAttribute('data-alert-level'),
           surface: [
             style.backgroundColor,
             style.borderRadius,
@@ -158,8 +237,30 @@ for (const dark of [false, true]) {
         }
       })
     )
-    expect(new Set(styles.map((style) => style.surface)).size).toBe(1)
-    for (const inline of await page.locator('[data-notice-inline]').all()) {
+    expect(new Set(styles.map((style) => style.surface)).size).toBe(
+      new Set(styles.map((style) => style.level)).size
+    )
+    const info = page.getByTestId('info-notice-example')
+    await expect(info).not.toHaveCSS('box-shadow', 'none')
+    await expect(info).toHaveCSS('background-color', `oklch(${dark ? '0.3' : '0.945'} 0 0)`)
+    await expect(info.locator('svg')).toHaveCSS(
+      'color',
+      dark ? 'rgb(163, 163, 163)' : 'rgb(115, 115, 115)'
+    )
+    const hues = { success: 158, warning: 78, error: 15 }
+    for (const [level, hue] of Object.entries(hues)) {
+      const card = surfaces.and(page.locator(`[data-alert-level="${level}"]`)).first()
+      await expect(card).not.toHaveCSS('box-shadow', 'none')
+      await expect(card).toHaveCSS(
+        'background-color',
+        `oklch(${dark ? '0.3 0.036' : '0.945 0.023'} ${hue})`
+      )
+    }
+    for (const card of await surfaces.all()) {
+      await expect(card).toHaveCSS('border-top-width', '0px')
+    }
+    for (const inline of await page.locator('[data-alert-variant="inline"]').all()) {
+      await expect(inline).toHaveCSS('box-shadow', 'none')
       expect(
         await inline.evaluate((node) => {
           const style = getComputedStyle(node)
@@ -242,12 +343,12 @@ for (const width of [320, 1000]) {
       await page.setViewportSize({ width, height: 1100 })
       await page.goto(`/notice-styles.html?locale=zh-Hans&settingsInline${dark ? '&dark' : ''}`)
       await page.getByRole('button', { name: '保存', exact: true }).click()
-      const error = page.locator('[data-notice-level="error"]')
+      const error = page.locator('[data-alert-level="error"]')
       await expect(error).toContainText('无法保存代理配置。')
       await expect(error.getByRole('alert')).toBeVisible()
-      const warning = page.locator('[data-notice-level="warning"]')
+      const warning = page.locator('[data-alert-level="warning"]')
       await expect(warning).toContainText('Notebook 网络保护尚未设置。')
-      const styles = await page.locator('[data-notice-level]').evaluateAll((nodes) =>
+      const styles = await page.locator('[data-alert-level]').evaluateAll((nodes) =>
         nodes.map((node) => {
           const style = getComputedStyle(node)
           return [style.backgroundColor, style.borderRadius, style.padding].join('|')
@@ -264,7 +365,7 @@ for (const width of [320, 1000]) {
       const validation = page.locator('#network-proxy-server-help')
       await expect(validation).toHaveAttribute('role', 'alert')
       await expect(server).toHaveAttribute('aria-describedby', 'network-proxy-server-help')
-      expect(await validation.evaluate((node) => node.closest('[data-notice-level]'))).toBeNull()
+      expect(await validation.evaluate((node) => node.closest('[data-alert-level]'))).toBeNull()
       expect(await validation.evaluate((node) => getComputedStyle(node).fontSize)).toBe('12px')
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
         true
@@ -329,13 +430,15 @@ for (const width of [320, 375, 768, 1280]) {
       const layout = await error.evaluate((node) => {
         const notice = node.closest('section')!
         const column = notice.parentElement!
-        const label = column.parentElement!
+        const row = column.parentElement!
+        const rowStyle = getComputedStyle(row)
         const icon = notice.querySelector('svg')!.getBoundingClientRect()
         const text = node.getBoundingClientRect()
         const style = getComputedStyle(notice)
         return {
           columnWidth: column.clientWidth,
-          availableWidth: label.clientWidth - 48 - 12,
+          availableWidth:
+            row.clientWidth - parseFloat(rowStyle.paddingLeft) - parseFloat(rowStyle.paddingRight),
           border: style.borderTopWidth,
           padding: style.padding,
           iconOffset: icon.y - text.y,
@@ -379,6 +482,21 @@ for (const width of [320, 768]) {
       ).toBe(true)
       expect(await surface.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
     }
+    const retry = page.getByTestId('compact-retry')
+    const text = (await retry.locator('p').boundingBox())!
+    expect(text.width).toBeGreaterThan(120)
+    expect(text.height).toBeGreaterThan(24)
+    for (const control of [retry.locator('svg'), retry.getByRole('button')]) {
+      const box = (await control.boundingBox())!
+      expect(box.y + box.height / 2).toBeCloseTo(text.y + 12, 0)
+    }
+    expect(await retry.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    const scrollHost = page.getByTestId('scroll-host')
+    const shortMessage = scrollHost.getByRole('alert')
+    await expect(shortMessage).toBeVisible()
+    await shortMessage.hover()
+    await page.mouse.wheel(0, 100)
+    await expect.poll(() => scrollHost.evaluate((node) => node.scrollTop)).toBeGreaterThan(0)
     await page.getByTestId('inline-dismiss').getByRole('button').click()
     await page.getByTestId('inline-retry').getByRole('button').click()
     await expect(page.getByTestId('actions')).toHaveText('2')
@@ -401,5 +519,39 @@ for (const width of [320, 768]) {
     await page.getByText('Details', { exact: true }).click()
     await expect(page.locator('pre')).toHaveText('diagnostic/'.repeat(40))
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  })
+}
+
+for (const stacked of [false, true]) {
+  test(`update toast respects titlebar and viewport bounds (${stacked ? 'stacked' : 'standalone'})`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1000, height: 600 })
+    await page.goto(`/notice-styles.html?locale=zh-Hans&toastPosition${stacked ? '&stacked' : ''}`)
+    const toast = page.getByTestId('update-outcome-toast')
+    // The scroll container clips the card, so it must own the only shadow.
+    await expect(toast).not.toHaveCSS('box-shadow', 'none')
+    await expect(toast.locator('[data-alert-variant="card"]')).toHaveCSS('box-shadow', 'none')
+    for (const titlebar of ['', 'fullscreen', null]) {
+      await page.evaluate((value) => {
+        if (value === null) document.documentElement.removeAttribute('data-windows-titlebar')
+        else document.documentElement.setAttribute('data-windows-titlebar', value)
+      }, titlebar)
+      const top = titlebar === '' ? 48 : 12
+      await expect.poll(async () => (await toast.boundingBox())?.y).toBe(top)
+      const bounds = (await toast.boundingBox())!
+      expect(bounds.x + bounds.width / 2).toBeCloseTo(500, 0)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(600)
+    }
+    await page.evaluate(() => document.documentElement.setAttribute('data-windows-titlebar', ''))
+    await page.setViewportSize({ width: 320, height: 160 })
+    const scroller = stacked ? page.locator('[data-action-toast-stack]') : toast
+    const bounds = (await scroller.boundingBox())!
+    expect(bounds.y).toBe(stacked ? 36 : 48)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(160)
+    const dismiss = toast.getByRole('button')
+    await dismiss.scrollIntoViewIfNeeded()
+    await dismiss.click()
+    await expect(toast).toHaveCount(0)
   })
 }

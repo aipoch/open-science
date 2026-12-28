@@ -1,25 +1,51 @@
 {
   "ownerPaths": [
+    "src/main/send-attempt-diagnostics.ts",
+    "src/main/resource-diagnostics/activity.ts",
+    "src/main/resource-diagnostics/activity.test.ts",
+    "src/main/resource-diagnostics/recorder.ts",
+    "src/main/resource-diagnostics/facts.ts",
+    "src/main/resource-diagnostics/store.ts",
+    "src/main/resource-diagnostics/recorder.test.ts",
+    "src/main/resource-diagnostics/store.test.ts",
+    "src/main/resource-diagnostics/native.integration.test.ts",
     "src/main/diagnostics/ipc-rejection.test.ts",
     "src/main/diagnostics/ipc-rejection.ts",
+    "src/main/diagnostics/opencode-classification.ts",
     "src/main/diagnostics/privacy-canary.test.ts",
     "src/main/diagnostics/startup.test.ts",
     "src/main/diagnostics/startup.ts",
-    "src/main/diagnostics/integration-test-helpers.ts"
+    "src/main/diagnostics/integration-test-helpers.ts",
+    "src/main/resource-diagnostics/recording.ts",
+    "src/main/resource-diagnostics/recording.test.ts",
+    "src/shared/resource-recording.ts"
   ],
   "interfacePaths": [
+    "src/main/send-attempt-diagnostics.ts",
+    "src/main/resource-diagnostics/activity.ts",
+    "src/main/resource-diagnostics/recorder.ts",
+    "src/main/resource-diagnostics/facts.ts",
+    "src/main/resource-diagnostics/store.ts",
     "src/main/diagnostics/ipc-rejection.ts",
+    "src/main/diagnostics/opencode-classification.ts",
     "src/main/diagnostics/startup.ts",
-    "src/main/diagnostics/integration-test-helpers.ts"
+    "src/main/diagnostics/integration-test-helpers.ts",
+    "src/main/resource-diagnostics/recording.ts",
+    "src/shared/resource-recording.ts"
   ],
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/main/resource-diagnostics/activity.test.ts",
+      "src/main/resource-diagnostics/recorder.test.ts",
+      "src/main/resource-diagnostics/store.test.ts",
       "src/main/diagnostics/ipc-rejection.test.ts",
       "src/main/diagnostics/privacy-canary.test.ts",
-      "src/main/diagnostics/startup.test.ts"
+      "src/main/diagnostics/startup.test.ts",
+      "src/main/resource-diagnostics/recording.test.ts"
     ],
     "contract": [
+      "src/main/resource-diagnostics/native.integration.test.ts",
       "src/preload/index.test.ts",
       "src/renderer/web/api-installer.test.ts",
       "src/shared/renderer-contract-catalog.test.ts"
@@ -33,6 +59,7 @@
       "src/main/composition/reviewer.test.ts",
       "src/main/session-persistence/runtime-session-owner.test.ts",
       "src/main/session-plan/adversarial-session-plan.test.ts",
+      "src/main/acp/agent-connection-adapter.test.ts",
       "src/main/acp/application-commands.test.ts",
       "src/main/acp/artifact-code-reconstruction-runner.test.ts",
       "src/main/acp/codex-completion-handoff.integration.test.ts",
@@ -46,6 +73,10 @@
       "src/main/acp/isolated-execution-preflight.test.ts",
       "src/main/acp/mcp-http-host.test.ts",
       "src/main/acp/native-follow-up-workflow.test.ts",
+      "src/main/acp/opencode-classification-http.integration.test.ts",
+      "src/main/acp/opencode-compaction-cancellation.test.ts",
+      "src/main/acp/opencode-compaction-stream.integration.test.ts",
+      "src/main/acp/opencode-compaction-stream.test.ts",
       "src/main/acp/opencode-immediate-handoff.integration.test.ts",
       "src/main/acp/opencode-immediate-handoff.test.ts",
       "src/main/acp/permission-broker-registry.test.ts",
@@ -439,6 +470,7 @@
       "src/main/credential-identity/access.test.ts",
       "src/main/credential-identity/macos.test.ts",
       "src/main/credential-identity/probe-logging.test.ts",
+      "src/main/session-diagnostics/projection.test.ts",
       "src/main/session-diagnostics/schema-compatibility.integration.test.ts",
       "src/main/session-diagnostics/export-evidence.integration.test.ts",
       "src/main/session-persistence/runtime-resume-recovery.test.ts",
@@ -452,5 +484,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Explicit desktop recording controls extend diagnostics into the authenticated command and renderer event boundary; retain full validation until the expanded boundary is reviewed."
 }

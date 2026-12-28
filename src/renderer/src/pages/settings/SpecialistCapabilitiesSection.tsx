@@ -2,7 +2,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { Tabs } from 'radix-ui'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -482,11 +482,12 @@ const SpecialistCapabilitiesSection = ({
                       {t('＋ Add a skill')}
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent
+                  <PopoverPanel
+                    layout="custom"
                     container={popoverContainer}
                     aria-label={t('＋ Add a skill')}
                     align="end"
-                    className="flex max-h-[260px] w-[240px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-0 text-foreground shadow-md"
+                    className="flex max-h-[260px] w-[240px] flex-col overflow-y-auto p-0"
                     onCloseAutoFocus={(event) => {
                       if (isFullAccess) {
                         event.preventDefault()
@@ -552,7 +553,7 @@ const SpecialistCapabilitiesSection = ({
                         ))
                       )}
                     </div>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               ) : (
                 <Popover
@@ -577,11 +578,12 @@ const SpecialistCapabilitiesSection = ({
                       {t('＋ Add a connector')}
                     </button>
                   </PopoverTrigger>
-                  <PopoverContent
+                  <PopoverPanel
+                    layout="custom"
                     container={popoverContainer}
                     aria-label={t('＋ Add a connector')}
                     align="end"
-                    className="flex max-h-[260px] w-[240px] flex-col overflow-y-auto rounded-lg border border-border bg-card p-0 text-foreground shadow-md"
+                    className="flex max-h-[260px] w-[240px] flex-col overflow-y-auto p-0"
                     onCloseAutoFocus={(event) => {
                       if (isFullAccess) {
                         event.preventDefault()
@@ -649,7 +651,7 @@ const SpecialistCapabilitiesSection = ({
                         ))
                       )}
                     </div>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               )}
             </div>

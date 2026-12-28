@@ -145,7 +145,11 @@ export const listBookmarksRequestSchema = scopeSchema
   })
   .strict()
 export const updateBookmarkNoteRequestSchema = scopeSchema
-  .extend({ id: identity, note: z.string().max(BOOKMARK_LIMITS.note) })
+  .extend({
+    id: identity,
+    expectedNote: z.string().max(BOOKMARK_LIMITS.note),
+    note: z.string().max(BOOKMARK_LIMITS.note)
+  })
   .strict()
 export const deleteBookmarkRequestSchema = scopeSchema.extend({ id: identity }).strict()
 export const bookmarkSchema = createBookmarkRequestSchema

@@ -64,8 +64,9 @@ describe('Side chat IPC', () => {
         parentSessionId: 'main-1',
         projectId: 'project-1',
         text: 'What context do you have?',
-        historyPreamble: expect.stringContaining('Plot cosine.')
+        historyPreamble: expect.any(Function)
       })
+      expect(runtime.start.mock.calls[0][0].historyPreamble(12_000)).toContain('Plot cosine.')
     }
   )
 
@@ -161,10 +162,11 @@ describe('Side chat IPC', () => {
       {
         sideSessionId: 'side-1',
         text: 'Follow up',
-        historyPreamble: expect.stringContaining('Latest Main output.')
+        historyPreamble: expect.any(Function)
       },
       expect.any(AbortController)
     )
+    expect(runtime.send.mock.calls[0][0].historyPreamble(12_000)).toContain('Latest Main output.')
     expect(runtime.cancel).toHaveBeenCalledWith({ sideSessionId: 'side-1' })
     expect(runtime.close).toHaveBeenCalledWith({ sideSessionId: 'side-1' })
   })
@@ -373,7 +375,7 @@ it('uses the selected Main branch when refreshing a follow-up snapshot', async (
     sideSessionId: 'side-1',
     text: 'Explain Main'
   } as never)
-  const prompt = runtime.send.mock.lastCall?.[0].historyPreamble
+  const prompt = runtime.send.mock.lastCall?.[0].historyPreamble(12_000)
   expect(prompt).toContain('SELECTED_BRANCH_RESULT')
   expect(prompt).not.toContain('INACTIVE_BRANCH_RESULT')
 })

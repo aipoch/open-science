@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import type { ToolActivity } from '@/stores/session-store-contract'
 import {
@@ -355,7 +355,13 @@ const WorkspacePlanActivityRecord = ({
               </div>
             </div>
           ) : projection.kind === 'revision-conflict' ? (
-            <InlineNotice className="mb-2 ml-8 mr-2">{t(projection.detail)}</InlineNotice>
+            <Alert
+              level="warning"
+              variant="inline"
+              role="note"
+              className="mb-2 ml-8 mr-2"
+              description={t(projection.detail)}
+            />
           ) : projection.kind === 'unavailable' ? (
             <div className="mb-[7px] ml-[31px] mr-[7px] rounded-[9px] border border-border-200 bg-bg-000 px-[13px] py-[11px] text-[12px] text-text-300">
               {t('Plan details unavailable')}

@@ -2,7 +2,10 @@ import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recover
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { OpenSessionFromNotificationRequest } from '../../../shared/notifications'
-import type { WebEventConnectionPhase } from '../../../shared/web-event-connection'
+import {
+  WEB_EVENTS_OPEN_EVENT,
+  type WebEventConnectionPhase
+} from '../../../shared/web-event-connection'
 import {
   resolveAppShellPresentation,
   type AppShellPresentationProjection
@@ -13,6 +16,7 @@ import {
 } from '@/hooks/useCloseActivePaneShortcut'
 import { useLifecycleSync } from '@/hooks/useLifecycleSync'
 import { useUnreadTaskViewSync } from '@/hooks/useUnreadTaskViewSync'
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { useWebEventConnection } from '@/hooks/useWebEventConnection'
 import { useWindowFindAppearanceSync } from '@/hooks/useWindowFindAppearanceSync'
 import { useWindowsTitleBarCommands } from '@/components/windows-titlebar-context'
@@ -21,6 +25,7 @@ import { useComputeStore } from '@/stores/compute-store'
 import { useNavigationStore, type NavigationView } from '@/stores/navigation-store'
 import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
 import { usePermissionGrantsStore } from '@/stores/permission-grants-store'
+import { useTeamNotificationsStore } from '@/stores/team-notifications-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useSessionJobStore } from '@/stores/session-job-store'
 import { useSessionStore } from '@/stores/session-store'
@@ -43,7 +48,10 @@ const isPendingNotificationCommandUnavailable = (error: unknown): boolean =>
   (/(?:No handler registered for|Unknown application command:|Unknown Web RPC channel:).*notifications:(?:peek|take)-pending-open-session/i.test(
     error.message
   ) ||
-    error.message.endsWith('Desktop is recovering. This operation was not submitted.'))
+    error.message.endsWith('Desktop is recovering. This operation was not submitted.') ||
+    error.message.endsWith(
+      'DesktopRuntimeWriteNotSubmittedError: Desktop runtime is disconnected.'
+    ))
 
 type ApplicationEventBindingsInput = Readonly<{
   startupView: StartupView | undefined
@@ -70,6 +78,7 @@ type ApplicationEventProjection = Readonly<{
   allowsArchiveUndoShortcut: () => boolean
   navigation: Readonly<{
     view: NavigationView
+    openSession: (projectId: string, sessionId: string) => void
   }>
   globalSearch: Readonly<{
     open: () => void
@@ -130,6 +139,7 @@ const useApplicationEventBindings = ({
   )
   const listenForPermissionChanges = usePermissionGrantsStore((state) => state.listen)
   const listenForNotificationChanges = useNotificationInboxStore((state) => state.listen)
+  const listenForTeamNotificationChanges = useTeamNotificationsStore((state) => state.listen)
   const [isCloseConfirmOpen, setIsCloseConfirmOpen] = useState(false)
   const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false)
   const [unavailableNotificationToken, setUnavailableNotificationToken] = useState<number>()
@@ -156,7 +166,9 @@ const useApplicationEventBindings = ({
 
   const isPreviewModalOpen = view === 'workspace' && (isFilePreviewOpen || isExpandedPreviewOpen)
   const webEventConnectionPhase = useWebEventConnection(
-    startupView === 'app' && sessionPersistence.isHydrated
+    // A local data-root change during setup waits for a flush request on this stream.
+    sessionPersistence.isHydrated &&
+      (startupView === 'app' || (startupView === 'onboarding' && isLocalWebSurface()))
   )
   const presentation = useMemo(
     () =>
@@ -329,6 +341,7 @@ const useApplicationEventBindings = ({
 
   useEffect(() => listenForPermissionChanges(), [listenForPermissionChanges])
   useEffect(() => listenForNotificationChanges(), [listenForNotificationChanges])
+  useEffect(() => listenForTeamNotificationChanges(), [listenForTeamNotificationChanges])
 
   // Listener-before-replay ordering recovers requests emitted while no renderer existed.
   useEffect(() => {
@@ -350,8 +363,13 @@ const useApplicationEventBindings = ({
     const removeSettled =
       window.api.settings.onConnectorCredentialSettled?.(dismissCredentialRequest) ??
       (() => undefined)
-    void window.api.settings.replayPendingConnectorCredentialRequests?.().catch(() => undefined)
+    const replay = (): void => {
+      void window.api.settings.replayPendingConnectorCredentialRequests?.().catch(() => undefined)
+    }
+    replay()
+    window.addEventListener(WEB_EVENTS_OPEN_EVENT, replay)
     return () => {
+      window.removeEventListener(WEB_EVENTS_OPEN_EVENT, replay)
       removeSettled()
       removeRequest()
     }
@@ -535,7 +553,12 @@ const useApplicationEventBindings = ({
       dismissUnavailable: () => setUnavailableNotificationToken(undefined)
     },
     allowsArchiveUndoShortcut,
-    navigation: { view },
+    navigation: {
+      view,
+      openSession: (projectId, sessionId) => {
+        useNavigationStore.getState().openSession(projectId, sessionId, 'user')
+      }
+    },
     globalSearch: {
       open: openGlobalSearch,
       setOpen: setGlobalSearchOpen,

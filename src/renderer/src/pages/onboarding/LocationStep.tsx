@@ -1,7 +1,9 @@
+import { HostPathButton } from '@/components/HostPathButton'
+import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { storageErrorMessage } from '@/lib/storage-error'
 import { X } from 'lucide-react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 
@@ -64,6 +66,9 @@ const LocationStep = ({
 }: LocationStepProps): React.JSX.Element => {
   const { t } = useTranslation()
   const { chosenDataRoot, chosenKind } = locationDraft
+  const defaultLocationError =
+    dataRootError ?? (dataRootInfo?.dataRootMissing ? t('Data folder not found') : undefined)
+  const canKeepLocation = Boolean(dataRootInfo && !defaultLocationError)
   const isLoadingDefaultLocation = isResolvingDefaultLocation && dataRootInfo === null
   const [locationError, setLocationError] = useState<string | undefined>(undefined)
   const [confirmRestart, setConfirmRestart] = useState(false)
@@ -83,12 +88,12 @@ const LocationStep = ({
     }
   }
 
-  const handleBrowseLocation = async (): Promise<void> => {
+  const handleBrowseLocation = async (enteredPath?: string): Promise<void> => {
     onInteractionStart()
     await runExclusive(async () => {
       setLocationError(undefined)
       try {
-        const picked = await window.api.storage.pickDirectory()
+        const picked = enteredPath ?? (await window.api.storage.pickDirectory())
         if (!picked) return
 
         const result = await window.api.storage.inspectDataRoot(picked)
@@ -126,7 +131,7 @@ const LocationStep = ({
 
     if (chosenDataRoot) {
       setConfirmRestart(true)
-    } else if (dataRootInfo) {
+    } else if (canKeepLocation) {
       onRelaunchErrorChange(undefined)
       onContinue()
     }
@@ -137,7 +142,7 @@ const LocationStep = ({
     onLocationDraftChange({ chosenDataRoot: '', chosenKind: null })
     onRelaunchErrorChange(undefined)
     setLocationError(undefined)
-    if (dataRootInfo) onContinue()
+    if (canKeepLocation) onContinue()
   }
 
   const handleRestart = async (): Promise<void> => {
@@ -191,24 +196,26 @@ const LocationStep = ({
           aria-busy={requestInFlight || isResolvingDefaultLocation}
           className="space-y-5"
         >
-          {dataRootError ? (
-            <ErrorNotice
+          {defaultLocationError ? (
+            <Alert
+              level="warning"
               role="alert"
-              tone="amber"
               title={t('Could not load the default data location:')}
-              description={dataRootError}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: onRetryDataRootInfo,
-                disabled: requestInFlight
+              description={defaultLocationError}
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: onRetryDataRootInfo,
+                  disabled: requestInFlight
+                }
               }}
             />
           ) : null}
 
           {relaunchError ? (
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
-              tone="amber"
               title={t('Could not finish setting up storage:')}
               description={`${t(relaunchError)} ${t('You can retry or keep the default location.')}`}
             />
@@ -223,14 +230,23 @@ const LocationStep = ({
               >
                 {chosenDataRoot || dataRootInfo?.dataRoot || ''}
               </p>
-              <button
-                type="button"
-                onClick={() => void handleBrowseLocation()}
-                disabled={requestInFlight}
-                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border-200 px-3 py-1.5 text-sm font-medium text-text-000 transition-colors hover:bg-bg-10"
-              >
-                {t('Browse…')}
-              </button>
+              {isLocalWebSurface() ? (
+                <HostPathButton
+                  label={t('Change')}
+                  title={t('Data location path')}
+                  disabled={requestInFlight}
+                  onSelect={(path) => void handleBrowseLocation(path)}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseLocation()}
+                  disabled={isRemoteWebSurface() || requestInFlight}
+                  className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border-200 px-3 py-1.5 text-sm font-medium text-text-000 transition-colors hover:bg-bg-10"
+                >
+                  {t('Browse…')}
+                </button>
+              )}
             </div>
 
             {chosenDataRoot ? (
@@ -281,7 +297,7 @@ const LocationStep = ({
           type="button"
           onClick={handleContinueLocation}
           disabled={
-            requestInFlight || isLoadingDefaultLocation || (!dataRootInfo && !chosenDataRoot)
+            requestInFlight || isLoadingDefaultLocation || (!canKeepLocation && !chosenDataRoot)
           }
           className="px-4"
         >

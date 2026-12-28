@@ -8,7 +8,7 @@ const { scientificOrderFixture, addRemoteScientificImage } = await import(
   pathToFileURL(resolve('test/fixtures/native-scientific-order.mjs')).href
 )
 const { reviewFinalNativeTableSources: review } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 const check = (f: Fixture): ReturnType<typeof JSON.parse> =>

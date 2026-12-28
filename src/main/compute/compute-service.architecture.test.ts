@@ -266,7 +266,16 @@ describe('Compute service architecture', () => {
     const source = readSource(resolve(mainRoot, 'composition/compute-recovery.ts'))
     expect(source).toContain('const jobPoller = createComputeJobRuntime')
     expect(source).toContain('disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS')
-    expect(source).toContain('dispose: () => jobPoller.stop()')
+    expect(source).toContain('dispose: async () =>')
+    expect(source).toContain('disposed = true')
+    expect(source).toContain('await jobPoller.stop()')
+  })
+
+  it('shares Session catalog hydration with startup projection', () => {
+    const source = readSource(resolve(mainRoot, 'composition/compute-recovery.ts'))
+    expect(source).toContain('beginStartupProjection()')
+    expect(source).not.toContain('loadAllReadOnly')
+    expect(source).not.toContain('hydrateSessionComputeHosts')
   })
 
   it('resolves Compute policy without entering Session catalog hydration or coordinator locks', () => {
@@ -393,6 +402,10 @@ describe('Compute service architecture', () => {
         'execution',
         'appendDetails',
         'bindJobHarvestRetry',
+        'bindExternalJobRuntime',
+        'bindCancellationReaper',
+        'bindJobPoller',
+        'cleanStagedJob',
         'callCommand',
         'cancelJob',
         'clearScratchRoot',
@@ -405,9 +418,18 @@ describe('Compute service architecture', () => {
         'handleJobCancellationConfirmed',
         'list',
         'listDir',
+        'listKubernetesTargets',
+        'listHostedTargets',
+        'listRayTargets',
+        'listModalTargets',
+        'listExternalTargets',
+        'wakeExternalJobs',
+        'wakeJobPoller',
+        'reconcileExternalJobs',
         'probe',
         'replaceDetails',
         'retryJobHarvest',
+        'save',
         'setConcurrencyLimit',
         'setExecutionMode',
         'setScratchRoot',
@@ -457,7 +479,10 @@ describe('Compute service architecture', () => {
     }
 
     expect(referencedMembersOn(computePaths.jobRuntime, ['deps', 'computeService'])).toEqual([
+      'bindCancellationReaper',
+      'bindExternalJobRuntime',
       'bindJobHarvestRetry',
+      'bindJobPoller',
       'execution',
       'handleJobCancellationConfirmed',
       'handleJobUpdated',
@@ -491,18 +516,34 @@ describe('Compute service architecture', () => {
     const computeContracts = RENDERER_CONTRACT_CATALOG.filter(
       ({ channel }) => channel?.startsWith('compute:') === true
     )
-    expect(computeContracts).toHaveLength(39)
+    expect(computeContracts).toHaveLength(60)
     const remoteRestricted = computeContracts.filter(
       ({ surfaceInstallation }) => surfaceInstallation.remoteWeb === 'rejecting-stub'
     )
     expect(remoteRestricted.map(({ channel }) => channel).sort()).toEqual([
+      'compute:account-status',
+      'compute:cancel-account-connection',
       'compute:change-authentication',
+      'compute:connect-account',
+      'compute:create-hosted-target',
+      'compute:create-kubernetes-target',
+      'compute:create-modal-target',
       'compute:create-password',
+      'compute:create-ray-target',
+      'compute:disconnect-account',
       'compute:download',
       'compute:jobs:set-remote-cleanup',
+      'compute:list-ray-tokens',
       'compute:password-capability',
+      'compute:python-runtime:get',
+      'compute:python-runtime:select',
+      'compute:remove-ray-token',
       'compute:reset-password',
-      'compute:reveal-in-folder'
+      'compute:reveal-in-folder',
+      'compute:set-ray-token',
+      'compute:update-target',
+      'compute:use-local-account',
+      'compute:verify-target'
     ])
     for (const contract of remoteRestricted) {
       expect(contract.surfaceInstallation).toEqual({

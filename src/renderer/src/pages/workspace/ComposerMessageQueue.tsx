@@ -3,15 +3,30 @@
  * contrast: pass (existing application tokens)
  */
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
-import { ChevronDown, GripVertical, ListOrdered, Loader2, Pencil, Send, Trash2 } from 'lucide-react'
+import {
+  Check,
+  CircleAlert,
+  Clock3,
+  Copy,
+  ChevronDown,
+  GripVertical,
+  ListOrdered,
+  Loader2,
+  Pencil,
+  Send,
+  Trash2
+} from 'lucide-react'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { redactSensitiveText } from '@aipoch/diagnostics'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
+import type { MessageQueueError } from './composer-contract'
 import { MESSAGE_QUEUE_ANNOUNCEMENTS } from './workspace-message-queue-announcement'
 import type { WorkspaceMessageQueueController } from './workspace-message-queue-controller'
 import { localizeImageAnnotationSourceError } from './annotations/image-annotation-source-validation'
@@ -36,29 +51,38 @@ type PointerDrag = {
 }
 
 const queueActionClassName =
-  'relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-medium text-text-300 transition-colors duration-150 ease-out hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:active:translate-y-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
+  'rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 const queueTriggerClassName =
   'relative flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium text-text-100 transition-colors duration-150 ease-out hover:bg-bg-300 hover:text-text-000 active:translate-y-px focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 motion-reduce:active:translate-y-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11'
 
-const queueErrorText = (
+const describeQueueError = (
   t: TFunction,
-  error: { kind: 'branch' | 'send' | 'edit' | 'cancel'; detail?: string }
-): string => {
-  const detail = localizeImageAnnotationSourceError(error.detail, t) ?? error.detail ?? ''
-  if (error.kind === 'branch') {
-    return t(
-      'This queued message belongs to another message branch. Return to that branch to send it.'
-    )
+  error: MessageQueueError,
+  messageAppended: boolean | undefined
+): { message: string; detail?: string } => {
+  if (error.kind === 'branch')
+    return {
+      message: t(
+        'This queued message belongs to another message branch. Return to that branch to send it.'
+      )
+    }
+  if (error.kind === 'edit')
+    return { message: t('Clear the composer before editing this queued message.') }
+  if (error.kind === 'cancel')
+    return { message: t('Could not confirm that the run stopped.'), detail: error.detail }
+
+  if (error.detail === 'Authentication required')
+    return { message: t('Check your model sign-in or API key before sending this message.') }
+  const annotation = localizeImageAnnotationSourceError(error.detail, t)
+  if (annotation) return { message: annotation }
+  if (error.detail === undefined)
+    return { message: t('The conversation settings changed. Review this queued message.') }
+  if (!messageAppended && error.detail === 'The queued message was not admitted.')
+    return { message: t('This message is still in the queue and has not been sent.') }
+  return {
+    message: t('Could not confirm delivery. Check the conversation before sending again.'),
+    detail: error.detail
   }
-  if (error.kind === 'edit') return t('Clear the composer before editing this queued message.')
-  if (error.kind === 'cancel') {
-    return t('Could not stop the current run. {{detail}} Try again.', {
-      detail
-    })
-  }
-  return t('Could not send this queued message. {{detail}} Try again.', {
-    detail
-  })
 }
 
 const queueAnnouncementText = (t: TFunction, announcement: string): string => {
@@ -81,10 +105,176 @@ const queueAnnouncementText = (t: TFunction, announcement: string): string => {
   if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.steering) {
     return t('Sending the queued message into the current run.')
   }
+  if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.deliveryUnconfirmed) {
+    return t('Could not confirm delivery. Check the conversation before sending again.')
+  }
   if (announcement === MESSAGE_QUEUE_ANNOUNCEMENTS.deferredUntilIdle) {
     return t('Queued message will send after the current run finishes.')
   }
   return ''
+}
+
+const QueueAction = ({
+  label,
+  hint = label,
+  children,
+  ...props
+}: React.ComponentProps<typeof Button> & { label: string; hint?: string }): React.JSX.Element => (
+  <Tooltip>
+    <TooltipTrigger asChild>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={label}
+        {...props}
+        className={cn(queueActionClassName, props.className)}
+      >
+        {children}
+      </Button>
+    </TooltipTrigger>
+    <TooltipContent>{hint}</TooltipContent>
+  </Tooltip>
+)
+
+type QueueActionsProps = {
+  item: ComposerMessageQueueProps['items'][number]
+  index: number
+  actions: ComposerMessageQueueProps['actions']
+}
+
+const QueueSendActions = ({ item, index, actions }: QueueActionsProps): React.JSX.Element => {
+  const { t } = useTranslation()
+  const busy = item.phase === 'sending' || item.phase === 'interrupting'
+  const label =
+    item.phase === 'interrupting' ? t('Stopping…') : busy ? t('Sending…') : t('Send now')
+  // Only acknowledge a local click. Reopening the queue must not replay old feedback.
+  const [attempt, setAttempt] = useState(0)
+  const deferred = item.phase === 'queued' && item.deferredUntilIdle
+  useEffect(() => {
+    if (!attempt || !deferred) return
+    const timer = window.setTimeout(() => setAttempt(0), 3000)
+    return () => window.clearTimeout(timer)
+  }, [attempt, deferred])
+
+  return (
+    <>
+      {attempt > 0 && deferred ? (
+        <span
+          aria-hidden="true"
+          className="mr-1 flex items-center gap-1 text-xs text-muted-foreground"
+        >
+          <Clock3 className="size-3.5" />
+          <span className="hidden @min-[30rem]/queue:inline">{t('Sends after this run')}</span>
+        </span>
+      ) : null}
+      <QueueAction
+        label={label}
+        size="sm"
+        className="gap-1.5 px-1.5 text-xs"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={() => {
+          setAttempt((value) => value + 1)
+          void actions.sendNow(item.id)
+        }}
+      >
+        {busy ? (
+          <Loader2
+            className="size-3.5 animate-spin motion-reduce:animate-none"
+            aria-hidden="true"
+          />
+        ) : (
+          <Send className="size-3.5" aria-hidden="true" />
+        )}
+        <span className="hidden @min-[24rem]/queue:inline">{label}</span>
+      </QueueAction>
+      <QueueAction
+        label={t('Edit queued message {{index}}', { index: index + 1 })}
+        hint={t('Edit queued message')}
+        disabled={busy}
+        onClick={() => actions.edit(item.id)}
+      >
+        <Pencil className="size-3.5" aria-hidden="true" />
+      </QueueAction>
+    </>
+  )
+}
+
+const QueueRowActions = ({ item, index, actions }: QueueActionsProps): React.JSX.Element => {
+  const { t } = useTranslation()
+  const unconfirmed = item.error?.kind === 'delivery-unconfirmed'
+  const [copyStatus, setCopyStatus] = useState<'copied' | 'failed'>()
+  const copied = copyStatus === 'copied'
+  const copyLabel = copied ? t('Copied') : t('Copy message')
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopyStatus(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+
+  const copy = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(item.text)
+      setCopyStatus('copied')
+    } catch {
+      setCopyStatus('failed')
+    }
+  }
+  return (
+    <>
+      <div className="flex items-center justify-end gap-0.5">
+        {unconfirmed ? (
+          item.text.trim() ? (
+            <QueueAction
+              label={copyLabel}
+              size="sm"
+              className="px-1.5 text-xs"
+              onClick={() => void copy()}
+            >
+              <span key={copyLabel} className="button-feedback gap-1.5">
+                {copied ? (
+                  <Check className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden @min-[24rem]/queue:inline">{copyLabel}</span>
+              </span>
+            </QueueAction>
+          ) : null
+        ) : (
+          <QueueSendActions item={item} index={index} actions={actions} />
+        )}
+        <QueueAction
+          label={t('Remove queued message {{index}}', { index: index + 1 })}
+          hint={t('Remove queued message')}
+          disabled={item.phase === 'sending' || item.phase === 'interrupting'}
+          onClick={() => actions.remove(item.id)}
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </QueueAction>
+      </div>
+      {unconfirmed ? (
+        <Alert
+          level="warning"
+          variant="inline"
+          data-queue-error
+          className="col-span-full gap-0 px-1 text-xs leading-5"
+          description={t(
+            'Could not confirm delivery. Check the conversation before sending again.'
+          )}
+        >
+          <p role="status" className={copyStatus === 'failed' ? undefined : 'sr-only'}>
+            {copied
+              ? t('Copied')
+              : copyStatus === 'failed'
+                ? t('Could not copy details. Select the text and copy it manually.')
+                : null}
+          </p>
+        </Alert>
+      ) : null}
+    </>
+  )
 }
 
 const ComposerMessageQueueTrigger = ({
@@ -95,21 +285,25 @@ const ComposerMessageQueueTrigger = ({
   const { t } = useTranslation()
   const failedCount = items.filter((item) => item.phase === 'error').length
   if (items.length === 0) return null
+  const QueueIcon = failedCount && !expanded ? CircleAlert : ListOrdered
 
   return (
     <button
       type="button"
-      className={cn(queueTriggerClassName, failedCount > 0 && 'text-status-failure-foreground')}
+      className={cn(
+        queueTriggerClassName,
+        failedCount > 0 &&
+          !expanded &&
+          'text-status-warning-foreground dark:text-status-warning-dark-foreground'
+      )}
       aria-expanded={expanded}
       aria-controls="composer-message-queue-list"
       onClick={() => onExpandedChange(!expanded)}
       data-testid="composer-queue-trigger"
     >
-      <ListOrdered className="size-3.5" strokeWidth={2} aria-hidden="true" />
-      {items.some((item) => !item.messageAppended)
-        ? t('Queue ({{count}}) · Not saved', { count: items.length })
-        : t('Message queue')}
-      <span role="status" aria-live="polite">
+      <QueueIcon className="size-3.5" strokeWidth={2} aria-hidden="true" />
+      {t('Queue ({{count}})', { count: items.length })}
+      <span className="sr-only" role="status" aria-live="polite">
         {failedCount > 0 ? t('Needs attention: {{number}}', { number: failedCount }) : ''}
       </span>
       <ChevronDown
@@ -203,47 +397,43 @@ const ComposerMessageQueueContent = ({
   if (items.length === 0 && removed.length === 0) return null
 
   return (
-    <>
+    <TooltipProvider>
       {removed.map((item) => (
-        <InlineNotice key={item.id} level={item.unavailable ? 'warning' : 'info'} role="status">
-          <span>{t('Queued message removed.')}</span>
-          <span className="block truncate" title={item.text}>
-            {item.text || t('Attachment message')}
-          </span>
-          {item.unavailable ? (
-            <span>
-              {t('The original conversation or branch changed. Return to it before undoing.')}
-            </span>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => actions.undoRemove?.(item.id)}
-          >
-            {t('Undo')}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => actions.dismissRemoved?.(item.id)}
-          >
-            {t('Dismiss')}
-          </Button>
-        </InlineNotice>
+        <Alert
+          level={item.unavailable ? 'warning' : 'info'}
+          variant="inline"
+          key={item.id}
+          role="status"
+          description={
+            <>
+              <span>{t('Queued message removed.')}</span>
+              <span className="block truncate" title={item.text}>
+                {item.text || t('Attachment message')}
+              </span>
+              {item.unavailable ? (
+                <span>
+                  {t('The original conversation or branch changed. Return to it before undoing.')}
+                </span>
+              ) : null}
+            </>
+          }
+          actions={{ primary: { label: t('Undo'), onClick: () => actions.undoRemove?.(item.id) } }}
+          dismissLabel={t('Dismiss')}
+          onDismiss={() => actions.dismissRemoved?.(item.id)}
+        />
       ))}
       {expanded ? (
-        <section className="border-b border-border-200" aria-label={t('Message queue')}>
-          {items.some((item) => !item.messageAppended) ? (
-            <p className="text-xs text-muted-foreground">
-              {t('Unsent messages: {{number}}. Leaving or reloading this page discards them.', {
-                number: items.filter((item) => !item.messageAppended).length
-              })}
-            </p>
-          ) : null}
+        <section
+          className="@container/queue border-b border-border-200"
+          aria-label={t('Message queue')}
+        >
           <ol ref={listRef} id="composer-message-queue-list" className="max-h-36 overflow-y-auto">
             {items.map((item, index) => {
+              const unconfirmed = item.error?.kind === 'delivery-unconfirmed'
+              const failure =
+                !unconfirmed &&
+                item.error &&
+                describeQueueError(t, item.error, item.messageAppended)
               const busy = item.phase === 'interrupting' || item.phase === 'sending'
               const preview = item.text.trim() || t('Attachment message')
               const draggedIndex = items.findIndex((candidate) => candidate.id === draggedId)
@@ -272,7 +462,10 @@ const ComposerMessageQueueContent = ({
                 <li
                   key={item.id}
                   className={cn(
-                    'grid min-h-8 min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-0.5 border-t border-border-200 first:border-t-0',
+                    'group grid min-h-9 min-w-0 items-center gap-1 border-t border-border-200 py-1 first:border-t-0',
+                    items.length > 1
+                      ? 'grid-cols-[auto_minmax(0,1fr)_auto]'
+                      : 'grid-cols-[minmax(0,1fr)_auto]',
                     draggedId &&
                       'transition-transform duration-150 ease-out motion-reduce:transition-none',
                     draggedId === item.id && 'opacity-25'
@@ -281,42 +474,48 @@ const ComposerMessageQueueContent = ({
                   data-queue-item-id={item.id}
                   data-testid="composer-queue-item"
                 >
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className={cn(
-                      queueActionClassName,
-                      'w-7 touch-none cursor-grab px-0 select-none active:cursor-grabbing'
-                    )}
-                    aria-label={t('Reorder queued message {{index}}', { index: index + 1 })}
-                    title={t('Drag or use arrow keys to reorder')}
-                    onPointerCancel={finishDrag}
-                    onPointerDown={(event) => {
-                      if (event.isPrimary === false || event.button !== 0) return
-                      event.currentTarget.setPointerCapture?.(event.pointerId)
-                      pointerDragRef.current = {
-                        pointerId: event.pointerId,
-                        itemId: item.id,
-                        startY: event.clientY,
-                        height:
-                          event.currentTarget.closest('li')?.getBoundingClientRect().height ?? 0,
-                        active: false,
-                        target: undefined
-                      }
-                    }}
-                    onPointerMove={movePointerDrag}
-                    onPointerUp={endPointerDrag}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-                      event.preventDefault()
-                      actions.move(item.id, event.key === 'ArrowUp' ? 'up' : 'down')
-                    }}
-                  >
-                    <GripVertical className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                  </button>
+                  {items.length > 1 ? (
+                    <QueueAction
+                      disabled={busy}
+                      className="touch-none cursor-grab select-none active:cursor-grabbing"
+                      label={t('Reorder queued message {{index}}', { index: index + 1 })}
+                      hint={t('Drag or use arrow keys to reorder')}
+                      onPointerCancel={finishDrag}
+                      onPointerDown={(event) => {
+                        if (event.isPrimary === false || event.button !== 0) return
+                        event.currentTarget.setPointerCapture?.(event.pointerId)
+                        pointerDragRef.current = {
+                          pointerId: event.pointerId,
+                          itemId: item.id,
+                          startY: event.clientY,
+                          height:
+                            event.currentTarget.closest('li')?.getBoundingClientRect().height ?? 0,
+                          active: false,
+                          target: undefined
+                        }
+                      }}
+                      onPointerMove={movePointerDrag}
+                      onPointerUp={endPointerDrag}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+                        event.preventDefault()
+                        actions.move(item.id, event.key === 'ArrowUp' ? 'up' : 'down')
+                      }}
+                    >
+                      <GripVertical className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                    </QueueAction>
+                  ) : null}
 
                   <div className="min-w-0 overflow-hidden px-1">
-                    <p className="truncate text-[12px] leading-4 text-text-000" title={preview}>
+                    <p
+                      className={cn(
+                        'text-[13px] leading-5 text-text-000',
+                        unconfirmed
+                          ? 'select-text whitespace-pre-wrap [overflow-wrap:anywhere]'
+                          : 'truncate'
+                      )}
+                      title={preview}
+                    >
                       {preview}
                     </p>
                     {item.attachmentCount > 0 ? (
@@ -324,72 +523,28 @@ const ComposerMessageQueueContent = ({
                         {t('Attachments: {{count}}', { count: item.attachmentCount })}
                       </p>
                     ) : null}
-                    {item.error ? (
-                      <p
-                        data-queue-error
-                        className="mt-0.5 text-[11px] leading-4 text-status-failure-foreground"
-                      >
-                        {queueErrorText(t, item.error)}
-                      </p>
-                    ) : item.deferredUntilIdle ? (
-                      <p className="mt-0.5 text-[11px] leading-4 text-text-300">
-                        {t('Queued message will send after the current run finishes.')}
-                      </p>
+                    {failure ? (
+                      <div className="text-[11px] leading-4 text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                        {failure.detail ? (
+                          <details>
+                            <summary
+                              data-queue-error
+                              className="cursor-pointer"
+                              title={t('Error details')}
+                            >
+                              {failure.message}
+                            </summary>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-text-300">
+                              {redactSensitiveText(failure.detail)}
+                            </p>
+                          </details>
+                        ) : (
+                          <p data-queue-error>{failure.message}</p>
+                        )}
+                      </div>
                     ) : null}
                   </div>
-
-                  <div className="flex items-center justify-end gap-0.5">
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'gap-1 whitespace-nowrap')}
-                      disabled={busy}
-                      aria-busy={busy || undefined}
-                      aria-label={
-                        item.phase === 'interrupting'
-                          ? t('Stopping…')
-                          : item.phase === 'sending'
-                            ? t('Sending…')
-                            : t('Send now')
-                      }
-                      onClick={() => void actions.sendNow(item.id)}
-                    >
-                      {busy ? (
-                        <Loader2
-                          className="size-3.5 animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Send className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                      )}
-                      <span className="hidden whitespace-nowrap sm:inline">
-                        {item.phase === 'interrupting'
-                          ? t('Stopping…')
-                          : item.phase === 'sending'
-                            ? t('Sending…')
-                            : t('Send now')}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'w-7 px-0')}
-                      disabled={busy}
-                      aria-label={t('Edit queued message {{index}}', { index: index + 1 })}
-                      title={t('Edit queued message')}
-                      onClick={() => actions.edit(item.id)}
-                    >
-                      <Pencil className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={cn(queueActionClassName, 'w-7 px-0')}
-                      disabled={busy}
-                      aria-label={t('Remove queued message {{index}}', { index: index + 1 })}
-                      title={t('Remove queued message')}
-                      onClick={() => actions.remove(item.id)}
-                    >
-                      <Trash2 className="size-3.5" strokeWidth={2} aria-hidden="true" />
-                    </button>
-                  </div>
+                  <QueueRowActions item={item} index={index} actions={actions} />
                 </li>
               )
             })}
@@ -400,7 +555,7 @@ const ComposerMessageQueueContent = ({
       <span className="sr-only" aria-live="polite">
         {queueAnnouncementText(t, announcement)}
       </span>
-    </>
+    </TooltipProvider>
   )
 }
 

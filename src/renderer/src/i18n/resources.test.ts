@@ -145,6 +145,7 @@ const PLURAL_CATEGORIES = new Set(['zero', 'one', 'two', 'few', 'many', 'other']
 const CONTEXT_SUFFIXES = new Set([
   'readingStatus',
   'ago',
+  'audit',
   'duration',
   'files',
   'inUse',
@@ -946,7 +947,6 @@ describe('mandatory product glossary', () => {
       deny: de.renderer['Deny'],
       detachConnector: de.renderer['Detach connector'],
       dropReferences: de.renderer['Drop reference files'],
-      editSpecialist: de.renderer['Edit specialist'],
       installSpecialist: de.renderer['Install Specialist'],
       open: de.renderer.Open,
       openPlan: de.renderer['Open plan, step {{completed}} of {{steps}}'],
@@ -986,7 +986,6 @@ describe('mandatory product glossary', () => {
       deny: 'Ablehnen',
       detachConnector: 'Konnektorzuordnung aufheben',
       dropReferences: 'Referenzdateien hier ablegen',
-      editSpecialist: 'Spezialist bearbeiten',
       installSpecialist: 'Spezialist installieren',
       open: 'Öffnen',
       openPlan: 'Plan öffnen, Schritt {{completed}} von {{steps}}',
@@ -1104,7 +1103,6 @@ describe('mandatory product glossary', () => {
       openXaiVerification: de.renderer['Open xAI verification'],
       revokeAllPermissions: de.renderer['Revoke all {{scope}}{{family}} permissions'],
       uploadSkillFile: de.renderer['Upload a SKILL.md or text file'],
-      browseMarketplace: de.renderer['Browse Marketplace'],
       continueInstallation: de.renderer['Continue installation'],
       resume: de.renderer.Resume,
       validate: de.renderer.Validate,
@@ -1131,7 +1129,6 @@ describe('mandatory product glossary', () => {
       openXaiVerification: 'xAI-Verifizierung öffnen',
       revokeAllPermissions: 'Alle {{scope}}{{family}}-Berechtigungen widerrufen',
       uploadSkillFile: 'SKILL.md- oder Textdatei hochladen',
-      browseMarketplace: 'Marktplatz durchsuchen',
       continueInstallation: 'Installation fortsetzen',
       resume: 'Fortsetzen',
       validate: 'Prüfen',
@@ -1698,31 +1695,23 @@ describe('mandatory product glossary', () => {
 
     expect(malformedTableRows).toEqual([])
     expect(readme).not.toMatch(/Fertigkeit|Anschl(?:uss|üsse)/u)
-    expect(readme).not.toMatch(/\b(?:Skill|Connector|Subagent|Shell)\b|Active-Agent-Framework/u)
+    expect(readme).not.toMatch(/\b(?:Skills?|Connector|Subagent|Shell)\b|Active-Agent-Framework/u)
     expect(readme).not.toMatch(/\bAnrufe\b|Turnusbezogene/u)
     expect(readme).not.toMatch(/Ã|Â|â€|�/u)
     // The README is an onboarding overview; detailed provider catalogs and old feature
     // inventories were intentionally removed. Keep glossary/structure checks, not stale copy.
     for (const heading of [
       '🚀 Schnellstart',
-      'Produkttour',
       'Benchmark-Ergebnisse',
-      'Kernkompetenzen',
-      'Modellanbieter',
+      'Was können Sie mit AIPOCH Open-Science tun?',
+      'Ein Forschungsprotokoll zum Teilen, ein Film zum Anschauen',
       'Daten, Berechtigungen und Vertrauen',
-      'Entwicklung & Verpackung',
+      'Entwicklerleitfäden',
       'Häufig gestellte Fragen'
     ]) {
       expect(readme).toContain(`## ${heading}`)
     }
-    for (const term of [
-      'Fähigkeiten',
-      'Konnektoren',
-      'Befehlszeile',
-      'CodeBuddy',
-      'SSH',
-      'Slurm'
-    ]) {
+    for (const term of ['Fähigkeiten', 'Konnektoren', 'Befehlszeile', 'SSH', 'Slurm']) {
       expect(readme).toContain(term)
     }
     const rootPackage = JSON.parse(
@@ -2036,7 +2025,8 @@ describe('mandatory product glossary', () => {
       'Anthropic approx.': 'Estimation Anthropic',
       'Clear all session grants': 'Révoquer toutes les autorisations de la session',
       'Grant folder…': "Autoriser l'accès à un dossier…",
-      'Grant this folder': "Autoriser l'accès à ce dossier",
+      'Grant read-only access': 'Autoriser la lecture seule',
+      'Grant read & write access': 'Autoriser la lecture et l’écriture',
       'Close Provenance': 'Fermer le panneau de provenance',
       'Go to home': 'Accéder au dossier personnel',
       'Go-to locations': 'Accès rapides',
@@ -2057,7 +2047,6 @@ describe('mandatory product glossary', () => {
       Image: 'Image',
       'Copy command': 'Copier la commande',
       'Data location': 'Emplacement des données',
-      'Edit specialist': 'Modifier le spécialiste',
       'Recent files': 'Fichiers récents',
       'Search messages, projects, files and Library…':
         'Rechercher des messages, projets, fichiers et dans la bibliothèque…',
@@ -2103,7 +2092,7 @@ describe('mandatory product glossary', () => {
       'Notebook runtime',
       'Notebook runtime (optional)',
       'Notebook runtimes',
-      'The selection is saved, but the Agent runtime has not applied it yet. Your draft and queued messages are preserved.',
+      'Check the required runtime, files and permissions, then retry.',
       'Set up the agent runtime',
       'Setting up the notebook runtime — wait for it to finish, or cancel it, to continue.',
       'Setting up {{language}} runtime',
@@ -2236,6 +2225,7 @@ describe('mandatory product glossary', () => {
     /ssh-agent/g,
     /setup-token/g,
     /\bopen-science\b/g,
+    /\bskills\.sh\b/g,
     /\bRemote\.It\b/g,
     oauthIdentifierPattern,
     /\bZIP\b/g,
@@ -2432,7 +2422,7 @@ describe('mandatory product glossary', () => {
   })
 
   const credentialTokenSource = [
-    /\b(?:Claude|GitHub|OAuth|setup|saved|replacement|access)\s+tokens?\b/i,
+    /\b(?:API|AI Gateway|Claude|GitHub|OAuth|setup|saved|replacement|access)\s+tokens?\b/i,
     /\b(?:paste|save|remove|use|manage|prefer|exclude|read)\b[^.]*\btokens?\b/i,
     /\btokens?\s+(?:verified|verification|excluded)\b/i,
     /^Token:/
@@ -2921,8 +2911,8 @@ describe('Russian catalog quality', () => {
     ['{{count}} more messages_many', 'Ещё {{count}} сообщений'],
     ['{{count}} more messages_other', 'Ещё {{count}} сообщения'],
     [
-      'Run jobs on a remote SSH host, or manage hosts.',
-      'Выполнять задания на удалённом узле по SSH или управлять узлами.'
+      'This removes the target from Compute settings and all sessions.',
+      'Цель будет удалена из настроек вычислений и из всех сеансов.'
     ],
     ['Enable {{name}}', 'Включить {{name}}'],
     ['Disable {{name}}', 'Отключить {{name}}'],
@@ -3216,7 +3206,8 @@ describe('Korean safety copy', () => {
     ['Allow for this project', '이 프로젝트에서 허용'],
     ['Clear all session grants', '모든 세션 권한 지우기'],
     ['Grant folder…', '폴더 권한 부여…'],
-    ['Grant this folder', '이 폴더에 권한 부여'],
+    ['Grant read-only access', '읽기 전용 권한 부여'],
+    ['Grant read & write access', '읽기 및 쓰기 권한 부여'],
     ['*.internal.example, 10.0.0.0/8', '*.internal.example, 10.0.0.0/8'],
     ['Approval applies to this call only.', '승인은 이 호출에만 적용됩니다.'],
     ['This call only', '이 호출만'],
@@ -5019,9 +5010,11 @@ const NOT_TRANSLATABLE = new Set([
   'PubMed',
   'Crossref',
   // Provider brand names rendered inside decorative/internal SVG marks.
+  'AIPOCH',
   'Claude',
   'Codex',
   'opencode',
+  'Pi',
   'Nvidia',
   'TencentCloud',
   // A literal DOI example; translating its suffix would change the identifier.

@@ -1,15 +1,27 @@
+import type { PendingElicitationRequest } from '../../../shared/acp'
+import { matchesElicitationPrompt } from '../../../shared/elicitation'
 import { hasPendingSandboxNetworkApproval } from '../../../shared/sandbox-network-approval'
 import {
   deriveSessionAttention,
+  latestTurnPromptIds,
   projectSessionAttention
 } from '../../../shared/session-persistence'
 import type { SessionAttention } from '../../../shared/session-attention-contract'
-import type { PersistedChatSession, SessionWaitReason } from '../../../shared/session-persistence'
+import type {
+  PersistedChatSession,
+  SessionDeletionResult,
+  SessionWaitReason
+} from '../../../shared/session-persistence'
 import type { SessionInteractionState } from './session-interaction-contract'
 import type { ChatSession, SessionStatus } from './session-store-contract'
 export type { SessionInteractionState } from './session-interaction-contract'
 
 export type { SessionWaitReason } from '../../../shared/session-persistence'
+
+export const sessionDeletionError = (
+  result: Extract<SessionDeletionResult, { status: 'failed' }>
+): 'runtime' | 'detached' | 'persistence' =>
+  result.reason === 'runtime' && result.runtimeDetached ? 'detached' : result.reason
 
 export type SessionBlockingInteraction = 'permission' | 'credential' | 'elicitation' | 'plan'
 
@@ -33,7 +45,6 @@ export type SessionActionabilityFacts = Readonly<{
   credentialPending?: boolean
   elicitationPending?: boolean
   planPending?: boolean
-  allowPendingSessionRetry?: boolean
 }>
 
 export type SessionActionabilityProjection = Readonly<{
@@ -63,14 +74,24 @@ type SessionInteractionSource = Readonly<{
   liveInteractionState?: ChatSession['liveInteractionState']
   runtimeContext?: ChatSession['runtimeContext']
   activities?: readonly {
+    id?: string
+    promptMessageId?: string
     elicitation?: {
       state: string
-      durable?: { kind: string }
+      durable?: {
+        kind: string
+        promptMessageId?: string
+        provenanceContext?: { messageBranchId?: string }
+      }
+      continuationPending?: boolean
+      continuationRecovery?: unknown
     }
   }[]
-  activeRun?: unknown
+  activeRun?: Pick<NonNullable<ChatSession['activeRun']>, 'promptMessageId'>
   agentPromptInFlight?: boolean
   isPending?: boolean
+  pendingRetryable?: boolean
+  pendingBindingSessionId?: string
   pendingHistoryReplay?: unknown
   attention?: SessionAttention
   messages?: PersistedChatSession['messages']
@@ -99,6 +120,31 @@ export const isSessionWaitReason = (status: string): status is SessionWaitReason
   status === 'waiting-permission' ||
   status === 'waiting-for-user' ||
   status === 'waiting-plan-approval'
+
+export const pendingBindingTarget = (session: ChatSession): string | undefined =>
+  session.isPending ? session.pendingBindingSessionId : undefined
+
+export const pendingBindingSessionIds = (sessions: readonly ChatSession[]): Set<string> => {
+  const ids = new Set<string>()
+  for (const session of sessions) {
+    const target = pendingBindingTarget(session)
+    if (target) ids.add(target)
+  }
+  return ids
+}
+
+// Decide again at publication because the catalog may change during a history read.
+export const resolvePendingBindingBaseline = (
+  existing: ChatSession | undefined,
+  prepared: PersistedChatSession
+): 'use-existing' | 'use-prepared' | 'reload-newer' | 'mismatch' => {
+  if (!existing) return 'use-prepared'
+  if (existing.projectId !== prepared.projectId || existing.id !== prepared.id) return 'mismatch'
+  const current = existing.revision ?? 0
+  const baseline = prepared.revision ?? 0
+  if (existing.contentLoaded === false) return current > baseline ? 'reload-newer' : 'use-prepared'
+  return current >= baseline ? 'use-existing' : 'use-prepared'
+}
 
 export const sessionAwaitsHistoryReplay = (
   session: Pick<SessionInteractionSource, 'isPending' | 'pendingHistoryReplay'> | undefined
@@ -142,6 +188,146 @@ export const resolveSessionInteractionStatus = (
   return session.activeRun || session.agentPromptInFlight ? 'running' : 'idle'
 }
 
+// Historical requests can arrive before their activity. Unknown ownership keeps the wait.
+export const isCurrentQuestionBranch = (
+  session: Pick<SessionInteractionSource, 'conversationGraph'>,
+  toolCallId: string | undefined,
+  durable: { provenanceContext?: { messageBranchId?: string } } | undefined
+): boolean => {
+  const graph = session.conversationGraph
+  if (!graph) return true
+  const activeBranch = graph.frames.find(
+    (frame) => frame.id === graph.activeFrameId
+  )?.activeBranchId
+  const owner =
+    durable?.provenanceContext?.messageBranchId ??
+    graph.activities.find((activity) => activity.id === toolCallId)?.messageBranchId
+  return !activeBranch || !owner || owner === activeBranch
+}
+
+export const isCurrentSavedQuestion = (
+  session: SessionInteractionSource,
+  activity: NonNullable<SessionInteractionSource['activities']>[number]
+): boolean => {
+  if (!isCurrentQuestionBranch(session, activity.id, activity.elicitation?.durable)) return false
+  const activePromptId = session.activeRun?.promptMessageId
+  const currentPromptIds = activePromptId
+    ? new Set([activePromptId])
+    : latestTurnPromptIds(session.messages ?? [])
+  const authority = session.conversationGraph?.activities.find(({ id }) => id === activity.id)
+  return matchesElicitationPrompt(authority ?? activity, currentPromptIds)
+}
+
+export const isImportedSession = (session: ChatSession): boolean =>
+  Boolean(session.packageOrigin) ||
+  (session.contentLoaded === false && session.id.startsWith('import-'))
+
+export const pendingWorkspaceElicitations = (
+  session: ChatSession | undefined
+): PendingElicitationRequest[] => {
+  if (!session || isImportedSession(session)) return []
+  const requests = (session.activities ?? []).flatMap((activity) => {
+    const elicitation = activity.elicitation
+    return elicitation &&
+      (elicitation.state === 'pending' ||
+        elicitation.continuationRecovery ||
+        (elicitation.continuationPending &&
+          (elicitation.state === 'answered' || elicitation.state === 'declined'))) &&
+      elicitation.durable &&
+      isCurrentSavedQuestion(session, activity)
+      ? [
+          {
+            requestId: elicitation.durable.requestId,
+            sessionId: session.id,
+            toolCallId: activity.id,
+            message: elicitation.message,
+            fields: elicitation.fields,
+            durable: elicitation.durable
+          }
+        ]
+      : []
+  })
+  // A recorded pending projection can outlive its request. Only a live wait, a recoverable
+  // Session wait, or Main's current durable question while its live request is lost may reserve
+  // the composer. Observer projections and running/idle/error history cannot.
+  const mainDurableRecovery =
+    session.runtimeTranscriptOwner === 'main' &&
+    session.status === 'running' &&
+    session.liveInteractionState?.presentationOnly !== true &&
+    !session.error &&
+    !session.resumeRecovery &&
+    requests.length > 0
+  const waiting =
+    session.liveInteractionState?.elicitation ||
+    ((session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
+      session.interactionState?.elicitation !== false) ||
+    mainDurableRecovery
+  return waiting ? requests : []
+}
+
+export const resolveWorkspaceElicitation = (
+  activeSession: ChatSession | undefined,
+  pendingElicitations: readonly PendingElicitationRequest[] = []
+): {
+  sessionPendingElicitations: PendingElicitationRequest[]
+  pendingElicitationRequest: PendingElicitationRequest | undefined
+  elicitationPending: boolean | undefined
+} => {
+  const sessionPendingElicitations =
+    activeSession && !isImportedSession(activeSession)
+      ? pendingElicitations.filter((request) => request.sessionId === activeSession.id)
+      : []
+  // Runtime requests and activity events can reach the renderer in either order. Whichever arrives
+  // first must reserve the single bottom interaction lane so the ordinary composer never competes
+  // with a question that is waiting for an answer. A projection without a live request is
+  // actionable only when its durable context can reconstruct that request.
+  const livePendingElicitationRequest = sessionPendingElicitations.find((request) => {
+    if (!activeSession) return false
+    const activity = activeSession.activities?.find(({ id }) => id === request.toolCallId)
+    if (activity?.elicitation && activity.elicitation.state !== 'pending') return false
+    return isCurrentSavedQuestion(activeSession, {
+      id: request.toolCallId,
+      promptMessageId: activity?.promptMessageId,
+      elicitation: {
+        state: 'pending',
+        durable: request.durable ?? activity?.elicitation?.durable
+      }
+    })
+  })
+  const pendingElicitationRequest: PendingElicitationRequest | undefined =
+    livePendingElicitationRequest ?? pendingWorkspaceElicitations(activeSession)[0]
+  // A wait without request details may still belong to the current turn.
+  return {
+    sessionPendingElicitations,
+    pendingElicitationRequest,
+    elicitationPending: pendingElicitationRequest
+      ? true
+      : sessionPendingElicitations.length
+        ? false
+        : undefined
+  }
+}
+
+const hasOnlyHistoricalQuestions = (session: SessionInteractionSource): boolean => {
+  // Hydration projects only activities on this branch into the flat list. Read the
+  // graph as well, preferring newer flat activity state for the same tool call.
+  const flat = session.activities ?? []
+  const projectedIds = new Set(flat.map(({ id }) => id))
+  const questions = [
+    ...flat,
+    ...(session.conversationGraph?.activities.filter(({ id }) => !projectedIds.has(id)) ?? [])
+  ].filter(
+    ({ elicitation }) =>
+      elicitation?.state === 'pending' ||
+      elicitation?.continuationPending ||
+      elicitation?.continuationRecovery
+  )
+  return (
+    questions.length > 0 &&
+    questions.every((activity) => !isCurrentSavedQuestion(session, activity))
+  )
+}
+
 const actionAvailability = (
   disabledReason: SessionActionDisabledReason | undefined
 ): SessionActionAvailability =>
@@ -163,7 +349,25 @@ export const projectSessionActionability = (
 ): SessionActionabilityProjection => {
   const isImported = Boolean(session.packageOrigin)
   const interactionState = inferSessionInteractionState(session)
-  const status = resolveSessionInteractionStatus(session, interactionState)
+  const sessionAwaitsAnswer =
+    interactionState.elicitation || session.liveInteractionState?.elicitation === true
+  const elicitationPending =
+    facts.elicitationPending ??
+    (session.liveInteractionState?.elicitation === true ||
+      (interactionState.elicitation && !hasOnlyHistoricalQuestions(session)))
+  const status =
+    sessionAwaitsAnswer && !elicitationPending
+      ? resolveSessionInteractionStatus(
+          session,
+          {
+            ...interactionState,
+            permission:
+              interactionState.permission || session.liveInteractionState?.permission === true,
+            elicitation: false
+          },
+          false
+        )
+      : resolveSessionInteractionStatus(session, interactionState)
   const statusWaitReason = isSessionWaitReason(status) ? status : facts.presentedWaitReason
   const waitReason =
     facts.rootPermissionPending === true
@@ -189,9 +393,6 @@ export const projectSessionActionability = (
     (facts.rootPermissionPending ??
       (interactionState.permission || session.liveInteractionState?.permission === true))
   const credentialPending = facts.credentialPending === true
-  const elicitationPending =
-    facts.elicitationPending ??
-    (interactionState.elicitation || session.liveInteractionState?.elicitation === true)
   const planPending = facts.planPending ?? interactionState.plan
   const blockingInteraction: SessionBlockingInteraction | undefined = permissionPending
     ? 'permission'
@@ -204,16 +405,15 @@ export const projectSessionActionability = (
           : undefined
   const interactionDisabledReason = disabledReasonForInteraction(blockingInteraction)
   const historyReplayPending = Boolean(session.pendingHistoryReplay)
-  // A failed creation keeps isPending until retry binds the provider. It no longer owns
-  // initialization: allow the user to repair its configuration and submit that retry.
-  const creationPending = Boolean(session.isPending) && session.status !== 'error'
+  const creationPending =
+    Boolean(session.isPending) &&
+    (!session.pendingRetryable || Boolean(session.pendingBindingSessionId))
   const sessionPending = creationPending || historyReplayPending
-  const turnDisabledReason =
-    creationPending && !facts.allowPendingSessionRetry
-      ? 'session-pending'
-      : running
-        ? 'session-running'
-        : interactionDisabledReason
+  const turnDisabledReason = creationPending
+    ? 'session-pending'
+    : running
+      ? 'session-running'
+      : interactionDisabledReason
   const revisionDisabledReason = running ? 'session-running' : interactionDisabledReason
   const attentionDisabledReason =
     interactionDisabledReason ??
@@ -287,3 +487,8 @@ export const projectSessionActionability = (
     }
   }
 }
+
+export const isSessionDeletionAllowed = (session: ChatSession): boolean =>
+  (!session.isPending && !session.firstPromptDraft) ||
+  (session.pendingRetryable === true &&
+    projectSessionActionability(session).activity === 'inactive')

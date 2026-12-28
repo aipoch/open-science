@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const item = (
   text: string,
@@ -79,17 +77,21 @@ it('recovers split small-caps parent labels for a six-column table', () => {
     [],
     []
   )
-  expect(result.grid[0]).toEqual(['VIDEO', 'FRAME', 'RUNTIME (secs)', '', '', ''])
+  expect(result.grid[0]).toEqual(['', '', 'VIDEO', 'FRAME', 'RUNTIME (secs)', ''])
   expect(result.grid[1]).toEqual(['NAME', 'COUNT', 'LRMC', '', 'ScaledGD', ''])
   expect(result.unassigned).toEqual([])
-  expect(result.repairs).toContain('small-caps-header-text-recovered')
+  expect(
+    result.cells
+      .filter((cell: { row: number; text: string }) => cell.row === 0 && cell.text)
+      .map((cell: { column: number }) => cell.column)
+  ).toEqual([2, 3, 4])
 })
 
 it('recovers a clipped three-group resolution header above runtime and loss leaves', () => {
   const tokens = [
-    item('400', 105, 5),
+    item('320', 105, 5),
     item('×', 130, 5, 5),
-    item('400', 140, 5),
+    item('480', 140, 5),
     item('1000', 305, 5),
     item('×', 350, 5, 5),
     item('1000', 360, 5),
@@ -123,14 +125,18 @@ it('recovers a clipped three-group resolution header above runtime and loss leav
     [],
     []
   )
-  expect(result.grid[0].slice(1)).toEqual(['400 × 400', '', '1000 × 1000', '', '2000 × 2000', ''])
+  expect(result.grid[0].slice(1)).toEqual(['320 × 480', '', '1000 × 1000', '', '2000 × 2000', ''])
   expect(result.unassigned).toEqual([])
-  expect(result.repairs).toContain('clipped-resolution-header-recovered')
+  expect(
+    result.cells.filter(
+      (cell: { row: number; colSpan: number }) => cell.row === 0 && cell.colSpan === 2
+    )
+  ).toHaveLength(3)
 })
 
-it('recovers the criterion parent over inclusion and exclusion leaves', () => {
+it('assigns a corrected header label only to its measured column', () => {
   const tokens = [
-    item('Type of Creterion', 105, 5, 80),
+    item('Type of Criterion', 105, 5, 80),
     item('No', 5, 20),
     item('Inclusion', 105, 20),
     item('Exclusion', 205, 20),
@@ -147,8 +153,10 @@ it('recovers the criterion parent over inclusion and exclusion leaves', () => {
     [],
     []
   )
-  expect(result.grid[0]).toEqual(['', 'Type of Creterion', '', ''])
+  expect(result.grid[0]).toEqual(['', 'Type of Criterion', '', ''])
   expect(result.grid[1]).toEqual(['No', 'Inclusion', 'Exclusion', 'Description'])
   expect(result.unassigned).toEqual([])
-  expect(result.repairs).toContain('source-criterion-parent-header-recovered')
+  expect(
+    result.cells.find((cell: { text: string }) => cell.text === 'Type of Criterion').colSpan
+  ).toBe(1)
 })

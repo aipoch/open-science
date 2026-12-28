@@ -141,7 +141,7 @@ describe('session deletion finalizers', () => {
     expect(clearBinding).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['authority', 'projection', 'permissions', 'binding', 'none'] as const)(
+  it.each(['authority', 'projection', 'permissions', 'binding', 'attachments', 'none'] as const)(
     'preserves the commit boundary and attempts finalizers after %s failure',
     async (failurePhase) => {
       const failure = new Error(`injected ${failurePhase} failure`)
@@ -159,11 +159,18 @@ describe('session deletion finalizers', () => {
         calls.push('binding')
         if (failurePhase === 'binding') throw failure
       })
-      // These are the two wrappers used by the production composition root, in the same order.
+      const removeAttachments = vi.fn(async () => {
+        calls.push('attachments')
+        if (failurePhase === 'attachments') throw Object.assign(failure, { code: 'EACCES' })
+      })
+      const commitSessionDeletion = vi.fn(async () => {})
       const deleteSession = vi.fn(
         withSessionDeletionCleanup(
-          withSessionDeletionCleanup(deleteAuthority, prunePermissions),
-          clearBinding
+          withSessionDeletionCleanup(
+            withSessionDeletionCleanup(deleteAuthority, prunePermissions),
+            clearBinding
+          ),
+          removeAttachments
         )
       )
       const owner = new SessionDeletionOwner({
@@ -174,6 +181,11 @@ describe('session deletion finalizers', () => {
         persistence: {
           deleteSession: ({ projectId, sessionId }) => deleteSession(projectId, sessionId)
         },
+        backgroundResults: {
+          prepareSessionDeletion: vi.fn(),
+          abortSessionDeletion: vi.fn(),
+          commitSessionDeletion
+        },
         log: { warn: vi.fn() }
       })
       const request = { projectId: 'project-a', sessionId: 'session-1' }
@@ -183,9 +195,13 @@ describe('session deletion finalizers', () => {
       if (failurePhase === 'authority') {
         expect(result).toEqual({ status: 'failed', reason: 'persistence', runtimeDetached: true })
         expect(calls).toEqual(['authority'])
+        expect(commitSessionDeletion).not.toHaveBeenCalled()
         await expect(deleteSession.mock.results[0].value).rejects.toBe(failure)
       } else {
-        expect.soft(calls).toEqual(['authority', 'permissions', 'binding'])
+        expect.soft(calls).toEqual(['authority', 'permissions', 'binding', 'attachments'])
+        expect
+          .soft(commitSessionDeletion)
+          .toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect.soft(prunePermissions).toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect.soft(clearBinding).toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect(result).toEqual({
@@ -215,6 +231,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn(),
@@ -241,6 +258,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -284,6 +302,7 @@ describe('session persistence IPC handlers', () => {
       {
         loadAll: vi.fn(),
         loadOne: vi.fn(),
+        loadHistoryPage: vi.fn(),
         saveSession,
         deleteSession: vi.fn(),
         saveManifest: vi.fn()
@@ -311,6 +330,7 @@ describe('session persistence IPC handlers', () => {
       {
         loadAll: vi.fn(),
         loadOne: vi.fn(),
+        loadHistoryPage: vi.fn(),
         saveSession: vi.fn().mockResolvedValue({ created: false, session }),
         setDelegationPolicy: vi.fn().mockResolvedValue(session),
         updateArchive: vi.fn().mockResolvedValue(session),
@@ -630,6 +650,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -643,6 +664,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession,
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -680,6 +702,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -693,6 +716,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession,
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -730,10 +754,11 @@ describe('session persistence IPC handlers', () => {
         }
       ]
     })
-    // Only a prepare-prompt save hands Main the caller lease its receipt must follow.
+    // Preparation retains the operation lifetime and the stable document identity for Stop.
     expect(saveSession).toHaveBeenCalledWith(session, expect.anything(), {
       taskRunCommit: false,
-      callerSignal: expect.any(AbortSignal)
+      callerSignal: expect.any(AbortSignal),
+      callerDocument: expect.any(Object)
     })
 
     saveSession.mockClear()
@@ -982,6 +1007,7 @@ describe('session persistence IPC handlers', () => {
     const repository = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockResolvedValue({ created: false, session: createSession() }),
       deleteSession: vi.fn().mockRejectedValueOnce(new Error('repository failed')),
       saveManifest: vi.fn().mockResolvedValue(undefined)
@@ -1003,6 +1029,7 @@ describe('session persistence IPC handlers', () => {
     const repository = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockResolvedValue({ created: false, session: createSession() }),
       deleteSession: vi.fn(async () => {
         order.push('session')
@@ -1077,6 +1104,7 @@ describe('session persistence IPC handlers', () => {
       'sessions:load-usage',
       'sessions:search-messages',
       'sessions:load-one',
+      'sessions:load-history-page',
       'sessions:list-runtime-terminal-failures',
       'sessions:save-session',
       'sessions:save-manifest',
@@ -1121,6 +1149,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1133,6 +1162,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -1153,6 +1183,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1165,6 +1196,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(async () => {
         order.push('saved')
         return { created: false, session }
@@ -1190,6 +1222,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1202,6 +1235,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -1226,6 +1260,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockResolvedValue({ created: false, session: createSession() }),
       deleteSession: vi.fn().mockResolvedValue(undefined),
       saveManifest: vi.fn().mockResolvedValue(undefined)
@@ -1244,6 +1279,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockRejectedValue(failure),
       deleteSession: vi.fn().mockResolvedValue(undefined),
       saveManifest: vi.fn().mockResolvedValue(undefined)
@@ -1261,6 +1297,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1273,6 +1310,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockRejectedValue(conflict),
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -1298,6 +1336,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1310,6 +1349,7 @@ describe('session persistence IPC handlers', () => {
       list: vi.fn(),
       loadUsage: vi.fn(),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockRejectedValue(failure),
       setDelegationPolicy: vi.fn(),
       updateArchive: vi.fn(),
@@ -1335,6 +1375,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn().mockResolvedValue({ created: false, session }),
       deleteSession: vi.fn(),
       saveManifest: vi.fn()
@@ -1373,6 +1414,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(async () => {
         await savePending
         return { created: false, session }
@@ -1396,6 +1438,7 @@ describe('session persistence IPC handlers', () => {
     const repository: SessionPersistenceBackend = {
       loadAll: vi.fn().mockResolvedValue({ sessions: [], manifest: { version: 1 as const } }),
       loadOne: vi.fn(),
+      loadHistoryPage: vi.fn(),
       saveSession: vi.fn(async () => {
         durableReadable = true
         return { created: true, session }

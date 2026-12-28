@@ -1,5 +1,20 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
+import { SpeechSelector } from './SpeechModelSettings'
+import { useSpeechModels } from './use-speech-models'
+import { ImageModelSelector } from './ImageModelSettings'
+import { useImageModelSettings } from './use-image-model-settings'
 import type { TFunction } from 'i18next'
-import { Captions, ChevronRight, Eye, SearchCheck, Workflow, type LucideIcon } from 'lucide-react'
+import {
+  AudioLines,
+  Captions,
+  ChevronRight,
+  Eye,
+  ImagePlus,
+  SearchCheck,
+  WandSparkles,
+  Workflow,
+  type LucideIcon
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -9,11 +24,13 @@ import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings
 import {
   buildConfiguredModelCatalog,
   configuredModelKey,
+  resolveEffectiveCatalogModel,
   type ConfiguredModelCatalogEntry
 } from '../../../../shared/configured-model-catalog'
 import { type ReasoningEffort } from '../../../../shared/model-preference-contract'
 import {
   resolveReasoningEffortControl,
+  type ReasoningEffortOption,
   type ReasoningEffortProfile
 } from '../../../../shared/reasoning-effort'
 import { resolveProviderReasoningEffortProfile } from '../../../../shared/provider-reasoning-effort'
@@ -21,6 +38,7 @@ import { resolveProviderReasoningEffortProfile } from '../../../../shared/provid
 import type { ProviderView } from '../../../../shared/settings'
 import { SettingsSection } from './SettingsLayout'
 import {
+  PromptOptimizationModelSelect,
   ReviewerModelSelect,
   SessionDetailsModelSelect,
   SubagentModelSelect,
@@ -29,7 +47,14 @@ import {
 import { providerKindKey } from './provider-form-value'
 import { ProviderKindIcon } from './provider-icons'
 
-type ScenarioId = 'session-details' | 'subagent' | 'reviewer' | 'vision'
+type ScenarioId =
+  | 'text-to-speech'
+  | 'image-generation'
+  | 'session-details'
+  | 'subagent'
+  | 'reviewer'
+  | 'vision'
+  | 'prompt-optimization'
 
 // One-line summary of a scenario's routing policy, derived from the same catalog the in-row
 // selectors use so the row and the expanded selector never disagree on availability.
@@ -41,7 +66,7 @@ type ScenarioSummary =
       model: string
       providerName: string
       providerKind: string
-      effortLabel: string
+      effortLabel?: string
     }>
   | Readonly<{
       kind: 'unavailable'
@@ -49,13 +74,36 @@ type ScenarioSummary =
       providerId: string
       providerName?: string
       providerKind?: string
-      effortLabel: string
+      effortLabel?: string
     }>
 
 // Badge labels must match what the paired control displays: the per-scenario select projects the
 // stored intent onto the provider's effort ladder (an unsupported slot approximates to the nearest
 // level), so a raw intent→label map would drift from the control whenever the ladder lacks the
 // stored slot. Callers must pass a supported profile; 'default' mirrors the control's own label.
+const translateEffortLabel = (
+  value: ReasoningEffortOption['value'],
+  fallbackLabel: string,
+  t: TFunction
+): string => {
+  switch (value) {
+    case 'none':
+      return t('None')
+    case 'low':
+      return t('Low')
+    case 'medium':
+      return t('Medium')
+    case 'high':
+      return t('High')
+    case 'xhigh':
+      return t('XHigh')
+    case 'max':
+      return t('Max')
+    default:
+      return fallbackLabel
+  }
+}
+
 const resolveProjectedEffortLabel = (
   intent: ReasoningEffort,
   profile: Extract<ReasoningEffortProfile, { supported: true }>,
@@ -65,7 +113,7 @@ const resolveProjectedEffortLabel = (
   const control = resolveReasoningEffortControl(intent, profile)
   const selected = control.options.find((option) => option.value === control.selectedValue)
   // Defensive only: every slot value appears in control.options, so selected is always found.
-  return selected ? t(selected.label) : t('Default')
+  return selected ? translateEffortLabel(selected.value, selected.label, t) : t('Default')
 }
 
 const resolveFixedSummary = (
@@ -88,7 +136,7 @@ const resolveFixedSummary = (
         kind: 'fixed',
         model: entry.label,
         providerName: entry.providerName,
-        providerKind: providerKindKey(entry.providerType, entry.vendorId),
+        providerKind: providerKindKey(entry.providerType, entry.vendorId, entry.localPresetId),
         effortLabel
       }
     : {
@@ -99,7 +147,11 @@ const resolveFixedSummary = (
         ...(provider
           ? {
               providerName: provider.name,
-              providerKind: providerKindKey(provider.type, provider.vendorId)
+              providerKind: providerKindKey(
+                provider.type,
+                provider.vendorId,
+                provider.localPresetId
+              )
             }
           : {}),
         effortLabel
@@ -111,23 +163,8 @@ const resolveInheritedEffortLabel = (
   provider: ProviderView | undefined,
   model: string | undefined,
   t: TFunction
-): string => {
-  if (!model) {
-    switch (intent) {
-      case 'default':
-        return t('Default')
-      case 'low':
-        return t('Low')
-      case 'medium':
-        return t('Medium')
-      case 'high':
-        return t('High')
-      case 'xhigh':
-        return t('XHigh')
-      case 'max':
-        return t('Max')
-    }
-  }
+): string | undefined => {
+  if (!model) return undefined
   const profile = resolveProviderReasoningEffortProfile(provider, model)
   return profile.supported ? resolveProjectedEffortLabel(intent, profile, t) : t('Not supported')
 }
@@ -183,7 +220,7 @@ const ScenarioRowCluster = ({ summary }: { summary: ScenarioSummary }): React.JS
           <span className="truncate text-sm text-muted-foreground">
             {summary.model} / {t('Unavailable')}
           </span>
-          <FixedEffortBadge label={summary.effortLabel} />
+          {summary.effortLabel ? <FixedEffortBadge label={summary.effortLabel} /> : null}
           <ProviderTail
             providerKind={summary.providerKind}
             name={summary.providerName ?? summary.providerId}
@@ -194,7 +231,7 @@ const ScenarioRowCluster = ({ summary }: { summary: ScenarioSummary }): React.JS
       return (
         <>
           <span className="truncate text-sm text-foreground">{summary.model}</span>
-          <FixedEffortBadge label={summary.effortLabel} />
+          {summary.effortLabel ? <FixedEffortBadge label={summary.effortLabel} /> : null}
           <ProviderTail providerKind={summary.providerKind} name={summary.providerName} />
         </>
       )
@@ -229,6 +266,7 @@ const ScenarioModelRow = ({
       <button
         type="button"
         data-scenario-model={scenario.id}
+        data-settings-anchor={scenario.id === 'text-to-speech' ? 'model.text-to-speech' : undefined}
         aria-expanded={expanded}
         aria-controls={panelId}
         aria-label={
@@ -258,7 +296,11 @@ const ScenarioModelRow = ({
       {expanded ? (
         <div id={panelId} className="border-t border-border px-4 pb-3">
           {scenario.selector}
-          <p className="pb-1 text-[13px] leading-5 text-muted-foreground">{scenario.description}</p>
+          {scenario.description && (
+            <p className="pb-1 text-[13px] leading-5 text-muted-foreground">
+              {scenario.description}
+            </p>
+          )}
         </div>
       ) : null}
     </div>
@@ -269,9 +311,27 @@ const ScenarioModelRow = ({
 // after Vision so the image-routing and metadata-routing helpers stay adjacent.
 // Rows expand inline as an accordion — a single useState, purely local UI state — and reuse the
 // existing policy selectors unchanged, so a selection still saves optimistically through the store.
-const ScenarioModelList = (): React.JSX.Element => {
+const ScenarioModelList = ({
+  onManageSpeech,
+  onManageImages
+}: {
+  onManageSpeech?: (target: 'local' | 'services') => void
+  onManageImages?: () => void
+}): React.JSX.Element => {
+  const speech = useSpeechModels()
+  const images = useImageModelSettings()
+  const imageService = images.snapshot?.services.find(
+    (service) => service.id === images.snapshot?.imageModel?.serviceId
+  )
+  const imageVendorId =
+    imageService?.vendorId ??
+    images.snapshot?.availableProviders.find((account) => account.id === imageService?.providerId)
+      ?.vendorId
+  const imageModel = imageService?.models.find(
+    (model) => model.id === images.snapshot?.imageModel?.modelId
+  )
   const { t } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const activeModel = useSettingsStore((state) => state.activeModel)
   const claudeSubscriptionProviderId = useSettingsStore(
@@ -283,6 +343,7 @@ const ScenarioModelList = (): React.JSX.Element => {
   const sessionDetailsModel = useSettingsStore((state) => state.sessionDetailsModel)
   const reviewerModel = useSettingsStore((state) => state.reviewerModel)
   const visionModel = useSettingsStore((state) => state.visionModel)
+  const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
 
   // Accordion: at most one row open, and clicking the open row closes it. Never persisted.
   const [expanded, setExpanded] = useState<ScenarioId | null>(null)
@@ -294,6 +355,8 @@ const ScenarioModelList = (): React.JSX.Element => {
     frameworkId,
     frameworkEndpoints
   })
+  const activeProvider = providers.find((provider) => provider.id === activeProviderId)
+  const effectiveActiveModel = resolveEffectiveCatalogModel(activeProvider, activeModel, catalog)
   // Vision offers only image-capable models, so its summary resolves against the same filter.
   const visionCatalog = catalog.filter((entry) => entry.supportsImageInput)
 
@@ -333,6 +396,40 @@ const ScenarioModelList = (): React.JSX.Element => {
       selector: <VisionModelSelect />
     },
     {
+      id: 'image-generation',
+      icon: ImagePlus,
+      name: t('Image generation'),
+      description: '',
+      summary:
+        imageService && imageModel
+          ? {
+              kind: 'fixed',
+              model: imageModel.label ?? imageModel.wireModelId,
+              providerName: imageService.name,
+              providerKind: imageVendorId ? `official:${imageVendorId}` : 'custom'
+            }
+          : { kind: 'unconfigured' },
+      selector: <ImageModelSelector state={images} onManage={onManageImages ?? (() => undefined)} />
+    },
+    ...(speech.available && onManageSpeech
+      ? [
+          {
+            id: 'text-to-speech',
+            icon: AudioLines,
+            name: t('Text to speech'),
+            description: '',
+            summary: { kind: 'inherit', label: speech.label },
+            selector: (
+              <SpeechSelector
+                state={speech}
+                onManage={onManageSpeech}
+                active={expanded === 'text-to-speech'}
+              />
+            )
+          } satisfies Scenario
+        ]
+      : []),
+    {
       id: 'session-details',
       icon: Captions,
       name: t('Session details'),
@@ -349,14 +446,24 @@ const ScenarioModelList = (): React.JSX.Element => {
                 label: t('Same as main model'),
                 effortLabel: resolveInheritedEffortLabel(
                   sessionDetailsModel.reasoningEffort,
-                  providers.find((provider) => provider.id === activeProviderId),
-                  activeModel ??
-                    providers.find((provider) => provider.id === activeProviderId)?.model,
+                  activeProvider,
+                  effectiveActiveModel,
                   t
                 )
               }
             : resolveFixedSummary(sessionDetailsModel, catalog, providers, t),
       selector: <SessionDetailsModelSelect />
+    },
+    {
+      id: 'prompt-optimization',
+      icon: WandSparkles,
+      name: t('Prompt optimization'),
+      description: t('Select the model and provider used to optimize questions.'),
+      summary:
+        promptOptimizationModel.mode === 'inherit'
+          ? { kind: 'inherit', label: t('Same as main model') }
+          : resolveFixedSummary(promptOptimizationModel, catalog, providers, t),
+      selector: <PromptOptimizationModelSelect />
     }
   ]
 

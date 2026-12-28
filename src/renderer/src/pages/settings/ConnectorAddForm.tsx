@@ -1,6 +1,5 @@
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ChevronDown, Copy } from 'lucide-react'
 import { RadioGroup } from 'radix-ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -26,7 +25,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useSettingsStore } from '@/stores/settings-store'
-import type { SettingsEditorLeaveState } from './SettingsLayout'
+import { SettingsEditorActions, type SettingsEditorLeaveState } from './SettingsLayout'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 import { localizeConnectorError } from './connector-error-message'
 import { ConnectorOAuthSignInDialog } from './ConnectorOAuthSignInDialog'
@@ -338,6 +337,9 @@ export function ConnectorAddForm({
   // Add-time trust confirmation and submission state. An existing (already-trusted) server starts trusted.
   const [trusted, setTrusted] = useState(isEdit)
   const [submitting, setSubmitting] = useState(false)
+  const [credentialLeaveState, setCredentialLeaveState] = useState<SettingsEditorLeaveState | null>(
+    null
+  )
   const [error, setError] = useState<string | null>(null)
   const [oauthSignInServer, setOAuthSignInServer] = useState<CustomServerView>()
   const [credentialBindings, setCredentialBindings] = useState<Record<string, string>>({})
@@ -379,8 +381,15 @@ export function ConnectorAddForm({
   const [savedDraft, setSavedDraft] = useState(draft)
   const dirty = draft !== savedDraft
   useLayoutEffect(() => {
-    onLeaveStateChange?.(active ? { dirty, busy: submitting } : null)
-  }, [active, dirty, submitting, onLeaveStateChange])
+    onLeaveStateChange?.(
+      active
+        ? {
+            dirty: dirty || Boolean(credentialLeaveState?.dirty),
+            busy: submitting || Boolean(credentialLeaveState?.busy)
+          }
+        : null
+    )
+  }, [active, dirty, submitting, credentialLeaveState, onLeaveStateChange])
   useLayoutEffect(() => () => onLeaveStateChange?.(null), [onLeaveStateChange])
   const markSaved = (): void => {
     setSavedDraft(draft)
@@ -729,6 +738,7 @@ export function ConnectorAddForm({
     const creatingOAuthCredential = mode === 'remote' && remoteAuth === 'oauth'
     return (
       <DeviceCredentialEditor
+        onLeaveStateChange={setCredentialLeaveState}
         initialKind={creatingOAuthCredential ? 'oauth' : 'api_key'}
         initialResourceUri={creatingOAuthCredential ? url.trim() : undefined}
         initialOAuthTransport={remoteTransport}
@@ -775,17 +785,20 @@ export function ConnectorAddForm({
     <div className="p-5">
       <div className="flex w-full flex-col gap-4">
         {initialTemplate ? (
-          <InlineNotice level="info">
-            {t(
+          <Alert
+            level="info"
+            variant="inline"
+            role="note"
+            description={t(
               'Imported configuration is prefilled below. Select or create required credentials on this device, review every field, then confirm that you trust the Connector.'
             )}
-          </InlineNotice>
+          />
         ) : null}
         {editTargetMissing ? (
-          <ErrorNotice
-            inline
+          <Alert
+            level="warning"
+            variant="inline"
             role="alert"
-            tone="amber"
             description={t('This Connector no longer exists. Your draft has not been saved.')}
           />
         ) : null}
@@ -1416,11 +1429,14 @@ export function ConnectorAddForm({
                                 }}
                               />
                               {!encryptionAvailable ? (
-                                <InlineNotice level="error" role="note">
-                                  {t(
+                                <Alert
+                                  level="error"
+                                  variant="inline"
+                                  role="note"
+                                  description={t(
                                     'Secure credential storage is unavailable. Unlock the system keychain and retry.'
                                   )}
-                                </InlineNotice>
+                                />
                               ) : null}
                               {isEdit && editServer?.oauth?.hasClientSecret ? (
                                 <div className="flex items-center justify-between gap-3">
@@ -1558,14 +1574,10 @@ export function ConnectorAddForm({
           </label>
         </div>
 
-        {error ? (
-          <InlineNotice level="error" role="alert">
-            {error}
-          </InlineNotice>
-        ) : null}
+        {error ? <Alert level="error" variant="inline" role="alert" description={error} /> : null}
 
-        <div className="flex items-center justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>
+        <SettingsEditorActions busy={submitting} className="flex justify-end">
+          <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
             {tCommon('Cancel')}
           </Button>
           <Button type="button" onClick={() => void handleSubmit()} disabled={!canSubmit}>
@@ -1581,7 +1593,7 @@ export function ConnectorAddForm({
                   ? t('Add and sign in')
                   : t('Add connector')}
           </Button>
-        </div>
+        </SettingsEditorActions>
       </div>
       {oauthSignInServer ? (
         <ConnectorOAuthSignInDialog

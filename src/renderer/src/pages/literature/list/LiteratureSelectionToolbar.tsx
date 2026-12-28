@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type {
   LiteratureCollectionView,
   LiteratureItemView
@@ -20,6 +20,7 @@ import {
   BookOpenText,
   ChevronDown,
   ChevronRight,
+  CloudUpload,
   Download,
   Merge,
   MoreHorizontal,
@@ -34,11 +35,14 @@ import { LiteratureBatchDestinationMenus } from '../collections/LiteratureBatchD
 import type { useSmartDecisionBatch } from '../collections/useSmartDecisionBatch'
 import { type BatchLookupMode } from '../workflows/LiteratureBatchLookupDialog'
 import { LiteratureExportMenu } from './LiteratureLibraryMenus'
-import type { LiteratureSelectionStore } from './literature-selection'
+import { onlyMergedItemsSelected, type LiteratureSelectionStore } from './literature-selection'
+import type { ReferenceExportRequest } from '@aipoch/literature-library/client'
 
 const LITERATURE_BATCH_COMMAND_SIZE = 200
 
 export function LiteratureSelectionToolbar({
+  overviewActions,
+  overviewMenuAction,
   selectedItemCount,
   selection,
   allLoadedItemsSelected,
@@ -59,6 +63,7 @@ export function LiteratureSelectionToolbar({
   startingReadingProjectId,
   requestReadSelection,
   setReadingStatus,
+  moveBetweenCollections,
   batchCollections,
   activeProjects,
   projectsLoaded,
@@ -70,13 +75,13 @@ export function LiteratureSelectionToolbar({
   previewRestoreSelection,
   exportSelectedItems,
   requestBatchLookup,
-  setMergeSurvivorId,
-  setMergeFieldSources,
-  setMergeError,
-  setMergeOpen,
+  openMerge,
   runLifecycleAction,
-  requestPermanentDeletion
+  requestPermanentDeletion,
+  shareToTeam
 }: {
+  overviewActions?: React.ReactNode
+  overviewMenuAction?: React.ReactNode
   selectedItemCount: number
   selection: ReturnType<LiteratureSelectionStore['getSnapshot']>
   allLoadedItemsSelected: boolean
@@ -101,6 +106,7 @@ export function LiteratureSelectionToolbar({
   startingReadingProjectId: string | undefined
   requestReadSelection: () => Promise<void>
   setReadingStatus: (status: LiteratureReadingStatus) => Promise<void>
+  moveBetweenCollections: boolean
   batchCollections: LiteratureCollectionView[]
   activeProjects: LiteratureProject[]
   projectsLoaded: boolean
@@ -110,14 +116,12 @@ export function LiteratureSelectionToolbar({
   addSelectedItemsToProject: (projectId: string) => Promise<void>
   items: LiteratureItemView[]
   previewRestoreSelection: () => Promise<void>
-  exportSelectedItems: (format: 'bibtex' | 'ris') => Promise<boolean>
+  exportSelectedItems: (format: ReferenceExportRequest['format']) => Promise<boolean>
   requestBatchLookup: (mode: BatchLookupMode) => Promise<void>
-  setMergeSurvivorId: React.Dispatch<React.SetStateAction<string>>
-  setMergeFieldSources: React.Dispatch<React.SetStateAction<Record<string, string>>>
-  setMergeError: React.Dispatch<React.SetStateAction<string | undefined>>
-  setMergeOpen: React.Dispatch<React.SetStateAction<boolean>>
+  openMerge: () => void
   runLifecycleAction: (state: 'active' | 'deleted') => Promise<void>
   requestPermanentDeletion: (itemIds: string[]) => void
+  shareToTeam?: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
@@ -159,6 +163,7 @@ export function LiteratureSelectionToolbar({
         >
           <X className="size-3.5" aria-hidden="true" />
         </Button>
+        {overviewActions}
         {smartDecisionBatch.progress &&
         smartDecisionBatch.progress.collectionId === collectionId ? (
           <>
@@ -241,12 +246,15 @@ export function LiteratureSelectionToolbar({
               <ChevronDown className="size-3.5" aria-hidden="true" />
             </Button>
           </PopoverTrigger>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
+            aria-label={t('More actions')}
             align="end"
-            className="w-64 max-w-[calc(100vw-2rem)] space-y-1 rounded-xl border border-border bg-bg-000 p-1.5 text-foreground [&_button]:h-8 [&_button]:w-full [&_button]:justify-start [&_button]:border-transparent [&_button]:bg-transparent [&_button]:shadow-none [&_button:hover]:bg-bg-200"
+            className="w-56 max-w-[calc(100vw-2rem)] space-y-1 p-1 [&_button]:h-7 [&_button]:w-full [&_button]:justify-start [&_button]:rounded-md [&_button]:border-transparent [&_button]:bg-transparent [&_button]:px-2 [&_button]:py-1 [&_button]:shadow-none [&_button:hover]:bg-bg-200"
           >
             <LiteratureHoverMenuGroup>
-              <div className="flex flex-col gap-0.5">
+              <div className="flex flex-col">
+                {overviewMenuAction && <PopoverClose asChild>{overviewMenuAction}</PopoverClose>}
                 {section === 'library' ? (
                   <Button
                     type="button"
@@ -260,11 +268,25 @@ export function LiteratureSelectionToolbar({
                     {t('Read with agent')}
                   </Button>
                 ) : null}
+                {section === 'library' && shareToTeam ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 whitespace-nowrap"
+                    disabled={isBatching}
+                    onClick={shareToTeam}
+                  >
+                    <CloudUpload className="size-3.5" aria-hidden="true" />
+                    {t('Share to team library')}
+                  </Button>
+                ) : null}
+                {section === 'library' && <hr className="my-1 border-border" />}
                 {section === 'library' ? (
                   <LiteratureBatchDestinationMenus
                     collections={batchCollections}
                     disabled={isBatching}
-                    moveBetweenCollections={Boolean(collectionId)}
+                    moveBetweenCollections={moveBetweenCollections}
                     projects={activeProjects}
                     projectsLoaded={projectsLoaded}
                     onCreateCollection={createCollectionForSelection}
@@ -273,23 +295,20 @@ export function LiteratureSelectionToolbar({
                     onSelectProject={(id) => void addSelectedItemsToProject(id)}
                   />
                 ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      isBatching ||
-                      (!selection.allMatchingSelected &&
-                        [...selection.selectedIds].every((id) =>
-                          items.some((item) => item.id === id && Boolean(item.mergedIntoItemId))
-                        ))
-                    }
-                    onClick={() => void previewRestoreSelection()}
-                  >
-                    <RotateCcw className="size-3.5" aria-hidden="true" />
-                    {t('Restore')}
-                  </Button>
+                  <PopoverClose asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isBatching || onlyMergedItemsSelected(selection, items)}
+                      onClick={() => void previewRestoreSelection()}
+                    >
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      {t('Restore')}
+                    </Button>
+                  </PopoverClose>
                 )}
+                <hr className="my-1 border-border" />
                 <LiteratureExportMenu
                   disabled={isBatching || section === 'trash'}
                   onExport={exportSelectedItems}
@@ -335,17 +354,7 @@ export function LiteratureSelectionToolbar({
                         selection.selectedIds.size <= 20 ? (
                           <>
                             <PopoverClose asChild>
-                              <DropdownMenuItem
-                                onSelect={() => {
-                                  const firstSelected = items.find((item) =>
-                                    selection.selectedIds.has(item.id)
-                                  )
-                                  setMergeSurvivorId(firstSelected?.id ?? '')
-                                  setMergeFieldSources({})
-                                  setMergeError(undefined)
-                                  setMergeOpen(true)
-                                }}
-                              >
+                              <DropdownMenuItem onSelect={openMerge}>
                                 <Merge className="mr-2 size-4" aria-hidden="true" />
                                 {t('Merge')}
                               </DropdownMenuItem>
@@ -392,7 +401,7 @@ export function LiteratureSelectionToolbar({
                 </div>
               )}
             </LiteratureHoverMenuGroup>
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
       </div>
     </div>

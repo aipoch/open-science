@@ -1,282 +1,186 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
+import { addAbortListener } from 'node:events'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { z } from 'zod'
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import {
+  AgentError,
+  agentErrorDetails,
+  agentGuide,
+  agentGuideUri,
+  agentInputSchema,
+  invokeAgentCapability,
+  listAgentCapabilities,
+  listMcpCapabilities
+} from './agent-adapter.mjs'
+import { mcpServerName } from './agent-mcp-groups.mjs'
+import {
+  mcpGroupDependencyError,
+  mcpCapabilityDigest,
+  readMcpGroupStatus,
+  registerMcpGroup
+} from './agent-mcp-readiness.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
+import { resolveConfigRoot } from './config-root.mjs'
+import { validateConnectedService } from './upgrade-diagnostics.mjs'
+import { getServiceStatus } from './service-control.mjs'
+import { resolve } from 'node:path'
 
-const id = (description) => z.string().trim().min(1).describe(description)
-const sessionId = id('Session ID returned by list_sessions or start_run.')
-const projectId = id('Project ID returned by list_projects or create_project.')
-const runId = id('Run ID returned by start_run.')
-const expectedRevision = z
-  .number()
-  .int()
-  .nonnegative()
-  .describe(
-    'Current revision returned by the corresponding read tool. Stale revisions are rejected.'
+const logMcpDiagnostic = (message, error) => {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  process.stderr.write(`[open-science:mcp] ${message}: ${detail}\n`)
+}
+
+const outputSchema = {
+  type: 'object',
+  oneOf: [
+    { required: ['result'], properties: { result: {} }, additionalProperties: false },
+    { required: ['error'], properties: { error: { type: 'object' } }, additionalProperties: false }
+  ]
+}
+
+const toolResult = (structuredContent, isError = false) => ({
+  ...(isError ? { isError } : {}),
+  content: [{ type: 'text', text: JSON.stringify(structuredContent) }],
+  structuredContent
+})
+
+const sameServiceInstance = (left, right) =>
+  Boolean(
+    left &&
+    right &&
+    left.pid === right.pid &&
+    left.port === right.port &&
+    left.generation === right.generation
   )
-const agentConfiguration = z.strictObject({
-  providerId: id('Configured provider ID.').optional(),
-  model: id('Model identifier; null follows the provider default.').nullable().optional(),
-  reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']).optional()
-})
-const sessionSettings = {
-  agentConfiguration: agentConfiguration.optional(),
-  permissionProfile: z
-    .enum(['ask', 'auto', 'full'])
-    .describe(
-      'Existing authorization policy. Omit to retain configured defaults; full grants broad execution authority.'
-    )
-    .optional(),
-  autoReviewEnabled: z.boolean().optional(),
-  memoryEnabled: z.boolean().optional(),
-  delegationPolicy: z.enum(['allow', 'deny']).optional()
-}
-const agentContext = z.string().trim().min(1).max(16000)
-const read = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false
-}
-const write = {
-  readOnlyHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-  openWorldHint: true
-}
-const result = (value) => ({
-  content: [{ type: 'text', text: JSON.stringify({ result: value ?? null }) }],
-  structuredContent: { result: value ?? null }
-})
 
-// Do not forward raw exception messages: HTTP failures may contain credentials or response bodies.
-const toolError = (error) => {
-  const messages = {
-    daemon_unavailable:
-      'Open-Science is not running. Start it with "open-science start" for the selected profile, then retry.',
-    unsupported_capability:
-      'The service does not support this operation. Update the service before retrying.',
-    project_not_found: 'Project not found. Refresh list_projects.',
-    session_not_found: 'Session not found. Refresh list_sessions.',
-    run_not_found: 'Run not found. Check the ID returned by start_run.',
-    invalid_request: 'Invalid request. Check the tool arguments and service configuration.',
-    request_timeout:
-      'Request timed out. A write may already have succeeded; check its state before retrying.'
-  }
-  const code =
-    error instanceof OpenScienceApiError && Object.hasOwn(messages, error.code)
-      ? error.code
-      : 'request_failed'
-  const status = error instanceof OpenScienceApiError ? error.status : undefined
-  const message =
-    status === 401 || status === 403
-      ? 'Access denied. Check the selected profile and its service credentials.'
-      : status === 409
-        ? 'The operation conflicts with current state. Read the latest state and revision before retrying.'
-        : (messages[code] ??
-          'The operation failed. Check service readiness and request arguments. A write may already have succeeded; inspect its state before retrying.')
-  return {
-    isError: true,
-    content: [{ type: 'text', text: JSON.stringify({ error: { code, message } }) }]
-  }
-}
+const clientMatchesService = (client, service) =>
+  !client ||
+  (typeof client.configRoot === 'string' &&
+    typeof service?.profile === 'string' &&
+    sameServiceInstance(client.serviceInstance, service.verifiedInstance) &&
+    resolve(client.configRoot) === resolve(service.profile))
 
 export const createResearchMcpServer = ({
   configRoot,
   version,
-  connect = connectToOpenScience
+  connect = connectToOpenScience,
+  probe = connect,
+  group,
+  getRegistryRoot = () => configRoot,
+  beforeCall,
+  onToolsListed,
+  onReadOnlyCallSucceeded,
+  observeService = getServiceStatus,
+  startService,
+  stopService,
+  restartService
 }) => {
-  const server = new McpServer({ name: 'open-science', version })
+  const server = new McpServer({ name: mcpServerName(group), version })
   const lifetime = new AbortController()
-  const register = (name, description, shape, annotations, invoke) => {
-    server.registerTool(
-      name,
-      {
-        description,
-        inputSchema: z.strictObject(shape),
-        outputSchema: z.object({ result: z.unknown() }),
-        annotations
-      },
-      async (args, extra) => {
-        const signal = AbortSignal.any([lifetime.signal, extra.signal])
-        try {
-          signal.throwIfAborted()
-          // Rediscover per call so service restarts/token rotation recover without retrying writes.
-          const client = await connect({ configRoot, signal })
-          signal.throwIfAborted()
-          return result(await invoke(client, args, { signal }))
-        } catch (error) {
-          return toolError(error)
+  const capabilities = group ? listMcpCapabilities(group) : listMcpCapabilities()
+  const capabilityDigests = group
+    ? { [group]: mcpCapabilityDigest(capabilities.map((entry) => entry.name)) }
+    : undefined
+  const tools = capabilities.map((entry) => ({
+    name: entry.name,
+    description: entry.description,
+    inputSchema: agentInputSchema(entry),
+    outputSchema,
+    annotations: entry.annotations
+  }))
+  // Validate in the adapter so invalid arguments get the same structured errors as CLI.
+  server.server.registerCapabilities({ tools: {} })
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await onToolsListed?.({ names: tools.map(({ name }) => name) })
+    return { tools }
+  })
+  server.server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
+    const signal = AbortSignal.any([lifetime.signal, extra.signal])
+    try {
+      const capability = capabilities.find((entry) => entry.name === params.name)
+      const entry = listAgentCapabilities('mcp').find(({ name }) => name === params.name)
+      const observeReadOnlyCall =
+        capability?.annotations?.readOnlyHint === true &&
+        (entry?.local !== true ||
+          params.name === 'get_service_status' ||
+          (params.name === 'list_capabilities' && params.arguments?.checkService === true))
+      const before = observeReadOnlyCall
+        ? await observeService({ configRoot: getRegistryRoot() ?? configRoot, signal }).catch(
+            () => undefined
+          )
+        : undefined
+      // Group registration happens asynchronously after the MCP handshake. Wait for it before
+      // checking dependencies so the first real tool call cannot observe an old heartbeat.
+      await beforeCall?.()
+      const local =
+        group &&
+        listMcpCapabilities(group).some((entry) => entry.name === params.name && entry.local)
+      if (group && !local) {
+        const status = await readMcpGroupStatus({
+          configRoot: getRegistryRoot(),
+          version,
+          capabilityDigests,
+          serviceStatus: 'unchecked'
+        })
+        const dependency = mcpGroupDependencyError(status, group)
+        if (dependency) {
+          throw new AgentError('mcp_dependency_unavailable', dependency)
         }
       }
+      let invocationClient
+      const result = await invokeAgentCapability(params.name, params.arguments ?? {}, {
+        exposure: 'mcp',
+        configRoot,
+        signal,
+        connect,
+        probe,
+        mcpGroup: group,
+        registryRoot: getRegistryRoot(),
+        mcpVersion: version,
+        mcpCapabilityDigests: capabilityDigests,
+        startService,
+        stopService,
+        restartService,
+        onClient: (client) => {
+          invocationClient = client
+        }
+      })
+      if (
+        observeReadOnlyCall &&
+        onReadOnlyCallSucceeded &&
+        (params.name !== 'list_capabilities' || result?.service?.status === 'reachable') &&
+        (params.name !== 'get_service_status' || result?.status === 'running')
+      ) {
+        const after = await observeService({
+          configRoot: getRegistryRoot() ?? configRoot,
+          signal
+        }).catch(() => undefined)
+        if (
+          sameServiceInstance(before?.verifiedInstance, after?.verifiedInstance) &&
+          clientMatchesService(invocationClient, after) &&
+          (invocationClient || entry?.local === true)
+        )
+          await onReadOnlyCallSucceeded?.({
+            capability: params.name,
+            serviceInstance: after.verifiedInstance
+          })
+      }
+      return toolResult({ result: result ?? null })
+    } catch (error) {
+      return toolResult({ error: agentErrorDetails(error) }, true)
+    }
+  })
+  if (!group || group === 'core') {
+    server.registerResource(
+      'agent_guide',
+      agentGuideUri,
+      { description: 'Local Open-Science guide for external agents.', mimeType: 'text/markdown' },
+      async (uri) => ({
+        contents: [{ uri: uri.href, mimeType: 'text/markdown', text: agentGuide }]
+      })
     )
   }
-  register(
-    'doctor',
-    'Check whether the running Open-Science service is ready to execute research tasks. Does not start or configure the service.',
-    {},
-    read,
-    (client, _args, options) => client.doctor(options)
-  )
-  register(
-    'list_runtimes',
-    'List detected Agent runtimes and readiness. Does not install runtimes or change the selected framework.',
-    {},
-    read,
-    (client, _args, options) => client.listRuntimes(options)
-  )
-  register(
-    'list_projects',
-    'List projects and their IDs before choosing a research destination.',
-    {},
-    read,
-    (client, _args, options) => client.listProjects(options)
-  )
-  register(
-    'create_project',
-    'Create a persistent research project. Agent Context applies to future work in this project.',
-    {
-      name: id('Project name.'),
-      description: z.string().optional(),
-      agentContext: agentContext.optional()
-    },
-    write,
-    (client, args, options) => client.createProject(args, options)
-  )
-  register(
-    'update_project',
-    'Update a persistent project. Only supplied fields change; null clears Agent Context.',
-    {
-      projectId,
-      name: id('New project name.').optional(),
-      description: z.string().optional(),
-      agentContext: agentContext.nullable().optional()
-    },
-    write,
-    (client, { projectId, ...patch }, options) => client.updateProject(projectId, patch, options)
-  )
-  register(
-    'list_sessions',
-    'List sessions, optionally within one project. Use the returned ID to inspect or continue a session.',
-    {
-      projectId: projectId.optional()
-    },
-    read,
-    (client, args, options) => client.listSessions(args.projectId, options)
-  )
-  register(
-    'get_session',
-    'Read session information and current status. This is not a full conversation transcript.',
-    { sessionId },
-    read,
-    (client, args, options) => client.getSession(args.sessionId, options)
-  )
-  register(
-    'get_session_configuration',
-    'Read current session configuration and revision before changing it.',
-    { sessionId },
-    read,
-    (client, args, options) => client.getSessionConfiguration(args.sessionId, options)
-  )
-  register(
-    'update_session_configuration',
-    'Update persistent session settings using the latest revision. May change model costs and execution permissions; only supplied fields change.',
-    {
-      sessionId,
-      expectedRevision,
-      ...sessionSettings,
-      computeHosts: z
-        .strictObject({
-          enabled: z.array(id('Enabled Compute Host ID.')),
-          selected: z.array(id('Selected Compute Host ID.'))
-        })
-        .optional()
-    },
-    write,
-    (client, { sessionId, ...patch }, options) =>
-      client.updateSessionConfiguration(sessionId, patch, options)
-  )
-  register(
-    'start_run',
-    'Submit research in a project and immediately return a run ID. Omit sessionId to create a session, or provide it to continue that session through its existing active branch. May write files/data and incur model charges. Poll get_run; disconnecting does not cancel the run. Uses configured framework and permissions, without automatically approving human interactions.',
-    {
-      projectId,
-      prompt: id('Research instructions.'),
-      sessionId: sessionId.optional(),
-      cwd: id('Working directory on the Open-Science host.').optional(),
-      ...sessionSettings,
-      skillIds: z.array(id('Skill ID.')).optional(),
-      specialist: id('Specialist ID or exact name for a new session.').optional(),
-      turnIntent: z
-        .literal('plan-first')
-        .describe('Require an approved plan before execution.')
-        .optional(),
-      permissionPrompts: z
-        .literal('none')
-        .describe(
-          'Deny unresolved human interactions instead of waiting; does not expand permissions. Incompatible with plan-first.'
-        )
-        .optional(),
-      computeHostIds: z.array(id('Selected Compute Host ID.')).optional(),
-      enabledComputeHostIds: z.array(id('Enabled Compute Host ID for a new session.')).optional()
-    },
-    write,
-    (client, { projectId, ...request }, options) => {
-      if (request.turnIntent === 'plan-first' && request.permissionPrompts === 'none') {
-        throw new OpenScienceApiError('Incompatible permission and planning options.', {
-          code: 'invalid_request'
-        })
-      }
-      return client.startRun({ project: projectId, ...request }, options)
-    }
-  )
-  register(
-    'get_run',
-    'Read authoritative run status, progress, result and attention state. Poll this after start_run; a waiting run may require human action in Open-Science.',
-    { runId },
-    read,
-    (client, args, options) => client.getRun(args.runId, options)
-  )
-  register(
-    'cancel_run',
-    'Explicitly cancel a research run and wait for service finalization. This does not undo files, data or costs already produced.',
-    { runId },
-    write,
-    (client, args, options) => client.cancelRun(args.runId, options)
-  )
-  register(
-    'get_plan',
-    'Read the current session plan, artifact version and revision, or null when there is no plan.',
-    { sessionId },
-    read,
-    (client, args, options) => client.getSessionPlan(args.sessionId, options)
-  )
-  register(
-    'respond_plan',
-    'Explicitly approve or reject the reviewed plan version, or request revision with feedback. Approval may resume execution and incur costs. Never approve without reviewing get_plan.',
-    {
-      sessionId,
-      response: z.union([
-        z.strictObject({
-          decision: z.enum(['approved', 'rejected']),
-          artifactVersionId: id('Plan artifact version returned by get_plan.'),
-          expectedRevision
-        }),
-        z.strictObject({ feedback: id('Requested changes to the plan.') })
-      ])
-    },
-    write,
-    (client, args, options) => client.respondSessionPlan(args.sessionId, args.response, options)
-  )
-  register(
-    'list_artifacts',
-    'List generated artifact metadata for a session. Does not download files or write local paths.',
-    { sessionId },
-    read,
-    (client, args, options) => client.listArtifacts(args.sessionId, options)
-  )
-
   const onclose = server.server.onclose
   server.server.onclose = () => {
     lifetime.abort()
@@ -285,12 +189,180 @@ export const createResearchMcpServer = ({
   return server
 }
 
-export const runResearchMcpServer = async (options) => {
-  const server = createResearchMcpServer(options)
+export const runResearchMcpServer = async ({
+  configRoot,
+  version,
+  startService,
+  stopService,
+  restartService,
+  group,
+  configurationSource,
+  trustStatus
+}) => {
+  // The handshake and tool catalog stay responsive while the standalone backend starts.
+  const lifetime = new AbortController()
+  let startup
+  let startupPending = false
+  let registration
+  let ready
+  let heartbeat
+  let heartbeatFailureLogged = false
+  const getRegistryRoot = () => registration?.configRoot ?? configRoot
+  const ensureRegistration = async (root) => {
+    if (!group || registration || !root) return
+    registration = await registerMcpGroup({
+      configRoot: root,
+      group,
+      version,
+      capabilityNames: listMcpCapabilities(group).map((entry) => entry.name),
+      configurationSource,
+      trustStatus
+    })
+    heartbeat = setInterval(() => {
+      void registration
+        ?.heartbeat()
+        .then(() => {
+          heartbeatFailureLogged = false
+        })
+        .catch((error) => {
+          if (heartbeatFailureLogged) return
+          heartbeatFailureLogged = true
+          logMcpDiagnostic(`MCP ${group} heartbeat failed`, error)
+        })
+    }, 2_000)
+    heartbeat.unref?.()
+    await registration.setState('connected')
+  }
+  const serviceRoot = (refresh) => {
+    lifetime.signal.throwIfAborted()
+    if (refresh && !startupPending) startup = undefined
+    if (!startup) {
+      startupPending = true
+      startup = Promise.resolve()
+        .then(() => startService(lifetime.signal))
+        .catch((error) => {
+          startup = undefined
+          throw error
+        })
+        .finally(() => {
+          startupPending = false
+        })
+    }
+    return startup
+  }
+  const waitForService = async (signal, refresh = false) => {
+    signal?.throwIfAborted()
+    const attempt = serviceRoot(refresh)
+    if (!signal) return attempt
+    const cancelled = Promise.withResolvers()
+    const listener = addAbortListener(signal, () => cancelled.reject(signal.reason))
+    try {
+      return await Promise.race([attempt, cancelled.promise])
+    } finally {
+      listener[Symbol.dispose]()
+    }
+  }
+  const ensureReady = () => {
+    if (!ready) {
+      // An explicit profile is enough to register this MCP process. Do not wait for backend
+      // startup here; the capability handler will start or reuse the service after dependency
+      // checks. A profile-less legacy server still has to resolve its root first.
+      // Registration and local lifecycle tools must remain available while the backend is
+      // stopped. A non-local capability still starts it through `connect` when explicitly called.
+      const root = configRoot ? Promise.resolve(configRoot) : Promise.resolve(resolveConfigRoot())
+      ready = root
+        .then((root) => ensureRegistration(root))
+        .catch((error) => {
+          ready = undefined
+          throw error
+        })
+    }
+    return ready
+  }
+  const connect = async ({ signal }) => {
+    let runningRoot
+    try {
+      const started = await waitForService(signal)
+      runningRoot = typeof started === 'string' ? started : started?.configRoot
+      if (typeof runningRoot !== 'string' || !runningRoot)
+        throw new OpenScienceApiError('Could not confirm startup.', {
+          code: 'startup_unconfirmed'
+        })
+    } catch (error) {
+      signal.throwIfAborted()
+      if (
+        [
+          'service_version_mismatch',
+          'service_port_conflict',
+          'service_status_unconfirmed',
+          'profile_read_failed',
+          'service_start_blocked',
+          'service_process_exit',
+          'service_cleanup_blocked',
+          'host_service_start_requires_handoff'
+        ].includes(error?.code)
+      )
+        throw error
+      // A later call may retry startup. No business operation has been submitted yet.
+      throw new OpenScienceApiError('Could not confirm startup.', { code: 'startup_unconfirmed' })
+    }
+    signal.throwIfAborted()
+    await ensureRegistration(runningRoot)
+    return connectToOpenScience({
+      configRoot: runningRoot,
+      signal,
+      validateService: (bootstrap, profile) => validateConnectedService(bootstrap, profile, version)
+    })
+  }
+  const server = createResearchMcpServer({
+    configRoot,
+    version,
+    group,
+    getRegistryRoot,
+    beforeCall: group ? ensureReady : undefined,
+    onToolsListed: group
+      ? async (evidence) => {
+          try {
+            await ensureReady()
+            await registration?.recordToolsListed(evidence)
+          } catch (error) {
+            logMcpDiagnostic(`MCP ${group} tools/list observation failed`, error)
+          }
+        }
+      : undefined,
+    onReadOnlyCallSucceeded: group
+      ? async (evidence) => {
+          try {
+            await registration?.recordReadOnlyCallSucceeded(evidence)
+          } catch (error) {
+            logMcpDiagnostic(`MCP ${group} read-only call observation failed`, error)
+          }
+        }
+      : undefined,
+    startService: (signal) => waitForService(signal, true),
+    stopService,
+    restartService,
+    probe: connectToOpenScience,
+    connect
+  })
+  server.server.oninitialized = () => {
+    // Keep the handshake and grouped heartbeat independent from backend startup. The external
+    // Agent must call start_service explicitly when the selected Profile is stopped.
+    void ensureReady().catch((error) =>
+      logMcpDiagnostic(`MCP ${group ?? 'legacy'} registration failed`, error)
+    )
+  }
   const transport = new StdioServerTransport()
   let closing
   const close = () => {
-    closing ??= server.close().finally(() => {
+    lifetime.abort()
+    if (heartbeat) clearInterval(heartbeat)
+    closing ??= server.close().finally(async () => {
+      try {
+        await registration?.close()
+      } catch (error) {
+        logMcpDiagnostic(`MCP ${group ?? 'legacy'} registry cleanup failed`, error)
+      }
       process.stdin.off('end', close)
       process.off('SIGINT', close)
       process.off('SIGTERM', close)

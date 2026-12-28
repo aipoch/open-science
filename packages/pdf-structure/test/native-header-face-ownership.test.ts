@@ -3,14 +3,12 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { recoverClippedColumnHeader } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const { recoverRuledHeaderBands, recoverClosedNativeHeaderBands } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures', `${name}.jsonl`))
 it('recovers clipped parent titles using independent underlines and repeated complete leaf labels', () => {

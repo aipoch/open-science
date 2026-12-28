@@ -14,7 +14,7 @@ import {
 } from '@/components/ui/dialog-chrome'
 import { JournalAlignment } from './JournalAlignment'
 import { CollectionOptionHelp } from '../collections/CollectionOptionHelp'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { journalDatasetLabel, type JournalDataset } from '@aipoch/journal-catalog/contracts'
 
 function MenuTrigger({
@@ -262,7 +262,7 @@ export function JournalDatasetActions({
                 </div>
                 {error ? (
                   <div className="mt-3">
-                    <LiteratureErrorNotice tone="amber" title={error} />
+                    <LiteratureAlert level="warning" title={error} />
                   </div>
                 ) : null}
                 <div className="mt-5 flex justify-end gap-2">

@@ -1,3 +1,6 @@
+import type { ChildProcess } from 'node:child_process'
+import * as processTree from '../process-tree'
+import * as windowsProcessTree from '../process-tree-windows'
 import { windowsSupervisedLaunch } from '../../../packages/notebook-network-sandbox/runtime/src/platform/windows-appcontainer'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import {
@@ -21,6 +24,8 @@ import { NOTEBOOK_TEXT_LIMIT_BYTES, NOTEBOOK_DIAGNOSTIC_RESERVE_BYTES } from './
 import { shellNpmPaths } from './shell-npm-environment'
 import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
+import { healthyNotebookExecutionAdmission } from './memory-policy.test-support'
+import { NotebookFolderPermissionsChangedError } from './process-sandbox'
 
 // Exercise the native platform interpreter through the actual adapter and cleanup owner.
 describe('persistent platform shell cells', () => {
@@ -49,7 +54,7 @@ describe('persistent platform shell cells', () => {
     adapter = new NotebookShellProcessAdapter()
   })
   afterEach(async () => {
-    expect(await adapter.shutdown()).toEqual({ reaped: true })
+    expect.soft(await adapter.shutdown()).toEqual({ reaped: true })
     if (protectionAttempted) {
       expect(await sandbox!.removeWindows()).toEqual({ cancelled: false })
       protectionAttempted = false
@@ -274,6 +279,8 @@ describe('persistent platform shell cells', () => {
       const workspace = join(root, 'workspace')
       const secondWorkspace = join(root, 'second-workspace')
       await mkdir(secondWorkspace)
+      // Keep npm's local prefix inside the fixture, even when TEMP is under the repository.
+      await writeFile(join(secondWorkspace, 'package.json'), JSON.stringify({ private: true }))
       const second = (code: string): NotebookShellProcessRequest => ({
         ...request(code, 'two'),
         cwd: secondWorkspace,
@@ -429,11 +436,90 @@ console.log(JSON.stringify(result))
     }
   )
 
+  it('refreshes a queued Shell command even when its request still has the old grants', async () => {
+    let revision = 1
+    let changeAt: 'spawn' | 'dispatch' | undefined
+    const launches: number[] = []
+    adapter = new NotebookShellProcessAdapter(process.platform, {
+      wrap: async (invocation) => {
+        const atLaunch = revision
+        launches.push(atLaunch)
+        const launch = windows
+          ? windowsSupervisedLaunch({
+              command: invocation.commandText,
+              executable: invocation.executable,
+              args: [...invocation.args],
+              cwd: invocation.cwd,
+              hostPath: join(
+                process.cwd(),
+                'packages/notebook-network-sandbox/vendor/windows',
+                process.arch,
+                'notebook-appcontainer-host.exe'
+              ),
+              ownershipRoot: invocation.cwd,
+              gatewayPort: 49700,
+              gatewayCredentials: { username: 'unused', password: 'unused' },
+              env: invocation.env,
+              windowsShellControlPipe: invocation.windowsShellControlPipe
+            })
+          : { argv: [invocation.executable, ...invocation.args], env: invocation.env }
+        const { argv, ...spawnOptions } = launch
+        return {
+          ...spawnOptions,
+          executable: argv[0]!,
+          args: argv.slice(1),
+          beginSpawn: () => {
+            if (changeAt === 'spawn') {
+              changeAt = undefined
+              revision++
+              throw new NotebookFolderPermissionsChangedError()
+            }
+            return { started: () => undefined, notStarted: () => undefined }
+          },
+          beginExecution: () => {
+            if (changeAt === 'dispatch') {
+              changeAt = undefined
+              revision++
+            }
+            return () => undefined
+          },
+          folderPermissionsCurrent: () => atLaunch === revision,
+          annotateStderr: (stderr) => stderr,
+          cleanup: async (_, outcome) => ({
+            ...outcome,
+            networkClosed: true,
+            temporaryResourcesRemoved: true
+          })
+        }
+      }
+    })
+    const old = [{ id: 'X', name: 'X', path: join(root, 'X'), access: 'rw' as const }]
+    const cell = request(command('printf ready', '[Console]::Write("ready")'))
+    const queued = await adapter.prepare({ ...cell, grantedRoots: old })
+    const first = await adapter.execute({ ...cell, grantedRoots: old })
+    expect(first, first.stderr).toMatchObject({ stdout: 'ready' })
+    revision++
+    expect(await queued.execute()).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2])
+    expect(await adapter.execute({ ...cell, grantedRoots: [] })).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2])
+    changeAt = 'dispatch'
+    expect(await adapter.execute(cell)).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2, 3])
+    revision++
+    changeAt = 'spawn'
+    expect(await adapter.execute(cell)).toMatchObject({ stdout: 'ready' })
+    expect(launches).toEqual([1, 2, 3, 4, 5])
+  }, 30_000)
+
   it.each(['approve', 'cancel'] as const)(
-    'keeps Shell approval time outside the deadline and handles %s after client completion',
+    'keeps Shell approval time outside the deadline and handles %s after a complete command receipt',
     async (decision) => {
       const pending = Promise.withResolvers<void>()
+      const approvalsSettling = vi.fn(() => pending.promise)
       const entered = Promise.withResolvers<void>()
+      const cleaning = Promise.withResolvers<void>()
+      const releaseCleanup = Promise.withResolvers<void>()
       const controller = new AbortController()
       let waiting = true
       adapter = new NotebookShellProcessAdapter(process.platform, {
@@ -451,6 +537,7 @@ console.log(JSON.stringify(result))
                   process.arch,
                   'notebook-appcontainer-host.exe'
                 ),
+                ownershipRoot: invocation.cwd,
                 gatewayPort: 49700,
                 gatewayCredentials: { username: 'unused', password: 'unused' },
                 env: invocation.env,
@@ -471,13 +558,19 @@ console.log(JSON.stringify(result))
               })
               return () => undefined
             },
-            waitForNetworkApprovals: () => pending.promise,
+            waitForNetworkApprovals: approvalsSettling,
             networkApprovalRetryRequired: () => !waiting && !controller.signal.aborted,
-            cleanup: async () => ({
-              processesTerminated: true,
-              networkClosed: true,
-              temporaryResourcesRemoved: true
-            })
+            cleanup: async () => {
+              if (decision === 'cancel') {
+                cleaning.resolve()
+                await releaseCleanup.promise
+              }
+              return {
+                processesTerminated: true,
+                networkClosed: true,
+                temporaryResourcesRemoved: true
+              }
+            }
           }
         }
       })
@@ -490,23 +583,40 @@ console.log(JSON.stringify(result))
           )
         ),
         timeoutMs: 50,
+        executionAdmission: healthyNotebookExecutionAdmission(),
         signal: controller.signal
       })
       void run.then(() => {
         settled = true
       })
-      await entered.promise
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      expect(settled).toBe(false)
-      waiting = false
-      if (decision === 'cancel') controller.abort()
-      else pending.resolve()
-      const result = await run
-      expect(result.stderr).not.toContain('timed out')
-      if (decision === 'cancel') expect(result.cancelled).toBe(true)
-      else {
-        expect(result).toMatchObject({ exitCode: 0, stdout: 'synthetic' })
-        expect(result.stderr).toContain('NETWORK_APPROVAL_RETRY_REQUIRED')
+      try {
+        await entered.promise
+        // The command itself takes longer than the deadline while approval pauses it.
+        await vi.waitFor(() => expect(approvalsSettling).toHaveBeenCalledOnce(), { timeout: 5_000 })
+        expect(settled).toBe(false)
+        waiting = false
+        if (decision === 'cancel') {
+          controller.abort()
+          await cleaning.promise
+          expect(settled).toBe(false)
+          releaseCleanup.resolve()
+        } else pending.resolve()
+
+        const result = await run
+        expect(result).toMatchObject({
+          exitCode: 0,
+          stdout: 'synthetic',
+          shellCommandState: 'receipt-complete'
+        })
+        expect(result.stderr).not.toContain('timed out')
+        expect(result.cancelled).not.toBe(true)
+        if (decision === 'approve')
+          expect(result.stderr).toContain('NETWORK_APPROVAL_RETRY_REQUIRED')
+      } finally {
+        pending.resolve()
+        releaseCleanup.resolve()
+        controller.abort()
+        await run
       }
     }
   )
@@ -689,6 +799,8 @@ console.log(JSON.stringify(result))
     })
     expect(result.exitCode).toBeNull()
     expect(result.stderr).toContain('timed out')
+    expect(result.timedOut).toBe(true)
+    expect(result.stderr).not.toContain('Shell command was cancelled.')
     expect(
       await adapter.execute(
         request(
@@ -699,7 +811,10 @@ console.log(JSON.stringify(result))
         )
       )
     ).toMatchObject({ exitCode: 0, stdout: 'unset' })
-    expect(await adapter.execute(request('exit 7'))).toMatchObject({ exitCode: 7 })
+    expect(await adapter.execute(request('exit 7'))).toMatchObject({
+      exitCode: null,
+      shellCommandState: 'receipt-missing'
+    })
     expect(
       await adapter.execute(request(command('printf alive', '[Console]::Write("alive")')))
     ).toMatchObject({ exitCode: 0, stdout: 'alive' })
@@ -708,6 +823,11 @@ console.log(JSON.stringify(result))
   it('restarts when launch grants change and closes only the requested session', async () => {
     expect(await adapter.execute(request(command('value=old', '$value="old"')))).toMatchObject({
       exitCode: 0
+    })
+    const [oldProcess] = adapter.monitoredProcesses()
+    expect(oldProcess.lastCell).toEqual({
+      code: command('value=old', '$value="old"'),
+      truncated: false
     })
     const result = await adapter.execute({
       ...request(
@@ -719,7 +839,10 @@ console.log(JSON.stringify(result))
       protectedDirs: [join(root, 'private')]
     })
     expect(result).toMatchObject({ exitCode: 0, stdout: 'unset' })
-    expect(result.stderr).toContain('interpreter state was reset')
+    const [newProcess] = adapter.monitoredProcesses()
+    expect(newProcess.identity).not.toBe(oldProcess.identity)
+    await expect(oldProcess.terminate()).rejects.toThrow('changed')
+    expect(result.stderr).toContain('command ran in a fresh interpreter')
     expect(
       await adapter.execute(request(command('value=other', '$value="other"'), 'two'))
     ).toMatchObject({ exitCode: 0 })
@@ -729,6 +852,229 @@ console.log(JSON.stringify(result))
         request(command('printf "%s" "$value"', '[Console]::Write($value)'), 'two')
       )
     ).toMatchObject({ exitCode: 0, stdout: 'other' })
+  })
+
+  const stopMarker = (): string => join(root, 'workspace', 'stop-marker')
+  const fileWritingCell = (): NotebookShellProcessRequest =>
+    request(
+      command(
+        'printf "cell executed" > stop-marker; sleep 60',
+        '[IO.File]::WriteAllText((Join-Path (Get-Location) stop-marker), "cell executed"); Start-Sleep -Seconds 60'
+      )
+    )
+
+  it.skipIf(!windows).each([
+    { ordering: 'natural', exitFirst: false, hideProof: false },
+    { ordering: 'interpreter exits first', exitFirst: true, hideProof: false },
+    {
+      ordering: 'interpreter exits first and Job proof is withheld',
+      exitFirst: true,
+      hideProof: true
+    }
+  ])(
+    'stops the targeted Windows Shell at spawn ($ordering)',
+    async ({ exitFirst, hideProof }) => {
+      const claimed = Promise.withResolvers<ChildProcess>()
+      const childExited = Promise.withResolvers<void>()
+      adapter = new NotebookShellProcessAdapter(process.platform, undefined, {
+        claim(child) {
+          child.once('exit', () => childExited.resolve())
+          claimed.resolve(child)
+          return () => undefined
+        }
+      })
+      const running = adapter.execute({ ...fileWritingCell(), runId: 'stop-at-spawn' })
+      const child = await Promise.race([
+        claimed.promise,
+        running.then((result) => {
+          throw new Error(result.stderr)
+        })
+      ])
+      // The claim precedes monitor publication. Its continuation runs after publication
+      // and before the event loop delivers the PowerShell control-pipe connection.
+      const [owned] = adapter.monitoredProcesses()
+      const terminateTree = processTree.terminateProcessTree
+      const observeTermination = exitFirst
+        ? vi.spyOn(processTree, 'terminateProcessTree').mockImplementation(async (...args) => {
+            // The aborted pipe connection makes PowerShell exit before tree cleanup starts.
+            if (args[0] === child) await childExited.promise
+            return terminateTree(...args)
+          })
+        : undefined
+      const jobMembership = hideProof
+        ? vi
+            .spyOn(windowsProcessTree, 'inspectWindowsChildJobProcessIds')
+            .mockReturnValue(undefined)
+        : undefined
+      try {
+        const stopping = owned.terminate().then(
+          () => undefined,
+          (error: unknown) => error
+        )
+        expect(owned.identity).toBe(child)
+        expect(owned).toMatchObject({ status: 'running', pid: child.pid })
+        expect(owned.lastCell).toBeUndefined()
+        const result = await running
+        const stopError = await stopping
+        await childExited.promise
+        await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(result).toMatchObject({
+          cancelled: true,
+          exitCode: null,
+          stdout: '',
+          shellCommandState: 'not-submitted'
+        })
+        if (stopError) {
+          expect(stopError).toMatchObject({
+            message: expect.stringContaining('SHELL_CLEANUP_INCOMPLETE')
+          })
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+          expect(result.stopIdentity).toBe(owned.identity)
+          const [retained] = adapter.monitoredProcesses()
+          expect(retained).toMatchObject({ status: 'cleanup-failed', pid: owned.pid })
+          expect(retained.identity).toBe(owned.identity)
+          await expect(owned.terminate()).rejects.toThrow('SHELL_CLEANUP_INCOMPLETE')
+        }
+        if (hideProof) {
+          expect(stopError).toMatchObject({
+            message: expect.stringContaining('SHELL_CLEANUP_INCOMPLETE')
+          })
+          await expect(adapter.execute(fileWritingCell())).resolves.toMatchObject({
+            shellCommandState: 'not-submitted',
+            ownedTreeReaped: false,
+            stopIdentity: owned.identity
+          })
+          await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+          jobMembership!.mockRestore()
+          await owned.terminate()
+        } else {
+          expect.soft(stopError).toBeUndefined()
+        }
+        expect(windowsProcessTree.inspectWindowsChildJobProcessIds(child)).toEqual([])
+        expect(adapter.monitoredProcesses()).toEqual([])
+      } finally {
+        jobMembership?.mockRestore()
+        observeTermination?.mockRestore()
+      }
+    },
+    30_000
+  )
+
+  it('stops the targeted Shell after startup while dispatch is held before writing the frame', async () => {
+    const childExited = Promise.withResolvers<void>()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const admission = healthyNotebookExecutionAdmission()
+    const prepare = admission.prepare
+    let dispatchChecks = 0
+    adapter = new NotebookShellProcessAdapter(process.platform, undefined, {
+      claim(child) {
+        child.once('exit', () => childExited.resolve())
+        return () => undefined
+      }
+    })
+    const running = adapter.execute({
+      ...fileWritingCell(),
+      runId: 'stop-before-write',
+      executionAdmission: {
+        ...admission,
+        async prepare(phase) {
+          await prepare(phase)
+          if (phase === 'dispatch' && ++dispatchChecks === 2) {
+            entered.resolve()
+            await release.promise
+          }
+        }
+      }
+    })
+    try {
+      await Promise.race([
+        entered.promise,
+        running.then((result) => {
+          throw new Error(result.stderr)
+        })
+      ])
+      const [owned] = adapter.monitoredProcesses()
+      expect(owned.status).toBe('running')
+      expect(owned.lastCell).toBeUndefined()
+      await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      const stopped = owned.terminate().then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      await childExited.promise
+      release.resolve()
+      expect(await stopped).toBeUndefined()
+      await expect(readFile(stopMarker(), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(adapter.monitoredProcesses()).toEqual([])
+      expect(await running).toMatchObject({
+        cancelled: true,
+        exitCode: null,
+        stdout: '',
+        stderr: expect.stringContaining('cancelled'),
+        shellCommandState: 'not-submitted',
+        executionStarted: false
+      })
+    } finally {
+      release.resolve()
+    }
+  })
+
+  it('stops the targeted Shell after the written frame has produced its file', async () => {
+    const originalExited = Promise.withResolvers<void>()
+    const replacementExited = Promise.withResolvers<void>()
+    adapter = new NotebookShellProcessAdapter(process.platform, undefined, {
+      claim(child, { runId }) {
+        const exited = runId === 'replacement' ? replacementExited : originalExited
+        child.once('exit', () => exited.resolve())
+        return () => undefined
+      }
+    })
+    const cell = fileWritingCell()
+    const running = adapter.execute({ ...cell, runId: 'stop-after-write' })
+    await expect
+      .poll(
+        async () =>
+          readFile(stopMarker(), 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error
+            return undefined
+          }),
+        { timeout: 10_000 }
+      )
+      .toBe('cell executed')
+    const [owned] = adapter.monitoredProcesses()
+    expect(owned).toMatchObject({ status: 'running', lastCell: { code: cell.command } })
+    await expect(owned.terminate()).resolves.toBeUndefined()
+    expect(await running).toMatchObject({
+      cancelled: true,
+      exitCode: null,
+      stdout: '',
+      shellCommandState: 'receipt-missing'
+    })
+    await originalExited.promise
+    expect(await readFile(stopMarker(), 'utf8')).toBe('cell executed')
+    expect(adapter.monitoredProcesses()).toEqual([])
+    expect(
+      await adapter.execute({
+        ...request(command('printf next', '[Console]::Write("next")')),
+        runId: 'replacement'
+      })
+    ).toMatchObject({ exitCode: 0, stdout: 'next' })
+    const [replacement] = adapter.monitoredProcesses()
+    expect(replacement.identity).not.toBe(owned.identity)
+    await expect(owned.terminate()).rejects.toThrow('Shell process changed')
+    expect(adapter.monitoredProcesses()[0]?.identity).toBe(replacement.identity)
+    await expect(replacement.terminate()).resolves.toBeUndefined()
+    await replacementExited.promise
+  }, 30_000)
+
+  it('terminates a running Shell through its monitored owner and settles the pending call', async () => {
+    const running = adapter.execute(request(command('sleep 60', 'Start-Sleep -Seconds 60')))
+    await vi.waitFor(() => expect(adapter.monitoredProcesses()[0]?.status).toBe('running'))
+    const [owned] = adapter.monitoredProcesses()
+    await owned.terminate()
+    expect(await running).toMatchObject({ cancelled: true })
+    expect(adapter.monitoredProcesses()).toEqual([])
   })
 })
 

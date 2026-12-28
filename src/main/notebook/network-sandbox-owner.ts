@@ -1,7 +1,22 @@
-import { NotebookNetworkSandbox } from '@aipoch/notebook-network-sandbox'
+import { strictNetworkRuleMatches } from '@aipoch/notebook-network-sandbox/network-address'
+import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import {
+  destinationGrantAllows,
+  type NetworkBlockEvidence
+} from '../../shared/network-destination-grants'
+import {
+  NotebookNetworkSandbox,
+  type NotebookSandboxCommand,
+  wslUncDistro
+} from '@aipoch/notebook-network-sandbox'
+import {
+  readDurableJsonFile,
+  readFileWithinLimit,
+  writeDurableJsonFile
+} from '@aipoch/durable-files'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { existsSync, type Stats } from 'node:fs'
+import { existsSync, realpathSync, type Stats } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   lstat,
@@ -12,13 +27,16 @@ import {
   readdir,
   realpath,
   rm,
+  stat,
   writeFile
 } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertProcessTreeSupport } from '../process-tree'
+import { assertProcessTreeSupport, terminateProcessTree } from '../process-tree'
+import { confirmNotebookProcessStopped } from './process-monitor'
+import { defaultSpawn } from './environment-process'
 import { WindowsNotebookRuntimeManager } from './windows-runtime-manager'
 import { managedSkillReadRoots } from './managed-skill-read-roots'
 import {
@@ -28,19 +46,27 @@ import {
 import { probeWindowsRuntimeComponent } from './windows-runtime-probe'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 
-import { type NotebookNetworkSettings } from '../../shared/notebook-network-settings'
+import {
+  formatNetworkHostname,
+  requiresNetworkException,
+  type NotebookNetworkSettings
+} from '../../shared/notebook-network-settings'
 import {
   buildNotebookNetworkPolicy,
-  notebookNetworkSettingsAllowDomain,
+  normalizeNetworkHostname,
   normalizeNotebookNetworkSettings,
   validateCustomAllowedDomain,
   type NotebookNetworkStatus,
   type NotebookNetworkStatusReason
 } from '../../shared/notebook-network'
-import { NotebookRuntimeAccessCancelledError } from './process-sandbox'
+import {
+  NotebookFolderPermissionsChangedError,
+  NotebookRuntimeAccessCancelledError
+} from './process-sandbox'
 import { isMigrationInProgress, withDataRootWrite } from '../storage/migration-state'
 import type {
   NotebookProcessSandbox,
+  PriorNotebookFolderWriter,
   NotebookRuntimeAccessAdmission,
   NotebookNetworkAccessDecisionRequest,
   NotebookNetworkAccessDecisionResult,
@@ -65,7 +91,13 @@ import {
   type NotebookTrustBundle,
   type NotebookTrustBundleStatus
 } from './trust-bundle'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
+import { getAppClaudeConfigDir } from '../settings/provider-env'
+import {
+  localDirectoryContains,
+  sameLocalDirectory,
+  type GrantedLocalRoot,
+  type GrantedLocalRootAccess
+} from '../../shared/local-fs'
 import { kernelExecutableReadRoot } from './kernel-executor'
 import { windowsCondaPrefixForR } from '@aipoch/environment'
 import { rKernelProtocolProbe } from '@aipoch/environment'
@@ -77,16 +109,20 @@ import {
   legacyDefaultEnvPrefix
 } from '@aipoch/environment'
 
-export type NotebookNetworkDecision = 'deny' | 'allowOnce' | 'alwaysAllow' | 'unavailable'
+export type NotebookNetworkDecision =
+  'deny' | 'allowOnce' | 'alwaysAllow' | 'unavailable' | 'retryRequired'
 
 type NotebookNetworkDecisionRequest = Readonly<{
   sessionId: string
   projectId: string
   hostname: string
   port?: number
+  protocol?: 'http' | 'https'
   runtime?: NotebookSandboxInvocation['runtime']
   reason?: string
   allowOnce: boolean
+  evidence?: NetworkBlockEvidence
+  onOnceGrant?: (addresses: readonly string[]) => void
   executionId?: string
   commandFingerprint?: string
   canResume?: () => boolean
@@ -95,6 +131,9 @@ type NotebookNetworkDecisionRequest = Readonly<{
 
 type PendingCommandCleanup = Readonly<{
   target: NotebookSandboxTarget
+  windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
+  kernelEpochId?: string
+  inFlight?: Promise<NotebookSandboxCleanupResult>
   retry: () => Promise<NotebookSandboxCleanupResult>
 }>
 
@@ -106,6 +145,59 @@ const sameCleanupDomain = (left: NotebookSandboxTarget, right: NotebookSandboxTa
 
 const cleanupComplete = (result: NotebookSandboxCleanupResult): boolean =>
   result.processesTerminated && result.networkClosed && result.temporaryResourcesRemoved
+
+class CommandFileDeletionBlocked extends Error {
+  constructor(readonly cause: NodeJS.ErrnoException) {
+    super(cause.message, { cause })
+  }
+}
+
+const isTransientFileDeletion = (error: unknown): boolean =>
+  ['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
+    (error as NodeJS.ErrnoException)?.code ?? ''
+  )
+
+export const runRAccessProbe = async (
+  invocation: NotebookSandboxedSpawn,
+  cwd: string,
+  timeoutMs = 60_000
+): Promise<{ stdout: string; stderr: string }> => {
+  const result = await defaultSpawn(
+    invocation.executable,
+    [...invocation.args],
+    invocation.env,
+    undefined,
+    undefined,
+    false,
+    cwd,
+    { timeoutMs },
+    async (child) => {
+      if (await invocation.confirmProcessTreeTermination?.().catch(() => false))
+        return { reaped: true }
+      // The native owner must reap its Job and restore temporary ACLs before exiting.
+      // execFile's timeout kills that owner before it can publish cleanup evidence.
+      if (await invocation.requestProcessTreeTermination?.().catch(() => false))
+        return { reaped: true }
+      const outcome = await terminateProcessTree(child)
+      return invocation.confirmProcessTreeTermination ? { reaped: false } : outcome
+    },
+    process.platform,
+    invocation.confirmProcessTreeTermination
+  )
+  if (result.code !== 0)
+    throw Object.assign(
+      new Error(
+        `R runtime verification exited with code ${result.code}.\n${result.stderr.slice(-4096)}`
+      ),
+      { code: result.code, stdout: result.stdout, stderr: result.stderr }
+    )
+  return result
+}
+
+const annotateRTemporaryDirectoryError = (text: string): string =>
+  text.includes("Fatal error: 'R_TempDir' contains space")
+    ? `${text}\nR could not use the selected temporary directory. Set TMPDIR to a writable directory without spaces and restart Open-Science.`
+    : text
 
 // A required runtime root can fail before the contained probe starts when Windows refuses the
 // AppContainer ACL grant. That is the point at which the interactive elevated repair is needed.
@@ -189,8 +281,12 @@ const commandGrantKey = (
   commandText: string
 ): string => `${executionGrantKey(sessionId, runtime)}\0${commandText}`
 
-const blockedDestinationKey = (sessionId: string, hostname: string): string =>
-  `${sessionId}\0${hostname}`
+const blockedDestinationKey = (
+  sessionId: string,
+  hostname: string,
+  port = 443,
+  protocol: 'http' | 'https' = 'https'
+): string => `${sessionId}\0${protocol}://${formatNetworkHostname(hostname)}:${port}`
 
 type NotebookNetworkSandboxOwnerOptions = Readonly<{
   configRoot?: string
@@ -199,6 +295,11 @@ type NotebookNetworkSandboxOwnerOptions = Readonly<{
   resourceRoot: string
   allowRuntimeAccessPrompt?: boolean
   getSettings: () => Promise<NotebookNetworkSettings | undefined>
+  recordStatus?: (
+    projectId: string,
+    sessionId: string,
+    recordId: string
+  ) => Promise<NetworkApprovalRecordStatus | undefined>
   hasFullAccess?: (sessionId: string) => boolean
   subscribeFullAccess?: (sessionId: string, listener: (allowed: boolean) => void) => () => void
   getFolderRestrictionEnabled?: () => Promise<boolean>
@@ -209,6 +310,7 @@ type NotebookNetworkSandboxOwnerOptions = Readonly<{
   >
   getCaBundlePath?: () => Promise<string | undefined>
   getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  grantedRootsRevision?: () => number | undefined
   platform?: NodeJS.Platform
   logger?: Logger
   temporaryRoot?: string
@@ -222,13 +324,51 @@ type RetainedCommandRoot = {
   debt: boolean
   blocked: boolean
   preparationCleanupReady: boolean
+  kernelEpochId?: string
   recovered: boolean
 }
 
-const sameFileIdentity = (left: Stats, right: Stats): boolean =>
+type CommandFileIdentity = Pick<Stats, 'dev' | 'ino' | 'birthtimeMs'>
+
+type ConfirmedShellFileCleanup = {
+  parent: CommandFileIdentity
+  root?: CommandFileIdentity
+  receipt?: CommandFileIdentity
+  content?: string
+  detached?: true
+}
+
+type ShellFileCleanupRecord = ConfirmedShellFileCleanup & { projectId: string; sessionId: string }
+
+// An owner can be replaced within the same Node process while a bounded retry is pending.
+const confirmedFileCleanups = new Map<string, Promise<unknown>>()
+
+const commandFileIdentity = ({ dev, ino, birthtimeMs }: Stats): CommandFileIdentity => ({
+  dev,
+  ino,
+  birthtimeMs
+})
+
+const sameFileIdentity = (left: CommandFileIdentity, right: CommandFileIdentity): boolean =>
   left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs
 
 const COMMAND_TEMP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+
+const statCommandFile = (path: string): Promise<Stats | undefined> =>
+  lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  })
+
+const isCommandFileIdentity = (value: unknown): value is CommandFileIdentity =>
+  typeof value === 'object' &&
+  value !== null &&
+  'dev' in value &&
+  Number.isFinite(value.dev) &&
+  'ino' in value &&
+  Number.isFinite(value.ino) &&
+  'birthtimeMs' in value &&
+  Number.isFinite(value.birthtimeMs)
 
 const completedPreparationCleanupCause = (error: unknown): unknown | undefined => {
   if (
@@ -258,6 +398,17 @@ const protectedWriteRoots = (readWriteRoots: readonly string[]): string[] =>
     join(homedir(), '.config', 'git'),
     ...readWriteRoots.map((root) => join(root, '.git'))
   ].filter(existsSync)
+
+// Application authority that must never be writable from a broad or nested grant. Grant-time and
+// execution-time planning must keep these write boundaries consistent.
+const authorityWriteDenyRoots = (configRoot: string | undefined): string[] =>
+  configRoot
+    ? [
+        join(configRoot, 'settings.json'),
+        join(configRoot, 'sessions'),
+        join(configRoot, 'notebook-file-cleanup')
+      ]
+    : []
 
 const dependencyReason = (message: string): NotebookNetworkStatusReason => {
   if (message.includes('bubblewrap')) return 'linuxBubblewrapMissing'
@@ -299,9 +450,22 @@ const commandLine = (
 }
 
 class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
+  private readonly blockedRecords = new Map<
+    string,
+    {
+      projectId: string
+      sessionId: string
+      hostname: string
+      port: number
+      protocol: 'http' | 'https'
+      evidence: NetworkBlockEvidence
+      result: Promise<NotebookNetworkDecision>
+    }
+  >()
   private sandbox: NotebookNetworkSandbox | undefined
   private initializePromise: Promise<void> | undefined
   private initialized = false
+  private policyAbort = new AbortController()
   private settings: NotebookNetworkSettings | undefined
   private trustBundle: NotebookTrustBundle | undefined
   private readonly nextExecutionGrants = new Map<string, Set<string>>()
@@ -320,6 +484,160 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   private lastStatusSignature: string | undefined
   private runtimeAccessQueue: Promise<void> = Promise.resolve()
   private runtimeAccessRevision = 0
+  private readonly liveFolderAccess = new Map<
+    string,
+    {
+      roots: GrantedLocalRoot[]
+      downgraded: Set<string>
+      restricted: boolean
+      recovered?: boolean
+      unknown?: boolean
+      sessionId: string
+      restrict?: (path: string) => Promise<boolean>
+    }
+  >()
+
+  folderAccessForKernel(
+    epoch: string
+  ): import('../../shared/notebook').NotebookEnvironmentStatus['folderAccess'] {
+    const entry = this.liveFolderAccess.get(epoch)
+    if (!entry) return undefined
+    return {
+      roots: entry.roots.map((root) => ({ ...root })),
+      restricted: entry.restricted,
+      kernelEpochId: epoch
+    }
+  }
+
+  trackPriorFolderWriters(writers: PriorNotebookFolderWriter[]): void {
+    const active = new Set(writers.map((writer) => writer.receiptId))
+    for (const [id, entry] of this.liveFolderAccess) {
+      if (entry.recovered && !active.has(id)) this.liveFolderAccess.delete(id)
+    }
+    if (!writers.length) return
+    for (const { receiptId, sessionId, paths, proofToken, unknown } of writers) {
+      if (this.liveFolderAccess.has(receiptId)) continue
+      this.liveFolderAccess.set(receiptId, {
+        sessionId,
+        roots: paths.map((path) => ({ path, id: path, name: '', access: 'rw' })),
+        recovered: true,
+        unknown,
+        restricted: Boolean(proofToken),
+        downgraded: new Set(),
+        restrict: proofToken
+          ? (path) => this.getOrCreateSandbox().restrictWindowsFolderWrites(proofToken, path)
+          : undefined
+      })
+    }
+  }
+
+  async recoverFolderWrites(writers: PriorNotebookFolderWriter[]): Promise<void> {
+    this.trackPriorFolderWriters(writers)
+    if (writers.length) await this.reconcileReadOnlyFolders()
+  }
+
+  async describeFolderAccess(roots: GrantedLocalRoot[]): Promise<GrantedLocalRoot[]> {
+    if (!roots.length) return roots
+    const windows = this.platform === 'win32'
+    const [native, restricted] = await Promise.all([
+      windows && roots.some((root) => !wslUncDistro(root.path))
+        ? this.windowsProtectionConfigured().catch(() => undefined)
+        : undefined,
+      (this.options.getFolderRestrictionEnabled?.() ?? Promise.resolve(true)).catch(() => undefined)
+    ])
+    const startup = restricted === undefined ? 'unknown' : restricted ? 'startup' : 'system'
+    return roots.map((root): GrantedLocalRoot => {
+      if (!windows) return { ...root, notebookAccess: startup }
+      if (wslUncDistro(root.path)) return { ...root, notebookAccess: 'wsl', wslAccess: startup }
+      // Windows drives can also be mounted by WSL2, independently of native protection.
+      return {
+        ...root,
+        notebookAccess: native === undefined ? 'unknown' : native ? 'protected' : 'standard',
+        wslAccess: startup
+      }
+    })
+  }
+
+  writeRestriction(path: string): GrantedLocalRoot['writeRestriction'] {
+    const unverified = new Set<string>()
+    let downgraded = false
+    for (const entry of this.liveFolderAccess.values()) {
+      if (entry.unknown) unverified.add(entry.sessionId)
+      // A live process can retain a writable ancestor even after its shared grant is removed.
+      // Only the warning inherits access. Native restrictions still target the exact grant.
+      for (const root of entry.roots) {
+        if (!localDirectoryContains(root.path, path, this.platform)) continue
+        if (root.access === 'rw') unverified.add(entry.sessionId)
+        if (entry.downgraded.has(root.id)) downgraded = true
+      }
+    }
+    return downgraded || unverified.size ? { unverifiedSessionIds: [...unverified] } : undefined
+  }
+
+  async restrictFolderWrites(path: string): Promise<void> {
+    // Keep the same set of leases for child reconciliation, even across a revoke/regrant.
+    const writers = new Map(this.liveFolderAccess)
+    await this.restrictWriters(path, false, writers)
+    const hasChildWriter = [...writers.values()].some((entry) =>
+      entry.roots.some((root) => root.access === 'rw' && this.isChildFolder(path, root.path))
+    )
+    if (hasChildWriter) {
+      await this.reconcileReadOnlyFolders(path, writers)
+    }
+  }
+
+  private isChildFolder(parent: string, path: string): boolean {
+    return (
+      !sameLocalDirectory(parent, path, this.platform) &&
+      localDirectoryContains(parent, path, this.platform)
+    )
+  }
+
+  private async reconcileReadOnlyFolders(
+    parent?: string,
+    writers = new Map(this.liveFolderAccess)
+  ): Promise<void> {
+    const readRevision = this.options.grantedRootsRevision
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const revision = readRevision?.()
+      const roots = (await this.options.getGrantedLocalRoots?.()) ?? []
+      const current = (): boolean =>
+        !readRevision || (revision !== undefined && revision === readRevision())
+      const readOnly = roots.filter(
+        (root) => root.access === 'ro' && (!parent || this.isChildFolder(parent, root.path))
+      )
+      for (const root of readOnly.sort((a, b) => a.path.length - b.path.length)) {
+        if (!current()) break
+        await this.restrictWriters(root.path, !parent, writers)
+      }
+      if (current()) return
+    }
+  }
+
+  private async restrictWriters(
+    path: string,
+    recoveredOnly: boolean,
+    writers: typeof this.liveFolderAccess
+  ): Promise<void> {
+    await Promise.all(
+      Array.from(writers, async ([id, entry]) => {
+        if (this.liveFolderAccess.get(id) !== entry) return
+        if (recoveredOnly && !entry.recovered) return
+        const root = entry.roots.find(
+          (candidate) =>
+            candidate.access === 'rw' && sameLocalDirectory(candidate.path, path, this.platform)
+        )
+        if (!root || !entry.restricted || !entry.restrict) return
+        if (
+          (await entry.restrict(root.path).catch(() => false)) &&
+          this.liveFolderAccess.get(id) === entry
+        ) {
+          root.access = 'ro'
+          entry.downgraded.add(root.id)
+        }
+      })
+    )
+  }
   private pendingRuntimeAccessChanges = 0
   private readonly cancelledRuntimeAccess = new Set<string>()
   private readonly windowsRuntime?: WindowsNotebookRuntimeManager
@@ -338,7 +656,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         (selection, signal) =>
           probeWindowsRuntimeComponent(
             selection,
-            (request) => this.prepare(request),
+            // Compatibility checks need their fixture and runtime, not user or Skill folders.
+            (request) => this.prepare(request, false),
             signal,
             (message) => this.log.warn(message)
           )
@@ -357,6 +676,34 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       throw new Error('Prepare Notebook protection in Settings before protected execution.')
     if (this.windowsRuntime) await this.windowsRuntime.prepare(false)
     return true
+  }
+
+  async preflightGrantedRoot(
+    path: string,
+    access: GrantedLocalRootAccess,
+    requestedPath?: string
+  ): Promise<void> {
+    if (this.platform !== 'win32') return
+    // WSL2 grants use guest-side bubblewrap and must not depend on native helper readiness.
+    if (wslUncDistro(path)) return
+    if (!(await this.windowsProtectionConfigured())) return
+    const filesystem = {
+      readOnlyRoots: [path],
+      readWriteRoots: access === 'rw' ? [path] : [],
+      deniedReadRoots: this.options.configRoot
+        ? [getAppClaudeConfigDir(this.options.configRoot)]
+        : [],
+      deniedWriteRoots: [
+        ...(this.options.configRoot ? await managedSkillReadRoots(this.options.configRoot) : []),
+        ...authorityWriteDenyRoots(this.options.configRoot),
+        ...protectedWriteRoots(access === 'rw' ? [path] : [])
+      ]
+    }
+    await this.getOrCreateSandbox().preflightGrantedRoot(path, access, requestedPath, {
+      filesystem,
+      // A grant is persisted once; report protected descendants now rather than on every command.
+      scope: 'tree'
+    })
   }
 
   async resolveWindowsRuntime(request: {
@@ -398,7 +745,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       assertProcessTreeSupport(this.platform)
       const status = presentStatus(await this.getOrCreateSandbox().status(this.platform))
       if (
-        this.windowsRuntime &&
+        this.platform === 'win32' &&
         status.kind === 'setupRequired' &&
         (await this.windowsProtectionConfigured())
       ) {
@@ -439,6 +786,14 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   }
 
   async wrap(invocation: NotebookSandboxInvocation): Promise<NotebookSandboxedSpawn> {
+    return this.wrapInvocation(invocation, true, this.windowsProcessKind(invocation))
+  }
+
+  private async wrapInvocation(
+    invocation: NotebookSandboxInvocation,
+    includeExecutionRoots: boolean,
+    windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
+  ): Promise<NotebookSandboxedSpawn> {
     if (
       this.platform === 'win32' &&
       invocation.target?.kind !== 'wsl2' &&
@@ -466,7 +821,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       }
     }
     try {
-      return await this.prepare(invocation)
+      return await this.prepare(invocation, includeExecutionRoots, windowsProcessKind)
     } catch (error) {
       if (
         error instanceof Error &&
@@ -475,18 +830,16 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           error.message ===
             'SHELL_CLEANUP_INCOMPLETE: Previous shell cleanup could not be reconciled.')
       ) {
-        const target = invocation.target ?? { kind: 'native' as const }
         // Retain only the original cleanup capabilities. Admission of another command is not
         // proof that these resources were reaped (notably on macOS).
-        const pending = [...this.pendingCommandCleanups].filter((cleanup) =>
-          sameCleanupDomain(cleanup.target, target)
-        )
+        const target = invocation.target ?? { kind: 'native' }
+        const pending = this.pendingCleanupsFor(target, windowsProcessKind)
         if (pending.length > 0) {
           Object.assign(error, {
             retryCleanup: async (): Promise<boolean> => {
               const results = await Promise.all(pending.map((cleanup) => cleanup.retry()))
               if (!results.every(cleanupComplete)) return false
-              await this.reconcilePendingCommandCleanups(target)
+              await this.reconcilePendingCommandCleanups(target, windowsProcessKind)
               return true
             }
           })
@@ -496,7 +849,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     }
   }
 
-  private async prepare(invocation: NotebookSandboxInvocation): Promise<NotebookSandboxedSpawn> {
+  private async prepare(
+    invocation: NotebookSandboxInvocation,
+    includeExecutionRoots: boolean,
+    windowsProcessKind?: NotebookSandboxCommand['windowsProcessKind']
+  ): Promise<NotebookSandboxedSpawn> {
     const preparationStartedAt = performance.now()
     const nativeWindows = this.platform === 'win32' && invocation.target?.kind !== 'wsl2'
     const windowsProtectionRequired = nativeWindows
@@ -519,13 +876,58 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     const runtimeAccessRevision = this.runtimeAccessRevision
     await this.initialize()
     const target = invocation.target ?? { kind: 'native' as const }
-    await this.reconcilePendingCommandCleanups(target)
+    await this.reconcilePendingCommandCleanups(target, windowsProcessKind)
     await this.updateTrustBundle()
-    const grantedRoots = (await this.options.getGrantedLocalRoots?.()) ?? []
-    const skillReadRoots = this.options.configRoot
-      ? await managedSkillReadRoots(this.options.configRoot)
-      : []
-    const { commandTempRoot, receipt, retained } = await this.createCommandTemporaryRoot(target)
+    const readRevision = includeExecutionRoots ? this.options.grantedRootsRevision : undefined
+    let revision = readRevision?.()
+    let grantedRoots: readonly GrantedLocalRoot[] = []
+    if (includeExecutionRoots && this.options.getGrantedLocalRoots) {
+      grantedRoots = await this.options.getGrantedLocalRoots()
+      if (readRevision && (revision === undefined || revision !== readRevision())) {
+        revision = readRevision()
+        grantedRoots = await this.options.getGrantedLocalRoots()
+        if (revision === undefined || revision !== readRevision()) {
+          throw new NotebookFolderPermissionsChangedError()
+        }
+      }
+    }
+    // Directories under \\wsl.localhost (or \\wsl$) belong to one guest. Native protected
+    // execution cannot use them, and another distro must not map them to its own guest paths.
+    const applicableGrantedRoots = grantedRoots.filter((root) => {
+      const distro = wslUncDistro(root.path)
+      if (!distro) return true
+      if (target.kind === 'wsl2') return distro.toLowerCase() === target.distro.toLowerCase()
+      return !(nativeWindows && windowsProtectionRequired === true)
+    })
+    // Broad writable ancestors must never make application authority or its future staging
+    // files writable. Keep explicit descendant workspaces and caches usable.
+    const physicalPath = (path: string): string => {
+      try {
+        return realpathSync.native(path)
+      } catch {
+        return resolve(path)
+      }
+    }
+    const authorityRoot = this.options.configRoot
+      ? physicalPath(this.options.configRoot)
+      : undefined
+    const coversAuthority = (path: string): boolean => {
+      const root = physicalPath(path)
+      return Boolean(
+        authorityRoot &&
+        (authorityRoot === root || authorityRoot.startsWith(root.endsWith(sep) ? root : root + sep))
+      )
+    }
+
+    const skillReadRoots =
+      includeExecutionRoots && this.options.configRoot
+        ? await managedSkillReadRoots(this.options.configRoot)
+        : []
+    const { commandTempRoot, receipt, retained } = await this.createCommandTemporaryRoot(
+      target,
+      invocation.runtime,
+      windowsProcessKind
+    )
     this.pendingTemporaryRoots.set(commandTempRoot, receipt)
     const env = {
       ...invocation.env,
@@ -544,6 +946,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     let executionWaitListener: ((waiting: boolean) => void) | undefined
     const waitListeners = new Set<(waiting: boolean) => void>()
     const decisions = new Map<string, Promise<boolean>>()
+    const exactExecutionGrants = new Map<string, readonly string[]>()
+    const executionRecordIds = new Set<string>()
     const connections = new Map<string, Set<() => boolean>>()
     let retryRequired = false
     const pendingDecisions = new Set<Promise<boolean>>()
@@ -565,6 +969,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     try {
       wrapped = await this.sandbox!.wrap({
         target,
+        windowsProcessKind,
+        ...(invocation.kernelEpochId ? { kernelEpochId: invocation.kernelEpochId } : {}),
         command: commandLine(
           invocation,
           invocation.target?.kind === 'wsl2' ? 'linux' : this.platform
@@ -593,33 +999,49 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           privateRoot: homedir(),
           readOnlyRoots: [
             ...invocation.filesystem.readOnlyRoots,
+            ...(authorityRoot && restrictFolders !== true ? [authorityRoot] : []),
             ...skillReadRoots,
             ...(invocation.target?.kind === 'wsl2' || this.platform === 'win32'
               ? []
               : environmentPathRoots(env, this.platform)),
-            ...grantedRoots.map((root) => root.path),
+            ...(nativeWindows ? [] : applicableGrantedRoots.map((root) => root.path)),
             ...(this.trustBundle ? [this.trustBundle.path] : [])
           ],
-          ...(this.platform === 'win32' && invocation.target?.kind !== 'wsl2'
+          ...(nativeWindows
             ? {
                 optionalReadOnlyRoots: [
                   ...(invocation.filesystem.optionalReadOnlyRoots ?? []),
+                  ...applicableGrantedRoots.map((root) => root.path),
                   ...environmentPathRoots(env, this.platform)
-                ]
+                ],
+                optionalReadWriteRoots: [
+                  ...(invocation.filesystem.optionalReadWriteRoots ?? []),
+                  ...applicableGrantedRoots
+                    .filter((root) => root.access === 'rw')
+                    .map((root) => root.path)
+                ].filter((path) => !coversAuthority(path))
               }
             : {}),
           readWriteRoots: [
             ...invocation.filesystem.readWriteRoots,
             commandTempRoot,
-            ...grantedRoots.filter((root) => root.access === 'rw').map((root) => root.path)
-          ],
+            ...(nativeWindows
+              ? []
+              : applicableGrantedRoots
+                  .filter((root) => root.access === 'rw')
+                  .map((root) => root.path))
+          ].filter((path) => !coversAuthority(path)),
           deniedReadRoots: invocation.filesystem.deniedReadRoots,
           deniedWriteRoots: [
             ...invocation.filesystem.deniedWriteRoots,
+            ...authorityWriteDenyRoots(this.options.configRoot),
             ...skillReadRoots,
             ...protectedWriteRoots([
               ...invocation.filesystem.readWriteRoots,
-              ...grantedRoots.filter((root) => root.access === 'rw').map((root) => root.path)
+              ...(invocation.filesystem.optionalReadWriteRoots ?? []),
+              ...applicableGrantedRoots
+                .filter((root) => root.access === 'rw')
+                .map((root) => root.path)
             ]),
             ...(this.trustBundle ? [this.trustBundle.path] : [])
           ]
@@ -627,6 +1049,137 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ...(invocation.signal ? { signal: invocation.signal } : {}),
         onNetworkAccessRequest: async (request) => {
           if (activeSignal?.aborted) return false
+          const policySignal = this.policyAbort.signal
+          const liveSettings =
+            this.settings ?? normalizeNotebookNetworkSettings(await this.options.getSettings())
+          if (policySignal.aborted) return false
+          if (liveSettings.mode === 'strict')
+            return strictNetworkRuleMatches(
+              buildNotebookNetworkPolicy(liveSettings).strictWhitelist ?? [],
+              request.host,
+              request.port ?? 443,
+              request.protocol ?? 'https'
+            )
+          if (request.addresses) {
+            if (!executionActive || !activeExecutionId || request.signal.aborted) return false
+            // This snapshot is emitted by the trusted gateway, never parsed from process output.
+            const hostname = normalizeNetworkHostname(request.host)
+            if (!hostname) return false
+            const port = request.port ?? 443
+            const protocol = request.protocol ?? 'https'
+            const addresses = [...request.addresses]
+            if (!addresses.length) return false
+            if (this.options.hasFullAccess?.(invocation.sessionId)) return true
+            const settings =
+              this.settings ?? normalizeNotebookNetworkSettings(await this.options.getSettings())
+            const grants = settings.destinationGrants ?? []
+            if (
+              grants.some((grant) =>
+                destinationGrantAllows(
+                  grant,
+                  invocation.projectId,
+                  hostname,
+                  port,
+                  addresses,
+                  protocol
+                )
+              )
+            )
+              return true
+            if (
+              settings.trustedPrivateDestinations?.some(
+                (grant) =>
+                  !grant.managedGrantId &&
+                  grant.hostname === hostname &&
+                  grant.port === port &&
+                  (grant.protocol ?? 'https') === protocol
+              )
+            )
+              return true
+            if (!requiresNetworkException(hostname, protocol)) return true
+            const destinationKey = JSON.stringify([formatNetworkHostname(hostname), port, protocol])
+            const once = exactExecutionGrants.get(destinationKey)
+            if (once) return true
+            const key = JSON.stringify([
+              executionGeneration,
+              formatNetworkHostname(hostname),
+              port,
+              protocol
+            ])
+            const previous = decisions.get(key)
+            if (previous) return previous
+            if (request.purpose === 'probe') return false
+            const evidence: NetworkBlockEvidence = {
+              recordId: randomUUID(),
+              revision: 0,
+              addresses,
+              risks: [],
+              blockReason: request.reason ?? 'approval-required'
+            }
+            const signal = AbortSignal.any([
+              policySignal,
+              request.signal,
+              ...(activeSignal ? [activeSignal] : [])
+            ])
+            let approvedOnceAddresses: readonly string[] = addresses
+            const result = this.options.requestDecision({
+              onOnceGrant: (approved) => {
+                approvedOnceAddresses = approved
+              },
+              sessionId: invocation.sessionId,
+              projectId: invocation.projectId,
+              hostname,
+              port,
+              protocol,
+              runtime: invocation.runtime,
+              allowOnce: true,
+              executionId: activeExecutionId,
+              commandFingerprint: createHash('sha256').update(activeCommandText).digest('hex'),
+              evidence,
+              canResume: () => false,
+              signal
+            })
+            executionRecordIds.add(evidence.recordId)
+            this.blockedRecords.set(evidence.recordId, {
+              projectId: invocation.projectId,
+              sessionId: invocation.sessionId,
+              hostname,
+              port,
+              protocol,
+              evidence,
+              result
+            })
+            // Bound trusted history; pending records remain authoritative in session persistence.
+            if (this.blockedRecords.size > 1024)
+              this.blockedRecords.delete(this.blockedRecords.keys().next().value!)
+            const generation = executionGeneration
+            const decision = result.then(
+              (choice) => {
+                if (
+                  choice === 'retryRequired' &&
+                  generation === executionGeneration &&
+                  !signal.aborted
+                )
+                  retryRequired = true
+                const allowed =
+                  choice === 'allowOnce' &&
+                  generation === executionGeneration &&
+                  executionActive &&
+                  !signal.aborted
+                if (allowed) exactExecutionGrants.set(destinationKey, approvedOnceAddresses)
+                return allowed
+              },
+              () => false
+            )
+            decisions.set(key, decision)
+            pendingDecisions.add(decision)
+            notifyWait()
+            void decision.finally(() => {
+              pendingDecisions.delete(decision)
+              notifyWait()
+            })
+            return decision
+          }
           if (
             await this.isCommandGrantAllowed(
               invocation.sessionId,
@@ -653,15 +1206,20 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           if (!normalized.ok) return false
           const hostname = normalized.hostname
           const port = request.port ?? 443
+          const protocol = request.protocol ?? 'https'
           const generation = executionGeneration
-          const key = `${generation}:${hostname}:${port}`
+          const key = `${generation}:${protocol}://${formatNetworkHostname(hostname)}:${port}`
           const existing = decisions.get(key)
           if (request.purpose === 'probe' && !existing) return false
           const existingConnections = connections.get(key) ?? new Set<() => boolean>()
           existingConnections.add(request.canResume ?? (() => !request.signal.aborted))
           connections.set(key, existingConnections)
           if (existing) return existing
-          const signal = activeSignal ?? new AbortController().signal
+          const signal = AbortSignal.any([
+            policySignal,
+            request.signal,
+            ...(activeSignal ? [activeSignal] : [])
+          ])
           const canResume = (): boolean =>
             executionActive &&
             generation === executionGeneration &&
@@ -757,6 +1315,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         let retryPromise: Promise<NotebookSandboxCleanupResult> | undefined
         const pendingCleanup: PendingCommandCleanup = {
           target,
+          windowsProcessKind,
           retry: () => {
             retryPromise ??= (async () => {
               const result = await retryCleanup()
@@ -803,27 +1362,75 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       throw preparationCause ?? error
     }
     if (!wrapped) throw new Error('Notebook network sandbox did not return a process.')
+    // Shell and package workers share a session but each owns a separate write lease.
+    const shellWriter =
+      invocation.runtime === 'bash' && applicableGrantedRoots.some((root) => root.access === 'rw')
+    const epoch =
+      invocation.kernelEpochId ??
+      (wrapped.restrictFolderWrites || target.kind === 'wsl2' || shellWriter
+        ? randomUUID()
+        : undefined)
+    const access =
+      epoch && includeExecutionRoots
+        ? {
+            roots: applicableGrantedRoots.map((root) => ({ ...root })),
+            downgraded: new Set<string>(),
+            restricted: restrictFolders === true,
+            sessionId: invocation.sessionId,
+            restrict: wrapped.restrictFolderWrites
+          }
+        : undefined
+    const writerPaths = access?.roots
+      .filter((root) => root.access === 'rw')
+      .map((root) => root.path)
     // The cleanup capability retains its original filesystem identity even after disposal
     // removes the capacity index. A late retry must never fall back to deleting by path alone.
     let cleanupPromise: Promise<NotebookSandboxCleanupResult> | undefined
     let cleanupReason: NotebookSandboxCleanupReason | undefined
     let cleanupOutcome: NotebookSandboxProcessOutcome | undefined
+    const supervisedStandardShell =
+      nativeWindows &&
+      windowsProtectionRequired === false &&
+      windowsProcessKind === 'shell' &&
+      Boolean(invocation.windowsShellControlPipe && invocation.superviseProcessTree) &&
+      Boolean(wrapped.processTreeProof)
+    let publishedHandoff:
+      { id: string; record: ShellFileCleanupRecord; error: NodeJS.ErrnoException } | undefined
     const pendingCleanup: PendingCommandCleanup = {
       target,
+      windowsProcessKind,
+      get kernelEpochId() {
+        return cleanupOutcome && cleanupOutcome.processState !== 'never-started'
+          ? invocation.kernelEpochId
+          : undefined
+      },
+      get inFlight() {
+        return cleanupPromise
+      },
       retry: () => cleanup(cleanupReason!, cleanupOutcome!)
     }
     const cleanup: NotebookSandboxedSpawn['cleanup'] = (reason, processOutcome) => {
       unsubscribeFullAccess?.()
       unsubscribeFullAccess = undefined
       cleanupReason ??= reason
-      cleanupOutcome ??= processOutcome
       if (cleanupPromise) return cleanupPromise
+      // An executor retry may bring newer proof from the same process owner.
+      if (
+        cleanupOutcome === undefined ||
+        (invocation.kernelEpochId &&
+          cleanupOutcome.processState === 'termination-unknown' &&
+          processOutcome.processState === 'started-and-reaped')
+      ) {
+        cleanupOutcome = processOutcome
+      }
       if (retained) {
         retained.debt = true
         retained.blocked = true
+        retained.kernelEpochId = pendingCleanup.kernelEpochId
       }
       activeExecutionGrants = new Set()
       executionActive = false
+      if (supervisedStandardShell) this.pendingCommandCleanups.add(pendingCleanup)
       cleanupPromise = (async () => {
         const cleanupStartedAt = performance.now()
         const sandboxCleanup = await Promise.resolve(
@@ -834,18 +1441,106 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         )
         const backendComplete =
           sandboxCleanup.status === 'fulfilled' && cleanupComplete(sandboxCleanup.value)
+        const releaseShellProcessOwnership = cleanupOutcome?.releaseShellProcessOwnership
+        const canDetachFiles =
+          supervisedStandardShell &&
+          cleanupOutcome?.processesTerminated === true &&
+          cleanupOutcome?.processState === 'started-and-reaped' &&
+          releaseShellProcessOwnership !== undefined &&
+          sandboxCleanup.status === 'fulfilled' &&
+          sandboxCleanup.value.processState === 'started-and-reaped' &&
+          backendComplete &&
+          Boolean(retained?.root && retained.receipt && retained.content && this.options.configRoot)
+        if (backendComplete && epoch && this.liveFolderAccess.get(epoch) === access) {
+          this.liveFolderAccess.delete(epoch)
+        }
         if (retained) {
           retained.blocked = !(
             sandboxCleanup.status === 'fulfilled' &&
             sandboxCleanup.value.admission === 'independent-command-allowed'
           )
         }
-        const temporaryCleanup = backendComplete
-          ? await this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained).then(
-              () => ({ status: 'fulfilled' as const }),
-              (error) => ({ status: 'rejected' as const, reason: error })
+        const resumableFileCleanup =
+          backendComplete &&
+          invocation.runtime === 'bash' &&
+          (canDetachFiles || cleanupReason === 'cancel') &&
+          this.options.configRoot
+            ? await this.captureShellFileCleanup(commandTempRoot, receipt, retained).catch(
+                () => undefined
+              )
+            : undefined
+        const removeOuterFiles = (
+          firstAttempt = 0,
+          lastAttempt?: number
+        ): Promise<{ status: 'fulfilled' } | { status: 'rejected'; reason: unknown }> =>
+          this.removeCommandTemporaryRoot(commandTempRoot, receipt, retained, {
+            firstAttempt,
+            lastAttempt
+          }).then(
+            () => ({ status: 'fulfilled' as const }),
+            (reason: unknown) => ({ status: 'rejected' as const, reason })
+          )
+        let temporaryCleanup = publishedHandoff
+          ? { status: 'rejected' as const, reason: publishedHandoff.error }
+          : backendComplete
+            ? await removeOuterFiles(0, canDetachFiles && resumableFileCleanup ? 0 : undefined)
+            : { status: 'rejected' as const, reason: new Error('Backend cleanup incomplete.') }
+        let detachedCleanupId: string | undefined
+        if (
+          canDetachFiles &&
+          resumableFileCleanup &&
+          temporaryCleanup.status === 'rejected' &&
+          temporaryCleanup.reason instanceof CommandFileDeletionBlocked
+        ) {
+          await waitForNetworkApprovals()
+          const error = temporaryCleanup.reason.cause
+          temporaryCleanup = { status: 'rejected', reason: error }
+          const record = {
+            projectId: invocation.projectId,
+            sessionId: invocation.sessionId,
+            ...resumableFileCleanup,
+            detached: true as const
+          }
+          // Neither a transient validation error nor a path replaced during the failed
+          // removal is evidence that the original private files can change owners.
+          const valid = await this.validateRetainedCommandRoot(
+            commandTempRoot,
+            receipt,
+            record
+          ).then(
+            () => true,
+            () => false
+          )
+          if (valid) {
+            const id = await this.recordShellFileCleanup(invocation, record, commandTempRoot)
+            if (id) publishedHandoff = { id, record, error }
+          }
+        }
+        if (
+          canDetachFiles &&
+          !publishedHandoff &&
+          temporaryCleanup.status === 'rejected' &&
+          isTransientFileDeletion(temporaryCleanup.reason)
+        ) {
+          temporaryCleanup = await removeOuterFiles(1)
+        }
+        if (canDetachFiles && publishedHandoff) {
+          try {
+            // The file cleanup record must survive a crash before this receipt is retired.
+            releaseShellProcessOwnership()
+            detachedCleanupId = publishedHandoff.id
+            this.continueDetachedShellFileCleanup(
+              detachedCleanupId,
+              commandTempRoot,
+              publishedHandoff.record
             )
-          : { status: 'rejected' as const, reason: new Error('Backend cleanup incomplete.') }
+          } catch (error) {
+            this.log.warn(
+              'could not release the original Shell receipt',
+              diagnosticErrorFields(error)
+            )
+          }
+        }
         if (temporaryCleanup.status === 'fulfilled') {
           this.pendingTemporaryRoots.delete(commandTempRoot)
         }
@@ -859,7 +1554,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             admission = 'blocked'
           }
         }
-        const result: NotebookSandboxCleanupResult = {
+        const deletionError =
+          backendComplete && temporaryCleanup.status === 'rejected'
+            ? (temporaryCleanup.reason as NodeJS.ErrnoException | undefined)
+            : undefined
+        const facts = {
           ...(admission ? { admission } : {}),
           ...(sandboxCleanup.status === 'fulfilled' && sandboxCleanup.value.processState
             ? { processState: sandboxCleanup.value.processState }
@@ -873,6 +1572,20 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             sandboxCleanup.value.temporaryResourcesRemoved &&
             temporaryCleanup.status === 'fulfilled'
         }
+        await waitForNetworkApprovals()
+        const temporaryCleanupId =
+          publishedHandoff?.id ??
+          (deletionError && resumableFileCleanup && !canDetachFiles
+            ? await this.recordShellFileCleanup(invocation, resumableFileCleanup, commandTempRoot)
+            : undefined)
+        const result: NotebookSandboxCleanupResult = {
+          ...facts,
+          ...(temporaryCleanupId ? { temporaryCleanupId } : {}),
+          ...(detachedCleanupId ? { fileCleanupDetached: true } : {}),
+          ...(deletionError && typeof deletionError.path === 'string'
+            ? { temporaryCleanupPath: deletionError.path }
+            : {})
+        }
         this.log.info('sandbox cleanup completed', {
           executionReference: invocation.executionReference,
           phase: 'sandbox-cleanup',
@@ -882,21 +1595,19 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           target: invocation.target?.kind ?? 'native',
           runtime: invocation.runtime,
           reason: cleanupReason,
-          ...result,
-          incompleteStageCount: Object.values(result).filter((complete) => !complete).length,
+          ...facts,
+          incompleteStageCount: Object.values(facts).filter((complete) => !complete).length,
           ...(backendComplete && temporaryCleanup.status === 'rejected'
             ? {
-                temporaryCleanupErrorCode:
-                  (temporaryCleanup.reason as NodeJS.ErrnoException)?.code ?? 'unknown'
+                temporaryCleanupErrorCode: deletionError?.code ?? 'unknown'
               }
             : {})
         })
-        await waitForNetworkApprovals()
         return result
       })()
       cleanupPromise = cleanupPromise.then(
         (result) => {
-          if (cleanupComplete(result)) {
+          if (cleanupComplete(result) || result.fileCleanupDetached) {
             this.pendingCommandCleanups.delete(pendingCleanup)
           } else {
             this.pendingCommandCleanups.add(pendingCleanup)
@@ -924,6 +1635,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       executable,
       args,
       env: wrapped.env,
+      ...(wrapped.memoryProbe ? { memoryProbe: wrapped.memoryProbe } : {}),
+      ...(wrapped.processTreeProof ? { processTreeProof: wrapped.processTreeProof } : {}),
+      ...(writerPaths
+        ? { folderWrites: { sessionId: invocation.sessionId, paths: writerPaths } }
+        : {}),
       ...(wrapped.confirmProcessTreeTermination
         ? { confirmProcessTreeTermination: wrapped.confirmProcessTreeTermination }
         : {}),
@@ -931,18 +1647,31 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ? { requestProcessTreeTermination: wrapped.requestProcessTreeTermination }
         : {}),
       ...(wrapped.confirmProcessState ? { confirmProcessState: wrapped.confirmProcessState } : {}),
-      ...(windowsProtectionRequired !== undefined
+      ...(readRevision ? { folderPermissionsCurrent: () => revision === readRevision() } : {}),
+      ...(windowsProtectionRequired !== undefined || readRevision || access
         ? {
             beginSpawn: () => {
+              if (readRevision && revision !== readRevision()) {
+                throw new NotebookFolderPermissionsChangedError()
+              }
               if (
-                this.pendingRuntimeAccessChanges > 0 ||
-                this.runtimeAccessRevision !== runtimeAccessRevision
+                windowsProtectionRequired !== undefined &&
+                (this.pendingRuntimeAccessChanges > 0 ||
+                  this.runtimeAccessRevision !== runtimeAccessRevision)
               ) {
                 throw new Error('R runtime access changed before startup. Retry the Notebook cell.')
               }
-              return (
-                wrapped.beginSpawn?.() ?? { started: () => undefined, notStarted: () => undefined }
-              )
+              const admission = wrapped.beginSpawn?.()
+              if (epoch && access) this.liveFolderAccess.set(epoch, access)
+              return {
+                started: () => admission?.started(),
+                notStarted: () => {
+                  if (epoch && this.liveFolderAccess.get(epoch) === access) {
+                    this.liveFolderAccess.delete(epoch)
+                  }
+                  admission?.notStarted()
+                }
+              }
             }
           }
         : wrapped.beginSpawn
@@ -968,6 +1697,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         executionWaitListener = request?.onNetworkWaitChange
         executionGeneration += 1
         decisions.clear()
+        exactExecutionGrants.clear()
+        executionRecordIds.clear()
         connections.clear()
         retryRequired = false
         wrapped.setExecutionActive(true)
@@ -999,7 +1730,32 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           waitListeners.delete(listener)
         }
       },
-      annotateStderr: wrapped.annotateStderr,
+      annotateStderr: (stderr, stdout) => {
+        const sandboxStderr = wrapped.annotateStderr(stderr, stdout)
+        const annotated =
+          nativeWindows && invocation.runtime === 'r'
+            ? annotateRTemporaryDirectoryError(sandboxStderr)
+            : sandboxStderr
+        const records = [...this.blockedRecords.values()].filter((entry) =>
+          executionRecordIds.has(entry.evidence.recordId)
+        )
+        const result = retryRequired
+          ? annotated +
+            '\nNETWORK_APPROVAL_RETRY_REQUIRED: Access approved. Check side effects and retry explicitly. No command was replayed.\n'
+          : annotated
+        return records.length
+          ? result +
+              '\n' +
+              records
+                .slice(-8)
+                .map(
+                  (entry) =>
+                    `OPEN_SCIENCE_NETWORK_BLOCK_RECORD: ${entry.evidence.recordId} ${entry.protocol}://${formatNetworkHostname(entry.hostname)}:${entry.port}`
+                )
+                .join('\n') +
+              '\n'
+          : result
+      },
       cleanup
     }
   }
@@ -1007,107 +1763,160 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   async requestNetworkAccess(
     request: NotebookNetworkAccessDecisionRequest
   ): Promise<NotebookNetworkAccessDecisionResult> {
-    const normalized = validateCustomAllowedDomain(request.hostname)
+    if (request.signal?.aborted)
+      return this.networkAccessResult('', 'denied', request.runtime, {
+        decisionSource: 'aborted',
+        message: 'The network access request was cancelled. No access was granted.'
+      })
+    const policySignal = this.policyAbort.signal
+    const liveSettings =
+      this.settings ?? normalizeNotebookNetworkSettings(await this.options.getSettings())
+    if (liveSettings.mode === 'strict' || policySignal.aborted) {
+      return this.networkAccessResult('', 'blocked', request.runtime, {
+        message:
+          'Authorization is unavailable in strict mode. Add the destination manually to the whitelist.'
+      })
+    }
+    if (request.recordId) {
+      const record = this.blockedRecords.get(request.recordId)
+      if (
+        record &&
+        (record.projectId !== request.projectId || record.sessionId !== request.sessionId)
+      )
+        return this.networkAccessResult('', 'blocked', request.runtime, {
+          message: 'Unknown or foreign network block record. No access was granted.'
+        })
+      // A query issued before the user responds must observe the committed settings, not the
+      // intermediate continuing state in the session transaction.
+      const decision = record ? await record.result : undefined
+      if (request.signal?.aborted || policySignal.aborted)
+        return this.networkAccessResult('', 'denied', request.runtime, {
+          decisionSource: 'aborted'
+        })
+      const persisted = await this.options.recordStatus?.(
+        request.projectId,
+        request.sessionId,
+        request.recordId
+      )
+      const saved = normalizeNotebookNetworkSettings(
+        await this.options.getSettings()
+      ).destinationGrants?.find(
+        (grant) =>
+          grant.recordId === request.recordId &&
+          grant.projectId === request.projectId &&
+          grant.sessionId === request.sessionId
+      )
+      if (policySignal.aborted) return this.networkAccessResult('', 'blocked', request.runtime)
+      if (saved && persisted?.status !== 'pending')
+        return this.networkAccessResult(
+          saved.hostname,
+          saved.revokedAt !== undefined
+            ? 'denied'
+            : saved.scope === 'project'
+              ? 'projectAllowed'
+              : 'alwaysAllowed',
+          request.runtime,
+          {
+            port: saved.port,
+            protocol: saved.protocol ?? 'https',
+            scope: saved.scope,
+            message:
+              saved.revokedAt !== undefined
+                ? 'Access was revoked. Do not retry without new user approval.'
+                : 'Access was saved. Check side effects and retry explicitly; no command was replayed.'
+          }
+        )
+      // The durable owner knows whether a once grant was consumed. A cached resolved promise
+      // alone must never report a consumed/revoked authorization as usable.
+      const approved =
+        persisted?.status === 'approved' ||
+        (!this.options.recordStatus && (decision === 'allowOnce' || decision === 'retryRequired'))
+      return this.networkAccessResult(
+        persisted?.hostname ?? record?.hostname ?? '',
+        approved
+          ? 'allowedOnce'
+          : persisted?.status === 'denied' || decision === 'deny'
+            ? 'denied'
+            : 'blocked',
+        request.runtime,
+        {
+          port: persisted?.port ?? record?.port,
+          protocol: persisted?.protocol ?? record?.protocol,
+          scope: persisted?.scope ?? (approved ? 'once' : undefined),
+          message: approved
+            ? 'A single explicit retry was approved. Check side effects before retrying.'
+            : persisted?.status === 'pending'
+              ? 'User approval is still pending in this conversation. No access was granted.'
+              : 'Unknown, denied, revoked, or consumed network block record. No access was granted.'
+        }
+      )
+    }
+    const networkHostname = normalizeNetworkHostname(request.hostname)
+    const normalized = networkHostname
+      ? { ok: true as const, hostname: networkHostname }
+      : validateCustomAllowedDomain(request.hostname)
     if (!normalized.ok) {
       return this.networkAccessResult(request.hostname, 'blocked', request.runtime, {
         validationReason: normalized.reason
       })
     }
+    const protocol = request.protocol ?? 'https'
+    const port = request.port ?? (protocol === 'http' ? 80 : 443)
     if (!request.signal?.aborted && this.options.hasFullAccess?.(request.sessionId)) {
       return this.networkAccessResult(normalized.hostname, 'alreadyAllowed', request.runtime, {
+        port,
+        protocol,
         message:
-          'The current session allows public network access without approval. Private-network and address checks still apply.'
+          'The current session allows public network access without approval. Explicit deny rules still apply.'
       })
     }
-    const settings = normalizeNotebookNetworkSettings(
-      this.settings ?? (await this.options.getSettings())
-    )
-    this.settings = settings
-    if (notebookNetworkSettingsAllowDomain(settings, normalized.hostname)) {
+    const settings = liveSettings
+    if (
+      settings.trustedPrivateDestinations?.some(
+        (grant) =>
+          grant.hostname === normalized.hostname &&
+          grant.port === port &&
+          (grant.protocol ?? 'https') === protocol
+      )
+    ) {
       return this.networkAccessResult(normalized.hostname, 'alreadyAllowed', request.runtime, {
-        message:
-          'Public-domain policy already allows this hostname. Address checks still apply. For private-network access, review the service and port in Settings > Network > Notebook network access.'
+        port,
+        protocol,
+        scope: 'global'
       })
     }
-
-    const destinationKey = blockedDestinationKey(request.sessionId, normalized.hostname)
-    const blockedCommands = this.blockedDestinationCommands.get(destinationKey)
-    const blockedRuntimes = blockedCommands ? new Set(blockedCommands.keys()) : undefined
-    // Failure records may fill in omitted context, but are not admission tickets.
-    // Only bash accepts a caller-supplied execution command. Kernel grants use
-    // their recorded process invocation, not caller-supplied Notebook source code.
-    const runtime =
-      request.runtime ?? (blockedRuntimes?.size === 1 ? [...blockedRuntimes][0] : undefined)
-    const commands = runtime ? blockedCommands?.get(runtime) : undefined
-    const commandText =
-      runtime === 'bash'
-        ? (request.command ?? (commands?.size === 1 ? [...commands][0] : undefined))
-        : request.command
-          ? commands?.has(request.command)
-            ? request.command
-            : undefined
-          : commands?.size === 1
-            ? [...commands][0]
-            : undefined
-    const allowOnce = Boolean(runtime && commandText)
-
-    const controller = request.signal ? undefined : new AbortController()
-    const signal = request.signal ?? controller!.signal
-    if (signal.aborted) {
-      return this.networkAccessResult(normalized.hostname, 'denied', runtime, {
-        decisionSource: 'aborted',
+    if (!requiresNetworkException(normalized.hostname, protocol)) {
+      return this.networkAccessResult(normalized.hostname, 'alreadyAllowed', request.runtime, {
+        port,
+        protocol,
         message:
-          'The network access request was cancelled. No access was granted; do not execute or retry the requested operation without approval.'
+          'HTTPS domain access does not require approval. Normal TLS validation still applies.'
       })
     }
-    const decision = await this.options.requestDecision({
-      sessionId: request.sessionId,
-      projectId: request.projectId,
-      hostname: normalized.hostname,
-      runtime,
-      reason: request.reason,
-      allowOnce,
-      signal
+    const grant = settings.destinationGrants?.find((entry) =>
+      destinationGrantAllows(entry, request.projectId, normalized.hostname, port, [], protocol)
+    )
+    if (grant)
+      return this.networkAccessResult(normalized.hostname, 'alreadyAllowed', request.runtime, {
+        port,
+        protocol,
+        scope: grant.scope
+      })
+    return this.networkAccessResult(normalized.hostname, 'blocked', request.runtime, {
+      port,
+      protocol,
+      message:
+        'A trusted sandbox block record ID is required to authorize this destination. No access was granted.'
     })
-    if (decision === 'unavailable') {
-      return this.networkAccessResult(normalized.hostname, 'unavailable', runtime, {
-        decisionSource: 'approval-surface-unavailable',
-        message:
-          'No approval client is available to present this request. No user decision was obtained and no access was granted. The user must restore an approval client before access can be approved.'
-      })
-    }
-    if (decision === 'deny' || signal.aborted) {
-      return this.networkAccessResult(normalized.hostname, 'denied', runtime, {
-        decisionSource: signal.aborted ? 'aborted' : 'user-decision',
-        message: signal.aborted
-          ? 'The network access request was cancelled. No access was granted; do not execute or retry the requested operation without approval.'
-          : 'The user denied network access. Stop the requested operation; do not repeat the request or use another command or tool to bypass this decision.'
-      })
-    }
-    if (decision === 'allowOnce') {
-      // An invalid selection must never turn missing context into a broad grant.
-      if (!runtime || !commandText) {
-        return this.networkAccessResult(normalized.hostname, 'unavailable', runtime, {
-          decisionSource: 'missing-command-context'
-        })
-      }
-      commands?.delete(commandText)
-      if (commands?.size === 0) blockedCommands?.delete(runtime)
-      if (blockedCommands?.size === 0) this.blockedDestinationCommands.delete(destinationKey)
-      const grantKey = commandGrantKey(request.sessionId, runtime, commandText)
-      const grants = this.nextExecutionGrants.get(grantKey) ?? new Set<string>()
-      grants.add(normalized.hostname)
-      this.nextExecutionGrants.set(grantKey, grants)
-      return this.networkAccessResult(normalized.hostname, 'allowedOnce', runtime)
-    }
-
-    const next = await this.options.persistAlwaysAllow(normalized.hostname)
-    this.applySettings(next)
-    return this.networkAccessResult(normalized.hostname, 'alwaysAllowed', runtime)
   }
 
   applySettings(settings: NotebookNetworkSettings): void {
-    this.settings = normalizeNotebookNetworkSettings(settings)
+    const next = normalizeNotebookNetworkSettings(settings)
+    if (next.mode !== this.settings?.mode || next.mode === 'strict') {
+      this.policyAbort.abort()
+      this.policyAbort = new AbortController()
+    }
+    this.settings = next
     try {
       if (this.initialized) this.sandbox!.updatePolicy(buildNotebookNetworkPolicy(this.settings))
       this.log.info('network policy applied', {
@@ -1196,8 +2005,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           this.preparingWindowsRuntime = false
         }
       }
-      if (result.cancelled) operation.cancel()
-      else operation.complete()
+      if (result.cancelled) {
+        this.windowsSetupCancelled = true
+        operation.cancel()
+      } else operation.complete()
       return result
     } catch (error) {
       if (controller.signal.aborted && error === controller.signal.reason) {
@@ -1287,7 +2098,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             request.executable,
             true,
             undefined,
-            operationId
+            operationId,
+            'kernel'
           )
         } catch (error) {
           // The preflight itself may need the same ACL that the interactive repair grants. Let the
@@ -1317,7 +2129,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             request.executable,
             true,
             request.signal,
-            operationId
+            operationId,
+            'kernel'
           )),
           windowsRuntimeAccessRequired: true
         }
@@ -1418,11 +2231,18 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     executable: string,
     authorized: boolean,
     signal?: AbortSignal,
-    parentOperationId?: string
+    parentOperationId?: string,
+    source: 'kernel' | 'settings' = 'settings'
   ): Promise<{ cancelled: boolean }> {
     if (!authorized) return this.getOrCreateSandbox().setWindowsRuntimeAccess(executable, false)
     try {
-      await this.verifyWindowsRuntimeAccess(executable, false, { signal }, parentOperationId)
+      await this.verifyWindowsRuntimeAccess(
+        executable,
+        false,
+        { signal },
+        parentOperationId,
+        source
+      )
       return { cancelled: false }
     } catch (error) {
       if (error instanceof NotebookRuntimeAccessCancelledError) return { cancelled: true }
@@ -1434,7 +2254,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     executable: string,
     pathsOnly = false,
     authorization?: { signal?: AbortSignal },
-    parentOperationId?: string
+    parentOperationId?: string,
+    source: 'kernel' | 'settings' = 'settings'
   ): Promise<boolean> {
     const operationId = randomUUID()
     const fields = {
@@ -1476,33 +2297,38 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       try {
         phase = 'sandbox-prepare'
         diagnostic.phase(phase, { condaPrefixDetected: Boolean(prefix) })
-        invocation = await this.wrap({
-          executable,
-          args: [
-            '--vanilla',
-            '-e',
-            pathsOnly
-              ? 'paths <- c(.Library, file.path(.Library, "compiler")); failed <- vapply(paths, function(p) inherits(try(normalizePath(p, mustWork=TRUE), silent=TRUE), "try-error"), logical(1)); if (any(failed)) { cat(paste(paths[failed], collapse="\\n")); quit(status=77) }; cat("OPEN_SCIENCE_R_ACCESS_OK")'
-              : 'stopifnot(requireNamespace("jsonlite", quietly=TRUE)); normalizePath(.libPaths(), mustWork=TRUE); cat("OPEN_SCIENCE_R_ACCESS_OK")'
-          ],
-          cwd,
-          // Only the contained path probe suppresses startup packages. Host readiness and full
-          // post-authorization verification must exercise ordinary R startup and dependencies.
-          env: {
-            ...env,
-            ...(pathsOnly ? { R_DEFAULT_PACKAGES: 'NULL', R_ENABLE_JIT: '0' } : {})
+        invocation = await this.wrapInvocation(
+          {
+            executable,
+            args: [
+              '--vanilla',
+              '-e',
+              pathsOnly
+                ? 'paths <- c(.Library, file.path(.Library, "compiler")); failed <- vapply(paths, function(p) inherits(try(normalizePath(p, mustWork=TRUE), silent=TRUE), "try-error"), logical(1)); if (any(failed)) { cat(paste(paths[failed], collapse="\\n")); quit(status=77) }; cat("OPEN_SCIENCE_R_ACCESS_OK")'
+                : 'stopifnot(requireNamespace("jsonlite", quietly=TRUE)); normalizePath(.libPaths(), mustWork=TRUE); cat("OPEN_SCIENCE_R_ACCESS_OK")'
+            ],
+            cwd,
+            // Only the contained path probe suppresses startup packages. Host readiness and full
+            // post-authorization verification must exercise ordinary R startup and dependencies.
+            env: {
+              ...env,
+              ...(pathsOnly ? { R_DEFAULT_PACKAGES: 'NULL', R_ENABLE_JIT: '0' } : {})
+            },
+            commandText: 'Verify selected R runtime',
+            runtime: 'r',
+            sessionId: 'runtime-access-check',
+            projectId: 'runtime-access-check',
+            filesystem: {
+              readOnlyRoots: [kernelExecutableReadRoot(executable, 'r', this.platform)],
+              readWriteRoots: [cwd],
+              deniedReadRoots: [],
+              deniedWriteRoots: []
+            }
           },
-          commandText: 'Verify selected R runtime',
-          runtime: 'r',
-          sessionId: 'runtime-access-check',
-          projectId: 'runtime-access-check',
-          filesystem: {
-            readOnlyRoots: [kernelExecutableReadRoot(executable, 'r', this.platform)],
-            readWriteRoots: [cwd],
-            deniedReadRoots: [],
-            deniedWriteRoots: []
-          }
-        })
+          // A startup probe shares the kernel's cleanup dependencies, never its execution grants.
+          false,
+          source === 'kernel' ? 'kernel' : undefined
+        )
         endExecution = invocation.beginExecution?.()
         phase = authorization ? 'authorize' : 'path-probe'
         diagnostic.phase(phase)
@@ -1521,19 +2347,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           }
         } else {
           probeMayHaveStarted = true
-          const { stdout } = await promisify(execFile)(
-            invocation.executable,
-            [...invocation.args],
-            {
-              cwd,
-              env: invocation.env,
-              // This bounds the native host, including ACL preparation and rollback, rather
-              // than only R execution. Live kernels can make directory propagation exceed 20s.
-              timeout: 60_000,
-              windowsHide: true,
-              maxBuffer: 1024 * 1024
-            }
-          )
+          const { stdout } = await runRAccessProbe(invocation, cwd)
           if (!stdout.includes('OPEN_SCIENCE_R_ACCESS_OK'))
             throw new Error('R runtime verification did not complete.')
         }
@@ -1541,6 +2355,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       } catch (error) {
         logFailure('R runtime verification probe failed', error)
         verificationError = error
+        if (error instanceof Error) {
+          const message = annotateRTemporaryDirectoryError(error.message)
+          if (message !== error.message) verificationError = new Error(message, { cause: error })
+        }
         verificationFailurePhase = phase
         const failure = error as { code?: number; stdout?: string }
         if (pathsOnly && failure.code === 77 && failure.stdout?.trim()) {
@@ -1647,6 +2465,8 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     this.cancelledRuntimeAccess.clear()
     await this.initializePromise?.catch(() => undefined)
     try {
+      // A standard Shell handoff already in flight must settle before disposal can own its files.
+      await Promise.allSettled([...this.pendingCommandCleanups].map(({ inFlight }) => inFlight))
       await this.sandbox?.dispose()
       for (const [root, receipt] of this.pendingTemporaryRoots) {
         await this.removeCommandTemporaryRoot(root, receipt)
@@ -1671,13 +2491,15 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       fields: { platform: this.platform }
     })
     try {
-      this.settings = normalizeNotebookNetworkSettings(
-        this.settings ?? (await this.options.getSettings())
-      )
+      const storedSettings = await this.options.getSettings()
+      this.settings ??= normalizeNotebookNetworkSettings(storedSettings)
       const parentProxy = await this.options.getParentProxy?.()
       this.trustBundle = await resolveNotebookTrustBundle(await this.options.getCaBundlePath?.())
-      this.sandbox = this.createSandbox(this.settings, parentProxy)
+      const initialSettings = this.settings
+      this.sandbox = this.createSandbox(initialSettings, parentProxy)
       await this.sandbox.initialize()
+      if (this.settings !== initialSettings)
+        this.sandbox.updatePolicy(buildNotebookNetworkPolicy(this.settings))
       this.initialized = true
       operation.complete({
         customDomainCount: this.settings.allowedDomains.length,
@@ -1714,14 +2536,38 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return status
   }
 
-  private async reconcilePendingCommandCleanups(target: NotebookSandboxTarget): Promise<void> {
-    const pending = [...this.pendingCommandCleanups].filter((cleanup) =>
-      sameCleanupDomain(cleanup.target, target)
+  private windowsProcessKind(
+    invocation: NotebookSandboxInvocation
+  ): PendingCommandCleanup['windowsProcessKind'] {
+    if (this.platform !== 'win32' || invocation.target?.kind === 'wsl2') return undefined
+    if (invocation.runtime === 'bash') return 'shell'
+    return invocation.kernelEpochId ? 'kernel' : undefined
+  }
+
+  private pendingCleanupsFor(
+    target: NotebookSandboxTarget,
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
+  ): PendingCommandCleanup[] {
+    // A kernel never takes over the Shell's cleanup, including through a preparation retry.
+    return [...this.pendingCommandCleanups].filter(
+      (cleanup) =>
+        !cleanup.kernelEpochId &&
+        !(windowsProcessKind === 'kernel' && cleanup.windowsProcessKind === 'shell') &&
+        sameCleanupDomain(cleanup.target, target)
     )
+  }
+
+  private async reconcilePendingCommandCleanups(
+    target: NotebookSandboxTarget,
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
+  ): Promise<void> {
+    const pending = this.pendingCleanupsFor(target, windowsProcessKind)
     const results = await Promise.all(pending.map((cleanup) => cleanup.retry()))
     if (this.platform === 'darwin' && target.kind === 'native') {
       for (const [root, retained] of this.retainedCommandRoots) {
-        if (retained.recovered || !retained.debt) continue
+        // Launched kernels are still owned by the executor. Their receipts remain subject
+        // to filesystem identity checks before any new command directory is created.
+        if (retained.recovered || !retained.debt || retained.kernelEpochId) continue
         if (retained.preparationCleanupReady) {
           await this.removeCommandTemporaryRoot(root, `${root}.receipt`).then(
             () => this.pendingTemporaryRoots.delete(root),
@@ -1739,6 +2585,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       results.some(
         (result) =>
           !cleanupComplete(result) &&
+          !result.fileCleanupDetached &&
           !(
             this.platform === 'darwin' &&
             target.kind === 'native' &&
@@ -1754,8 +2601,16 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     return this.options.temporaryRoot ?? join(tmpdir(), 'open-science-notebook')
   }
 
+  private commandParentIdentityAt(path: string): Promise<Stats> {
+    // A Windows temp parent can be a junction. Pin its destination, while continuing
+    // to inspect the command directory and receipt themselves without following links.
+    return this.platform === 'win32' ? stat(path) : lstat(path)
+  }
+
   private async createCommandTemporaryRoot(
-    target: NonNullable<NotebookSandboxInvocation['target']>
+    target: NonNullable<NotebookSandboxInvocation['target']>,
+    runtime: NotebookSandboxInvocation['runtime'],
+    windowsProcessKind: NotebookSandboxCommand['windowsProcessKind']
   ): Promise<{
     commandTempRoot: string
     receipt: string
@@ -1774,6 +2629,52 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       return creation
     }
     const ownerRoot = this.commandTemporaryRoot()
+    if (windowsProcessKind === 'shell') {
+      // A delayed Shell cleanup must still own the directory and receipt it removes.
+      // Record only this launch's identities, without scanning or waiting on other commands.
+      await mkdir(ownerRoot, { recursive: true, mode: 0o700 })
+      return this.registerCommandTemporaryRoot(
+        ownerRoot,
+        await this.commandParentIdentityAt(ownerRoot)
+      )
+    }
+    if (
+      this.platform === 'win32' &&
+      target.kind === 'native' &&
+      runtime === 'r' &&
+      /\s/u.test(ownerRoot)
+    ) {
+      // Follow R's host temp-directory order without exposing the shared parent to the child.
+      // Leave whitespace handling to R: it can use Windows short names during startup.
+      for (const parent of new Set([process.env.TMPDIR, process.env.TMP, process.env.TEMP])) {
+        if (!parent || !isAbsolute(parent)) continue
+        try {
+          // Do not create command files through a pre-existing junction or symlink.
+          // These checks reject existing links; they do not lock paths against later replacement.
+          if (!(await lstat(parent)).isDirectory()) continue
+          const fallbackRoot = join(parent, 'open-science-notebook')
+          await mkdir(fallbackRoot, { recursive: true, mode: 0o700 })
+          if (!(await lstat(fallbackRoot)).isDirectory()) continue
+          return await this.createCommandTemporaryRootAt(fallbackRoot, target)
+        } catch (error) {
+          if (
+            !['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EROFS'].includes(
+              (error as NodeJS.ErrnoException).code ?? ''
+            )
+          )
+            throw error
+        }
+      }
+      // Preserve R's own short-path support when no alternative is available. Only an actual
+      // R_TempDir failure receives configuration guidance; spaces alone do not prove failure.
+    }
+    return this.createCommandTemporaryRootAt(ownerRoot, target)
+  }
+
+  private async createCommandTemporaryRootAt(
+    ownerRoot: string,
+    target: NonNullable<NotebookSandboxInvocation['target']>
+  ): Promise<{ commandTempRoot: string; receipt: string }> {
     const id = randomUUID()
     const commandTempRoot = join(ownerRoot, `command-${id}`)
     const receipt = join(ownerRoot, `command-${id}.receipt`)
@@ -1786,7 +2687,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     try {
       await mkdir(commandTempRoot, { mode: 0o700 })
     } catch (error) {
-      await rm(receipt, { force: true }).catch(() => undefined)
+      try {
+        await rm(receipt, { force: true })
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], 'Command temporary receipt cleanup failed.')
+      }
       throw error
     }
     return { commandTempRoot, receipt }
@@ -1795,13 +2700,32 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   private async removeCommandTemporaryRoot(
     root: string,
     receipt: string,
-    retained = this.retainedCommandRoots.get(root)
+    retained:
+      | (ConfirmedShellFileCleanup & { blocked?: boolean })
+      | undefined = this.retainedCommandRoots.get(root),
+    {
+      firstAttempt = 0,
+      lastAttempt = 5,
+      detached = false,
+      validateEvidence
+    }: {
+      firstAttempt?: number
+      lastAttempt?: number
+      detached?: boolean
+      validateEvidence?: () => Promise<void>
+    } = {}
   ): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = firstAttempt; ; attempt++) {
+      if (attempt > 0) await delay(200 * attempt, undefined, { ref: !detached })
+      await validateEvidence?.()
+      let deleting = false
       try {
         if (retained) await this.validateRetainedCommandRoot(root, receipt, retained)
+        deleting = true
         await rm(root, { recursive: true, force: true })
+        deleting = false
         if (retained) await this.validateRetainedCommandRoot(root, receipt, retained)
+        deleting = true
         await rm(receipt, { force: true })
         this.retainedCommandRoots.delete(root)
         return
@@ -1811,29 +2735,196 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         // fs.rm's transient error codes; process/network cleanup must already have succeeded.
         // EACCES joins the list because Node's fs.rm retries omit it, which hosted Windows
         // runners can surface for a recently exited probe cwd.
-        if (
-          this.platform !== 'win32' ||
-          attempt >= 5 ||
-          !['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
-            (error as NodeJS.ErrnoException)?.code ?? ''
-          )
-        )
-          throw error
-        await delay(200 * (attempt + 1))
+        if (this.platform !== 'win32' || !isTransientFileDeletion(error)) throw error
+        if (lastAttempt === 0 && deleting)
+          throw new CommandFileDeletionBlocked(error as NodeJS.ErrnoException)
+        if (attempt >= lastAttempt) throw error
       }
     }
+  }
+
+  private async captureShellFileCleanup(
+    root: string,
+    receipt: string,
+    retained?: RetainedCommandRoot
+  ): Promise<ConfirmedShellFileCleanup | undefined> {
+    if (this.platform === 'win32' && retained) {
+      // Never adopt a replacement path as the original Shell's durable cleanup evidence.
+      return {
+        parent: commandFileIdentity(retained.parent),
+        root: retained.root && commandFileIdentity(retained.root),
+        receipt: retained.receipt && commandFileIdentity(retained.receipt),
+        content: retained.content
+      }
+    }
+    const [parent, directory, marker] = await Promise.all([
+      this.commandParentIdentityAt(this.commandTemporaryRoot()),
+      statCommandFile(root),
+      statCommandFile(receipt)
+    ])
+    if (!parent.isDirectory() || (directory && !directory.isDirectory()) || !marker?.isFile())
+      return undefined
+    const content = await readFile(receipt, 'utf8')
+    if (!content.startsWith(`v1 ${basename(root)} `)) return undefined
+    return {
+      parent: commandFileIdentity(parent),
+      ...(directory ? { root: commandFileIdentity(directory) } : {}),
+      receipt: commandFileIdentity(marker),
+      content
+    }
+  }
+
+  private async recordShellFileCleanup(
+    { projectId, sessionId }: NotebookSandboxInvocation,
+    evidence: ConfirmedShellFileCleanup,
+    root: string
+  ): Promise<string | undefined> {
+    const id = basename(root).slice('command-'.length)
+    if (!COMMAND_TEMP_ID.test(id) || !this.options.configRoot) return undefined
+    try {
+      // Only the sandbox owner can publish evidence after process and network cleanup completes.
+      await writeDurableJsonFile(
+        this.shellFileCleanupRecord(id),
+        JSON.stringify({ projectId, sessionId, ...evidence })
+      )
+      return id
+    } catch (error) {
+      this.log.warn('could not retain Notebook file cleanup evidence', diagnosticErrorFields(error))
+      return undefined
+    }
+  }
+
+  private shellFileCleanupRecord(id: string): string {
+    return join(this.options.configRoot!, 'notebook-file-cleanup', `${id}.json`)
+  }
+
+  private continueDetachedShellFileCleanup(
+    id: string,
+    root: string,
+    evidence: ShellFileCleanupRecord
+  ): void {
+    // From here on, neither startup reconciliation nor disposal owns this root.
+    this.pendingTemporaryRoots.delete(root)
+    this.retainedCommandRoots.delete(root)
+    void this.runConfirmedFileCleanup(id, () =>
+      this.removeConfirmedShellFiles(id, root, evidence, true)
+    ).catch((error: unknown) => {
+      this.log.warn('detached Notebook file cleanup incomplete', {
+        id,
+        ...diagnosticErrorFields(error)
+      })
+    })
+  }
+
+  private runConfirmedFileCleanup<T>(id: string, cleanup: () => Promise<T>): Promise<T> {
+    const path = resolve(this.shellFileCleanupRecord(id))
+    const current = (confirmedFileCleanups.get(path) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(cleanup)
+      .finally(() => {
+        if (confirmedFileCleanups.get(path) === current) confirmedFileCleanups.delete(path)
+      })
+    confirmedFileCleanups.set(path, current)
+    return current
+  }
+
+  async retryConfirmedShellFileCleanup({
+    id,
+    projectId,
+    sessionId
+  }: {
+    id: string
+    projectId: string
+    sessionId: string
+  }): Promise<boolean> {
+    if (!COMMAND_TEMP_ID.test(id) || !this.options.configRoot) return false
+    return this.runConfirmedFileCleanup(id, () =>
+      this.retryShellFileCleanup(id, projectId, sessionId)
+    )
+  }
+
+  private async retryShellFileCleanup(
+    id: string,
+    projectId: string,
+    sessionId: string
+  ): Promise<boolean> {
+    const root = join(this.commandTemporaryRoot(), `command-${id}`)
+    // The in-process owner remains responsible while it still has the original capability.
+    if (this.pendingTemporaryRoots.has(root)) return false
+    const record = await readDurableJsonFile(
+      this.shellFileCleanupRecord(id),
+      (contents): ShellFileCleanupRecord => {
+        const evidence = JSON.parse(contents)
+        if (
+          evidence?.projectId !== projectId ||
+          evidence?.sessionId !== sessionId ||
+          !isCommandFileIdentity(evidence.parent) ||
+          (evidence.root !== undefined && !isCommandFileIdentity(evidence.root)) ||
+          !isCommandFileIdentity(evidence.receipt) ||
+          typeof evidence.content !== 'string' ||
+          !evidence.content.startsWith(`v1 command-${id} `)
+        )
+          throw new Error('Notebook file cleanup evidence does not match the requested command.')
+        return evidence
+      },
+      {},
+      { maxBytes: 16_384 }
+    )
+    if (record.status === 'missing') return false
+    await this.removeConfirmedShellFiles(id, root, record.value)
+    return true
+  }
+
+  private async removeConfirmedShellFiles(
+    id: string,
+    root: string,
+    evidence: ShellFileCleanupRecord,
+    background = false
+  ): Promise<void> {
+    const recordPath = this.shellFileCleanupRecord(id)
+    const recordDirectory = join(this.options.configRoot!, 'notebook-file-cleanup')
+    const recordIdentity = evidence.detached ? await lstat(recordPath) : undefined
+    const directoryIdentity = recordIdentity ? await stat(recordDirectory) : undefined
+    const assertRecordCurrent = async (): Promise<void> => {
+      if (!recordIdentity || !directoryIdentity) return
+      const parent = await stat(recordDirectory)
+      const current = await lstat(recordPath)
+      if (
+        !parent.isDirectory() ||
+        !sameFileIdentity(directoryIdentity, parent) ||
+        !current.isFile() ||
+        !sameFileIdentity(recordIdentity, current) ||
+        JSON.stringify(JSON.parse(await readFileWithinLimit(recordPath, 16_384))) !==
+          JSON.stringify(evidence)
+      )
+        throw new Error('Notebook file cleanup evidence identity changed.')
+    }
+    await this.removeCommandTemporaryRoot(root, `${root}.receipt`, evidence, {
+      firstAttempt: background ? 1 : 0,
+      detached: background,
+      ...(recordIdentity ? { validateEvidence: assertRecordCurrent } : {})
+    })
+    if (!recordIdentity) return
+    await assertRecordCurrent()
+    // Persist the existing stop confirmation before consuming removal authority. The record
+    // remains retryable if confirmation or deletion fails after the outer files are gone.
+    await confirmNotebookProcessStopped(this.options.configRoot, id, evidence)
+    await assertRecordCurrent()
+    await rm(recordPath, { force: true })
   }
 
   private async validateRetainedCommandRoot(
     root: string,
     receipt: string,
-    retained: RetainedCommandRoot
+    retained: ConfirmedShellFileCleanup & { blocked?: boolean }
   ): Promise<void> {
     const fail = (): never => {
       retained.blocked = true
       throw new Error('SHELL_CLEANUP_INCOMPLETE: Command temporary identity changed.')
     }
-    const parent = await lstat(this.commandTemporaryRoot()).catch(() => undefined)
+    const parent = await this.commandParentIdentityAt(this.commandTemporaryRoot()).catch(
+      () => undefined
+    )
     if (!parent?.isDirectory() || !sameFileIdentity(parent, retained.parent)) fail()
     for (const [path, identity, directory] of [
       [root, retained.root, true],
@@ -1943,6 +3034,13 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     // Receipt count does not establish process liveness or resource pressure. Admission depends
     // on cleanup's independent-command permission and the identity checks above, never a global
     // count that lets one failed session exhaust every other session's ability to execute.
+    return this.registerCommandTemporaryRoot(ownerRoot, parent)
+  }
+
+  private async registerCommandTemporaryRoot(
+    ownerRoot: string,
+    parent: Stats
+  ): Promise<{ commandTempRoot: string; receipt: string; retained: RetainedCommandRoot }> {
     const id = randomUUID()
     const commandTempRoot = join(ownerRoot, `command-${id}`)
     const receipt = `${commandTempRoot}.receipt`
@@ -2044,6 +3142,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     status: NotebookNetworkAccessDecisionResult['status'],
     runtime: NotebookCommandRuntime | undefined,
     fields: Pick<NotebookNetworkAccessDecisionResult, 'decisionSource' | 'message'> & {
+      port?: number
+      protocol?: 'http' | 'https'
+      scope?: 'once' | 'project' | 'global'
       validationReason?: string
     } = {}
   ): NotebookNetworkAccessDecisionResult {
@@ -2055,6 +3156,9 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     })
     return {
       hostname,
+      ...(fields.port === undefined ? {} : { port: fields.port }),
+      ...(fields.protocol === undefined ? {} : { protocol: fields.protocol }),
+      ...(fields.scope === undefined ? {} : { scope: fields.scope }),
       status,
       ...(fields.decisionSource ? { decisionSource: fields.decisionSource } : {}),
       ...(fields.message ? { message: fields.message } : {})
@@ -2095,18 +3199,30 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     executionActive: boolean,
     commandGrants: ReadonlySet<string>,
     allowedNetworkHosts: ReadonlySet<string>,
-    request: { host: string; signal: AbortSignal; purpose?: 'probe' | 'block' }
+    request: {
+      host: string
+      port?: number
+      protocol?: 'http' | 'https'
+      signal: AbortSignal
+      purpose?: 'probe' | 'block'
+    }
   ): Promise<boolean> {
-    if (request.signal.aborted) return Promise.resolve(false)
+    if (request.signal.aborted || this.settings?.mode === 'strict') return Promise.resolve(false)
     const normalized = validateCustomAllowedDomain(request.host)
     if (!normalized.ok || !executionActive) return Promise.resolve(false)
-    // The gateway still enforces private-address and explicit-deny rules. Read live authority
-    // on every connection/probe so another session or a later downgrade cannot inherit access.
+    // Read live authority on every connection/probe so another session or a later downgrade
+    // cannot inherit access.
     if (this.options.hasFullAccess?.(sessionId)) return Promise.resolve(true)
     if (allowedNetworkHosts.has(normalized.hostname)) return Promise.resolve(true)
-    if (commandGrants.has(normalized.hostname)) return Promise.resolve(true)
+    const destinationKey = `${request.protocol ?? 'https'}://${formatNetworkHostname(normalized.hostname)}:${request.port ?? 443}`
+    if (commandGrants.has(destinationKey)) return Promise.resolve(true)
     if (request.purpose === 'probe') return Promise.resolve(false)
-    const key = blockedDestinationKey(sessionId, normalized.hostname)
+    const key = blockedDestinationKey(
+      sessionId,
+      normalized.hostname,
+      request.port,
+      request.protocol
+    )
     const runtimes = this.blockedDestinationCommands.get(key) ?? new Map()
     const commands = runtimes.get(runtime) ?? new Set<string>()
     commands.add(commandText)

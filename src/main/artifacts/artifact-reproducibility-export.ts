@@ -35,12 +35,16 @@ import { decodeArtifactReproducibilityReceipt } from './artifact-reproducibility
 import { sha256 } from './provenance-canonical'
 import { outputPreview } from './artifact-reproducibility-outputs'
 import { compareReproducedContent } from '@aipoch/reproducibility'
+import { MAX_RUNTIME_PAYLOAD_BYTES } from '../../shared/runtime-payload-transfer'
 
 const SHA256 = /^[0-9a-f]{64}$/u
 const ZIP_MTIME = new Date('1980-01-02T00:00:00.000Z')
 const MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES = 16 * 1024 * 1024
+const MAX_ENVIRONMENT_LOCK_ARCHIVE_BASE64_CHARS =
+  Math.ceil(MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES / 3) * 4
 const MAX_ENVIRONMENT_LOCK_ARCHIVE_ENTRIES = 16
 const MAX_ENVIRONMENT_LOCK_METADATA_BYTES = 4 * 1024 * 1024
+const MAX_BROWSER_EXPORT_BYTES = Math.floor((MAX_RUNTIME_PAYLOAD_BYTES - 4096) * 0.75)
 const EXPORT_REQUEST_KEYS = new Set([
   'projectId',
   'appSessionId',
@@ -133,11 +137,13 @@ type ArtifactReproducibilityReceiptExporter = {
   ) => Promise<ArtifactReproducibilityOutputPreview>
   export: (
     owner: unknown,
-    request: ExportArtifactReproducibilityReceiptRequest
+    request: ExportArtifactReproducibilityReceiptRequest,
+    options?: { browserDownload?: boolean }
   ) => Promise<ExportArtifactReproducibilityReceiptResult>
   exportEnvironmentLock: (
     owner: unknown,
-    request: ExportArtifactEnvironmentLockRequest
+    request: ExportArtifactEnvironmentLockRequest,
+    options?: { browserDownload?: boolean }
   ) => Promise<ExportArtifactEnvironmentLockResult>
   describeEnvironmentLock: (
     request: ExportArtifactEnvironmentLockRequest
@@ -147,7 +153,8 @@ type ArtifactReproducibilityReceiptExporter = {
   ) => Promise<CreateArtifactEnvironmentFromLockResult>
   importEnvironmentLock: (
     owner: unknown,
-    request: ImportArtifactEnvironmentLockRequest
+    request: ImportArtifactEnvironmentLockRequest,
+    options?: { browserUpload?: boolean }
   ) => Promise<ImportArtifactEnvironmentLockResult>
 }
 
@@ -609,14 +616,9 @@ const decodeEnvironmentLockBundleInfo = (value: string): ArtifactEnvironmentLock
   return parsed as ArtifactEnvironmentLockBundleInfo
 }
 
-const readEnvironmentLockArchive = async (
-  filePath: string
-): Promise<{ info: ArtifactEnvironmentLockBundleInfo; lock: NotebookEnvironmentLock }> => {
-  const metadata = await stat(filePath)
-  if (!metadata.isFile() || metadata.size > MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES) {
-    throw new Error('Environment lock bundle exceeds the safe import limit.')
-  }
-  const bytes = new Uint8Array(await readFile(filePath))
+const readEnvironmentLockArchiveBytes = (
+  bytes: Uint8Array
+): { info: ArtifactEnvironmentLockBundleInfo; lock: NotebookEnvironmentLock } => {
   if (bytes.byteLength > MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES) {
     throw new Error('Environment lock bundle exceeds the safe import limit.')
   }
@@ -669,6 +671,32 @@ const readEnvironmentLockArchive = async (
     throw new Error('Environment lock bundle identity mismatch.')
   }
   return { info, lock }
+}
+
+const readEnvironmentLockArchive = async (
+  filePath: string
+): Promise<{ info: ArtifactEnvironmentLockBundleInfo; lock: NotebookEnvironmentLock }> => {
+  const metadata = await stat(filePath)
+  if (!metadata.isFile() || metadata.size > MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES) {
+    throw new Error('Environment lock bundle exceeds the safe import limit.')
+  }
+  return readEnvironmentLockArchiveBytes(new Uint8Array(await readFile(filePath)))
+}
+
+const browserDownload = (
+  bytes: Uint8Array,
+  suggestedName: string,
+  mimeType: string
+): ExportArtifactReproducibilityReceiptResult => {
+  if (bytes.byteLength > MAX_BROWSER_EXPORT_BYTES) {
+    throw new Error('Export exceeds the safe browser transfer limit.')
+  }
+  return {
+    saved: false,
+    dataBase64: Buffer.from(bytes).toString('base64'),
+    suggestedName,
+    mimeType
+  }
 }
 
 const createArtifactReproducibilityReceiptExporter = (
@@ -821,7 +849,7 @@ const createArtifactReproducibilityReceiptExporter = (
           : {})
       }
     },
-    export: async (owner, request) => {
+    export: async (owner, request, options) => {
       assertExportRequest(request)
       const receipt = await dependencies.readReceipt(receiptScope(request), request.receiptChecksum)
       if (!receipt) throw new Error('Reproducibility receipt was not found.')
@@ -856,6 +884,13 @@ const createArtifactReproducibilityReceiptExporter = (
           validated.receiptChecksum,
           selectedOutput.entityId
         )
+        if (options?.browserDownload) {
+          return browserDownload(
+            bytes,
+            outputFilename(selectedOutput.relativePath),
+            'application/octet-stream'
+          )
+        }
         const selected = await dependencies.showSaveDialog(owner, {
           title: (dependencies.translate ?? englishNativeTranslator)('Save file'),
           defaultPath: join(
@@ -880,18 +915,16 @@ const createArtifactReproducibilityReceiptExporter = (
         if (!checkLog) throw new Error('Reproducibility check log was not found.')
       }
       const translate = dependencies.translate ?? englishNativeTranslator
-      const selected = await dependencies.showSaveDialog(owner, {
-        title: translate('Save file'),
-        defaultPath: join(
-          dependencies.downloadsDirectory(),
-          verificationArchiveName(request.suggestedName, validated.completedAt)
-        ),
-        filters: [{ name: translate('ZIP archive'), extensions: ['zip'] }]
-      })
-      if (selected.canceled || !selected.filePath) return { saved: false }
-
-      const finalPath = selected.filePath
-      const destination = finalPath.endsWith('.zip') ? finalPath : `${finalPath}.zip`
+      const archiveName = verificationArchiveName(request.suggestedName, validated.completedAt)
+      const selected = options?.browserDownload
+        ? undefined
+        : await dependencies.showSaveDialog(owner, {
+            title: translate('Save file'),
+            defaultPath: join(dependencies.downloadsDirectory(), archiveName),
+            filters: [{ name: translate('ZIP archive'), extensions: ['zip'] }]
+          })
+      if (!options?.browserDownload && (selected?.canceled || !selected?.filePath))
+        return { saved: false }
       const outputs: Record<string, Uint8Array> = {}
       const manifest: Array<{ entityId: string; relativePath: string; archivePath: string }> = []
       const archivedChecksums = new Map<string, string>()
@@ -935,18 +968,19 @@ const createArtifactReproducibilityReceiptExporter = (
           version.versionNumber < 1)
       )
         throw new Error('Verification report version identity does not match the receipt.')
-      await (dependencies.writeArchive ?? writeFile)(
-        destination,
-        buildVerificationArchive(
-          validated,
-          checkLog,
-          outputs,
-          outputsCleared,
-          version?.versionNumber,
-          Boolean(sourceScope),
-          omitted.length > 0
-        )
+      const archive = buildVerificationArchive(
+        validated,
+        checkLog,
+        outputs,
+        outputsCleared,
+        version?.versionNumber,
+        Boolean(sourceScope),
+        omitted.length > 0
       )
+      if (options?.browserDownload) return browserDownload(archive, archiveName, 'application/zip')
+      const finalPath = selected!.filePath!
+      const destination = finalPath.endsWith('.zip') ? finalPath : `${finalPath}.zip`
+      await (dependencies.writeArchive ?? writeFile)(destination, archive)
       return { saved: true }
     },
     describeEnvironmentLock: async (request) => (await resolveEnvironmentLock(request)).info,
@@ -956,17 +990,16 @@ const createArtifactReproducibilityReceiptExporter = (
       const { info, lock } = await resolveEnvironmentLock(request)
       return materializeEnvironmentLock(request.projectId, info, lock)
     },
-    exportEnvironmentLock: async (owner, request) => {
+    exportEnvironmentLock: async (owner, request, options) => {
       const { lock, serialized, info } = await resolveEnvironmentLock(request)
       const archive = buildEnvironmentLockArchive(lock, serialized, info)
+      const archiveName = environmentLockArchiveName(request.lockChecksum)
+      if (options?.browserDownload) return browserDownload(archive, archiveName, 'application/zip')
 
       const translate = dependencies.translate ?? englishNativeTranslator
       const selected = await dependencies.showSaveDialog(owner, {
         title: translate('Save file'),
-        defaultPath: join(
-          dependencies.downloadsDirectory(),
-          environmentLockArchiveName(request.lockChecksum)
-        ),
+        defaultPath: join(dependencies.downloadsDirectory(), archiveName),
         filters: [{ name: translate('ZIP archive'), extensions: ['zip'] }]
       })
       if (selected.canceled || !selected.filePath) return { saved: false }
@@ -977,28 +1010,51 @@ const createArtifactReproducibilityReceiptExporter = (
       await (dependencies.writeArchive ?? writeFile)(destination, archive)
       return { saved: true }
     },
-    importEnvironmentLock: async (owner, request) => {
+    importEnvironmentLock: async (owner, request, options) => {
       if (
         typeof request !== 'object' ||
         request === null ||
         Array.isArray(request) ||
-        Object.keys(request).some((key) => key !== 'projectId') ||
-        (request.projectId !== undefined && !isNonEmptyString(request.projectId))
+        Object.keys(request).some((key) => key !== 'projectId' && key !== 'archiveBase64') ||
+        (request.projectId !== undefined && !isNonEmptyString(request.projectId)) ||
+        (request.archiveBase64 !== undefined && typeof request.archiveBase64 !== 'string')
       ) {
         throw new Error('Invalid Environment lock import request.')
       }
-      if (!dependencies.showOpenDialog || !dependencies.createEnvironmentFromLock) {
+      if (!dependencies.createEnvironmentFromLock) {
         throw new Error('Environment lock import is unavailable.')
       }
-      const translate = dependencies.translate ?? englishNativeTranslator
-      const selected = await dependencies.showOpenDialog(owner, {
-        title: translate('Import Environment lock'),
-        properties: ['openFile'],
-        filters: [{ name: translate('ZIP archive'), extensions: ['zip'] }]
-      })
-      const filePath = selected.filePaths[0]
-      if (selected.canceled || !filePath) return { imported: false }
-      const { info, lock } = await readEnvironmentLockArchive(filePath)
+      let bundle: { info: ArtifactEnvironmentLockBundleInfo; lock: NotebookEnvironmentLock }
+      if (options?.browserUpload) {
+        if (typeof request.archiveBase64 !== 'string')
+          throw new Error('Choose an Environment lock bundle first.')
+        const encoded = request.archiveBase64
+        if (encoded.length > MAX_ENVIRONMENT_LOCK_ARCHIVE_BASE64_CHARS) {
+          throw new Error('Environment lock bundle exceeds the safe import limit.')
+        }
+        const bytes = Buffer.from(encoded, 'base64')
+        if (
+          bytes.byteLength > MAX_ENVIRONMENT_LOCK_ARCHIVE_BYTES ||
+          bytes.toString('base64') !== encoded
+        ) {
+          throw new Error('Environment lock bundle exceeds the safe import limit.')
+        }
+        bundle = readEnvironmentLockArchiveBytes(bytes)
+      } else {
+        if (request.archiveBase64 !== undefined)
+          throw new Error('Invalid Environment lock import request.')
+        if (!dependencies.showOpenDialog) throw new Error('Environment lock import is unavailable.')
+        const translate = dependencies.translate ?? englishNativeTranslator
+        const selected = await dependencies.showOpenDialog(owner, {
+          title: translate('Import Environment lock'),
+          properties: ['openFile'],
+          filters: [{ name: translate('ZIP archive'), extensions: ['zip'] }]
+        })
+        const filePath = selected.filePaths[0]
+        if (selected.canceled || !filePath) return { imported: false }
+        bundle = await readEnvironmentLockArchive(filePath)
+      }
+      const { info, lock } = bundle
       const created = await materializeEnvironmentLock(request.projectId, info, lock)
       return {
         imported: true,

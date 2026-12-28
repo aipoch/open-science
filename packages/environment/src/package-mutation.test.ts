@@ -571,6 +571,72 @@ describe('EnvironmentPackageMutationOwner', () => {
     })
   })
 
+  it('runs deferred post-mutation cache cleanup after the publication state is durable', async () => {
+    const observed: Awaited<ReturnType<typeof pending>> = []
+    const { owner, target, runtimeRoot } = ownerHarness({
+      installPackages: vi.fn(async (_request, deps) => {
+        deps?.deferCacheMaintenance?.(async () => {
+          deps.onBeforeSpawn?.()
+          deps.onChild?.(process.pid)
+          await vi.waitFor(async () => {
+            expect((await pending(runtimeRoot))[0]).toMatchObject({ childPid: process.pid })
+          })
+          observed.push(...(await pending(runtimeRoot)))
+          await deps.onCacheMaintenanceSettled?.()
+        })
+        return { ok: true, needsRestart: false, log: 'installed', method: 'conda' as const }
+      })
+    })
+
+    await expect(owner.mutate({ target, mirror: {} })).resolves.toMatchObject({ ok: true })
+
+    expect(observed).toHaveLength(1)
+    expect(observed[0]).not.toHaveProperty('archivePublicationPending')
+    expect(observed[0]).toMatchObject({ childPid: process.pid })
+    expect(await pending(runtimeRoot)).toEqual([])
+  })
+
+  it('skips deferred cache cleanup for a Windows archive-cache transaction', async () => {
+    const release = vi.fn().mockResolvedValue(true)
+    const maintain = vi.fn(async () => undefined)
+    const { owner, target, runtimeRoot } = ownerHarness({
+      retainWorkingCache: vi.fn(() => release),
+      installPackages: vi.fn(async (_request, deps) => {
+        deps?.onCondaArchiveAuthorizations?.(
+          [{ file: 'numpy-1.conda', algorithm: 'sha256' as const, digest: 'b'.repeat(64) }],
+          '/working-cache'
+        )
+        deps?.deferCacheMaintenance?.(maintain)
+        return { ok: true, needsRestart: false, log: 'installed', method: 'conda' as const }
+      })
+    })
+
+    await expect(owner.mutate({ target, mirror: {} })).resolves.toMatchObject({ ok: true })
+
+    expect(maintain).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ retainForRecovery: false }))
+    expect(await pending(runtimeRoot)).toEqual([])
+  })
+
+  it('retains recovery evidence when deferred cache cleanup cannot confirm its worker stopped', async () => {
+    const { owner, options, target, runtimeRoot } = ownerHarness({
+      installPackages: vi.fn(async (_request, deps) => {
+        deps?.deferCacheMaintenance?.(async () => {
+          deps.onBeforeSpawn?.()
+          throw new Error(`${CHILD_UNCONFIRMED}: cleanup worker`)
+        })
+        return { ok: true, needsRestart: false, log: 'installed', method: 'conda' as const }
+      })
+    })
+
+    await expect(owner.mutate({ target, mirror: {} })).rejects.toThrow(CHILD_UNCONFIRMED)
+
+    expect(options.blockUnconfirmedChild).toHaveBeenCalledWith(target)
+    const [record] = await pending(runtimeRoot)
+    expect(record).not.toHaveProperty('archivePublicationPending')
+    expect(readOperationChild(runtimeRoot, record.operationId)).toMatchObject({ spawning: true })
+  })
+
   it('does not persist an empty archive publication', async () => {
     const release = vi.fn().mockResolvedValue(true)
     const { owner, target, runtimeRoot } = ownerHarness({

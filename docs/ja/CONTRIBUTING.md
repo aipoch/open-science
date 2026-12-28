@@ -253,6 +253,6 @@ ci(review): unify automated AI reviews
 
 - `packages/` は独立ドメインパッケージとネイティブ補助プログラムを収めます。分離検証は宣言された tarball をクリーンな利用環境へインストールします。通常はオンラインで、`--offline` には完全なキャッシュが必要です。安定版は五種類の独立 CLI アーカイブを公開し、npm 自動公開は保留中です。
 
-- de、es、fr、zh-Hans、zh-Hant、ja、ko、ru の八言語すべてが必要です。用語と context 規則は [AGENTS.md](../../AGENTS.md) と[用語集](../i18n-glossary.md)を参照してください。
+- de、es、fr、zh-Hans、zh-Hant、ja、ko、ru の八言語すべてが必要です。用語と context 規則は[用語集](../i18n-glossary.md)を参照してください。
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

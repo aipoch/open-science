@@ -32,9 +32,12 @@ const TASK_RUN_REQUEST_FIELDS = {
   project: true,
   prompt: true,
   cwd: true,
+  notebookRuntime: true,
+  uploadVersionIds: true,
   sessionId: true,
   permissionProfile: true,
   permissionPrompts: true,
+  interactionMode: true,
   skillIds: true,
   turnIntent: true,
   autoReviewEnabled: true,
@@ -60,21 +63,30 @@ const permissionPaths = [
 const permissionEventPaths = ['acp.onPermissionRequest', 'permissions.onChanged'] as const
 
 const computePaths = [
+  'compute.accountStatus',
   'compute.bookmarksGet',
   'compute.bookmarksSet',
+  'compute.cancelAccountConnection',
   'compute.changeAuthentication',
   'compute.concurrencySet',
+  'compute.connectAccount',
   'compute.create',
+  'compute.createHostedTarget',
+  'compute.createKubernetesTarget',
+  'compute.createModalTarget',
   'compute.createPassword',
+  'compute.createRayTarget',
   'compute.delete',
   'compute.deletionStatus',
   'compute.detailsGet',
   'compute.detailsSave',
+  'compute.disconnectAccount',
   'compute.download',
   'compute.enabledHostsGet',
   'compute.enabledHostsSet',
   'compute.executionModeSet',
   'compute.get',
+  'compute.getComputePythonRuntime',
   'compute.hostEnabledSet',
   'compute.hostSelectedSet',
   'compute.jobsCancel',
@@ -86,8 +98,15 @@ const computePaths = [
   'compute.jobsTransitionAnalysis',
   'compute.list',
   'compute.listDir',
+  'compute.listHostedTargets',
+  'compute.listKubernetesTargets',
+  'compute.listModalTargets',
+  'compute.listRayTargets',
+  'compute.listRayTokens',
   'compute.passwordCapability',
   'compute.probe',
+  'compute.readOutputPreview',
+  'compute.removeRayToken',
   'compute.replayApproval',
   'compute.replayPendingApprovals',
   'compute.resetPassword',
@@ -95,7 +114,12 @@ const computePaths = [
   'compute.revealInFolder',
   'compute.scratchClear',
   'compute.scratchSet',
-  'compute.sshConfigAliases'
+  'compute.selectComputePythonRuntime',
+  'compute.setRayToken',
+  'compute.sshConfigAliases',
+  'compute.updateTarget',
+  'compute.useLocalAccount',
+  'compute.verifyTarget'
 ] as const
 
 const computeEventPaths = [
@@ -152,6 +176,27 @@ const projectThroughRendererAdapters = (
 }
 
 describe('renderer surface compatibility matrix', () => {
+  it('exposes the Session catalog hydration completion event on Electron and Web', () => {
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(({ publicPath }) => publicPath === 'sessions.onCatalogChanged')
+    ).toMatchObject({
+      channel: 'sessions:catalog-changed',
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'web-event',
+        remoteWeb: 'web-event'
+      }
+    })
+    expect(WEB_EVENT_CHANNELS['sessions.onCatalogChanged']).toBe('sessions:catalog-changed')
+    expect(
+      projectThroughRendererAdapters(
+        'sessions.onCatalogChanged',
+        'sessions:catalog-changed',
+        undefined
+      )
+    ).toEqual({ electronPayload: undefined, webPayload: undefined })
+  })
+
   it('publishes the authoritative Session delegation mutation on Electron and both Web locations', () => {
     expect(
       RENDERER_CONTRACT_CATALOG.find(
@@ -176,11 +221,47 @@ describe('renderer surface compatibility matrix', () => {
     )
   })
 
+  it('exposes reproducibility workflows on localhost while keeping paired Web blocked', () => {
+    for (const publicPath of [
+      'artifacts.cancelReproducibilityCheck',
+      'artifacts.createEnvironmentFromLock',
+      'artifacts.describeEnvironmentLock',
+      'artifacts.getReproducibilityCheck',
+      'artifacts.getReproducibilityCheckLog',
+      'artifacts.getReproducibilityOutputStorage',
+      'artifacts.listReproducibilityReceipts',
+      'artifacts.readReproducibilityOutput',
+      'artifacts.sessionReproducibility',
+      'artifacts.startReproducibilityCheck'
+    ]) {
+      expect(
+        RENDERER_CONTRACT_CATALOG.find((entry) => entry.publicPath === publicPath)
+      ).toMatchObject({
+        surfaceInstallation: {
+          electron: 'preload',
+          localWeb: 'web-rpc',
+          remoteWeb: 'unavailable'
+        }
+      })
+    }
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(
+        (entry) => entry.publicPath === 'artifacts.onReproducibilityCheckChanged'
+      )
+    ).toMatchObject({
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'unavailable',
+        remoteWeb: 'unavailable'
+      }
+    })
+  })
+
   it('derives remote Web rejecting channels from the renderer catalog', () => {
     const expected = RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
       channel !== null &&
       surfaceInstallation.localWeb === 'web-rpc' &&
-      surfaceInstallation.remoteWeb === 'rejecting-stub'
+      surfaceInstallation.remoteWeb !== 'web-rpc'
         ? [channel]
         : []
     ).sort()
@@ -193,18 +274,38 @@ describe('renderer surface compatibility matrix', () => {
     const eventPaths = Object.keys(WEB_EVENT_CHANNELS)
     expect(pathsWithPrefix(invokePaths, 'specialist.')).toEqual([
       'specialist.abortPackageUpload',
+      'specialist.addMarketplaceSource',
       'specialist.beginPackageUpload',
+      'specialist.cancelHandoff',
+      'specialist.cancelMarketplaceCandidate',
       'specialist.cancelPackage',
+      'specialist.create',
+      'specialist.delete',
+      'specialist.duplicate',
+      'specialist.exportSpecialist',
+      'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
+      'specialist.inspectGitHubMarketplaceSource',
+      'specialist.installMarketplace',
       'specialist.installPackage',
       'specialist.list',
       'specialist.listMarketplace',
+      'specialist.prepareMarketplaceInstall',
+      'specialist.previewDelete',
+      'specialist.previewExport',
       'specialist.previewPackageUpload',
+      'specialist.removeMarketplaceSource',
+      'specialist.resolveSessionSpecialist',
+      'specialist.retryHandoff',
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update'
     ])
-    expect(pathsWithPrefix(eventPaths, 'specialist.')).toEqual(['specialist.onCatalogChanged'])
+    expect(pathsWithPrefix(eventPaths, 'specialist.')).toEqual([
+      'specialist.onCatalogChanged',
+      'specialist.onHandoffLifecycleEvent'
+    ])
     expect(isWebRpcChannel(SPECIALIST_IPC.SELECT_PACKAGE)).toBe(false)
     expect(isWebRpcChannel(SPECIALIST_IPC.SET_SESSION_SPECIALIST)).toBe(true)
     expect(isWebRpcEventChannel(SPECIALIST_IPC.CATALOG_CHANGED)).toBe(true)
@@ -290,7 +391,9 @@ describe('renderer surface compatibility matrix', () => {
       'cwd',
       'delegationPolicy',
       'enabledComputeHostIds',
+      'interactionMode',
       'memoryEnabled',
+      'notebookRuntime',
       'permissionProfile',
       'permissionPrompts',
       'project',
@@ -298,7 +401,8 @@ describe('renderer surface compatibility matrix', () => {
       'sessionId',
       'skillIds',
       'specialist',
-      'turnIntent'
+      'turnIntent',
+      'uploadVersionIds'
     ])
   })
 
@@ -319,13 +423,29 @@ describe('renderer surface compatibility matrix', () => {
       .map((path) => WEB_INVOKE_CHANNELS[path])
       .filter((channel) => REMOTE_LOCAL_ONLY_RPC_CHANNELS.has(channel))
     expect(remoteRestrictedCompute).toEqual([
+      'compute:account-status',
+      'compute:cancel-account-connection',
       'compute:change-authentication',
+      'compute:connect-account',
+      'compute:create-hosted-target',
+      'compute:create-kubernetes-target',
+      'compute:create-modal-target',
       'compute:create-password',
+      'compute:create-ray-target',
+      'compute:disconnect-account',
       'compute:download',
+      'compute:python-runtime:get',
       'compute:jobs:set-remote-cleanup',
+      'compute:list-ray-tokens',
       'compute:password-capability',
+      'compute:remove-ray-token',
       'compute:reset-password',
-      'compute:reveal-in-folder'
+      'compute:reveal-in-folder',
+      'compute:python-runtime:select',
+      'compute:set-ray-token',
+      'compute:update-target',
+      'compute:use-local-account',
+      'compute:verify-target'
     ])
 
     const remoteApi: Record<string, unknown> = {}

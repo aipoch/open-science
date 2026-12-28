@@ -1,16 +1,21 @@
-import type { ChildProcess } from 'node:child_process'
+import { createNotebookExecutionAdmission } from './execution-admission'
+import { MemoryPolicyService } from './memory-policy'
+import * as wslMemory from './memory-policy-wsl'
+import type { ChildProcess, ChildProcessWithoutNullStreams } from 'node:child_process'
+import { ShellCellSession, ShellCellTimeout } from './shell-cell-session'
+import type { NotebookShellProcessRequest, NotebookShellResult } from './shell-process-contract'
 import { randomUUID } from 'node:crypto'
 import * as processTree from '../process-tree'
 import * as windowsRuntime from './windows-notebook-runtime'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
 import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { EXTRA_PATH_DIRS } from '../settings/shell-path'
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import {
   NotebookShellProcessAdapter,
@@ -31,17 +36,68 @@ import { windowsSupervisedLaunch } from '../../../packages/notebook-network-sand
 import { ViolationLog } from '../../../packages/notebook-network-sandbox/runtime/src/gateway/violation-log'
 
 let portableRuntimeRoot: string
+let nodeRuntimeResolver: {
+  mockRestore: () => void
+  mockReturnValue: (value: { root: string; node: string }) => unknown
+}
 
 beforeEach(async () => {
   portableRuntimeRoot = await mkdtemp(join(tmpdir(), 'os-shell-portable-runtime-'))
+  vi.spyOn(wslMemory, 'createWslExecutionMemoryPolicy').mockResolvedValue(
+    new MemoryPolicyService({
+      adapter: {
+        platform: 'linux',
+        defaultExecutionScope: 'wsl:fixture',
+        sample: async () => ({
+          platform: 'linux',
+          source: 'fixture',
+          executionScope: 'wsl:fixture',
+          facts: { totalBytes: 1000, availableBytes: 800, overcommitMode: 0 }
+        })
+      }
+    })
+  )
+  nodeRuntimeResolver = vi
+    .spyOn(windowsRuntime, 'resolveWindowsNotebookNodeRuntime')
+    .mockReturnValue({ root: 'D:\\bundled', node: 'D:\\bundled\\node.exe' })
 })
 
 afterEach(async () => {
+  vi.mocked(wslMemory.createWslExecutionMemoryPolicy).mockRestore()
+  nodeRuntimeResolver.mockRestore()
   vi.unstubAllEnvs()
   await rm(portableRuntimeRoot, { recursive: true, force: true })
 })
 
 const previewAvailable = (): boolean => true
+const readyWslCommandReader =
+  'process.stdout.write("\\0open-science-wsl-ready\\0"); process.stdin.once("data", () => { process.stdout.write("finished"); process.stdin.destroy() })'
+const fixtureProbe = {
+  executionScope: 'wsl:fixture',
+  proofPath: '/unused',
+  token: 'unused',
+  openReader: vi.fn()
+}
+const fixtureAdmission = (): ReturnType<typeof createNotebookExecutionAdmission> =>
+  createNotebookExecutionAdmission({
+    policy: async () =>
+      new MemoryPolicyService({
+        adapter: {
+          platform: 'win32',
+          sample: async () => ({
+            platform: 'win32',
+            source: 'fixture',
+            executionScope: 'windows:host',
+            facts: {
+              totalBytes: 1000,
+              availableBytes: 800,
+              committedBytes: 100,
+              commitLimitBytes: 1000
+            }
+          })
+        }
+      })
+  })
 
 describe('notebook shell process behavior', () => {
   it.skipIf(process.platform === 'win32' && !process.env.OPEN_SCIENCE_TEST_BASH)(
@@ -67,7 +123,8 @@ describe('notebook shell process behavior', () => {
                     'packages/notebook-network-sandbox/vendor/windows',
                     process.arch,
                     'notebook-appcontainer-host.exe'
-                  )
+                  ),
+                  ownershipRoot: portableRuntimeRoot
                 })
                 return {
                   executable: launch.argv[0],
@@ -133,7 +190,7 @@ describe('notebook shell process behavior', () => {
       [false, true].map((aliased) => ({ version, aliased }))
     )
   )(
-    'requires the bundled Node read grant only for PowerShell $version (aliased storage: $aliased)',
+    'grants the bundled Node directory for PowerShell $version (aliased storage: $aliased)',
     async ({ version, aliased }) => {
       const alias = join(portableRuntimeRoot, 'alias')
       if (aliased)
@@ -148,6 +205,7 @@ describe('notebook shell process behavior', () => {
         node: join(nodeRoot, 'node.exe'),
         powershell: join(root, 'powershell', 'pwsh.exe')
       })
+      nodeRuntimeResolver.mockReturnValue({ root, node: join(nodeRoot, 'node.exe') })
       const admission = vi
         .spyOn(processTree, 'assertProcessTreeSupport')
         .mockImplementation(() => {})
@@ -156,6 +214,7 @@ describe('notebook shell process behavior', () => {
         .mockRejectedValue(new Error('stop-before-spawn'))
       try {
         const result = await runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'node --version',
           cwd: portableRuntimeRoot,
           handoffDir: portableRuntimeRoot,
@@ -183,8 +242,10 @@ describe('notebook shell process behavior', () => {
           )
           expect(filesystem.readWriteRoots).toContain(env.NPM_CONFIG_PREFIX)
         }
-        if (version === '7.6') expect(filesystem.readOnlyRoots).toContain(nodeRoot)
-        else expect(filesystem.readOnlyRoots).not.toContain(nodeRoot)
+        const pathEntries = env.PATH?.split(';') ?? []
+        expect(pathEntries[0]).toBe(nodeRoot)
+        expect(pathEntries.indexOf(env.NPM_CONFIG_PREFIX ?? '')).toBeGreaterThan(0)
+        expect(filesystem.readOnlyRoots).toContain(nodeRoot)
         expect(filesystem.readOnlyRoots).not.toContain(hostTools)
         expect(filesystem.optionalReadOnlyRoots).toContain(hostTools)
       } finally {
@@ -196,6 +257,7 @@ describe('notebook shell process behavior', () => {
 
   it('returns application recovery facts when earlier cleanup blocks native preparation', async () => {
     const result = await runShellCommand({
+      executionAdmission: fixtureAdmission(),
       command: 'printf never-started',
       cwd: process.cwd(),
       handoffDir: process.cwd(),
@@ -214,7 +276,7 @@ describe('notebook shell process behavior', () => {
       stdout: '',
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      ownedTreeReaped: false
     })
   })
   it('keeps a persistent lane blocked until incomplete cleanup is verified', async () => {
@@ -236,9 +298,16 @@ describe('notebook shell process behavior', () => {
     expect(first).toMatchObject({
       exitCode: null,
       errorCode: 'shell-cleanup-incomplete',
-      recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
     })
-    expect(await adapter.execute(request)).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
+    expect(await adapter.execute(request)).toMatchObject({
+      errorCode: 'shell-cleanup-incomplete',
+      stderr: expect.stringContaining('did not start'),
+      executionStarted: false,
+      shellCommandState: 'not-submitted',
+      stopFailure: { stage: 'unknown' }
+    })
     expect(wrap).toHaveBeenCalledTimes(1)
     expect(await adapter.shutdown()).toEqual({ reaped: false })
     expect(await adapter.execute(request)).toMatchObject({ errorCode: 'shell-cleanup-incomplete' })
@@ -296,6 +365,7 @@ describe('notebook shell process behavior', () => {
     const wrap = vi.fn()
     try {
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'printf should-not-run',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -440,6 +510,7 @@ describe('notebook shell process behavior', () => {
       }
 
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'echo hi',
         cwd: 'C:\\workspace',
         handoffDir: 'C:\\handoff',
@@ -498,6 +569,7 @@ describe('notebook shell process behavior', () => {
       }
 
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'echo should-not-run',
         cwd: 'C:\\workspace',
         handoffDir: 'C:\\handoff',
@@ -538,6 +610,7 @@ describe('notebook shell process behavior', () => {
 
       await expect(
         runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'echo should-not-run',
           cwd: 'C:\\workspace',
           handoffDir: 'C:\\handoff',
@@ -578,6 +651,7 @@ describe('notebook shell process behavior', () => {
 
       await expect(
         runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'echo should-not-run',
           cwd: 'C:\\workspace',
           handoffDir: 'C:\\handoff',
@@ -598,12 +672,14 @@ describe('notebook shell process behavior', () => {
       ).resolves.toMatchObject({
         exitCode: null,
         errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'unknown' }
       })
     })
 
     it('fails a selected WSL2 runtime closed with a stable unavailable code instead of native fallback', async () => {
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'Write-Output should-not-run',
         cwd: 'C:\\workspace',
         handoffDir: 'C:\\handoff',
@@ -677,6 +753,7 @@ describe('notebook shell process behavior', () => {
       ): Promise<string> => {
         const processSandbox: NotebookProcessSandbox = {
           wrap: vi.fn(async (invocation) => ({
+            memoryProbe: fixtureProbe,
             executable: process.execPath,
             args: ['-e', `process.stderr.write(${JSON.stringify(completedProgressClixml)})`],
             env: invocation.env,
@@ -689,6 +766,7 @@ describe('notebook shell process behavior', () => {
           }))
         }
         const result = await runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'emit stderr',
           cwd: process.cwd(),
           handoffDir: process.cwd(),
@@ -732,6 +810,7 @@ describe('notebook shell process behavior', () => {
       )}\n`
       const log = new ViolationLog()
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'sample-command 2>&1',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -742,6 +821,7 @@ describe('notebook shell process behavior', () => {
         runtimeBinding: { kind: 'powershell', version: '5.1' },
         processSandbox: {
           wrap: async (invocation) => ({
+            memoryProbe: fixtureProbe,
             executable: process.execPath,
             args: ['-e', `process.stdout.write(${JSON.stringify(stdout)})`],
             env: invocation.env,
@@ -795,46 +875,54 @@ describe('notebook shell process behavior', () => {
 
     it('keeps Windows shell runtime variables while excluding host secrets', () => {
       const runtimeRoot = 'D:\\OpenScience\\runtime'
-      const env = buildShellEnv(
-        '/notebook/handoff',
-        'win32',
-        {
-          PATH: 'C:\\Windows\\System32',
+      nodeRuntimeResolver.mockReturnValue({
+        root: 'D:\\bundled',
+        node: 'D:\\bundled\\node\\node.exe'
+      })
+      try {
+        const env = buildShellEnv(
+          '/notebook/handoff',
+          'win32',
+          {
+            PATH: 'C:\\Windows\\System32',
+            ProgramFiles: 'C:\\Program Files',
+            SystemRoot: 'C:\\Windows',
+            WINDIR: 'C:\\Windows',
+            ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+            PATHEXT: '.COM;.EXE;.BAT;.CMD',
+            USERPROFILE: 'C:\\Users\\Ada',
+            PSModulePath: 'C:\\host\\third-party-modules',
+            OPEN_SCIENCE_PSMODULEPATH: 'C:\\host\\controlled-modules',
+            OPEN_SCIENCE_TEST_SECRET: 'must-not-leak'
+          },
+          runtimeRoot,
+          undefined,
+          { kind: 'powershell', version: '5.1' }
+        )
+        const cacheRoot = join(runtimeRoot, 'cache', 'notebook')
+
+        expect(env).toMatchObject({
+          PATH: 'D:\\bundled\\node;C:\\Windows\\System32',
           ProgramFiles: 'C:\\Program Files',
           SystemRoot: 'C:\\Windows',
           WINDIR: 'C:\\Windows',
           ComSpec: 'C:\\Windows\\System32\\cmd.exe',
           PATHEXT: '.COM;.EXE;.BAT;.CMD',
-          USERPROFILE: 'C:\\Users\\Ada',
-          PSModulePath: 'C:\\host\\third-party-modules',
-          OPEN_SCIENCE_PSMODULEPATH: 'C:\\host\\controlled-modules',
-          OPEN_SCIENCE_TEST_SECRET: 'must-not-leak'
-        },
-        runtimeRoot,
-        undefined,
-        { kind: 'powershell', version: '5.1' }
-      )
-      const cacheRoot = join(runtimeRoot, 'cache', 'notebook')
-
-      expect(env).toMatchObject({
-        PATH: 'C:\\Windows\\System32',
-        ProgramFiles: 'C:\\Program Files',
-        SystemRoot: 'C:\\Windows',
-        WINDIR: 'C:\\Windows',
-        ComSpec: 'C:\\Windows\\System32\\cmd.exe',
-        PATHEXT: '.COM;.EXE;.BAT;.CMD',
-        PSModulePath:
-          'C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
-        OPEN_SCIENCE_PSMODULEPATH:
-          'C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
-        OPEN_SCIENCE_HANDOFF_DIR: '/notebook/handoff',
-        OPEN_SCIENCE_NOTEBOOK_CACHE_DIR: cacheRoot,
-        PIP_CACHE_DIR: join(cacheRoot, 'pip'),
-        HF_HUB_CACHE: join(cacheRoot, 'huggingface', 'hub'),
-        TORCH_HOME: join(cacheRoot, 'torch')
-      })
-      expect(env.USERPROFILE).toBeUndefined()
-      expect(env.OPEN_SCIENCE_TEST_SECRET).toBeUndefined()
+          PSModulePath:
+            'C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
+          OPEN_SCIENCE_PSMODULEPATH:
+            'C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules',
+          OPEN_SCIENCE_HANDOFF_DIR: '/notebook/handoff',
+          OPEN_SCIENCE_NOTEBOOK_CACHE_DIR: cacheRoot,
+          PIP_CACHE_DIR: join(cacheRoot, 'pip'),
+          HF_HUB_CACHE: join(cacheRoot, 'huggingface', 'hub'),
+          TORCH_HOME: join(cacheRoot, 'torch')
+        })
+        expect(env.USERPROFILE).toBeUndefined()
+        expect(env.OPEN_SCIENCE_TEST_SECRET).toBeUndefined()
+      } finally {
+        nodeRuntimeResolver.mockReturnValue({ root: 'D:\\bundled', node: 'D:\\bundled\\node.exe' })
+      }
     })
 
     it('waits for process-tree termination before settling a timed-out shell command', async () => {
@@ -983,6 +1071,7 @@ describe('notebook shell process behavior', () => {
         wrap: vi.fn(async (invocation) => {
           controller.abort()
           return {
+            memoryProbe: fixtureProbe,
             executable: process.execPath,
             args: ['-e', 'process.exit(0)'],
             env: invocation.env,
@@ -995,6 +1084,7 @@ describe('notebook shell process behavior', () => {
 
       await expect(
         runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'echo never-spawned',
           cwd: 'C:\\workspace',
           handoffDir: 'C:\\handoff',
@@ -1024,53 +1114,107 @@ describe('notebook shell process behavior', () => {
     }
   )
 
-  it('returns a stable failure instead of trusting an exit when sandbox cleanup is incomplete', async () => {
-    const runtimeRoot = await mkdtemp(join(tmpdir(), 'os-shell-incomplete-cleanup-'))
-    const cleanup = vi.fn(async () => ({
-      processesTerminated: false,
-      networkClosed: true,
-      temporaryResourcesRemoved: false
-    }))
-    const processSandbox: NotebookProcessSandbox = {
-      wrap: vi.fn(async (invocation) => ({
-        executable: process.execPath,
-        args: ['-e', 'process.stdout.write("finished")'],
-        env: invocation.env,
-        annotateStderr: (stderr: string) => stderr,
-        confirmProcessState: async () => 'started-and-reaped' as const,
-        cleanup
+  it.each([
+    { stage: 'process', processesTerminated: false, networkClosed: true },
+    { stage: 'network', processesTerminated: true, networkClosed: false },
+    { stage: 'files', processesTerminated: true, networkClosed: true }
+  ])(
+    'reports a stable Shell cleanup failure for $stage',
+    async ({ stage, processesTerminated, networkClosed }) => {
+      const runtimeRoot = await mkdtemp(join(tmpdir(), 'os-shell-incomplete-cleanup-'))
+      const cleanup = vi.fn(async () => ({
+        processesTerminated,
+        networkClosed,
+        temporaryResourcesRemoved: false
       }))
-    }
+      const processSandbox: NotebookProcessSandbox = {
+        wrap: vi.fn(async (invocation) => ({
+          memoryProbe: fixtureProbe,
+          executable: process.execPath,
+          args: ['-e', 'process.stdout.write("finished")'],
+          env: invocation.env,
+          annotateStderr: (stderr: string) => stderr,
+          confirmProcessState: async () => 'started-and-reaped' as const,
+          cleanup
+        }))
+      }
 
-    try {
-      await expect(
-        runShellCommand({
-          command: 'echo finished',
-          cwd: process.cwd(),
-          handoffDir: process.cwd(),
-          runtimeRoot,
-          sessionId: 'session-1',
-          projectId: 'project-1',
-          platform: process.platform,
-          processSandbox,
-          terminateTree: async () => ({ reaped: true })
+      try {
+        await expect(
+          runShellCommand({
+            executionAdmission: fixtureAdmission(),
+            command: 'echo finished',
+            cwd: process.cwd(),
+            handoffDir: process.cwd(),
+            runtimeRoot,
+            sessionId: 'session-1',
+            projectId: 'project-1',
+            platform: process.platform,
+            processSandbox,
+            terminateTree: async () => ({ reaped: true })
+          })
+        ).resolves.toEqual({
+          stdout: 'finished',
+          stderr: '',
+          exitCode: 0,
+          ownedTreeReaped: false,
+          stopFailure: { stage }
         })
-      ).resolves.toEqual({
-        stdout: 'finished',
-        stderr:
-          'SHELL_CLEANUP_INCOMPLETE: Shell execution cleanup did not complete; the result is not trusted.',
-        exitCode: null,
-        errorCode: 'shell-cleanup-incomplete',
-        recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' }
-      })
-      expect(cleanup).toHaveBeenCalledOnce()
-      expect(cleanup).toHaveBeenCalledWith('exit', {
-        processesTerminated: true,
-        processState: 'started-and-reaped'
-      })
-    } finally {
-      await rm(runtimeRoot, { recursive: true, force: true })
+        expect(cleanup).toHaveBeenCalledOnce()
+        expect(cleanup).toHaveBeenCalledWith('exit', {
+          processesTerminated: true,
+          processState: 'started-and-reaped'
+        })
+      } finally {
+        await rm(runtimeRoot, { recursive: true, force: true })
+      }
     }
+  )
+
+  it('keeps Windows Shell files until the supervisor exits after publishing Job proof', async () => {
+    const stop = new AbortController()
+    const events: string[] = []
+    const result = await runShellCommand({
+      command: 'unused',
+      cwd: process.cwd(),
+      handoffDir: portableRuntimeRoot,
+      runtimeRoot: portableRuntimeRoot,
+      sessionId: 'session',
+      projectId: 'project',
+      platform: 'win32',
+      runtimeBinding: { kind: 'powershell', version: '5.1' },
+      signal: stop.signal,
+      claimProcess: (child) => {
+        child.once('exit', () => events.push('host exit'))
+        stop.abort()
+        return () => {}
+      },
+      processSandbox: {
+        wrap: async () => ({
+          executable: process.execPath,
+          args: ['-e', ''],
+          env: process.env,
+          annotateStderr: (stderr) => stderr,
+          processTreeProof: { path: 'proof', token: 'unused', requestPath: 'request' },
+          requestProcessTreeTermination: async () => true,
+          confirmProcessTreeTermination: async () => true,
+          confirmProcessState: async () => {
+            events.push('Job empty')
+            return 'started-and-reaped'
+          },
+          cleanup: async () => {
+            events.push('cleanup')
+            return {
+              processesTerminated: true,
+              networkClosed: true,
+              temporaryResourcesRemoved: true
+            }
+          }
+        })
+      }
+    })
+    expect(result).toMatchObject({ cancelled: true })
+    expect(events).toEqual(['Job empty', 'host exit', 'cleanup'])
   })
 
   it('retries an incomplete WSL cleanup once before reporting the shell result', async () => {
@@ -1090,8 +1234,9 @@ describe('notebook shell process behavior', () => {
       })
     const processSandbox: NotebookProcessSandbox = {
       wrap: vi.fn(async (invocation) => ({
+        memoryProbe: fixtureProbe,
         executable: process.execPath,
-        args: ['-e', 'process.stdout.write("finished")'],
+        args: ['-e', readyWslCommandReader],
         env: invocation.env,
         annotateStderr: (stderr: string) => stderr,
         confirmProcessState: async () => 'started-and-reaped' as const,
@@ -1102,6 +1247,7 @@ describe('notebook shell process behavior', () => {
     try {
       await expect(
         runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'echo finished',
           cwd: process.cwd(),
           handoffDir: process.cwd(),
@@ -1134,6 +1280,163 @@ describe('notebook shell process behavior', () => {
     }
   })
 
+  it('settles a WSL launcher whose command pipe closes at dispatch', async () => {
+    vi.stubEnv('OPEN_SCIENCE_ENABLE_WSL2_BASH', '1')
+    const cleanup = vi.fn(async () => ({
+      processesTerminated: true,
+      networkClosed: true,
+      temporaryResourcesRemoved: true
+    }))
+    let commandPipe: import('node:stream').Writable
+    const beginExecution = vi.fn(() => {
+      // Closing fd 0 in the child does not reliably break a Windows named pipe.
+      // End the parent stream before dispatch there to exercise the same async error handler.
+      if (process.platform === 'win32') commandPipe.end()
+      return () => undefined
+    })
+    const result = await runShellCommand({
+      executionAdmission: fixtureAdmission(),
+      command: 'printf finished',
+      cwd: process.cwd(),
+      handoffDir: process.cwd(),
+      runtimeRoot: portableRuntimeRoot,
+      sessionId: 'session-1',
+      projectId: 'project-1',
+      platform: 'win32',
+      runtimeBinding: {
+        kind: 'wsl2-bash',
+        profileId: 'profile-1',
+        distro: 'fixture-distro',
+        user: 'fixture-user'
+      },
+      previewAvailable,
+      timeoutMs: 5_000,
+      claimProcess: (child) => {
+        commandPipe = child.stdin!
+        return () => undefined
+      },
+      terminateTree: async (child) => {
+        const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+        child.kill()
+        await exited
+        return { reaped: true }
+      },
+      processSandbox: {
+        wrap: async (invocation) => ({
+          executable: process.execPath,
+          args: [
+            '-e',
+            'require("node:fs").closeSync(0); process.stdout.write("\\0open-science-wsl-ready\\0"); setInterval(() => {}, 60000)'
+          ],
+          env: invocation.env,
+          memoryProbe: fixtureProbe,
+          beginExecution,
+          annotateStderr: (stderr) => stderr,
+          confirmProcessState: async () => 'started-and-reaped',
+          cleanup
+        })
+      }
+    })
+    expect(beginExecution).toHaveBeenCalledOnce()
+    expect(result.exitCode).toBeNull()
+    expect(result.stderr).toMatch(/EPIPE|EOF|ECONNRESET|broken pipe|write after end/i)
+    expect(result.stderr).not.toContain('Shell command timed out')
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith('spawn-failed', {
+      processesTerminated: true,
+      processState: 'started-and-reaped'
+    })
+  })
+
+  it('opens one raw WSL network epoch only after both memory gates and closes it at finish', async () => {
+    vi.stubEnv('OPEN_SCIENCE_ENABLE_WSL2_BASH', '1')
+    let releaseGuest: (() => void) | undefined
+    const guestGate = new Promise<void>((resolve) => {
+      releaseGuest = resolve
+    })
+    let guestVerified = false
+    const guest = new MemoryPolicyService({
+      adapter: {
+        platform: 'linux',
+        defaultExecutionScope: fixtureProbe.executionScope,
+        sample: async () => {
+          await guestGate
+          guestVerified = true
+          return {
+            platform: 'linux',
+            source: 'fixture',
+            executionScope: fixtureProbe.executionScope,
+            facts: { totalBytes: 1000, availableBytes: 800, overcommitMode: 0 }
+          }
+        }
+      }
+    })
+    vi.mocked(wslMemory.createWslExecutionMemoryPolicy).mockResolvedValueOnce(guest)
+    const endExecution = vi.fn()
+    const beginExecution = vi.fn(() => {
+      expect(guestVerified).toBe(true)
+      return endExecution
+    })
+    const cleanup = vi.fn(async () => ({
+      processesTerminated: true,
+      networkClosed: true,
+      temporaryResourcesRemoved: true
+    }))
+    const controller = new AbortController()
+    const command = 'printf finished'
+    const running = runShellCommand({
+      executionAdmission: fixtureAdmission(),
+      command,
+      cwd: process.cwd(),
+      handoffDir: process.cwd(),
+      runtimeRoot: portableRuntimeRoot,
+      sessionId: 'raw-wsl-session',
+      projectId: 'raw-wsl-project',
+      executionReference: 'raw-wsl-reference',
+      signal: controller.signal,
+      platform: 'win32',
+      runtimeBinding: {
+        kind: 'wsl2-bash',
+        profileId: 'fixture-profile',
+        distro: 'fixture-distro',
+        user: 'fixture-user'
+      },
+      previewAvailable,
+      terminateTree: async () => ({ reaped: true }),
+      processSandbox: {
+        wrap: async (invocation) => ({
+          executable: process.execPath,
+          args: ['-e', readyWslCommandReader],
+          env: invocation.env,
+          memoryProbe: fixtureProbe,
+          beginExecution,
+          annotateStderr: (stderr) => stderr,
+          confirmProcessState: async () => 'started-and-reaped',
+          cleanup
+        })
+      }
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(wslMemory.createWslExecutionMemoryPolicy).toHaveBeenCalledOnce()
+      )
+      expect(beginExecution).not.toHaveBeenCalled()
+      releaseGuest?.()
+      await expect(running).resolves.toMatchObject({ stdout: 'finished', exitCode: 0 })
+      expect(beginExecution).toHaveBeenCalledExactlyOnceWith({
+        commandText: command,
+        executionReference: 'raw-wsl-reference',
+        signal: controller.signal,
+        onNetworkWaitChange: expect.any(Function)
+      })
+      expect(endExecution).toHaveBeenCalledOnce()
+      expect(cleanup).toHaveBeenCalledOnce()
+    } finally {
+      releaseGuest?.()
+      await running
+      guest.dispose()
+    }
+  })
+
   it.each([true, false])(
     'retains WSL launch evidence until guest cleanup is proven after an identity race: %s',
     async (reaped) => {
@@ -1157,6 +1460,7 @@ describe('notebook shell process behavior', () => {
       })
       try {
         const result = await runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'printf finished',
           cwd: process.cwd(),
           handoffDir: process.cwd(),
@@ -1175,8 +1479,9 @@ describe('notebook shell process behavior', () => {
           terminateTree: async () => ({ reaped: false }),
           processSandbox: {
             wrap: async () => ({
+              memoryProbe: fixtureProbe,
               executable: process.execPath,
-              args: ['-e', 'process.stdout.write("finished")'],
+              args: ['-e', readyWslCommandReader],
               env: process.env,
               annotateStderr: (stderr) => stderr,
               cleanup
@@ -1184,8 +1489,8 @@ describe('notebook shell process behavior', () => {
           }
         })
         expect(result.stdout).toBe('finished')
-        expect(result.exitCode).toBe(reaped ? 0 : null)
-        expect(result.errorCode).toBe(reaped ? undefined : 'shell-cleanup-incomplete')
+        expect(result.exitCode).toBe(0)
+        expect(result.stopFailure).toEqual(reaped ? undefined : { stage: 'process' })
         expect(registry.hasReceipts()).toBe(!reaped)
         expect(cleanup).toHaveBeenCalled()
       } finally {
@@ -1203,10 +1508,11 @@ describe('notebook shell process behavior', () => {
       await rm(runtimeRoot, { recursive: true, force: true })
     })
 
-    it('settles a missing executable without an unhandled asynchronous spawn error', async () => {
+    it('settles a missing executable and releases its launch evidence', async () => {
       const registry = new ShellProcessOwnershipRegistry(runtimeRoot)
       const cleanup = vi.fn()
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'unused',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -1229,10 +1535,82 @@ describe('notebook shell process behavior', () => {
           })
         }
       })
-      expect(result.stderr).toContain('valid process identity')
+      if (process.platform === 'darwin') {
+        // The ownership gate starts successfully; exec then reports the missing workload.
+        expect(result.stderr).toContain('missing-executable')
+        expect(result.exitCode).toBe(126)
+        expect(result.errorCode).toBeUndefined()
+        expect(cleanup).toHaveBeenCalledWith('exit', {
+          processesTerminated: true,
+          processState: 'started-and-reaped'
+        })
+      } else {
+        expect(result.stderr).toContain('valid process identity')
+        expect(result.exitCode).toBeNull()
+      }
       expect(registry.hasReceipts()).toBe(false)
       expect(cleanup).toHaveBeenCalledOnce()
     })
+
+    it.runIf(process.platform === 'darwin')(
+      'withholds the workload when birth proof is missing',
+      async () => {
+        const marker = join(runtimeRoot, 'unproven-workload')
+        const proof = vi
+          .spyOn(processTree, 'capturePosixProcessTreeIdentity')
+          .mockReturnValue(undefined)
+        try {
+          const result = await runShellCommand({
+            command: 'unused',
+            processSandbox: {
+              wrap: async (invocation) => ({
+                executable: '/bin/sh',
+                args: ['-c', 'printf ran > "$1"', 'test-shell', marker],
+                env: invocation.env,
+                annotateStderr: (stderr) => stderr,
+                cleanup: vi.fn()
+              })
+            },
+            cwd: runtimeRoot,
+            handoffDir: runtimeRoot,
+            runtimeRoot,
+            sessionId: 'missing-birth',
+            projectId: 'project-1'
+          })
+          expect(existsSync(marker)).toBe(false)
+          expect(result.exitCode).toBeNull()
+          expect(result.stderr).toContain('ownership')
+        } finally {
+          proof.mockRestore()
+        }
+      }
+    )
+
+    it.skipIf(process.platform !== 'darwin')(
+      'does not release the launch gate when cancelled during ownership claim',
+      async () => {
+        const marker = join(runtimeRoot, 'workload-started')
+        const controller = new AbortController()
+        const result = await runShellCommand({
+          command: `printf launched > ${JSON.stringify(marker)}`,
+          cwd: process.cwd(),
+          handoffDir: process.cwd(),
+          runtimeRoot,
+          sessionId: 'cancel-before-release',
+          projectId: 'project-1',
+          signal: controller.signal,
+          claimProcess: () => {
+            expect(existsSync(marker)).toBe(false)
+            controller.abort()
+            return () => undefined
+          }
+        })
+        expect(result.cancelled).toBe(true)
+        expect(result.stderr).toBe('Shell command was cancelled.')
+        expect(result.exitCode).toBeNull()
+        expect(existsSync(marker)).toBe(false)
+      }
+    )
 
     it.each(['reaped', 'unreaped', 'rejected'] as const)(
       'preserves launch evidence until failed-claim cleanup is confirmed: %s',
@@ -1261,6 +1639,7 @@ describe('notebook shell process behavior', () => {
           })
         try {
           const result = await runShellCommand({
+            executionAdmission: fixtureAdmission(),
             command: 'sleep 30',
             cwd: process.cwd(),
             handoffDir: process.cwd(),
@@ -1315,6 +1694,7 @@ describe('notebook shell process behavior', () => {
     it('exposes the authoritative native input root over an inherited override', async () => {
       const inputRoot = join(process.cwd(), '.open-science-test-inputs')
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'printf "$OPEN_SCIENCE_INPUT_DIR"',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -1334,6 +1714,7 @@ describe('notebook shell process behavior', () => {
 
     it('does not retain an inherited input directory when no input root is available', async () => {
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'printf "${OPEN_SCIENCE_INPUT_DIR-unset}"',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -1413,6 +1794,7 @@ describe('notebook shell process behavior', () => {
       }
 
       const result = await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'printf "$OPEN_SCIENCE_SANDBOX_TEST"',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -1492,8 +1874,9 @@ describe('notebook shell process behavior', () => {
       expect(cleanup).not.toHaveBeenCalled()
       releaseInspection?.()
       await expect(completion).resolves.toMatchObject({
-        exitCode: null,
-        errorCode: 'shell-cleanup-incomplete'
+        exitCode: 0,
+        ownedTreeReaped: false,
+        stopFailure: { stage: 'process' }
       })
       expect(cleanup).toHaveBeenCalledWith('exit', {
         processesTerminated: false,
@@ -1537,6 +1920,7 @@ describe('notebook shell process behavior', () => {
         }
 
         await runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command,
           cwd: process.cwd(),
           handoffDir: process.cwd(),
@@ -1633,6 +2017,7 @@ describe('notebook shell process behavior', () => {
 
       await expect(
         runShellCommand({
+          executionAdmission: fixtureAdmission(),
           command: 'echo unreachable',
           cwd: process.cwd(),
           handoffDir: process.cwd(),
@@ -1668,6 +2053,7 @@ describe('notebook shell process behavior', () => {
       }
 
       await runShellCommand({
+        executionAdmission: fixtureAdmission(),
         command: 'echo unreachable',
         cwd: process.cwd(),
         handoffDir: process.cwd(),
@@ -1702,7 +2088,8 @@ describe('notebook shell process behavior', () => {
     it('classifies a timeout with a null exit code and appends its diagnostic after stderr', async () => {
       await expect(execute("printf 'before timeout' >&2; sleep 5", 50)).resolves.toEqual({
         stdout: '',
-        stderr: 'before timeout\nShell command timed out after 50ms and was killed.',
+        stderr: 'before timeout\nShell command timed out after 50ms.',
+        timedOut: true,
         exitCode: null
       })
     })
@@ -1759,3 +2146,367 @@ describe('notebook shell process behavior', () => {
 })
 
 ;(await import('../../../test/runtime-metadata')).configureTestRuntimeMetadata()
+
+describe('Shell command receipt protocol', () => {
+  type ProcessExit = Pick<NotebookShellResult, 'stderr' | 'exitCode' | 'cancelled' | 'timedOut'>
+  type ProtocolFixture = {
+    cwd: string
+    child: ChildProcessWithoutNullStreams
+    session: ShellCellSession
+    controller: AbortController
+    stopping: PromiseWithResolvers<unknown>
+    ending: PromiseWithResolvers<void>
+    releaseApproval: PromiseWithResolvers<void>
+    settlement: Mock<(result: NotebookShellResult) => void>
+    result: Promise<NotebookShellResult>
+    send(stream: 'stdout' | 'stderr', exitCode?: number): Promise<void>
+    output: Pick<NotebookShellResult, 'stdout' | 'stderr'>
+    writeOutput(): Promise<void>
+    finish(exit: ProcessExit, cleanupFailed?: boolean): void
+    dispose(): Promise<void>
+    endExecution: Mock<() => Promise<void>>
+    retryCleanup: Mock<(requestTermination?: boolean) => Promise<unknown>>
+    verifyCleanup(): void
+  }
+
+  function fixture(timeoutMs = 60_000): ProtocolFixture {
+    const frame = Promise.withResolvers<string>()
+    const completion = Promise.withResolvers<NotebookShellResult>()
+    const ending = Promise.withResolvers<void>()
+    const releaseApproval = Promise.withResolvers<void>()
+    const stopping = Promise.withResolvers<unknown>()
+    const controller = new AbortController()
+    const cwd = portableRuntimeRoot
+    const stdout = new EventEmitter()
+    const stderr = new EventEmitter()
+    const child = {
+      stdin: Object.assign(new EventEmitter(), { write: frame.resolve, writable: true }),
+      stdout,
+      stderr
+    } as unknown as ChildProcessWithoutNullStreams
+    const request: NotebookShellProcessRequest = {
+      projectId: 'project',
+      sessionId: 'session',
+      command: 'fixture',
+      cwd,
+      runtimeRoot: cwd,
+      handoffDir: cwd,
+      timeoutMs,
+      signal: controller.signal,
+      runtimeBinding: { kind: 'native-posix', shell: '/bin/bash' }
+    }
+    const endExecution = vi.fn(() => {
+      ending.resolve()
+      return releaseApproval.promise
+    })
+    let cleanupVerified = false
+    const failure = { stage: 'process' } as const
+    const retryCleanup = vi.fn<
+      (requestTermination?: boolean) => Promise<{ complete: boolean; failure?: typeof failure }>
+    >(async () => ({
+      complete: cleanupVerified,
+      ...(cleanupVerified ? {} : { failure })
+    }))
+    const session = new ShellCellSession(
+      request,
+      async (_request, _startup, signal, onProcess) => {
+        signal.addEventListener('abort', () => stopping.resolve(signal.reason), { once: true })
+        onProcess(child)
+        return { completion: completion.promise, beginExecution: () => endExecution, retryCleanup }
+      },
+      async () => undefined
+    )
+    const settlement = vi.fn<(result: NotebookShellResult) => void>()
+    const result = session.execute(request).then((value) => {
+      settlement(value)
+      return value
+    })
+    const send: (stream: 'stdout' | 'stderr', exitCode?: number) => Promise<void> = async (
+      stream,
+      exitCode = 7
+    ) => {
+      const marker = /([a-f0-9-]{36}):%s:%s/.exec(await frame.promise)?.[1]
+      expect(marker).toBeDefined()
+      const output = stream === 'stdout' ? stdout : stderr
+      output.emit(
+        'data',
+        stream === 'stdout' ? `\0${marker}:${exitCode}:${cwd}\0` : `\0${marker}\0`
+      )
+    }
+    const output = { stdout: 'stdout from cell', stderr: 'stderr from cell' }
+    const writeOutput = async (): Promise<void> => {
+      await frame.promise
+      stdout.emit('data', output.stdout)
+      stderr.emit('data', output.stderr)
+    }
+    const finish = (
+      exit: Pick<NotebookShellResult, 'stderr' | 'exitCode' | 'cancelled' | 'timedOut'>,
+      cleanupFailed = false
+    ): void => {
+      completion.resolve({
+        stdout: '',
+        ...exit,
+        ...(cleanupFailed
+          ? {
+              ownedTreeReaped: false,
+              stopFailure: failure
+            }
+          : {})
+      })
+    }
+    const dispose = async (): Promise<void> => {
+      releaseApproval.resolve()
+      finish({ exitCode: null, stderr: '' })
+      cleanupVerified = true
+      await session.shutdown()
+    }
+    return {
+      cwd,
+      child,
+      session,
+      controller,
+      stopping,
+      ending,
+      releaseApproval,
+      settlement,
+      result,
+      send,
+      output,
+      writeOutput,
+      finish,
+      dispose,
+      endExecution,
+      retryCleanup,
+      verifyCleanup: () => {
+        cleanupVerified = true
+      }
+    }
+  }
+
+  it.each([true, false])(
+    'preserves cancellation before cleanup verification finishes: %s',
+    async (cancelFirst) => {
+      const cell = fixture()
+      const entered = Promise.withResolvers<void>()
+      const retry = Promise.withResolvers<{ complete: false }>()
+      try {
+        await cell.writeOutput()
+        cell.finish({ exitCode: 19, stderr: '' }, true)
+        cell.releaseApproval.resolve()
+        await cell.result
+        cell.retryCleanup.mockImplementationOnce(() => {
+          entered.resolve()
+          return retry.promise
+        })
+        const controller = new AbortController()
+        const next = cell.session.execute({ ...cell.session.identity, signal: controller.signal })
+        await entered.promise
+        if (cancelFirst) controller.abort()
+        retry.resolve({ complete: false })
+        const result = await next
+        if (!cancelFirst) controller.abort()
+        expect(result).toMatchObject({
+          exitCode: null,
+          shellCommandState: 'not-submitted',
+          executionStarted: false,
+          stopFailure: { stage: 'process' }
+        })
+        expect(result.stopIdentity).toBe(cell.child)
+        expect(Boolean(result.cancelled)).toBe(cancelFirst)
+      } finally {
+        retry.resolve({ complete: false })
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { first: 'stdout', second: 'stderr', exitCode: 0, cleanupFailed: false },
+    { first: 'stderr', second: 'stdout', exitCode: 7, cleanupFailed: true }
+  ] as const)(
+    'settles once on both markers, $first first, exit $exitCode (late cleanup failed: $cleanupFailed)',
+    async ({ first, second, exitCode, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send(first, exitCode)
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        expect(cell.settlement).not.toHaveBeenCalled()
+        await cell.send(second, exitCode)
+        await cell.ending.promise
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.releaseApproval.resolve()
+        expect(await cell.result).toMatchObject({ ...cell.output, exitCode, cwd: cell.cwd })
+        cell.finish(
+          { stderr: 'late interpreter exit', exitCode: cleanupFailed ? null : 99 },
+          cleanupFailed
+        )
+        await cell.dispose()
+        expect(cell.settlement).toHaveBeenCalledExactlyOnceWith(await cell.result)
+        expect(cell.endExecution).toHaveBeenCalledOnce()
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { stream: 'stdout', cleanupFailed: false },
+    { stream: 'stderr', cleanupFailed: false },
+    { stream: 'stdout', cleanupFailed: true },
+    { stream: 'stderr', cleanupFailed: true }
+  ] as const)(
+    'requires both markers with only $stream received (cleanup failed: $cleanupFailed)',
+    async ({ stream, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send(stream)
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        cell.finish({ exitCode: cleanupFailed ? null : 19, stderr: '' }, cleanupFailed)
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result.stdout).toBe(cell.output.stdout)
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell interpreter exited')
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+        }
+        expect(result).toMatchObject({ exitCode: null, shellCommandState: 'receipt-missing' })
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'keeps cancellation first when the last marker arrives during cleanup (cleanup failed: %s)',
+    async (cleanupFailed) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout')
+        cell.controller.abort()
+        await cell.stopping.promise
+        await cell.send('stderr')
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.finish(
+          { exitCode: null, cancelled: true, stderr: '\nShell command was cancelled.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result).toMatchObject({
+          stdout: cell.output.stdout,
+          cancelled: true,
+          exitCode: null
+        })
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell command was cancelled.')
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result).toMatchObject({
+            stopFailure: { stage: 'process' }
+          })
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(cell.session.monitoredProcess).toMatchObject({ status: 'cleanup-failed' })
+          expect(cell.session.monitoredProcess?.identity).toBe(result.stopIdentity)
+          expect(await cell.session.shutdown({ requestTermination: true })).toEqual({
+            reaped: false
+          })
+          expect(cell.session.monitoredProcess?.identity).toBe(cell.child)
+          cell.verifyCleanup()
+          expect(await cell.session.shutdown({ requestTermination: true })).toEqual({
+            reaped: true
+          })
+          expect(cell.retryCleanup.mock.calls).toEqual([[true], [true]])
+          expect(cell.settlement).toHaveBeenCalledOnce()
+        }
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([
+    { exitCode: 0, cleanupFailed: false },
+    { exitCode: 0, cleanupFailed: true },
+    { exitCode: 7, cleanupFailed: false },
+    { exitCode: 7, cleanupFailed: true }
+  ])(
+    'keeps receipt $exitCode when cancellation arrives during approval settlement (cleanup failed: $cleanupFailed)',
+    async ({ exitCode, cleanupFailed }) => {
+      const cell = fixture()
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout', exitCode)
+        await cell.send('stderr')
+        await cell.ending.promise
+        expect(cell.settlement).not.toHaveBeenCalled()
+        cell.controller.abort()
+        await cell.stopping.promise
+        cell.finish(
+          { exitCode: null, cancelled: true, stderr: '\nShell command was cancelled.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result.stdout).toBe(cell.output.stdout)
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(cell.endExecution).toHaveBeenCalledOnce()
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+          expect(result.stopIdentity).toBe(cell.child)
+        }
+        expect(result).toMatchObject({
+          exitCode,
+          cwd: cell.cwd,
+          shellCommandState: 'receipt-complete'
+        })
+        expect(result.cancelled).not.toBe(true)
+        expect(result.stderr).not.toContain('cancelled')
+      } finally {
+        await cell.dispose()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'keeps partial output and the timeout when cleanup finishes (cleanup failed: %s)',
+    async (cleanupFailed) => {
+      vi.useFakeTimers()
+      const cell = fixture(100)
+      try {
+        await cell.writeOutput()
+        await cell.send('stdout')
+        await vi.advanceTimersByTimeAsync(100)
+        expect(await cell.stopping.promise).toBeInstanceOf(ShellCellTimeout)
+        cell.controller.abort()
+        await cell.send('stderr')
+        expect(cell.endExecution).not.toHaveBeenCalled()
+        cell.finish(
+          { exitCode: null, timedOut: true, stderr: '\nShell command timed out.' },
+          cleanupFailed
+        )
+        cell.releaseApproval.resolve()
+        const result = await cell.result
+        expect(result).toMatchObject({ stdout: cell.output.stdout, timedOut: true, exitCode: null })
+        expect(result.stderr).toContain(cell.output.stderr)
+        expect(result.stderr).toContain('Shell command timed out.')
+        expect(result.cancelled).toBeUndefined()
+        expect(cell.settlement).toHaveBeenCalledOnce()
+        if (cleanupFailed) {
+          expect(result.stopIdentity).toBe(cell.child)
+          expect(result.stopFailure).toEqual({ stage: 'process' })
+        }
+      } finally {
+        await cell.dispose()
+        vi.useRealTimers()
+      }
+    }
+  )
+})

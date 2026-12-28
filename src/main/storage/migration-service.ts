@@ -39,7 +39,16 @@ import {
 import { waitForDataRootWriters } from './migration-state'
 import { DEFAULT_MAX_ENV_RELATIVE_PATH, PACK_PATH_BUDGET_FILE } from '@aipoch/environment'
 import { windowsDefaultEnvPrefixReserve } from '@aipoch/environment'
-import { DATA_ROOT_DIRS, MIGRATABLE_DATA_DIRS } from './data-directories'
+import {
+  DATA_ROOT_DIRS,
+  DATA_ROOT_MIGRATION_PATHS,
+  MIGRATABLE_DATA_DIRS,
+  RUNTIME_ENVIRONMENT_LOCKS_DIR,
+  RUNTIME_ENVIRONMENT_MANIFESTS_DIR,
+  RUNTIME_NPM_DIR,
+  RUNTIME_PKGS_DIR,
+  RUNTIME_REPAIR_REGISTRY_FILE
+} from './data-directories'
 import { directoryHasFiles, hasLegacyResearchData } from './location-evidence'
 import { readManagedWorkspaceOwnership } from './managed-workspace-ownership'
 import { MANAGED_WORKSPACE_OWNERSHIP_DIR } from './managed-workspace-ownership-dir'
@@ -484,35 +493,20 @@ export const validateNewDataRoot = async (
   return { ok: false, error: result.error ?? 'The selected folder is not usable.' }
 }
 
-// runtime/ is not copied wholesale (env prefixes and mutable inventory-cache keys bake absolute
-// paths), but its pkgs cache IS relocatable inert data — copied so envs can be rebuilt offline at the
-// new root from their exported locks. Immutable Environment manifests and per-run locks are copied
-// separately because Notebook and Artifact provenance reference them by checksum. The repair-required
-// registry is also relocatable: managed keys use environment names, while external keys continue to
-// name the same user-owned runtimes. Preserving it is load-bearing because missing state could
-// reactivate a runtime quarantined after an interrupted or identity-changing operation. Nested paths
-// are intentional: copyAndVerify mirrors `from/<path>` → `to/<path>` and accepts regular files as roots.
-const RUNTIME_PKGS_DIR = join('runtime', 'pkgs')
-// npm's relative command links and package tree survive relocation; its download cache does not.
-export const RUNTIME_NPM_DIR = join('runtime', 'npm')
+// Runtime subtrees copied by a move (pkgs cache, npm tree, provenance manifests/locks, repair
+// registry) are defined with the full copy set in data-directories.ts. Preserving the repair registry
+// is load-bearing because missing state could reactivate a runtime quarantined after an interrupted
+// or identity-changing operation.
+export {
+  RUNTIME_ENVIRONMENT_LOCKS_DIR,
+  RUNTIME_ENVIRONMENT_MANIFESTS_DIR,
+  RUNTIME_NPM_DIR,
+  RUNTIME_REPAIR_REGISTRY_FILE
+} from './data-directories'
 const RUNTIME_ENVS_LOCK_DIR = join('runtime', 'envs.lock')
-export const RUNTIME_REPAIR_REGISTRY_FILE = join('runtime', '.repair-required.json')
-export const RUNTIME_ENVIRONMENT_MANIFESTS_DIR = join(
-  'runtime',
-  'provenance',
-  'environment-manifests'
-)
-export const RUNTIME_ENVIRONMENT_LOCKS_DIR = join('runtime', 'provenance', 'environment-locks')
 // The SQLite authority stays under the fixed config root. Keep the filename exported for migration
 // validation/tests, but never put it in the relocatable data-root copy/delete set.
 export const PROJECT_DATABASE_FILE = 'open-science.db'
-const BASE_MIGRATION_DIRS = [
-  ...MIGRATED_DIRS,
-  RUNTIME_ENVIRONMENT_MANIFESTS_DIR,
-  RUNTIME_ENVIRONMENT_LOCKS_DIR,
-  RUNTIME_REPAIR_REGISTRY_FILE,
-  RUNTIME_NPM_DIR
-]
 
 const defaultValidateProvenanceState = (dataRoot: string): Promise<void> =>
   validateProvenanceMigrationState(dataRoot, resolveConfigRoot())
@@ -841,7 +835,7 @@ export const runDataRootMigration = async (
     }
   }
 
-  const migrateDirs = [...BASE_MIGRATION_DIRS, RUNTIME_PKGS_DIR]
+  const migrateDirs: string[] = [...DATA_ROOT_MIGRATION_PATHS]
   let sourceMetadata
   try {
     sourceMetadata = await capturePortableMetadata(

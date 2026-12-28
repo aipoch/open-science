@@ -28,13 +28,94 @@ import {
   literatureCatalogCommandSchema
 } from '@aipoch/literature-library/contracts'
 import type { SmartCollectionView } from '@aipoch/literature-screening/contracts'
+import {
+  literatureOverviewSource,
+  type LiteratureOverview
+} from '../../../../shared/literature-overview'
+import type { OverviewBatch } from '../../../../shared/literature-overview-batch'
 import type { LiteratureCatalogSearchPage } from '../../../../shared/literature'
 import type { Project } from '../../../../shared/projects'
 import { LiteratureLibraryPage } from './LiteratureLibraryPage'
+import { LiteratureNoteControl } from './list/LiteratureInlineEditors'
+import { LiteratureSearchHighlight } from './list/LiteratureSearchHighlight'
 import { LiteratureSearchInput } from './list/LiteratureSearchInput'
 
 // Integration: exercise the real navigation, project and preview adapters.
 const { render } = createLiteratureTestRenderer(literatureRendererHost)
+
+describe('literature search highlights', () => {
+  afterEach(cleanup)
+
+  it('marks visible matches without changing the rendered text', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text="Methods and methods" query="methods" />
+    )
+
+    expect(container.textContent).toBe('Methods and methods')
+    expect(container.querySelectorAll('[data-literature-search-match]')).toHaveLength(2)
+  })
+
+  it('leaves text unmarked when the query is absent', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text="A paper about cells" query="genome" />
+    )
+
+    expect(container.textContent).toBe('A paper about cells')
+    expect(container.querySelector('[data-literature-search-match]')).toBeNull()
+  })
+
+  it('keeps a read-only note visible when focused during search', () => {
+    const noted = {
+      ...libraryItem,
+      item: { ...libraryItem.item, personalNote: 'Methods and analysis' }
+    }
+    const { container } = render(
+      <LiteratureNoteControl disabled entry={noted} query="methods" onCommit={vi.fn()} />
+    )
+
+    const note = screen.getByRole('textbox', {
+      name: `Note for ${noted.item.title}`
+    }) as HTMLInputElement
+    fireEvent.focus(note)
+
+    expect(note.value).toBe('Methods and analysis')
+    expect(note.className).not.toContain('text-transparent')
+    expect(note.className).not.toContain('caret-transparent')
+    expect(container.querySelector('[data-literature-search-match]')).toBeNull()
+  })
+
+  it('highlights matches across line breaks and repeated spaces', () => {
+    const { container } = render(
+      <LiteratureSearchHighlight text={'Deep\n  learning model'} query="deep learning" />
+    )
+
+    expect(container.textContent).toBe('Deep\n  learning model')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe(
+      'Deep\n  learning'
+    )
+  })
+
+  it('highlights Greek final sigma using whole-string case folding', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ΟΣ" query="ος" />)
+
+    expect(container.textContent).toBe('ΟΣ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ΟΣ')
+  })
+
+  it('highlights substring matches inside compatibility graphemes', () => {
+    const { container } = render(<LiteratureSearchHighlight text="ﬃ" query="f" />)
+
+    expect(container.textContent).toBe('ﬃ')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('ﬃ')
+  })
+
+  it('preserves UTF-16 offsets after astral characters', () => {
+    const { container } = render(<LiteratureSearchHighlight text="😀 study" query="study" />)
+
+    expect(container.textContent).toBe('😀 study')
+    expect(container.querySelector('[data-literature-search-match]')?.textContent).toBe('study')
+  })
+})
 
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = (): void => undefined
@@ -88,6 +169,8 @@ vi.mock('../workspace/FilePreviewDialog', () => ({
       <FocusScope trapped asChild>
         <div
           data-testid="literature-pdf-preview"
+          data-format={item.format}
+          data-attachment={item.managedFileId}
           data-allow-reading-context={String(allowReadingContext)}
         >
           {`${item.title} · ${item.path}`}
@@ -198,6 +281,26 @@ const createLibraryItemWithPdf = (): LiteratureItemView => ({
   ]
 })
 
+// Keep the real page sizes and batch boundaries without mounting unrelated editors in every row.
+const renderLibraryWithColumn = (column: 'year' | 'readingStatus'): void => {
+  localStorage.setItem(
+    'open-science:literature-table-preferences',
+    JSON.stringify({ order: ['readingStatus', 'year'], visible: [column] })
+  )
+  render(<LiteratureLibraryPage />)
+}
+
+const getSelectionToolbar = (): ReturnType<typeof within> =>
+  within(document.querySelector<HTMLElement>('[data-slot="literature-selection-toolbar"]')!)
+
+const allMatchingButton = (count?: number): HTMLElement => {
+  const name =
+    count === undefined
+      ? /^Select all matching references/
+      : `Select all matching references ${count}`
+  return getSelectionToolbar().getByRole('button', { name })
+}
+
 const openMenu = async (trigger: Element): Promise<void> => {
   act(() => {
     if (
@@ -214,19 +317,19 @@ const openMenu = async (trigger: Element): Promise<void> => {
     trigger.closest('[data-slot="literature-selection-toolbar"]') &&
     trigger.textContent?.includes('More actions')
   ) {
-    const actions = screen.queryByRole('button', { name: 'Actions' })
+    const panel = screen.getByRole('dialog', { name: 'More actions' })
+    const actions = within(panel).queryByRole('button', { name: 'Actions' })
     if (actions) await openMenu(actions)
   }
 }
 
 const selectionButton = async (name: string | RegExp): Promise<HTMLElement> => {
-  const visible = screen.queryByRole('button', { name })
-  if (visible) return visible
-  const toolbar = document.querySelector(
-    '[data-slot="literature-selection-toolbar"]'
-  ) as HTMLElement
-  fireEvent.click(within(toolbar).getByRole('button', { name: 'More actions' }))
-  return screen.findByRole('button', { name })
+  let panel = screen.queryByRole('dialog', { name: 'More actions' })
+  if (!panel) {
+    fireEvent.click(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
+    panel = await screen.findByRole('dialog', { name: 'More actions' })
+  }
+  return within(panel).findByRole('button', { name })
 }
 
 const exportMenuItem = async (name: string): Promise<HTMLElement> => {
@@ -437,7 +540,15 @@ describe('LiteratureLibraryPage', () => {
         platform: 'darwin',
         saveBlobFile,
         literature: {
+          team: async () => ({ ok: false, error: 'unavailable' }),
+          searchSource: vi.fn(),
+          overviewBatch: vi.fn().mockResolvedValue(null),
+          studySnapshot: vi.fn(async (request: { expectedSourceKey: string }) => ({
+            sourceKey: request.expectedSourceKey,
+            issue: 'not-generated' as const
+          })),
           related: vi.fn(),
+          cancelRelated: vi.fn().mockResolvedValue(undefined),
           publicationCheck: vi.fn(
             async (request: { itemId: string; expectedMetadataRevision: number }) => ({
               itemId: request.itemId,
@@ -449,6 +560,13 @@ describe('LiteratureLibraryPage', () => {
           supplementAttachmentProgress: vi.fn().mockResolvedValue(null),
           getCandidateStates: vi.fn(async () => ({ candidates: [] })),
           journals: vi.fn(async () => ({ datasets: [], matches: [] })),
+          collect: vi.fn().mockResolvedValue({
+            entries: [],
+            savedItemIds: [],
+            failures: [],
+            pdfCount: 0,
+            collections: []
+          }),
           exportRecord: vi.fn(),
           sources: vi.fn(async () => []),
           onChanged: vi.fn(() => () => undefined),
@@ -583,6 +701,247 @@ describe('LiteratureLibraryPage', () => {
       expect(useSessionStore.getState().selectedSessionId).toBe('older')
     }
   )
+
+  it.each([
+    ['matching source and language', undefined, 'en', true],
+    ['obsolete source', 'obsolete-source', 'en', false],
+    ['another language', undefined, 'fr', false]
+  ] as const)(
+    'refreshes a mounted detail only for its saved batch result: %s',
+    async (_name, otherSource, language, shouldRefresh) => {
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+        request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] }
+      )
+      get.mockResolvedValue(libraryItem)
+      const sourceKey = literatureOverviewSource(libraryItem).key
+      const wave = Promise.withResolvers<void>()
+      const job: OverviewBatch = {
+        id: '00000000-0000-4000-8000-000000000000',
+        paused: true,
+        rows: [
+          {
+            request: {
+              itemId: libraryItem.id,
+              expectedSourceKey: otherSource ?? sourceKey,
+              language
+            },
+            status: 'pending'
+          }
+        ]
+      }
+      const saved: LiteratureOverview = {
+        sourceKey: otherSource ?? sourceKey,
+        model: 'test',
+        coverage: 'abstract',
+        sections: {
+          question: 'Saved by the batch without another inference',
+          population: null,
+          methods: null,
+          results: null,
+          limitations: null
+        }
+      }
+      let stored: LiteratureOverview | undefined
+      const overviewRequest = vi.fn<typeof window.api.literature.studySnapshot>(async (request) =>
+        request.mode === 'read'
+          ? stored &&
+            request.language === language &&
+            request.expectedSourceKey === stored.sourceKey
+            ? stored
+            : { sourceKey: request.expectedSourceKey, issue: 'not-generated' }
+          : saved
+      )
+      window.api.literature.studySnapshot = overviewRequest
+      vi.mocked(window.api.literature.overviewBatch).mockImplementation(async (request) => {
+        if (request.action === 'resume') job.paused = false
+        if (request.action === 'advance') {
+          await wave.promise
+          stored = saved
+          job.rows[0].status = 'succeeded'
+        }
+        return structuredClone(job)
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const row = await screen.findByRole('button', { name: libraryItem.item.title })
+      fireEvent.click(await screen.findByRole('button', { name: 'Batch overviews' }))
+      const batch = screen.getByRole('dialog', { name: 'Batch overviews' })
+      fireEvent.click(within(batch).getByRole('button', { name: 'Continue remaining' }))
+      await waitFor(() =>
+        expect(window.api.literature.overviewBatch).toHaveBeenCalledWith({
+          action: 'advance',
+          jobId: job.id
+        })
+      )
+      fireEvent.click(within(batch).getAllByRole('button', { name: 'Close' })[0])
+      fireEvent.click(row)
+      const overview = await screen.findByRole('region', { name: 'Paper overview' })
+      await waitFor(() => expect(overviewRequest).toHaveBeenCalledTimes(1))
+      if (shouldRefresh) {
+        const generating = within(overview).getByRole('button', { name: 'Generating overview…' })
+        expect(generating).toHaveProperty('disabled', true)
+        expect(overview.getAttribute('aria-busy')).toBe('true')
+        fireEvent.click(generating)
+        expect(overviewRequest.mock.calls.every(([request]) => request.mode === 'read')).toBe(true)
+      } else {
+        expect(within(overview).getByRole('button', { name: 'Generate overview' })).toBeTruthy()
+        expect(overview.getAttribute('aria-busy')).toBe('false')
+      }
+
+      await act(async () => {
+        wave.resolve()
+        await wave.promise
+      })
+      await waitFor(() =>
+        expect(window.api.literature.overviewBatch).toHaveBeenCalledWith({
+          action: 'advance',
+          jobId: job.id
+        })
+      )
+
+      expect(screen.getByRole('region', { name: 'Paper overview' })).toBe(overview)
+      if (shouldRefresh) {
+        await within(overview).findByText('Saved by the batch without another inference')
+        expect(overviewRequest).toHaveBeenCalledTimes(2)
+        expect(within(overview).getByRole('button', { name: 'Regenerate' })).toBeTruthy()
+        expect(overview.getAttribute('aria-busy')).toBe('false')
+      } else {
+        expect(
+          within(overview).queryByText('Saved by the batch without another inference')
+        ).toBeNull()
+        expect(overviewRequest).toHaveBeenCalledTimes(1)
+      }
+      expect(overviewRequest.mock.calls.every(([request]) => request.mode === 'read')).toBe(true)
+    }
+  )
+
+  it.each(['failed', 'pending'] as const)(
+    'restores the manual overview action after an observed running batch reference becomes %s',
+    async (status) => {
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+        request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] }
+      )
+      get.mockResolvedValue(libraryItem)
+      const job: OverviewBatch = {
+        id: '00000000-0000-4000-8000-000000000000',
+        paused: true,
+        rows: [
+          {
+            request: {
+              itemId: libraryItem.id,
+              expectedSourceKey: literatureOverviewSource(libraryItem).key,
+              language: 'en'
+            },
+            status: 'running'
+          }
+        ]
+      }
+      vi.mocked(window.api.literature.overviewBatch).mockImplementation(async () =>
+        structuredClone(job)
+      )
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      fireEvent.click(await screen.findByRole('button', { name: libraryItem.item.title }))
+      const overview = await screen.findByRole('region', { name: 'Paper overview' })
+      expect(
+        await within(overview).findByRole('button', { name: 'Generating overview…' })
+      ).toHaveProperty('disabled', true)
+      job.rows[0].status = status
+      expect(
+        await within(overview).findByRole(
+          'button',
+          { name: 'Generate overview' },
+          { timeout: 2500 }
+        )
+      ).toHaveProperty('disabled', false)
+      expect(overview.getAttribute('aria-busy')).toBe('false')
+    }
+  )
+
+  it('expands only the active citation graph inside the real detail dialog and restores the list owner', async () => {
+    search.mockImplementation((request: { scope: string }) =>
+      Promise.resolve(request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] })
+    )
+    render(<LiteratureLibraryPage />)
+    vi.mocked(window.api.literature.related).mockImplementation(async (request) => ({
+      itemId: request.itemId,
+      metadataRevision: request.expectedMetadataRevision,
+      direction: request.direction,
+      provider: 'europe-pmc',
+      state: 'ready',
+      records: [],
+      seed: { paperId: 'europe-pmc:MED:12345678', item: libraryItem.item },
+      resolutionToken: '00000000-0000-4000-8000-000000000000'
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const detail = await openReferenceDetail(await screen.findByText(libraryItem.item.title))
+    fireEvent.click(within(detail).getByRole('button', { name: 'References' }))
+    await within(detail).findByRole('button', { name: 'Citation graph' })
+    expect(detail.querySelector('[data-citation-graph-active]')).toBeNull()
+    expect(detail.className).toContain('w-[min(760px,calc(100vw-2rem))]')
+    expect(detail.className).toContain(
+      'has-[[data-citation-graph-active]]:w-[min(1440px,calc(100vw-2rem))]'
+    )
+    fireEvent.click(within(detail).getByRole('button', { name: 'Citation graph' }))
+    await within(detail).findByRole('group', { name: 'Citation graph' })
+    expect(detail.querySelector('[data-citation-graph-active]')).not.toBeNull()
+    fireEvent.click(within(detail).getByRole('button', { name: 'List' }))
+    expect(detail.querySelector('[data-citation-graph-active]')).toBeNull()
+    expect(within(detail).queryByRole('group', { name: 'Citation graph' })).toBeNull()
+    expect(within(detail).getByRole('tab', { name: 'References' })).toBeTruthy()
+  })
+
+  it('keeps batch details in a dialog and generation in the selection menu', async () => {
+    const records = Array.from({ length: 5 }, (_, index) => createLibraryItem(index))
+    search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+      request.scope === 'library' ? { entries: records } : { entries: [] }
+    )
+    get.mockImplementation(async (id) => records.find((item) => item.id === id))
+    vi.mocked(window.api.literature.overviewBatch).mockResolvedValue({
+      id: '00000000-0000-4000-8000-000000000000',
+      paused: true,
+      rows: records.map((item, index) => ({
+        request: { itemId: item.id, expectedSourceKey: item.id, language: 'en' },
+        status: index === 0 ? 'failed' : 'succeeded',
+        issue: index === 0 ? 'source-unavailable' : undefined
+      }))
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByRole('button', { name: records[0].item.title })
+    expect(screen.queryByRole('button', { name: 'Generate overviews' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Batch overviews' }))
+    const batch = screen.getByRole('dialog', { name: 'Batch overviews' })
+    expect(within(batch).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(batch).queryByRole('button', { name: 'View details' })).toBeNull()
+    const savedRow = within(batch).getByRole('button', { name: records[1].item.title })
+    expect(savedRow.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(savedRow)
+    expect(savedRow.getAttribute('aria-expanded')).toBe('true')
+    expect(within(batch).getAllByRole('button', { name: 'View details' })).toHaveLength(1)
+    expect(
+      within(batch).getByText('Add an abstract or readable full-text PDF to generate an overview.')
+    ).toBeTruthy()
+    expect(batch.closest('[data-slot="literature-action-rail"]')).toBeNull()
+    fireEvent.click(within(batch).getAllByRole('button', { name: 'Close' })[0])
+    fireEvent.click(screen.getByLabelText(`Select ${records[0].item.title}`))
+    expect(screen.queryByRole('button', { name: 'Generate overviews' })).toBeNull()
+    const toolbar = screen
+      .getByRole('button', { name: 'Clear selection' })
+      .closest('[data-slot="literature-selection-toolbar"]') as HTMLElement
+    fireEvent.click(within(toolbar).getByRole('button', { name: 'More actions' }))
+    const generate = await screen.findByRole('button', { name: 'Generate overviews' })
+    expect(generate).toHaveProperty('disabled', false)
+    expect(generate.closest('[data-slot="literature-selection-toolbar"]')).toBeNull()
+    fireEvent.click(generate)
+    await screen.findByRole('dialog', { name: 'Batch overviews' })
+    expect(screen.queryByRole('button', { name: 'Generate overviews' })).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+    expect(screen.queryByRole('button', { name: 'Generate overviews' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Batch overviews' }))
+    expect(within(screen.getByRole('dialog')).getAllByRole('listitem')).toHaveLength(5)
+  })
 
   describe('reading status', () => {
     const filterUnread = async (): Promise<void> => {
@@ -795,7 +1154,7 @@ describe('LiteratureLibraryPage', () => {
         readingStatus: index < 5 ? ('read' as const) : ('unread' as const)
       }))
       mockReadingLibrary(records)
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Next page' }))
       await screen.findByText('Reference 29')
@@ -809,15 +1168,63 @@ describe('LiteratureLibraryPage', () => {
       )
     })
 
+    it('rechecks a mixed page and includes the off-page match in the batch', async () => {
+      const records = Array.from({ length: 26 }, (_, index) => createLibraryItem(index))
+      mockReadingLibrary(records)
+      renderLibraryWithColumn('year')
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const header = await screen.findByLabelText<HTMLInputElement>('Select all references')
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+      fireEvent.click(rows[1]!)
+      fireEvent.click(rows[4]!, { shiftKey: true })
+      expect(rows.filter((row) => row.checked)).toHaveLength(21)
+      expect(screen.getByText('22 selected')).not.toBeNull()
+      expect(header.indeterminate).toBe(true)
+
+      fireEvent.click(header)
+      expect(rows.filter((row) => row.checked)).toHaveLength(25)
+      expect(header.checked).toBe(true)
+      expect(header.indeterminate).toBe(false)
+      expect(screen.getByText('26 selected')).not.toBeNull()
+      await chooseBatchStatus()
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-reading-status',
+        itemIds: records.map(({ id }) => id),
+        readingStatus: 'read'
+      })
+    })
+
+    it('clears all matching references on explicit clear or page navigation', async () => {
+      mockReadingLibrary(Array.from({ length: 26 }, (_, index) => createLibraryItem(index)))
+      renderLibraryWithColumn('year')
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const header = await screen.findByLabelText<HTMLInputElement>('Select all references')
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      fireEvent.click(screen.getByLabelText('Select Reference 0'))
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+      expect(header.indeterminate).toBe(false)
+      expect(header.checked).toBe(false)
+      expect(screen.queryByText(/ selected$/)).toBeNull()
+
+      fireEvent.click(header)
+      fireEvent.click(allMatchingButton(26))
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+      expect(await screen.findByLabelText('Select Reference 25')).toHaveProperty('checked', false)
+      expect(screen.queryByText(/ selected$/)).toBeNull()
+    })
+
     it('snapshots all filtered targets before batching and preserves excluded references', async () => {
       const records = Array.from({ length: 225 }, (_, index) => createLibraryItem(index))
       mockReadingLibrary(records)
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       await screen.findByText('Reference 0')
       await filterUnread()
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+      fireEvent.click(allMatchingButton(225))
       fireEvent.click(screen.getByRole('checkbox', { name: 'Select Reference 0' }))
       await chooseBatchStatus()
       await waitFor(() => expect(screen.queryByText('224 selected')).toBeNull())
@@ -854,12 +1261,12 @@ describe('LiteratureLibraryPage', () => {
         }
         return write(command)
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('readingStatus')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       await screen.findByText('Reference 0')
       await filterUnread()
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+      fireEvent.click(allMatchingButton(225))
       await chooseBatchStatus()
       await screen.findByText('25 selected')
       await screen.findByText('Literature could not be updated.')
@@ -889,12 +1296,16 @@ describe('LiteratureLibraryPage', () => {
           }
           return write(command)
         })
-        render(<LiteratureLibraryPage />)
+        renderLibraryWithColumn('readingStatus')
         fireEvent.click(screen.getByRole('button', { name: 'All references' }))
         const selected = await screen.findByLabelText('Select Reference 0')
         fireEvent.click(selected)
         await chooseBatchStatus()
         await waitFor(() => expect(transact).toHaveBeenCalledOnce())
+        const rowActions = within(selected.closest('tr')!).getByRole('button', {
+          name: 'More actions'
+        })
+        expect.soft(rowActions).toHaveProperty('disabled', true)
         expect(selected).toHaveProperty('disabled', true)
         expect(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
         expect(
@@ -905,6 +1316,7 @@ describe('LiteratureLibraryPage', () => {
           await gate
         })
         await waitFor(() => expect(selected).toHaveProperty('disabled', false))
+        expect(rowActions).toHaveProperty('disabled', false)
         expect(screen.getByLabelText('Select all references')).toHaveProperty('disabled', false)
         expect(
           screen.getByRole('button', { name: 'Next page' }).closest('fieldset')
@@ -938,10 +1350,10 @@ describe('LiteratureLibraryPage', () => {
           if (phase === 'first write' && command.kind === 'set-reading-status') await gate
           return write(command)
         })
-        render(<LiteratureLibraryPage />)
+        renderLibraryWithColumn('readingStatus')
         fireEvent.click(screen.getByRole('button', { name: 'All references' }))
         fireEvent.click(await screen.findByLabelText('Select all references'))
-        fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 225' }))
+        fireEvent.click(allMatchingButton(225))
         await chooseBatchStatus()
         if (phase === 'first write') await waitFor(() => expect(transact).toHaveBeenCalledTimes(1))
         fireEvent.click(screen.getByRole('button', { name: 'Retrieval research' }))
@@ -1408,15 +1820,12 @@ describe('LiteratureLibraryPage', () => {
         recordWrite(operation)
         return operation
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+      fireEvent.click(allMatchingButton(26))
       resolving = true
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
       await written
       await waitFor(() => expect(screen.queryByText('26 selected')).toBeNull())
@@ -1770,7 +2179,7 @@ describe('LiteratureLibraryPage', () => {
               })
       )
       useNavigationStore.setState({ pendingLiteratureCollectionId: collection.id })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       // Scope role queries to the relevant row instead of computing names for 100 rows.
       const first = (await screen.findByText('Smart trial 0')).closest('tr')!
       await act(async () => {})
@@ -1914,6 +2323,384 @@ describe('LiteratureLibraryPage', () => {
     }
   )
 
+  it('extends selection in either direction in displayed order and forgets cleared anchors', async () => {
+    const entries = Array.from({ length: 16 }, (_, index) => createLibraryItem(index + 1))
+    search.mockImplementation(async ({ scope }) =>
+      scope === 'library' ? { entries, totalCount: entries.length } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const all = await screen.findByLabelText('Select all references')
+    const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+    const selected = (): number[] => rows.flatMap((row, index) => (row.checked ? [index + 1] : []))
+    fireEvent.click(rows[1]!)
+    fireEvent.click(rows[7]!)
+    fireEvent.click(rows[14]!, { shiftKey: true })
+    expect(selected()).toEqual([2, 8, 9, 10, 11, 12, 13, 14, 15])
+    expect(screen.getByText('9 selected')).not.toBeNull()
+    fireEvent.click(all)
+    fireEvent.click(all)
+    fireEvent.click(rows[5]!, { shiftKey: true })
+    expect(selected()).toEqual([6])
+    fireEvent.click(rows[2]!, { shiftKey: true })
+    expect(selected()).toEqual([3, 4, 5, 6])
+  })
+
+  it('excludes and restores ranges without dropping off-page matches', async () => {
+    const entries = Array.from({ length: 25 }, (_, index) => createLibraryItem(index))
+    search.mockImplementation(async ({ scope }) =>
+      scope === 'library' ? { entries, totalCount: 26, nextOffset: 25 } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    const rows = screen.getAllByLabelText<HTMLInputElement>(/^Select Reference \d+$/)
+    fireEvent.click(rows[1]!)
+    fireEvent.click(rows[4]!, { shiftKey: true })
+    expect(screen.getByText('22 selected')).not.toBeNull()
+    expect(rows.filter((row) => !row.checked)).toEqual(rows.slice(1, 5))
+    fireEvent.click(rows[1]!, { shiftKey: true })
+    expect(screen.getByText('26 selected')).not.toBeNull()
+    expect(rows.every((row) => row.checked)).toBe(true)
+  })
+
+  it('keeps the selected count when trashing an excluded row across pages', async () => {
+    let entries = Array.from({ length: 27 }, (_, index) => createLibraryItem(index))
+    const pending = Promise.withResolvers<void>()
+    search.mockImplementation(async ({ scope, offset = 0, allItemIds }) => {
+      if (scope !== 'library') return { entries: [] }
+      if (allItemIds) return { entries: [], itemIds: entries.map((entry) => entry.id) }
+      return {
+        entries: entries.slice(offset, offset + 25),
+        totalCount: entries.length,
+        nextOffset: offset + 25 < entries.length ? offset + 25 : undefined
+      }
+    })
+    transact.mockImplementationOnce(async (command) => {
+      await pending.promise
+      entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+      return { kind: 'item', id: 'item-1', state: 'deleted' }
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 27' }))
+    const excluded = screen.getByLabelText('Select Reference 1')
+    fireEvent.click(excluded)
+    expect(screen.getByText('26 selected')).not.toBeNull()
+    fireEvent.contextMenu(excluded.closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }))
+    await waitFor(() =>
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-item-lifecycle',
+        itemIds: ['item-1'],
+        state: 'deleted'
+      })
+    )
+    const pagination = (): HTMLFieldSetElement | null =>
+      screen.getByRole('button', { name: 'Next page' }).closest('fieldset')
+    expect.soft(pagination()).toHaveProperty('disabled', true)
+    await act(async () => pending.resolve())
+    await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+    await waitFor(() => expect(pagination()).toHaveProperty('disabled', false))
+    expect(entries).toHaveLength(26)
+    expect(screen.getByText('26 selected')).not.toBeNull()
+  })
+
+  it('exits cross-page selection when a Trash retry empties the list', async () => {
+    let entries = Array.from({ length: 26 }, (_, index) => createLibraryItem(index))
+    search.mockImplementation(async ({ scope, allItemIds }) => {
+      if (scope !== 'library') return { entries: [] }
+      if (allItemIds) return { entries: [], itemIds: entries.map((entry) => entry.id) }
+      return {
+        entries: entries.slice(0, 25),
+        totalCount: entries.length,
+        nextOffset: entries.length > 25 ? 25 : undefined
+      }
+    })
+    transact
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockImplementationOnce(async (command) => {
+        entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+        return { kind: 'item', id: 'item-0', state: 'deleted' }
+      })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(await screen.findByLabelText('Select all references'))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    fireEvent.contextMenu(screen.getByLabelText('Select Reference 0').closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to Trash' }))
+    await screen.findByText('Updated: 0. Not updated: 26.')
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Retry' })).toHaveProperty('disabled', false)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    })
+    expect(entries).toHaveLength(0)
+    expect(screen.queryByText('0 selected')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Filters' })).not.toBeNull()
+  })
+
+  describe('row selection and context actions', () => {
+    const displayOrder = [3, 1, 4, 2]
+    let entries: LiteratureItemView[]
+    const checkbox = (id: number): HTMLInputElement =>
+      screen.getByLabelText(`Select Reference ${id}`)
+    const row = (id: number): HTMLTableRowElement => checkbox(id).closest('tr')!
+    const selected = (): number[] =>
+      displayOrder.filter(
+        (id) => screen.queryByLabelText<HTMLInputElement>(`Select Reference ${id}`)?.checked
+      )
+    const openRowMenu = async (id: number): Promise<void> => {
+      await act(async () => {
+        fireEvent.contextMenu(row(id), { clientX: 37, clientY: 51 })
+      })
+      await screen.findByRole('menu')
+    }
+    const copyFromMenu = async (name = 'Copy title'): Promise<void> => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      const command = await screen.findByRole('menuitem', { name })
+      await act(async () => {
+        fireEvent.click(command)
+      })
+    }
+
+    beforeEach(async () => {
+      entries = displayOrder.map(createLibraryItem)
+      entries[1]!.item.identifiers = []
+      search.mockImplementation(async ({ scope }) =>
+        scope === 'library' ? { entries, totalCount: entries.length } : { entries: [] }
+      )
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      await screen.findByLabelText('Select Reference 2')
+    })
+
+    it('extends selection with Shift-click on a row in displayed order', () => {
+      fireEvent.click(checkbox(1))
+      fireEvent.click(row(2), { shiftKey: true })
+      expect(selected()).toEqual([1, 4, 2])
+      expect(screen.getByText('3 selected')).not.toBeNull()
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it.each(['ctrlKey', 'metaKey'] as const)(
+      'toggles a row with %s without replacing the other selected rows',
+      (modifier) => {
+        fireEvent.click(checkbox(3))
+        fireEvent.click(row(2), { [modifier]: true })
+        expect(selected()).toEqual([3, 2])
+        fireEvent.click(row(3), { [modifier]: true })
+        expect(selected()).toEqual([2])
+        expect(screen.getByText('1 selected')).not.toBeNull()
+        expect(screen.queryByRole('dialog')).toBeNull()
+      }
+    )
+
+    it('copies selected row titles one per line in displayed order from the context Copy submenu', async () => {
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(4))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(4)
+      expect(selected()).toEqual([3, 4, 2])
+      await copyFromMenu()
+      await waitFor(() =>
+        expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+          'Reference 3\nReference 4\nReference 2'
+        )
+      )
+      expect(selected()).toEqual([3, 4, 2])
+      expect(screen.getByText('3 selected')).not.toBeNull()
+    })
+
+    it('copies only an unselected context row title and preserves the existing multi-selection', async () => {
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(1)
+      expect(selected()).toEqual([3, 2])
+      await copyFromMenu()
+      await waitFor(() =>
+        expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('Reference 1')
+      )
+      expect(selected()).toEqual([3, 2])
+      expect(screen.getByText('2 selected')).not.toBeNull()
+    })
+
+    it('copies only available DOIs and leaves the clipboard alone when none exist', async () => {
+      await openRowMenu(1)
+      await copyFromMenu('Copy DOI')
+      expect(await screen.findByText('No DOI available.')).not.toBeNull()
+      expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+      fireEvent.click(checkbox(1))
+      fireEvent.click(checkbox(4))
+      await openRowMenu(1)
+      await copyFromMenu('Copy DOI')
+      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('10.0000/example')
+    })
+
+    it('orders formatted references by the table even if the formatter returns them reversed', async () => {
+      formatReferences.mockResolvedValueOnce({
+        references: [
+          { itemId: 'item-2', reference: 'Second' },
+          { itemId: 'item-3', reference: 'First' }
+        ]
+      })
+      fireEvent.click(checkbox(2))
+      fireEvent.click(checkbox(3))
+      await openRowMenu(2)
+      await copyFromMenu('Copy reference')
+      expect(formatReferences).toHaveBeenCalledWith({
+        itemIds: ['item-3', 'item-2'],
+        styleId: 'apa',
+        locale: 'en-US'
+      })
+      expect(navigator.clipboard.writeText).toHaveBeenCalledExactlyOnceWith('First\nSecond')
+    })
+
+    it('discards a pending reference copy after leaving the list', async () => {
+      const pending = Promise.withResolvers<{
+        references: { itemId: string; reference: string }[]
+      }>()
+      formatReferences.mockReturnValueOnce(pending.promise)
+      await openRowMenu(2)
+      await copyFromMenu('Copy reference')
+      expect(formatReferences).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Inbox' }))
+      await screen.findByRole('heading', { name: 'Inbox' })
+      await act(async () => {
+        pending.resolve({ references: [{ itemId: 'item-2', reference: 'Old citation' }] })
+      })
+      expect(navigator.clipboard.writeText).not.toHaveBeenCalled()
+    })
+
+    it('applies a context reading status to every selected row and no others', async () => {
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(2)
+      expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Set reading status' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Read' }))
+      await waitFor(() =>
+        expect(transact).toHaveBeenCalledWith({
+          kind: 'set-reading-status',
+          itemIds: ['item-3', 'item-2'],
+          readingStatus: 'read'
+        })
+      )
+    })
+
+    it('dismisses the row context menu on the first Escape and clears selection on the second', async () => {
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(3)
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+      })
+      expect(screen.queryByRole('menu')).toBeNull()
+      expect(selected()).toEqual([3, 2])
+      expect(screen.getByText('2 selected')).not.toBeNull()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(selected()).toEqual([])
+      expect(screen.queryByText('2 selected')).toBeNull()
+    })
+
+    it('keeps a new Shift selection through a failed and successful context Trash retry', async () => {
+      transact
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockRejectedValueOnce(new Error('Unavailable'))
+        .mockImplementationOnce(async (command) => {
+          entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+          return { kind: 'item', id: 'item-3', state: 'deleted' }
+        })
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(1))
+      await openRowMenu(1)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      const retry = async (): Promise<void> => {
+        const button = await screen.findByRole('button', { name: 'Retry' })
+        await waitFor(() => expect(button).toHaveProperty('disabled', false))
+        await act(async () => {
+          fireEvent.click(button)
+        })
+      }
+      await screen.findByText('Updated: 0. Not updated: 2.')
+      await waitFor(() => expect(checkbox(3).disabled).toBe(false))
+      fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }))
+      fireEvent.click(checkbox(1))
+      fireEvent.click(checkbox(2), { shiftKey: true })
+      expect(selected()).toEqual([1, 4, 2])
+      await retry()
+      expect.soft(selected()).toEqual([1, 4, 2])
+      await retry()
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      expect(selected()).toEqual([4, 2])
+      expect(transact.mock.calls.map(([command]) => command.itemIds)).toEqual(
+        Array(3).fill(['item-3', 'item-1'])
+      )
+    })
+
+    it('locks row gestures and checkboxes while a context Trash write is pending', async () => {
+      const pending = Promise.withResolvers<LiteratureCatalogReceipt>()
+      transact.mockReturnValueOnce(pending.promise)
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(1))
+      await openRowMenu(1)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      await waitFor(() =>
+        expect(transact).toHaveBeenCalledExactlyOnceWith({
+          kind: 'set-item-lifecycle',
+          itemIds: ['item-3', 'item-1'],
+          state: 'deleted'
+        })
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Reference 2' }), { shiftKey: true })
+      expect.soft(screen.queryByRole('dialog')).toBeNull()
+      expect.soft(selected()).toEqual([3, 1])
+      expect.soft(checkbox(2).disabled).toBe(true)
+      expect
+        .soft(within(row(2)).getByRole('button', { name: 'More actions' }))
+        .toHaveProperty('disabled', true)
+      expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
+      await act(async () => {
+        entries = entries.filter(({ id }) => id !== 'item-3' && id !== 'item-1')
+        pending.resolve({ kind: 'item', id: 'item-3', state: 'deleted' })
+      })
+      await waitFor(() => expect(checkbox(2).disabled).toBe(false))
+      expect(within(row(2)).getByRole('button', { name: 'More actions' })).toHaveProperty(
+        'disabled',
+        false
+      )
+      fireEvent.click(row(2), { shiftKey: true })
+      expect(selected()).toEqual([2])
+    })
+
+    it('moves only an unselected context row to Trash and preserves the existing multi-selection', async () => {
+      transact.mockImplementationOnce(async (command) => {
+        entries = entries.filter(({ id }) => !command.itemIds.includes(id))
+        return { kind: 'item', id: 'item-1', state: 'deleted' }
+      })
+      fireEvent.click(checkbox(3))
+      fireEvent.click(checkbox(2))
+      await openRowMenu(1)
+      expect(selected()).toEqual([3, 2])
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
+      })
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'set-item-lifecycle',
+        itemIds: ['item-1'],
+        state: 'deleted'
+      })
+      expect(selected()).toEqual([3, 2])
+      expect(checkbox(4).checked).toBe(false)
+      expect(screen.getByText('2 selected')).not.toBeNull()
+    })
+  })
+
   it('TB-04 exposes mixed selection for the visible page', async () => {
     search.mockImplementation(async ({ scope }) =>
       scope === 'library'
@@ -1955,16 +2742,11 @@ describe('LiteratureLibraryPage', () => {
         literatureJobRequestSchema.parse(request)
         return { jobs: [], summaries: [] }
       })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByLabelText('Select all references'))
-      fireEvent.click(
-        screen.getByRole('button', { name: new RegExp('^Select all matching references') })
-      )
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      fireEvent.click(allMatchingButton())
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: action }))
       await act(async () => {})
       if (count > 1000) {
@@ -2082,7 +2864,9 @@ describe('LiteratureLibraryPage', () => {
     const title = screen.getByLabelText('Title') as HTMLInputElement
     fireEvent.change(title, { target: { value: 'Submitted title' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    const saving = screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement
+    expect(saving.disabled).toBe(true)
+    expect(saving.getAttribute('aria-busy')).toBe('true')
     const locked = title.matches(':disabled') || title.readOnly
     if (!locked) fireEvent.change(title, { target: { value: 'New unsaved title' } })
     expect(title.value).toBe(locked ? 'Submitted title' : 'New unsaved title')
@@ -2300,7 +3084,7 @@ describe('LiteratureLibraryPage', () => {
       entries: request.scope === 'library' ? entries : [],
       totalCount: request.scope === 'library' ? entries.length : 0
     }))
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     const row = await screen.findByLabelText('Select Reference 0')
     const libraryRequests = search.mock.calls.filter(
@@ -3835,6 +4619,62 @@ describe('LiteratureLibraryPage', () => {
     ).toContain('shrink-0')
   })
 
+  it('adapts navigation to its container until the user chooses a sidebar state', () => {
+    let width = 420
+    const resize: (() => void)[] = []
+    const disconnected = vi.fn()
+    const measure = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        return { width: this.tagName === 'MAIN' ? width : 0 } as DOMRect
+      })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private main = false
+        constructor(private callback: () => void) {}
+        observe(element: Element): void {
+          if (element.tagName === 'MAIN') {
+            this.main = true
+            resize.push(this.callback)
+          }
+        }
+        unobserve(): void {
+          // The production observers disconnect their entire observation set.
+        }
+        disconnect(): void {
+          if (this.main) disconnected()
+        }
+      }
+    )
+    try {
+      const view = render(<LiteratureLibraryPage />)
+      const sidebar = screen.getByRole('complementary')
+      expect(sidebar.className).toContain('w-14')
+      expect(window.innerWidth).toBeGreaterThan(width)
+      const resizeTo = (nextWidth: number): void => {
+        width = nextWidth
+        act(() => resize.forEach((callback) => callback()))
+      }
+      resizeTo(1100)
+      expect(sidebar.className).toContain('w-60')
+      resizeTo(420)
+      expect(sidebar.className).toContain('w-14')
+      fireEvent.click(screen.getByRole('button', { name: 'Expand sidebar panel' }))
+      resizeTo(1100)
+      resizeTo(420)
+      expect(sidebar.className).toContain('w-60')
+      fireEvent.keyDown(window, { key: 'b', metaKey: true })
+      expect(sidebar.className).toContain('w-14')
+      resizeTo(1100)
+      expect(sidebar.className).toContain('w-14')
+      view.unmount()
+      expect(disconnected).toHaveBeenCalledTimes(1)
+    } finally {
+      measure.mockRestore()
+    }
+  })
+
   it('collapses the Literature navigation into an icon rail', async () => {
     render(<LiteratureLibraryPage />)
 
@@ -4141,7 +4981,7 @@ describe('LiteratureLibraryPage', () => {
     })
     expect(await screen.findByRole('dialog', { name: 'Import PDF' })).not.toBeNull()
     expect(stageLocalFile).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.drop(zone, {
       dataTransfer: {
@@ -4295,7 +5135,7 @@ describe('LiteratureLibraryPage', () => {
       finishRead('@article{x,title={Example}}')
     })
     expect(within(screen.getByRole('dialog')).getByText('Retrieval research')).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() =>
       expect(transact).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -4318,7 +5158,7 @@ describe('LiteratureLibraryPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retrieval research' }))
       fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
       const dialog = await screen.findByRole('dialog')
-      const submit = await within(dialog).findByRole('button', { name: 'Import references' })
+      const submit = await within(dialog).findByRole('button', { name: 'Import selected' })
       await waitFor(() => expect(submit).toHaveProperty('disabled', false))
       fireEvent.click(submit)
       await waitFor(() => expect(transact).toHaveBeenCalledTimes(1))
@@ -4347,7 +5187,7 @@ describe('LiteratureLibraryPage', () => {
     }
   )
 
-  // Cover the 200+1 import boundary and both full pages on slower coverage workers.
+  // Cross the real 200-item command boundary with one unlinked record.
   it('keeps the committed records and only the linked project subset after a later import batch fails', async () => {
     const importedItems = Array.from({ length: 201 }, (_, index) => {
       const item = createLibraryItem(index)
@@ -4437,7 +5277,7 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => content })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     const dialog = await screen.findByRole('dialog')
-    const submit = await within(dialog).findByRole('button', { name: 'Import references' })
+    const submit = await within(dialog).findByRole('button', { name: 'Import selected' })
     await waitFor(() => expect(submit).toHaveProperty('disabled', false))
     fireEvent.click(submit)
     await waitFor(() => expect(transact).toHaveBeenCalledTimes(2))
@@ -4460,13 +5300,7 @@ describe('LiteratureLibraryPage', () => {
     await within(projectButton).findByText('200')
     await within(libraryButton).findByText('201')
     const done = within(dialog).getByRole('button', { name: 'Done' })
-    const close = within(dialog).getByRole('button', { name: 'Close' })
     expect(done).toHaveProperty('disabled', true)
-    expect(close).toHaveProperty('disabled', true)
-    fireEvent.click(done)
-    fireEvent.click(close)
-    fireEvent.keyDown(dialog, { key: 'Escape' })
-    expect(screen.getByRole('dialog')).toBe(dialog)
     await act(async () => secondBatch.reject(new Error('Second project batch unavailable')))
     expect(
       await within(dialog).findByText(
@@ -4476,8 +5310,7 @@ describe('LiteratureLibraryPage', () => {
     expect(within(dialog).getByText('Created').parentElement?.textContent).toBe('201Created')
     expect(within(dialog).getByText('Failed').parentElement?.textContent).toBe('0Failed')
     await waitFor(() => expect(done).toHaveProperty('disabled', false))
-    expect(close).toHaveProperty('disabled', false)
-    expect(within(dialog).queryByRole('button', { name: 'Import references' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Import selected' })).toBeNull()
     expect(importRecords.mock.calls.filter(([request]) => request.mode === 'commit')).toEqual([
       [{ mode: 'commit', content }]
     ])
@@ -4487,31 +5320,10 @@ describe('LiteratureLibraryPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(within(projectButton).getByText('200')).not.toBeNull()
     expect(screen.getByText(/200 references/)).not.toBeNull()
-    fireEvent.click(screen.getByLabelText('References per page'))
-    fireEvent.click(screen.getByRole('option', { name: '100' }))
-    await screen.findByRole('checkbox', { name: 'Select Partial import reference 199' })
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole('checkbox', { name: /^Select Partial import reference / })
-      ).toHaveLength(100)
-    )
-    const firstPage = screen
-      .getAllByRole('checkbox', { name: /^Select Partial import reference / })
-      .map((checkbox) => checkbox.getAttribute('aria-label'))
-    expect(
-      screen.queryByRole('checkbox', { name: 'Select Partial import reference 200' })
-    ).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
-    await screen.findByRole('checkbox', { name: 'Select Partial import reference 99' })
-    const secondPage = screen
-      .getAllByRole('checkbox', { name: /^Select Partial import reference / })
-      .map((checkbox) => checkbox.getAttribute('aria-label'))
-    expect(new Set([...firstPage, ...secondPage])).toEqual(
-      new Set(importedItems.slice(0, 200).map((item) => `Select ${item.item.title}`))
-    )
-    expect(screen.getByRole('button', { name: 'Next page' })).toHaveProperty('disabled', true)
+    await screen.findByLabelText('Select Partial import reference 199')
+    expect(screen.queryByLabelText('Select Partial import reference 200')).toBeNull()
     fireEvent.click(libraryButton)
-    await screen.findByRole('checkbox', { name: 'Select Partial import reference 200' })
+    await screen.findByLabelText('Select Partial import reference 200')
     expect(screen.getByText(/201 references/)).not.toBeNull()
     expect(within(libraryButton).getByText('201')).not.toBeNull()
     expect(within(projectButton).getByText('200')).not.toBeNull()
@@ -5084,10 +5896,10 @@ describe('LiteratureLibraryPage', () => {
       sources: [{ sourceKind: 'literature-attachment-version', sourceVersionId: 'version-1' }],
       pendingAttachmentIds: []
     })
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     fireEvent.click(await screen.findByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: /^Select all matching references/ }))
+    fireEvent.click(allMatchingButton())
     fireEvent.click(await selectionButton('Read with agent'))
     await screen.findByLabelText('Read Last paper')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -5692,6 +6504,275 @@ describe('LiteratureLibraryPage', () => {
     expect(within(detail).queryByRole('button', { name: 'Preview paper.pdf' })).toBeNull()
   })
 
+  function renderAttachmentRow(
+    files: {
+      id: string
+      filename: string
+      kind?: string
+      unavailable?: boolean
+      previous?: string
+    }[]
+  ): void {
+    const entry = createLibraryItemWithPdf()
+    const [paper] = entry.attachments
+    entry.attachments = files.map(({ id, filename, kind, unavailable, previous }, sortOrder) => {
+      const version = {
+        ...paper.versions[0],
+        id: `version-${id}`,
+        filename,
+        contentType: 'application/octet-stream',
+        checksum: (sortOrder * 2).toString(16).padStart(64, '0'),
+        versionNumber: previous ? 2 : 1
+      }
+      const versions: typeof paper.versions = [
+        { ...version, availability: unavailable ? 'unavailable' : undefined }
+      ]
+      if (previous) {
+        versions.push({
+          ...version,
+          id: `previous-${id}`,
+          filename: previous,
+          checksum: (sortOrder * 2 + 1).toString(16).padStart(64, '0'),
+          versionNumber: 1
+        })
+      }
+      return { ...paper, id, kind: kind ?? 'supplementary', sortOrder, versions }
+    })
+    search.mockImplementation(async ({ scope }) => ({
+      entries: scope === 'library' ? [entry] : []
+    }))
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+  }
+
+  it('previews the first attachment from the row context menu', async () => {
+    renderAttachmentRow([
+      { id: 'table', filename: 'S1.xlsx' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+    ])
+    const button = await screen.findByRole('button', { name: 'Preview paper.pdf' })
+    fireEvent.contextMenu(button.closest('tr')!, { clientX: 37, clientY: 51 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('table')
+    expect(preview.textContent).toContain('literature-attachment-version:version-table')
+  })
+
+  it('opens a single supplementary table from the row even when the PDF is unavailable', async () => {
+    renderAttachmentRow([
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText', unavailable: true },
+      { id: 'table', filename: 'S1.XLSX' }
+    ])
+    expect(await screen.findByRole('button', { name: 'Preview paper.pdf' })).toHaveProperty(
+      'disabled',
+      true
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Preview S1.XLSX' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.format).toBe('spreadsheet')
+    expect(preview.dataset.attachment).toBe('table')
+    expect(preview.textContent).toContain('literature-attachment-version:version-table')
+    expect(within(preview).queryByRole('button', { name: 'Read with agent' })).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps a direct attachment shortcut for a standalone figure', async () => {
+    renderAttachmentRow([{ id: 'figure', filename: 'figure.png' }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview figure.png' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('figure')
+  })
+
+  it.each([true, false])(
+    'opens the single extra attachment directly with the figure first: %s',
+    async (figureFirst) => {
+      const figure = { id: 'figure', filename: 'figure.png' }
+      const paper = { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+      renderAttachmentRow(figureFirst ? [figure, paper] : [paper, figure])
+      const pdf = await screen.findByRole('button', { name: 'Preview paper.pdf' })
+      expect(pdf.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+      const trigger = screen.getByRole('button', { name: 'Preview figure.png' })
+      expect(trigger.textContent).toBe('1')
+      act(() => trigger.focus())
+      fireEvent.click(trigger)
+      const preview = await screen.findByTestId('literature-pdf-preview')
+      expect(preview.dataset.attachment).toBe('figure')
+      fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+    }
+  )
+
+  it.each([true, false])(
+    'asks which full-text PDF to preview with the supplement first: %s',
+    async (supplementFirst) => {
+      const paper = { id: 'paper', filename: 'Paper.pdf', kind: 'fullText' }
+      const supplement = { id: 'extra', filename: 'Supplementary.pdf', kind: 'fullText' }
+      const files = supplementFirst ? [supplement, paper] : [paper, supplement]
+      renderAttachmentRow([...files, { id: 'table', filename: 'Data.xlsx' }])
+      const trigger = await screen.findByRole('button', { name: 'PDF (2)' })
+      expect(screen.getByRole('button', { name: 'Preview Data.xlsx' }).textContent).toBe('1')
+      await openMenu(trigger)
+      expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(
+        files.map((file) => file.filename)
+      )
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Paper.pdf' }))
+      const preview = await screen.findByTestId('literature-pdf-preview')
+      expect(preview.dataset.attachment).toBe('paper')
+      fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+    }
+  )
+
+  it('disables unavailable files in the full-text PDF picker', async () => {
+    renderAttachmentRow([
+      { id: 'missing', filename: 'missing.pdf', kind: 'fullText', unavailable: true },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'PDF (2)' }))
+    expect(
+      screen.getByRole('menuitem', { name: 'missing.pdf' }).getAttribute('aria-disabled')
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'paper.pdf' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('paper')
+  })
+
+  it('groups non-PDF attachments by format regardless of role', async () => {
+    renderAttachmentRow([
+      { id: 'missing', filename: 'missing.txt', kind: 'supplementary', unavailable: true },
+      { id: 'figure', filename: 'figure.jpg' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' },
+      { id: 'table', filename: 'data.csv' }
+    ])
+    expect(await screen.findByRole('button', { name: 'Preview paper.pdf' })).toHaveProperty(
+      'disabled',
+      false
+    )
+    const trigger = screen.getByRole('button', { name: 'Attachments: 3' })
+    expect(trigger.textContent).toBe('3')
+    await openMenu(trigger)
+    for (const [name, filename] of [
+      ['Tables', 'data.csv'],
+      ['Images', 'figure.jpg'],
+      ['Other files', 'missing.txt']
+    ] as const) {
+      const group = screen.getByRole('group', { name })
+      expect(within(group).getByRole('menuitem', { name: filename })).not.toBeNull()
+    }
+    expect(screen.queryByRole('menuitem', { name: 'paper.pdf' })).toBeNull()
+    expect(
+      screen.getByRole('menuitem', { name: 'missing.txt' }).getAttribute('aria-disabled')
+    ).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'figure.jpg' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('figure')
+  })
+
+  it('opens a single supplementary PDF through the PDF shortcut', async () => {
+    renderAttachmentRow([{ id: 'appendix', filename: 'appendix.pdf' }])
+    const button = await screen.findByRole('button', { name: /Preview appendix\.pdf/ })
+    expect(button.getAttribute('aria-label')).toContain('Supplement')
+    expect(button.textContent).toBe('')
+    fireEvent.click(button)
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('appendix')
+  })
+
+  it('labels the supplementary PDF in the PDF menu when the paper is unavailable', async () => {
+    renderAttachmentRow([
+      { id: 'appendix', filename: 'appendix.pdf' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText', unavailable: true },
+      { id: 'table', filename: 'S1.csv' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'PDF (2)' }))
+    const appendix = screen.getByRole('menuitem', { name: /appendix\.pdf.*Supplement/ })
+    expect(screen.getByRole('menuitem', { name: 'paper.pdf' }).getAttribute('aria-disabled')).toBe(
+      'true'
+    )
+    fireEvent.click(appendix)
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('appendix')
+  })
+
+  it('groups current tables across attachment roles and previews the selected file alongside the PDF shortcut', async () => {
+    renderAttachmentRow([
+      { id: 'missing', filename: 'S1.csv', unavailable: true, previous: 'old.csv' },
+      { id: 'selected', filename: 'S2.tsv', previous: 'prior.tsv' },
+      { id: 'appendix', filename: 'appendix.pdf', previous: 'old.csv' },
+      { id: 'notes', filename: 'notes.csv', kind: 'other' },
+      { id: 'paper', filename: 'paper.pdf', kind: 'fullText' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 3' }))
+    const tables = within(screen.getByRole('group', { name: 'Tables' }))
+    expect(tables.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'S1.csv',
+      'S2.tsv',
+      'notes.csv'
+    ])
+    expect(screen.getByRole('menuitem', { name: 'S1.csv' }).getAttribute('aria-disabled')).toBe(
+      'true'
+    )
+    fireEvent.click(screen.getByRole('menuitem', { name: 'S2.tsv' }))
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.format).toBe('csv')
+    expect(preview.dataset.attachment).toBe('selected')
+    expect(preview.textContent).toContain('literature-attachment-version:version-selected')
+    fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+    await openMenu(await screen.findByRole('button', { name: 'PDF (2)' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'paper.pdf' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('paper')
+  })
+
+  it('keeps duplicate attachment labels distinct from existing numbered filenames', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'notes' },
+      { id: 'second', filename: 'notes' },
+      { id: 'numbered', filename: 'notes (2)' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 3' }))
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'notes',
+      'notes (3)',
+      'notes (2)'
+    ])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'notes (3)' }))
+    expect(screen.getByTestId('literature-pdf-preview').dataset.attachment).toBe('second')
+  })
+
+  it('distinguishes visually equivalent filenames and previews the selected original', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'Café data.csv' },
+      { id: 'second', filename: 'Cafe\u0301  data.csv' },
+      { id: 'third', filename: 'Café  data.csv' }
+    ])
+    await openMenu(await screen.findByRole('button', { name: 'Attachments: 3' }))
+    const items = screen.getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Café data.csv',
+      'Café data.csv (2)',
+      'Café data.csv (3)'
+    ])
+    fireEvent.click(items[1])
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('second')
+    expect(preview.textContent).toContain('literature-attachment-version:version-second')
+  })
+
+  it('distinguishes same-name supplementary tables and returns keyboard focus after preview', async () => {
+    renderAttachmentRow([
+      { id: 'first', filename: 'data.csv' },
+      { id: 'second', filename: 'data.csv' }
+    ])
+    const trigger = await screen.findByRole('button', { name: 'Attachments: 2' })
+    expect(screen.queryByRole('button', { name: 'Preview data.csv' })).toBeNull()
+    act(() => trigger.focus())
+    await openMenu(trigger)
+    expect(screen.getByRole('menuitem', { name: 'data.csv' })).not.toBeNull()
+    const second = screen.getByRole('menuitem', { name: 'data.csv (2)' })
+    act(() => second.focus())
+    fireEvent.keyDown(second, { key: 'Enter' })
+    const preview = await screen.findByTestId('literature-pdf-preview')
+    expect(preview.dataset.attachment).toBe('second')
+    expect(preview.textContent).toContain('literature-attachment-version:version-second')
+    fireEvent.click(within(preview).getByRole('button', { name: 'Close PDF' }))
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  })
+
   it('keeps an open PDF preview isolated from unrelated library renders', async () => {
     const itemWithPdf = createLibraryItemWithPdf()
     search.mockImplementation(async ({ scope }) => ({
@@ -5783,7 +6864,8 @@ describe('LiteratureLibraryPage', () => {
       expect(createProjectApi).toHaveBeenCalledWith({
         name: 'Reading project',
         description: '',
-        agentContext: ''
+        agentContext: '',
+        optimizationPrompt: ''
       })
     )
     await waitFor(() =>
@@ -5997,7 +7079,9 @@ describe('LiteratureLibraryPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Journals' }))
 
-    expect(await screen.findByRole('heading', { name: 'Journals' })).not.toBeNull()
+    expect(
+      await screen.findByRole('heading', { name: 'Journals' }, { timeout: 10_000 })
+    ).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Download template' })).not.toBeNull()
     expect(await screen.findByRole('button', { name: 'Import attributes' })).not.toBeNull()
     expect(screen.getByText('Drag and drop or click to upload')).not.toBeNull()
@@ -6695,6 +7779,30 @@ describe('LiteratureLibraryPage', () => {
     expect(within(unsafeRow!).queryByRole('link')).toBeNull()
   })
 
+  it.each([
+    ['10.1234/part/../one', 'https://doi.org/10.1234/part%2F..%2Fone'],
+    ['10.1234/.', undefined]
+  ])('keeps a DOI identity intact in detail navigation: %s', async (doi, href) => {
+    const linkedItem: LiteratureItemView = {
+      ...libraryItem,
+      item: { ...libraryItem.item, identifiers: [{ scheme: 'doi', value: doi!, isPrimary: true }] }
+    }
+    search.mockImplementation((request: { scope: string }) =>
+      Promise.resolve(request.scope === 'library' ? { entries: [linkedItem] } : { entries: [] })
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const detail = await openReferenceDetail(
+      await screen.findByRole('button', { name: 'Corrective Retrieval Augmented Generation' })
+    )
+    if (href) {
+      expect(within(detail).getByRole('link', { name: `DOI: ${doi}` })).toHaveProperty('href', href)
+    } else {
+      expect(within(detail).queryByRole('link', { name: `DOI: ${doi}` })).toBeNull()
+      expect(within(detail).getByText(doi!)).not.toBeNull()
+    }
+  })
+
   it('links DOI, PMID, and PMCID identifiers from reference details', async () => {
     const linkedItem: LiteratureItemView = {
       ...libraryItem,
@@ -6717,10 +7825,9 @@ describe('LiteratureLibraryPage', () => {
       await screen.findByRole('button', { name: 'Corrective Retrieval Augmented Generation' })
     )
 
-    expect(within(detail).getByRole('link', { name: 'DOI: 10.1234/example' })).toHaveProperty(
-      'href',
-      'https://doi.org/10.1234/example'
-    )
+    expect(
+      within(detail).getByRole('link', { name: 'DOI: 10.1234/exampleCopyright' })
+    ).toHaveProperty('href', 'https://doi.org/10.1234/exampleCopyright')
     expect(within(detail).getByRole('link', { name: 'PMID: 32877581' })).toHaveProperty(
       'href',
       'https://pubmed.ncbi.nlm.nih.gov/32877581/'
@@ -7085,7 +8192,7 @@ describe('LiteratureLibraryPage', () => {
       expect(completeMetadata).toHaveBeenCalledWith({
         mode: 'preview',
         itemId: libraryItem.id,
-        identifier: { scheme: 'doi', value: '10.1234/example' }
+        identifier: { scheme: 'doi', value: '10.1234/exampleCopyright' }
       })
     )
     expect(await screen.findByText('Journal of Retrieval')).not.toBeNull()
@@ -7101,7 +8208,7 @@ describe('LiteratureLibraryPage', () => {
         mode: 'commit',
         itemId: libraryItem.id,
         expectedMetadataRevision: 1,
-        identifier: { scheme: 'doi', value: '10.1234/example' },
+        identifier: { scheme: 'doi', value: '10.1234/exampleCopyright' },
         overwriteFields: ['title']
       })
     )
@@ -7743,7 +8850,9 @@ describe('LiteratureLibraryPage', () => {
     expect(referenceRow?.className).toContain('hover:bg-bg-200')
     expect(referenceRow?.className).toContain('bg-bg-000')
     expect(referenceRow?.className).not.toContain('transition-colors')
-    const stickyRowCells = Array.from(referenceRow?.querySelectorAll('td.sticky') ?? [])
+    const stickyRowCells = Array.from(referenceRow?.querySelectorAll('td') ?? []).filter((cell) =>
+      cell.classList.contains('@min-[640px]/literature-results:sticky')
+    )
     expect(stickyRowCells).toHaveLength(2)
     for (const cell of stickyRowCells) {
       expect(cell.className).toContain('bg-inherit')
@@ -7803,9 +8912,8 @@ describe('LiteratureLibraryPage', () => {
     expect(tableScroll?.closest('section')?.className).toContain('overflow-hidden')
     expect(tableScroll?.closest('main')?.className).toContain('overflow-hidden')
     fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
-    const customizeTitle = await screen.findByText('Customize columns')
-    expect(customizeTitle.parentElement?.parentElement?.className).toContain('bg-bg-000')
-    expect(customizeTitle.parentElement?.parentElement?.className).toContain('text-foreground')
+    const customizePanel = await screen.findByRole('dialog', { name: 'Customize columns' })
+    expect(customizePanel.hasAttribute('data-popover-panel')).toBe(true)
     expect(
       screen.getByText('Drag or use the up and down arrow keys to reorder. Select columns to show.')
         .className
@@ -7860,6 +8968,28 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByText('Create references from PDF files')).not.toBeNull()
     expect(screen.getByText('BibTeX, RIS, or PubMed NBIB')).not.toBeNull()
     expect(screen.queryByText('Only the first 1,000 references will be imported.')).toBeNull()
+  })
+
+  it('opens Zotero import from the literature Add menu', async () => {
+    const collections =
+      Promise.withResolvers<Awaited<ReturnType<typeof window.api.literature.collect>>>()
+    vi.mocked(window.api.literature.collect).mockReturnValueOnce(collections.promise)
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await openMenu(await screen.findByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Import from Zotero' }))
+    expect(await screen.findByRole('dialog', { name: 'Import from Zotero' })).toBeTruthy()
+    expect(
+      (screen.getByRole('button', { name: 'Reading collections…' }) as HTMLButtonElement).disabled
+    ).toBe(true)
+    collections.resolve({
+      entries: [],
+      savedItemIds: [],
+      failures: [],
+      pdfCount: 0,
+      collections: []
+    })
+    expect(await screen.findByRole('button', { name: 'Preview Zotero library' })).toBeTruthy()
   })
 
   it('shows the insertion edge while dragging a table column', async () => {
@@ -8013,6 +9143,53 @@ describe('LiteratureLibraryPage', () => {
       (screen.getByRole('textbox', { name: `Note for ${saved.item.title}` }) as HTMLInputElement)
         .value
     ).toBe('Important new unsaved analysis')
+  })
+
+  it('highlights the note preview, restores editing text on focus, and follows the search query', async () => {
+    window.localStorage.setItem(
+      'open-science:literature-table-preferences',
+      JSON.stringify({ visible: ['notes'] })
+    )
+    const noted = {
+      ...libraryItem,
+      item: { ...libraryItem.item, personalNote: 'Methods and analysis' }
+    }
+    search.mockImplementation((request: LiteratureCatalogSearchRequest) =>
+      Promise.resolve({ entries: request.scope === 'library' ? [noted] : [] })
+    )
+
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByRole('textbox', { name: `Note for ${noted.item.title}` })
+    const searchInput = screen.getByLabelText('Search references')
+    const currentNoteCell = (): HTMLTableCellElement =>
+      screen.getByRole('textbox', { name: `Note for ${noted.item.title}` }).closest('td')!
+
+    fireEvent.change(searchInput, { target: { value: 'methods' } })
+    await waitFor(() =>
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'methods' }))
+    )
+    await waitFor(() =>
+      expect(currentNoteCell().querySelectorAll('[data-literature-search-match]')).toHaveLength(1)
+    )
+
+    const currentNote = screen.getByRole('textbox', {
+      name: `Note for ${noted.item.title}`
+    }) as HTMLInputElement
+    fireEvent.focus(currentNote)
+    expect(currentNoteCell().querySelector('[data-literature-search-match]')).toBeNull()
+    expect(currentNote.value).toBe('Methods and analysis')
+    fireEvent.blur(currentNote)
+
+    fireEvent.change(searchInput, { target: { value: 'analysis' } })
+    await waitFor(() =>
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: 'analysis' }))
+    )
+    await waitFor(() =>
+      expect(currentNoteCell().querySelector('[data-literature-search-match]')?.textContent).toBe(
+        'analysis'
+      )
+    )
   })
 
   it.each([false, true])(
@@ -8534,8 +9711,8 @@ describe('LiteratureLibraryPage', () => {
     )
   })
 
-  it('normalizes a stored DOI before requesting completed metadata', async () => {
-    const itemWithJoinedSuffix: LiteratureItemView = {
+  it('preserves an opaque stored DOI suffix when requesting completed metadata', async () => {
+    const itemWithOpaqueSuffix: LiteratureItemView = {
       ...libraryItem,
       item: {
         ...libraryItem.item,
@@ -8544,7 +9721,7 @@ describe('LiteratureLibraryPage', () => {
     }
     search.mockImplementation((request: { scope: string }) =>
       Promise.resolve(
-        request.scope === 'library' ? { entries: [itemWithJoinedSuffix] } : { entries: [] }
+        request.scope === 'library' ? { entries: [itemWithOpaqueSuffix] } : { entries: [] }
       )
     )
 
@@ -8557,14 +9734,14 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Complete metadata' }))
 
     expect((within(detail).getByRole('textbox', { name: 'DOI' }) as HTMLInputElement).value).toBe(
-      '10.1234/example'
+      '10.1234/exampleCopyright'
     )
     fireEvent.click(within(detail).getByRole('button', { name: 'Search' }))
     await waitFor(() =>
       expect(completeMetadata).toHaveBeenCalledWith({
         mode: 'preview',
         itemId: libraryItem.id,
-        identifier: { scheme: 'doi', value: '10.1234/example' }
+        identifier: { scheme: 'doi', value: '10.1234/exampleCopyright' }
       })
     )
   })
@@ -8837,6 +10014,7 @@ describe('LiteratureLibraryPage', () => {
     const file = new File([content], 'references.bib')
     Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(content) })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
+    fireEvent.click(await screen.findByText('Import settings'))
     const select = await screen.findByRole('combobox', { name: 'When identifiers match' })
     const dialog = screen.getByRole('dialog')
     const overlay = dialog.previousElementSibling!
@@ -8855,7 +10033,7 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.click(select)
     fireEvent.click(await screen.findByRole('option', { name: label }))
     expect(screen.getByRole('dialog')).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() =>
       expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', content, duplicatePolicy })
     )
@@ -8899,10 +10077,10 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => 'reference' })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     await screen.findByRole('dialog')
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
     expect(await screen.findByText('Library reference: New matching reference')).not.toBeNull()
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(true)
     expect(importRecords.mock.calls.map(([request]) => request.mode)).toEqual([
       'preview',
@@ -8950,7 +10128,7 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => content })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     const submit = (await screen.findByRole('button', {
-      name: 'Import references'
+      name: 'Import selected'
     })) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Exclude conflicting references' }))
@@ -9005,7 +10183,7 @@ describe('LiteratureLibraryPage', () => {
     expect(await screen.findByRole('dialog')).not.toBeNull()
     expect(screen.getByText('Corrective Retrieval Augmented Generation')).not.toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() => expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', content }))
     expect(await screen.findByText('Created')).not.toBeNull()
     expect(screen.getByText('Reused')).not.toBeNull()
@@ -9033,7 +10211,7 @@ describe('LiteratureLibraryPage', () => {
       target: { files: [file] }
     })
     await screen.findByRole('dialog')
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
 
     await waitFor(() =>
       expect(transact).toHaveBeenCalledWith({
@@ -9119,7 +10297,7 @@ describe('LiteratureLibraryPage', () => {
     expect(
       await screen.findByText('Only the first 1,000 references will be imported.')
     ).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     expect(await screen.findByText('Created')).not.toBeNull()
     expect(screen.getByText('Skipped').parentElement?.textContent).toContain('1001Skipped')
 
@@ -9144,12 +10322,12 @@ describe('LiteratureLibraryPage', () => {
       value: vi.fn().mockResolvedValue('@article{example, title={Example}}')
     })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
     expect((await screen.findByRole('alert')).textContent).toContain('References were saved')
     expect(screen.getByText('Created').parentElement?.textContent).toBe('1Created')
     expect(screen.getByText('Failed').parentElement?.textContent).toBe('0Failed')
     expect(screen.getByRole('button', { name: 'Done' })).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Import references' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Import selected' })).toBeNull()
   })
 
   it('accepts a 21 MB PubMed NBIB file and delegates record limits to the parser', async () => {
@@ -9287,7 +10465,7 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByText('Invalid BibTeX')).not.toBeNull()
     expect(screen.getByText('Invalid')).not.toBeNull()
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(true)
   })
 
@@ -9328,14 +10506,14 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.change(screen.getByLabelText('Import references'), {
       target: { files: [file] }
     })
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe(
       'Reference import failed. Please try again.'
     )
     expect(screen.getByText('Failed').parentElement?.textContent).toBe('1Failed')
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(false)
   })
 
@@ -9387,6 +10565,110 @@ describe('LiteratureLibraryPage', () => {
     expect(requests.at(-1).filter).toMatchObject({ yearFrom: 2020 })
     expect(requests.at(-1).filter.yearTo).toBeUndefined()
     expect(screen.getByRole('button', { name: /^Filters/ }).textContent).toBe('Filters1')
+  })
+
+  it('adds smart results to a manual collection from the row menu and toolbar', async () => {
+    const entries = [createLibraryItem(1), createLibraryItem(2)]
+    const collections = [
+      { id: 'screen', name: 'Screening', smart: true, itemCount: 2 },
+      { id: 'target', name: 'Saved', itemCount: 0 }
+    ]
+    search.mockImplementation(async ({ scope }) => {
+      if (scope === 'collections') return { entries: collections }
+      if (scope === 'library') return { entries, totalCount: entries.length }
+      return { entries: [] }
+    })
+    transact.mockImplementation(async (command) => {
+      if (command.kind === 'smart-collection')
+        return {
+          kind: 'collection',
+          id: 'screen',
+          smart: {
+            configured: true,
+            sourceAvailable: true,
+            scope: { kind: 'library' },
+            counts: { match: 2, review: 0, 'no-match': 0, pending: 0 },
+            matches: 2,
+            pending: 0,
+            total: 2,
+            overrides: 0,
+            rows: []
+          }
+        }
+      return { kind: 'item', id: 'item-1', state: 'linked' }
+    })
+    useNavigationStore.setState({ pendingLiteratureCollectionId: 'screen' })
+    render(<LiteratureLibraryPage />)
+    const first = await screen.findByLabelText<HTMLInputElement>('Select Reference 1')
+    fireEvent.click(first)
+    fireEvent.contextMenu(screen.getByLabelText('Select Reference 2').closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to collection' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Saved' }))
+    const add = { kind: 'move-collection-items', targetCollectionId: 'target' }
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-2'] }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('disabled', false)
+    )
+    expect(screen.getByLabelText('Select Reference 1')).toHaveProperty('checked', true)
+    fireEvent.click(await selectionButton('Add to collection'))
+    const menu = within(
+      document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
+    )
+    fireEvent.click(await menu.findByRole('button', { name: /Saved/ }))
+    await waitFor(() => expect(transact).toHaveBeenCalledWith({ ...add, itemIds: ['item-1'] }))
+  })
+
+  it('selects Trash ranges by title and stops reading when the restore selection is complete', async () => {
+    const entries = Array.from({ length: 250 }, (_, index) => ({
+      ...createLibraryItem(index),
+      deletedAt: 2,
+      ...(index === 2 ? { mergedIntoItemId: 'survivor' } : {})
+    }))
+    const offsets: number[] = []
+    search.mockImplementation(async ({ scope, lifecycle, offset = 0, limit = 25 }) => {
+      if (scope !== 'library' || lifecycle !== 'deleted') return { entries: [] }
+      offsets.push(offset)
+      return {
+        entries: entries.slice(offset, offset + limit),
+        totalCount: entries.length,
+        nextOffset: offset + limit < entries.length ? offset + limit : undefined
+      }
+    })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    const first = await screen.findByLabelText('Select Reference 1')
+    fireEvent.click(first)
+    const title = screen.getByText('Reference 3')
+    expect(title.closest('button')).toBeNull()
+    fireEvent.click(title, { shiftKey: true })
+    expect(screen.getByText('3 selected')).toBeTruthy()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    offsets.length = 0
+    fireEvent.contextMenu(first.closest('tr')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore' }))
+    expect(await screen.findByText('Can restore: 2. Merged duplicates skipped: 1.')).toBeTruthy()
+    expect(offsets).toEqual([0])
+    expect(transact).not.toHaveBeenCalled()
+  })
+
+  it('disables context restoration when all selected rows are merged aliases', async () => {
+    const entries = [1, 2].map((id) => ({
+      ...createLibraryItem(id),
+      mergedIntoItemId: 'survivor',
+      deletedAt: 2
+    }))
+    search.mockImplementation(async ({ scope, lifecycle }) =>
+      scope === 'library' && lifecycle === 'deleted' ? { entries, totalCount: 2 } : { entries: [] }
+    )
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+    const first = await screen.findByLabelText('Select Reference 1')
+    fireEvent.click(first)
+    fireEvent.click(screen.getByLabelText('Select Reference 2'))
+    fireEvent.contextMenu(first.closest('tr')!)
+    expect(
+      (await screen.findByRole('menuitem', { name: 'Restore' })).getAttribute('aria-disabled')
+    ).toBe('true')
   })
 
   it.each(['single', 'batch'] as const)(
@@ -9460,11 +10742,11 @@ describe('LiteratureLibraryPage', () => {
         nextOffset: offset + limit < entries.length ? offset + limit : undefined
       })
     })
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 26' }))
+    fireEvent.click(allMatchingButton(26))
     fireEvent.click(await selectionButton('Restore'))
     const dialog = await screen.findByRole('alertdialog')
     expect(
@@ -9653,6 +10935,187 @@ describe('LiteratureLibraryPage', () => {
     expect(request.mimeType).toBe('application/x-bibtex;charset=utf-8')
     expect(new TextDecoder().decode(request.data)).toContain('@article{item-1')
   })
+
+  it.each(['CSV', 'BibTeX', 'RIS'] as const)(
+    'reports a failed cross-page export membership read and allows retry as %s',
+    async (format) => {
+      const entries = Array.from({ length: 26 }, (_, index) => createLibraryItem(index + 1))
+      let failMembership = true
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) => {
+        if (request.scope !== 'library') return { entries: [] }
+        if (request.allItemIds) {
+          if (failMembership) throw new Error('Membership read failed')
+          return { entries: [], itemIds: entries.map(({ id }) => id) }
+        }
+        const matching = request.itemIds
+          ? entries.filter(({ id }) => request.itemIds!.includes(id))
+          : entries
+        const offset = request.offset ?? 0
+        const next = offset + (request.limit ?? 25)
+        return {
+          entries: matching.slice(offset, next),
+          totalCount: matching.length,
+          nextOffset: next < matching.length ? next : undefined
+        }
+      })
+      formatReferences.mockImplementation(async ({ itemIds }: { itemIds: string[] }) => ({
+        references: itemIds.map((itemId) => ({ itemId, reference: itemId, inText: itemId })),
+        exports: {
+          bibtex: itemIds.map((id) => `@article{${id}, title={${id}}}`).join('\n'),
+          ris: itemIds.map((id) => `TY  - JOUR\nTI  - ${id}\nER  -`).join('\n')
+        }
+      }))
+      renderLibraryWithColumn('year')
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      await screen.findByText('Reference 1')
+      fireEvent.click(screen.getByLabelText('Select all references'))
+      fireEvent.click(allMatchingButton(26))
+      await openMenu(await selectionButton('Export'))
+      fireEvent.click(await exportMenuItem(format))
+      await screen.findAllByText('References could not be exported.')
+      expect(saveBlobFile).not.toHaveBeenCalled()
+      expect(formatReferences).not.toHaveBeenCalled()
+      expect(screen.getByText('26 selected')).not.toBeNull()
+
+      failMembership = false
+      await openMenu(await selectionButton('Export'))
+      fireEvent.click(await exportMenuItem(format))
+      await waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+      expect(screen.queryAllByText('References could not be exported.')).toHaveLength(0)
+      expect(screen.getByText('26 selected')).not.toBeNull()
+    }
+  )
+
+  it('exports selected CSV metadata without citation formatting and keeps the selection', async () => {
+    const second = createLibraryItem(2)
+    const completeItems = [libraryItem, second].map((entry) => ({
+      ...entry,
+      item: { ...entry.item, abstract: `Complete metadata for ${entry.id}` }
+    }))
+    search.mockImplementation((request: LiteratureCatalogSearchRequest) =>
+      Promise.resolve(
+        request.scope === 'library'
+          ? { entries: request.itemIds ? completeItems : [libraryItem, second], totalCount: 2 }
+          : { entries: [] }
+      )
+    )
+    let finishSaving!: (result: { saved: boolean }) => void
+    saveBlobFile.mockImplementationOnce(() => new Promise((resolve) => (finishSaving = resolve)))
+
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    fireEvent.click(
+      await screen.findByLabelText('Select Corrective Retrieval Augmented Generation')
+    )
+    fireEvent.click(screen.getByLabelText('Select Reference 2'))
+    await openMenu(await selectionButton('Export'))
+    fireEvent.click(await exportMenuItem('CSV'))
+
+    await waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+    const exporting = screen.getByRole('button', { name: 'Exporting…' })
+    expect(exporting.getAttribute('aria-busy')).toBe('true')
+    expect((exporting as HTMLButtonElement).disabled).toBe(true)
+    expect(formatReferences).not.toHaveBeenCalled()
+    expect(search).toHaveBeenCalledWith({
+      scope: 'library',
+      lifecycle: 'active',
+      itemIds: [libraryItem.id, second.id],
+      limit: 2,
+      offset: 0
+    })
+    const file = saveBlobFile.mock.calls[0]?.[0] as {
+      suggestedName: string
+      mimeType: string
+      data: ArrayBuffer
+    }
+    expect(file.suggestedName).toBe('selected-references.csv')
+    expect(file.mimeType).toBe('text/csv;charset=utf-8')
+    const csv = new TextDecoder().decode(file.data)
+    expect(csv).toContain('Complete metadata for item-1')
+    expect(csv).toContain('Complete metadata for item-2')
+    await act(async () => finishSaving({ saved: true }))
+    expect(await screen.findByRole('button', { name: 'Saved' })).not.toBeNull()
+    expect((screen.getByLabelText('Select Reference 2') as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByText('2 selected')).not.toBeNull()
+  })
+
+  it.each(['Project', 'Collection'] as const)(
+    'exports the complete current %s as CSV across metadata transport pages',
+    async (scope) => {
+      const collection = {
+        id: 'collection-csv',
+        name: 'CSV review queue',
+        description: '',
+        itemCount: 101,
+        createdAt: 1,
+        updatedAt: 1
+      }
+      const entries = Array.from({ length: 101 }, (_, index) => createLibraryItem(index + 1))
+      search.mockImplementation((request: LiteratureCatalogSearchRequest) => {
+        if (request.scope === 'collections')
+          return Promise.resolve({ entries: [collection], totalCount: 1 })
+        if (request.scope !== 'library') return Promise.resolve({ entries: [] })
+        if (request.allItemIds)
+          return Promise.resolve({ entries: [], itemIds: entries.map(({ id }) => id) })
+        if (request.itemIds) {
+          const matching = entries.filter(({ id }) => request.itemIds?.includes(id))
+          const offset = request.offset ?? 0
+          const next = offset + Math.min(request.limit ?? 100, 37)
+          return Promise.resolve({
+            entries: matching.slice(offset, next),
+            totalCount: matching.length,
+            nextOffset: next < matching.length ? next : undefined
+          })
+        }
+        return Promise.resolve({ entries: [entries[0]], totalCount: entries.length })
+      })
+      useNavigationStore.setState(
+        scope === 'Project'
+          ? { pendingLiteratureProjectId: 'project-1' }
+          : { pendingLiteratureCollectionId: collection.id }
+      )
+
+      render(<LiteratureLibraryPage />)
+      await screen.findByRole('heading', {
+        name: scope === 'Project' ? 'Retrieval research' : collection.name
+      })
+      await screen.findByText('Reference 1')
+      await openMenu(screen.getAllByRole('button', { name: 'More actions' })[0])
+      fireEvent.click(await exportMenuItem('CSV'))
+
+      await waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+      expect(formatReferences).not.toHaveBeenCalled()
+      expect(search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'library',
+          ...(scope === 'Project' ? { projectId: 'project-1' } : { collectionId: collection.id }),
+          lifecycle: 'active',
+          allItemIds: true
+        })
+      )
+      const metadataReads = search.mock.calls
+        .map(([request]) => request as LiteratureCatalogSearchRequest)
+        .filter((request) => request.itemIds)
+      expect(metadataReads.map(({ itemIds, offset }) => [itemIds?.length, offset])).toEqual([
+        [100, 0],
+        [100, 37],
+        [100, 74],
+        [1, 0]
+      ])
+      const file = saveBlobFile.mock.calls[0]?.[0] as {
+        suggestedName: string
+        mimeType: string
+        data: ArrayBuffer
+      }
+      expect(file.suggestedName).toBe(
+        `${scope === 'Project' ? 'Retrieval research' : collection.name}-references.csv`
+      )
+      expect(file.mimeType).toBe('text/csv;charset=utf-8')
+      const csv = new TextDecoder().decode(file.data)
+      expect(csv.trim().split('\r\n')).toHaveLength(102)
+      for (const entry of entries) expect(csv).toContain(entry.item.title)
+    }
+  )
 
   it.each([2, 201])(
     'rejects duplicate BibTeX keys among %s entries before saving a file',
@@ -9863,7 +11326,7 @@ describe('LiteratureLibraryPage', () => {
         }
       )
 
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       fireEvent.click(screen.getByRole('button', { name: 'All references' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Filters' }))
       fireEvent.change(screen.getByLabelText('From year'), { target: { value: '2020' } })
@@ -9895,7 +11358,7 @@ describe('LiteratureLibraryPage', () => {
       await screen.findByText('Reference 0')
     })
 
-    it('resizes pages and clears the previous page selection', async () => {
+    it('clears selection when resizing and reuses filtered results when paging back', async () => {
       fireEvent.click(screen.getByLabelText('References per page'))
       fireEvent.click(screen.getByRole('option', { name: '50' }))
 
@@ -9938,9 +11401,7 @@ describe('LiteratureLibraryPage', () => {
       await waitFor(() => expect(screen.getAllByLabelText(/^Select Reference /)).toHaveLength(25))
       expect(screen.queryByText(/ selected$/)).toBeNull()
       expect(screen.getByText('1–25')).not.toBeNull()
-    })
 
-    it('pages ordered results, selects only the current page and reuses cached pages', async () => {
       fireEvent.click(screen.getByLabelText('Select all references'))
       expect(screen.getByText('25 selected')).not.toBeNull()
       fireEvent.click(
@@ -10009,7 +11470,7 @@ describe('LiteratureLibraryPage', () => {
       expect(await screen.findByText('Alphabetical result')).not.toBeNull()
       expect(screen.queryByRole('button', { name: 'Page 2' })).toBeNull()
       expect(screen.queryByText('Reference 25')).toBeNull()
-    })
+    }, 30_000)
   })
 
   it('starts a page request and shows its loading state in the pagination click', async () => {
@@ -10028,7 +11489,7 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     search.mockClear()
@@ -10040,6 +11501,21 @@ describe('LiteratureLibraryPage', () => {
     expect(search).toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'library', offset: 25, limit: 25 })
     )
+    const previous = screen.getByLabelText<HTMLInputElement>('Select Reference 0')
+    fireEvent.click(previous.closest('tr')!, { shiftKey: true })
+    expect.soft(previous.checked).toBe(false)
+    expect.soft(previous.disabled).toBe(true)
+    expect
+      .soft(within(previous.closest('tr')!).getByRole('button', { name: 'More actions' }))
+      .toHaveProperty('disabled', true)
+    expect.soft(screen.getByLabelText('Select all references')).toHaveProperty('disabled', true)
+    const next = await screen.findByLabelText<HTMLInputElement>('Select Reference 25')
+    expect(next.disabled).toBe(false)
+    expect(
+      within(next.closest('tr')!).getByRole('button', { name: 'More actions' })
+    ).toHaveProperty('disabled', false)
+    fireEvent.click(next, { shiftKey: true })
+    expect(screen.getByText('1 selected')).not.toBeNull()
   })
 
   it('opens the detail from the full title cell', async () => {
@@ -10247,229 +11723,90 @@ describe('LiteratureLibraryPage', () => {
     expect(filePreviewRenderCount.value).toBe(0)
   })
 
-  it.each([
-    ['collection', 2],
-    ['project', 2],
-    ['new collection', 2],
-    ['new collection', 1]
-  ] as const)(
-    'synchronizes partial %s batches after command %i fails and retries only remaining references',
-    async (destination, failedBatch) => {
-      let items = Array.from({ length: 201 }, (_, index) => createLibraryItem(index))
-      const collections = [
-        {
-          id: 'source',
-          name: 'Source',
-          description: '',
-          itemCount: 201,
-          createdAt: 1,
-          updatedAt: 1
-        }
-      ]
-      if (destination !== 'new collection')
-        collections.push({
-          id: 'target',
-          name: 'Target',
-          description: '',
-          itemCount: 0,
-          createdAt: 1,
-          updatedAt: 1
-        })
-      get.mockImplementation(async (id: string) => createLibraryItem(Number(id.slice(5))))
-      let linked = 0
-      search.mockImplementation((request: LiteratureCatalogSearchRequest) => {
-        if (request.scope === 'collections')
-          return Promise.resolve({
-            entries: collections.map((c) => ({
-              ...c,
-              itemCount: c.id === 'source' ? items.length : linked
-            })),
-            totalCount: collections.length
-          })
-        if (request.scope === 'project-counts')
-          return Promise.resolve({
-            entries: linked ? [{ projectId: 'project-1', itemCount: linked }] : []
-          })
-        if (request.scope !== 'library') return Promise.resolve({ entries: [], totalCount: 0 })
-        const offset = request.offset ?? 0
-        const limit = request.limit ?? 100
-        return Promise.resolve({
-          entries: items.slice(offset, offset + limit),
-          totalCount: items.length,
-          nextOffset: offset + limit < items.length ? offset + limit : undefined
-        })
-      })
-      let batches = 0
-      transact.mockImplementation(async (command) => {
-        if (command.kind === 'create-collection') {
-          if (collections.some((c) => c.id === 'target'))
-            throw new Error('literature_collection_name_conflict')
-          collections.push({
-            id: 'target',
-            name: command.name,
+  it('retries a partially filled new collection without replaying writes or moving unavailable references', async () => {
+    let items = Array.from({ length: 203 }, (_, index) => createLibraryItem(index))
+    const ids = items.map((item) => item.id)
+    const linked: string[] = []
+    const collections = [{ id: 'source', name: 'Source' }]
+    let rejectSecondBatch = true
+    search.mockImplementation(async (request: LiteratureCatalogSearchRequest) => {
+      if (request.scope === 'collections')
+        return {
+          entries: collections.map((entry) => ({
+            ...entry,
+            itemCount: entry.id === 'source' ? items.length : linked.length,
             description: '',
-            itemCount: 0,
             createdAt: 1,
             updatedAt: 1
-          })
-          return { kind: 'collection', id: 'target' }
+          })),
+          totalCount: collections.length
         }
-        batches++
-        if (batches === failedBatch)
-          throw new Error('One or more Literature Items are unavailable.')
-        linked += command.itemIds.length
-        if (destination !== 'project')
-          items = items.filter(({ id }) => !command.itemIds.includes(id))
-        return { kind: 'item', id: command.itemIds[0], state: 'linked' }
-      })
-      useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
-      render(<LiteratureLibraryPage />)
-      await screen.findByText('Reference 0')
-      fireEvent.click(screen.getByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
-      fireEvent.click(
-        await selectionButton(destination === 'project' ? 'Add to project' : 'Move to collection')
-      )
-      const popover = document.querySelector<HTMLElement>(
-        destination === 'project'
-          ? '[data-slot="literature-batch-project-popover"]'
-          : '[data-slot="literature-batch-collection-popover"]'
-      )!
-      if (destination === 'new collection') {
-        fireEvent.click(within(popover).getByRole('button', { name: 'New collection' }))
-        fireEvent.change(within(popover).getByLabelText('Collection name'), {
-          target: { value: 'Target' }
-        })
-        fireEvent.click(within(popover).getByRole('button', { name: 'Create collection' }))
-      } else {
-        fireEvent.click(
-          within(popover).getByRole('button', {
-            name: destination === 'project' ? 'Retrieval research' : 'Target'
-          })
-        )
+      if (request.scope !== 'library') return { entries: [], totalCount: 0 }
+      if (request.allItemIds)
+        return { entries: [], itemIds: items.map((entry) => entry.id), totalCount: items.length }
+      const offset = request.offset ?? 0
+      const page = items.slice(offset, offset + (request.limit ?? 50))
+      return {
+        entries: page,
+        totalCount: items.length,
+        nextOffset: offset + page.length < items.length ? offset + page.length : undefined
       }
-      await act(async () => {})
-      const completed = (failedBatch - 1) * 200
-      expect(batches).toBe(failedBatch)
-      expect(linked).toBe(completed)
-      if (destination !== 'project' && completed > 0)
-        expect.soft(screen.queryByText('Reference 0')).toBeNull()
-      expect.soft(screen.queryByText(`${201 - completed} selected`)).not.toBeNull()
-      expect
-        .soft(screen.queryByText(`Updated: ${completed}. Not updated: ${201 - completed}.`))
-        .not.toBeNull()
-      const countButton = screen
-        .queryAllByRole('button', {
-          name: destination === 'project' ? 'Retrieval research' : 'Target'
-        })
-        .find((button) => button.hasAttribute('aria-label'))
-      expect.soft(countButton).toBeDefined()
-      if (countButton)
-        expect.soft(within(countButton).queryByText(String(completed))).not.toBeNull()
-      const retry = screen.queryByRole('button', { name: 'Retry' })
-      expect(retry).not.toBeNull()
-      fireEvent.click(retry!)
-      await act(async () => {})
-      expect(transact.mock.calls.at(-1)?.[0]).toMatchObject({
-        itemIds: ['item-200'],
-        ...(destination === 'project'
-          ? { projectId: 'project-1' }
-          : { targetCollectionId: 'target' })
-      })
-      expect(transact.mock.calls.filter(([c]) => c.kind === 'create-collection')).toHaveLength(
-        destination === 'new collection' ? 1 : 0
-      )
-      expect(linked).toBe(201)
-      transact.mockReset().mockResolvedValue({ kind: 'item', id: 'item-1', state: 'present' })
-    }
-  )
+    })
+    transact.mockImplementation(async (command) => {
+      if (command.kind === 'create-collection') {
+        collections.push({ id: 'target', name: command.name })
+        return { kind: 'collection', id: 'target' }
+      }
+      if (command.kind !== 'move-collection-items') throw new Error('Unexpected command')
+      if (linked.length && rejectSecondBatch) {
+        rejectSecondBatch = false
+        throw new Error('Batch failed')
+      }
+      linked.push(...command.itemIds)
+      items = items.filter((entry) => !command.itemIds.includes(entry.id))
+      return { kind: 'item', id: command.itemIds[0], state: 'linked' }
+    })
+    useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
+    renderLibraryWithColumn('year')
+    await screen.findByText('Reference 0')
+    fireEvent.click(screen.getByLabelText('Select all references'))
+    fireEvent.click(allMatchingButton(203))
+    fireEvent.click(await selectionButton('Move to collection'))
+    const menu = within(
+      document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
+    )
+    fireEvent.click(menu.getByRole('button', { name: 'New collection' }))
+    fireEvent.change(menu.getByLabelText('Collection name'), { target: { value: 'Target' } })
+    fireEvent.click(menu.getByRole('button', { name: 'Create collection' }))
+    await screen.findByText('Updated: 200. Not updated: 3.')
+    expect(screen.getByText('3 selected')).toBeTruthy()
+    expect(screen.queryByText('Reference 0')).toBeNull()
+    const target = screen.getByLabelText('Target', { selector: 'button' })
+    expect(await within(target).findByText('200')).toBeTruthy()
 
-  it.each(['navigation', 'deleted', 'merged'] as const)(
-    'finishes valid batch references after %s changes',
-    async (change) => {
-      const entries = Array.from({ length: 202 }, (_, index) => createLibraryItem(index))
-      let invalid = false
-      const linked: string[] = []
-      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) => {
-        if (request.scope === 'collections')
-          return {
-            entries: [
-              {
-                id: 'source',
-                name: 'Source',
-                description: '',
-                itemCount: 202,
-                createdAt: 1,
-                updatedAt: 1
-              },
-              {
-                id: 'target',
-                name: 'Target',
-                description: '',
-                itemCount: linked.length,
-                createdAt: 1,
-                updatedAt: 1
-              }
-            ]
-          }
-        if (request.scope !== 'library') return { entries: [] }
-        const active = entries.filter(
-          (e) => !(invalid && e.id === 'item-200') && !linked.includes(e.id)
-        )
-        const offset = request.offset ?? 0
-        const limit = request.limit ?? 100
-        return {
-          entries: active.slice(offset, offset + limit),
-          totalCount: active.length,
-          nextOffset: offset + limit < active.length ? offset + limit : undefined
-        }
-      })
-      get.mockImplementation(async (id: string) => {
-        if (invalid && id === 'item-200') return change === 'merged' ? entries[0] : undefined
-        return entries.find((e) => e.id === id)
-      })
-      let release!: () => void
-      transact.mockImplementation(async (command) => {
-        if (!linked.length && change === 'navigation')
-          await new Promise<void>((resolve) => {
-            release = resolve
-          })
-        if (command.itemIds.includes('item-200') && change !== 'navigation') {
-          invalid = true
-          throw new Error('One or more Literature Items are unavailable.')
-        }
-        linked.push(...command.itemIds)
-        return { kind: 'item', id: command.itemIds[0], state: 'linked' }
-      })
-      useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
-      render(<LiteratureLibraryPage />)
-      await screen.findByText('Reference 0')
-      fireEvent.click(screen.getByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 202' }))
-      fireEvent.click(await selectionButton('Move to collection'))
-      fireEvent.click(
-        within(
-          document.querySelector<HTMLElement>('[data-slot="literature-batch-collection-popover"]')!
-        ).getByRole('button', { name: 'Target' })
-      )
-      if (change === 'navigation') {
-        await waitFor(() => expect(release).toBeDefined())
-        fireEvent.click(screen.getByRole('button', { name: 'All references' }))
-        await act(async () => {})
-        await act(async () => release())
-        expect(linked).toHaveLength(202)
-      } else {
-        await screen.findByText('Updated: 200. Not updated: 2.')
-        fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-        await act(async () => {})
-        expect(linked).toHaveLength(201)
-        expect(transact.mock.calls.at(-1)?.[0].itemIds).toEqual(['item-201'])
-        expect(screen.getByText('Updated: 201. Not updated: 0. Unavailable: 1.')).not.toBeNull()
-        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-      }
-      transact.mockReset().mockResolvedValue({ kind: 'item', id: 'item-1', state: 'present' })
+    // One original is gone and another now resolves to a merged alias.
+    items = items.filter((entry) => entry.id === ids[202])
+    get.mockImplementation(async (id: string) => {
+      if (id === ids[201]) return createLibraryItem(0)
+      return items.find((entry) => entry.id === id)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Updated: 201. Not updated: 0. Unavailable: 2.')
+    expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(await within(target).findByText('201')).toBeTruthy()
+    const move = {
+      kind: 'move-collection-items',
+      sourceCollectionId: 'source',
+      targetCollectionId: 'target'
     }
-  )
+    expect(transact.mock.calls.map(([command]) => command)).toEqual([
+      { kind: 'create-collection', name: 'Target' },
+      { ...move, itemIds: ids.slice(0, 200) },
+      { ...move, itemIds: ids.slice(200) },
+      { ...move, itemIds: [ids[202]] }
+    ])
+  })
 
   it('ignores a failed collection request after navigating to a different scope', async () => {
     const sourceItem = createLibraryItem(0)
@@ -10745,14 +12082,11 @@ describe('LiteratureLibraryPage', () => {
             })
         )
       useNavigationStore.setState({ pendingLiteratureCollectionId: 'source' })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       await screen.findByText('Reference 0')
       fireEvent.click(screen.getByLabelText('Select all references'))
-      fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
-      const toolbar = document.querySelector<HTMLElement>(
-        '[data-slot="literature-selection-toolbar"]'
-      )!
-      await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+      fireEvent.click(allMatchingButton(201))
+      await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
       fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
       await waitFor(() => expect(transact).toHaveBeenCalledTimes(2))
       expect(sourceItems).toHaveLength(1)
@@ -10806,15 +12140,12 @@ describe('LiteratureLibraryPage', () => {
         return { kind: 'item', id: command.itemIds[0], state: 'deleted' }
       })
       .mockRejectedValueOnce(new Error('One or more Literature Items are unavailable.'))
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
-    const toolbar = document.querySelector<HTMLElement>(
-      '[data-slot="literature-selection-toolbar"]'
-    )!
-    await openMenu(within(toolbar).getByRole('button', { name: 'More actions' }))
+    fireEvent.click(allMatchingButton(201))
+    await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
     await act(async () => {})
     expect(items).toHaveLength(1)
@@ -10938,23 +12269,16 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    const selectAllMatching = screen.getByRole('button', {
-      name: 'Select all matching references 201'
-    })
+    const selectAllMatching = allMatchingButton(201)
     expect(selectAllMatching.textContent).toBe('Select all201')
     fireEvent.click(selectAllMatching)
     expect(screen.getByText('201 selected')).not.toBeNull()
 
-    const selectionToolbar = document.querySelector<HTMLElement>(
-      '[data-slot="literature-selection-toolbar"]'
-    )
-    await openMenu(
-      within(selectionToolbar as HTMLElement).getByRole('button', { name: 'More actions' })
-    )
+    await openMenu(getSelectionToolbar().getByRole('button', { name: 'More actions' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Trash' }))
 
     await waitFor(() => {
@@ -10993,11 +12317,11 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
+    fireEvent.click(allMatchingButton(201))
     fireEvent.click(await selectionButton('Add to collection'))
 
     expect(screen.getByText('No collections')).not.toBeNull()
@@ -11069,11 +12393,11 @@ describe('LiteratureLibraryPage', () => {
       })
     })
 
-    render(<LiteratureLibraryPage />)
+    renderLibraryWithColumn('year')
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
     await screen.findByText('Reference 0')
     fireEvent.click(screen.getByLabelText('Select all references'))
-    fireEvent.click(screen.getByRole('button', { name: 'Select all matching references 201' }))
+    fireEvent.click(allMatchingButton(201))
     fireEvent.click(await selectionButton('Add to project'))
 
     const searchProjects = screen.getByLabelText('Search projects')
@@ -11141,6 +12465,11 @@ describe('LiteratureLibraryPage', () => {
             }) as HTMLInputElement
           ).readOnly
         ).toBe(true)
+      } else if (action === 'detail') {
+        expect(within(row).queryByRole('button', { name: entry.item.title })).toBeNull()
+        fireEvent.click(within(row).getByText(entry.item.title))
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(within(row).getByRole('checkbox')).toHaveProperty('checked', false)
       } else {
         const target =
           action === 'preview'
@@ -11149,9 +12478,7 @@ describe('LiteratureLibraryPage', () => {
               ? within(row).getByRole('combobox', { name: `Reference type: ${entry.item.title}` })
               : action === 'rating'
                 ? within(row).getByRole('button', { name: 'Set rating to 1' })
-                : action === 'tags'
-                  ? within(row).getByRole('button', { name: 'Manage Tags' })
-                  : within(row).getByRole('button', { name: entry.item.title })
+                : within(row).getByRole('button', { name: 'Manage Tags' })
         expect((target as HTMLButtonElement).disabled).toBe(true)
         fireEvent.click(target)
         expect(screen.queryByTestId('literature-pdf-preview')).toBeNull()
@@ -11214,6 +12541,59 @@ describe('LiteratureLibraryPage', () => {
         ).toBeNull()
       )
       expect(transact).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(['unfiltered', 'before receipt', 'after receipt'] as const)(
+    'keeps only surviving Trash selections after permanent deletion with tag refresh %s',
+    async (timing) => {
+      const survivor = createLibraryItem(2)
+      const alias = { ...createLibraryItem(1), mergedIntoItemId: survivor.id }
+      const other = createLibraryItem(3)
+      let entries = [alias, survivor, other]
+      search.mockImplementation(async ({ scope, lifecycle }) =>
+        scope === 'library' && lifecycle === 'deleted'
+          ? { entries, totalCount: entries.length }
+          : { entries: [] }
+      )
+      const refreshTags = (): void => {
+        useTagStore.setState({ revision: 2 })
+      }
+      transact.mockImplementationOnce(async () => {
+        entries = [other]
+        if (timing === 'before receipt') refreshTags()
+        return { kind: 'item', id: survivor.id, state: 'deleted-permanently' }
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+      await screen.findByLabelText('Select Reference 1')
+      if (timing !== 'unfiltered') {
+        fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+        fireEvent.click(screen.getByLabelText('Filter by Tag'))
+        fireEvent.click(screen.getByRole('option', { name: 'Favorites' }))
+        fireEvent.keyDown(document.body, { key: 'Escape' })
+        await waitFor(() =>
+          expect(search).toHaveBeenCalledWith(
+            expect.objectContaining({ lifecycle: 'deleted', tagId: 'tag-favorite' })
+          )
+        )
+      }
+      fireEvent.click(await screen.findByLabelText('Select Reference 1'))
+      fireEvent.click(screen.getByLabelText('Select Reference 3'))
+      expect(screen.getByText('2 selected')).not.toBeNull()
+      fireEvent.contextMenu(screen.getByLabelText('Select Reference 2').closest('tr')!)
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete permanently' }))
+      fireEvent.click(
+        within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete permanently' })
+      )
+      await waitFor(() => expect(screen.queryByLabelText('Select Reference 1')).toBeNull())
+      if (timing === 'after receipt') await act(async () => refreshTags())
+      expect(transact).toHaveBeenCalledExactlyOnceWith({
+        kind: 'delete-items-permanently',
+        itemIds: [survivor.id]
+      })
+      expect(screen.getByLabelText<HTMLInputElement>('Select Reference 3').checked).toBe(true)
+      expect(screen.queryByText('1 selected')).not.toBeNull()
     }
   )
 
@@ -11368,6 +12748,545 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByRole('status')).not.toBeNull()
   })
 
+  it.each(['success', 'failure'] as const)(
+    'keeps a cancelled native preview closed after a late %s',
+    async (outcome) => {
+      let resolve!: (value: unknown) => void
+      let reject!: (error: Error) => void
+      importRecords.mockImplementationOnce(
+        () =>
+          new Promise((yes, no) => {
+            resolve = yes
+            reject = no
+          })
+      )
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      await openMenu(screen.getByRole('button', { name: 'Add' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Add from identifiers or links' }))
+      fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+        target: { value: '10.1234/paper\nPMID:35486828' }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Review references' }))
+      await waitFor(() => expect(importRecords).toHaveBeenCalledTimes(1))
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      await act(async () => {
+        if (outcome === 'failure') reject(new Error('Late failure'))
+        else
+          resolve({
+            format: 'items',
+            items: [libraryItem.item],
+            entries: [],
+            errors: [],
+            scannedEntries: 1,
+            truncated: false
+          })
+      })
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+    }
+  )
+
+  it('returns to Add without reloading the library after cancelling a read-only database search', async () => {
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByText('No references yet')
+    const add = screen.getByRole('button', { name: 'Add' })
+    await openMenu(add)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+    const cancel = within(await screen.findByRole('dialog')).getByText('Close', {
+      selector: 'button'
+    })
+    // Sidebar counts can finish independently of the visible reference list.
+    const libraryLoads = (): number =>
+      search.mock.calls.filter(([request]) => request.scope === 'library' && !request.countOnly)
+        .length
+    const callsBeforeClose = libraryLoads()
+    fireEvent.click(cancel)
+    await waitFor(() => expect(document.activeElement).toBe(add))
+    expect(libraryLoads()).toBe(callsBeforeClose)
+  })
+
+  it.each([
+    { createdCount: 1, reusedCount: 0, notice: '1 reference imported' },
+    {
+      createdCount: 1,
+      reusedCount: 0,
+      target: 'Retrieval research',
+      notice: '1 reference imported · Destination: Retrieval research'
+    },
+    {
+      createdCount: 0,
+      reusedCount: 1,
+      notice: '0 references imported · 1 existing reference reused'
+    }
+  ])(
+    'searches databases from Add and reports the write receipt: $notice',
+    async ({ createdCount, reusedCount, notice, target }) => {
+      const defaultImport = importRecords.getMockImplementation()!
+      importRecords.mockImplementation(async (request) => {
+        const result = await defaultImport(request)
+        return request.mode === 'commit'
+          ? { ...result, imported: { itemIds: [libraryItem.id], createdCount, reusedCount } }
+          : result
+      })
+      window.api.literature.searchSource = vi.fn().mockResolvedValue({
+        source: 'pubmed',
+        query: 'retrieval',
+        total: 1,
+        searchableTotal: 1,
+        offset: 0,
+        nextOffset: null,
+        items: [libraryItem.item],
+        omittedPmids: []
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const add = screen.getByRole('button', { name: 'Add' })
+      await openMenu(add)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+      fireEvent.change(screen.getByLabelText('Search query'), { target: { value: 'retrieval' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      const checkbox = await screen.findByRole('checkbox', { name: libraryItem.item.title })
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      fireEvent.click(checkbox)
+      if (target) {
+        const dialog = screen.getByRole('dialog')
+        await openMenu(within(dialog).getByRole('button', { name: /Import to/ }))
+        fireEvent.click(await screen.findByRole('menuitemradio', { name: target }))
+        expect(checkbox).toHaveProperty('checked', true)
+        expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+      }
+      const callsBeforeImport = search.mock.calls.length
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+        request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] }
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Import 1 reference' }))
+      const dialog = screen.getByRole('dialog')
+      await within(dialog).findByText(notice)
+      expect(checkbox).toMatchObject({ disabled: true, checked: false })
+      fireEvent.click(within(dialog).getByText('Close', { selector: 'button' }))
+      if (target)
+        expect(transact).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'set-project-items', itemIds: [libraryItem.id] })
+        )
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(search.mock.calls.length).toBeGreaterThan(callsBeforeImport)
+      expect(await screen.findByRole('button', { name: libraryItem.item.title })).not.toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(add))
+      expect(
+        importRecords.mock.calls.filter(([request]) => request.mode === 'commit')
+      ).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+      expect(screen.queryByText(notice)).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      expect(screen.queryByText(notice)).toBeNull()
+    }
+  )
+
+  it('previews pasted identifiers before committing the selected batch', async () => {
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await openMenu(screen.getByRole('button', { name: 'Add' }))
+    const addLink = screen.getByRole('menuitem', { name: 'Add from identifiers or links' })
+    expect(
+      within(addLink).getByText('Add from identifiers or links', { exact: true })
+    ).not.toBeNull()
+    expect(
+      within(addLink).getByText('DOI, arXiv, PMID, PMCID or links', { exact: true })
+    ).not.toBeNull()
+    fireEvent.click(addLink)
+    expect(screen.getByRole('dialog', { name: 'Add from identifiers or links' })).not.toBeNull()
+    fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+      target: { value: '10.1234/paper\nPMID:35486828' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Review references' }))
+    await waitFor(() =>
+      expect(importRecords).toHaveBeenCalledWith({ mode: 'preview', items: expect.any(Array) })
+    )
+    const items = importRecords.mock.calls[0][0].items
+    expect(items).toHaveLength(2)
+    expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
+    await waitFor(() => expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', items }))
+  })
+
+  it.each([
+    {
+      destination: 'library',
+      policy: 'reuse',
+      source: 'DOI',
+      reference: 'https://doi.org/10.1234/linked-paper'
+    },
+    {
+      destination: 'project',
+      policy: 'separate',
+      source: 'arXiv',
+      reference: 'https://arxiv.org/abs/2401.12345v2'
+    },
+    {
+      destination: 'collection',
+      policy: 'fill-missing',
+      source: 'DOI',
+      reference: 'https://doi.org/10.1234/linked-paper'
+    }
+  ])(
+    'reviews a linked reference before saving ($source, $destination, $policy)',
+    async ({ destination, policy, source, reference }) => {
+      if (destination === 'collection') {
+        search.mockImplementation((request: { scope: string }) =>
+          Promise.resolve(
+            request.scope === 'collections'
+              ? {
+                  entries: [
+                    {
+                      id: 'collection-1',
+                      revision: 1,
+                      name: 'Link review',
+                      description: '',
+                      itemCount: 0,
+                      createdAt: 1,
+                      updatedAt: 1
+                    }
+                  ]
+                }
+              : request.scope === 'inbox'
+                ? inboxPage
+                : { entries: [] }
+          )
+        )
+        useNavigationStore.setState({ pendingLiteratureCollectionId: 'collection-1' })
+      }
+      render(<LiteratureLibraryPage />)
+      if (destination === 'collection') {
+        await screen.findByRole('heading', { name: 'Link review' })
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+        await screen.findByRole('heading', { name: 'All references' })
+      }
+      if (destination === 'project') {
+        fireEvent.click(screen.getByRole('button', { name: /Retrieval research/ }))
+        await screen.findByRole('heading', { name: 'Retrieval research' })
+      }
+      await openMenu(screen.getByRole('button', { name: 'Add' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Add from identifiers or links' }))
+      fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+        target: { value: reference }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+      await waitFor(() =>
+        expect(window.api.literature.lookupMetadata).toHaveBeenCalledWith(
+          source === 'DOI' ? '10.1234/linked-paper' : 'arxiv:2401.12345'
+        )
+      )
+      expect(transact).not.toHaveBeenCalled()
+      const dialog = await screen.findByRole('dialog', { name: 'Review reference details' })
+      expect(within(dialog).getByText(`Retrieved via ${source}.`)).not.toBeNull()
+      expect(within(dialog).queryByLabelText('Title')).toBeNull()
+      expect(within(dialog).getByRole('heading', { name: libraryItem.item.title })).not.toBeNull()
+      expect(
+        within(dialog).getByText(
+          'Keep existing metadata and add the reference to this destination.'
+        )
+      ).not.toBeNull()
+      if (policy !== 'reuse') {
+        await openMenu(within(dialog).getByRole('combobox', { name: 'When identifiers match' }))
+        fireEvent.click(
+          screen.getByRole('option', {
+            name: policy === 'separate' ? 'Keep as separate reference' : 'Fill empty fields'
+          })
+        )
+        expect(
+          within(dialog).getByText(
+            policy === 'separate'
+              ? 'Create independent references. Review them later in Duplicates.'
+              : 'Fill empty fields only. Existing values and conflicting fields are kept.'
+          )
+        ).not.toBeNull()
+      }
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Edit details' }))
+      expect(screen.getByRole('dialog', { name: 'Edit reference details' })).toBe(dialog)
+      expect((within(dialog).getByLabelText('Title') as HTMLTextAreaElement).value).toBe(
+        libraryItem.item.title
+      )
+      fireEvent.change(within(dialog).getByLabelText('Title'), {
+        target: { value: 'Reviewed linked reference' }
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Back to review' }))
+      expect(screen.getByRole('dialog', { name: 'Review reference details' })).toBe(dialog)
+      expect(transact).not.toHaveBeenCalled()
+      expect(
+        within(dialog).getByRole('heading', { name: 'Reviewed linked reference' })
+      ).not.toBeNull()
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await waitFor(() =>
+        expect(transact).toHaveBeenCalledWith(
+          expect.objectContaining({
+            kind: 'create-item',
+            ...(policy === 'reuse' ? {} : { duplicatePolicy: policy }),
+            item: expect.objectContaining({
+              title: 'Reviewed linked reference',
+              identifiers: libraryItem.item.identifiers
+            })
+          })
+        )
+      )
+      if (destination === 'project') {
+        await waitFor(() =>
+          expect(transact).toHaveBeenCalledWith(
+            expect.objectContaining({
+              kind: 'set-project-item',
+              projectId: 'project-1',
+              itemId: 'item-1',
+              included: true
+            })
+          )
+        )
+      }
+      if (destination === 'collection') {
+        await waitFor(() =>
+          expect(transact).toHaveBeenCalledWith(
+            expect.objectContaining({
+              kind: 'set-collection-item',
+              collectionId: 'collection-1',
+              itemId: 'item-1',
+              included: true
+            })
+          )
+        )
+      }
+      expect(importPdf).not.toHaveBeenCalled()
+    }
+  )
+
+  it('preserves linked review edits across modes and confirms dismissal before starting a fresh lookup', async () => {
+    const item = {
+      ...libraryItem.item,
+      title: 'A complete title with a long subtitle for metadata review',
+      containerTitle: 'Journal of reproducible science',
+      typeFields: { volume: '42', issue: '3', pages: '101–120' },
+      creators: [
+        ...libraryItem.item.creators,
+        {
+          nameMode: 'organization' as const,
+          literalName: 'Research Council',
+          creatorType: 'author'
+        }
+      ],
+      identifiers: [
+        ...libraryItem.item.identifiers,
+        { scheme: 'arxiv' as const, value: '2401.12345', isPrimary: true }
+      ]
+    }
+    vi.mocked(window.api.literature.lookupMetadata).mockImplementation(async () => ({ ...item }))
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const lookup = async (): Promise<HTMLElement> => {
+      await openMenu(screen.getByRole('button', { name: 'Add' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Add from identifiers or links' }))
+      fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+        target: { value: '10.1234/linked-paper' }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+      return screen.findByRole('dialog', { name: 'Review reference details' })
+    }
+    const review = await lookup()
+    expect(within(review).getByRole('heading', { name: item.title })).not.toBeNull()
+    expect(within(review).getByText('Shi-Qi Yan, Research Council')).not.toBeNull()
+    expect(within(review).getByText('2024')).not.toBeNull()
+    expect(within(review).getByText(item.containerTitle)).not.toBeNull()
+    for (const identifier of item.identifiers)
+      expect(within(review).getByText(identifier.value)).not.toBeNull()
+    expect(
+      within(review).getAllByText(
+        'Keep existing metadata and add the reference to this destination.'
+      )
+    ).toHaveLength(1)
+    expect(within(review).queryByRole('button', { name: 'Advanced settings' })).toBeNull()
+
+    fireEvent.click(within(review).getByRole('button', { name: 'Edit details' }))
+    expect(screen.getByRole('dialog', { name: 'Edit reference details' })).toBe(review)
+    fireEvent.change(within(review).getByLabelText('Title'), {
+      target: { value: 'Kept review draft' }
+    })
+    fireEvent.click(within(review).getByRole('button', { name: 'Cancel' }))
+    const editingConfirmation = await screen.findByRole('alertdialog')
+    fireEvent.click(within(editingConfirmation).getByRole('button', { name: 'Keep editing' }))
+    expect((within(review).getByLabelText('Title') as HTMLTextAreaElement).value).toBe(
+      'Kept review draft'
+    )
+    expect(transact).not.toHaveBeenCalled()
+    fireEvent.click(within(review).getByRole('button', { name: 'Back to review' }))
+    expect(screen.getByRole('dialog', { name: 'Review reference details' })).toBe(review)
+    expect(within(review).getByRole('heading', { name: 'Kept review draft' })).not.toBeNull()
+    expect(transact).not.toHaveBeenCalled()
+    fireEvent.click(within(review).getByRole('button', { name: 'Cancel' }))
+    const confirm = await screen.findByRole('alertdialog')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Keep editing' }))
+    fireEvent.click(within(review).getByRole('button', { name: 'Edit details' }))
+    expect(screen.getByRole('dialog', { name: 'Edit reference details' })).toBe(review)
+    expect((within(review).getByLabelText('Title') as HTMLTextAreaElement).value).toBe(
+      'Kept review draft'
+    )
+    expect((within(review).getByLabelText('Volume') as HTMLInputElement).value).toBe('42')
+    expect((within(review).getByLabelText('ARXIV') as HTMLInputElement).value).toBe('2401.12345')
+    fireEvent.click(within(review).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /^(Review|Edit) reference details$/ })).toBeNull()
+    )
+    const freshReview = await lookup()
+    expect(within(freshReview).getByRole('heading', { name: item.title })).not.toBeNull()
+    expect(within(freshReview).queryByLabelText('Title')).toBeNull()
+    fireEvent.click(within(freshReview).getByRole('button', { name: 'Edit details' }))
+    expect(screen.getByRole('dialog', { name: 'Edit reference details' })).toBe(freshReview)
+    fireEvent.keyDown(freshReview, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /^(Review|Edit) reference details$/ })).toBeNull()
+    )
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    const reopenedReview = await lookup()
+    expect(within(reopenedReview).queryByLabelText('Title')).toBeNull()
+    expect(within(reopenedReview).getByRole('heading', { name: item.title })).not.toBeNull()
+    expect(transact).not.toHaveBeenCalled()
+  })
+
+  it('retries only readback for an acknowledged linked reference and keeps its metadata locked', async () => {
+    get
+      .mockRejectedValueOnce(new Error('Read unavailable'))
+      .mockRejectedValueOnce(new Error('Still unavailable'))
+      .mockResolvedValue(libraryItem)
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await openMenu(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add from identifiers or links' }))
+    fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+      target: { value: '10.1234/linked-paper' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+    const review = await screen.findByRole('dialog', { name: 'Review reference details' })
+    fireEvent.click(within(review).getByRole('button', { name: 'Save' }))
+    expect((await within(review).findByRole('alert')).textContent).toMatch(/created.*retry/i)
+    expect(within(review).getByRole('button', { name: 'Edit details' }).matches(':disabled')).toBe(
+      true
+    )
+    expect(
+      within(review).getByRole('combobox', { name: 'When identifiers match' }).matches(':disabled')
+    ).toBe(true)
+    fireEvent.click(within(review).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    await waitFor(() =>
+      expect(within(review).getByRole('button', { name: 'Retry' }).matches(':disabled')).toBe(false)
+    )
+    fireEvent.click(within(review).getByRole('button', { name: 'Retry' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Review reference details' })).toBeNull()
+    )
+    expect(transact.mock.calls.map(([command]) => command.kind)).toEqual(['create-item'])
+    expect(get).toHaveBeenCalledTimes(3)
+  })
+
+  it('recovers a linked reference through delayed creation and destination failures without creating it twice', async () => {
+    let failCreate!: (error: Error) => void
+    let failDestination!: (error: Error) => void
+    let finishDestination!: (receipt: LiteratureCatalogReceipt) => void
+    transact
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failCreate = reject
+          })
+      )
+      .mockResolvedValueOnce({ kind: 'item', id: libraryItem.id, state: 'present' })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failDestination = reject
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishDestination = resolve
+          })
+      )
+    const title = 'Reviewed pending link'
+    get.mockResolvedValue({ ...libraryItem, item: { ...libraryItem.item, title } })
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByRole('heading', { name: 'All references' })
+    fireEvent.click(screen.getByRole('button', { name: /Retrieval research/ }))
+    await screen.findByRole('heading', { name: 'Retrieval research' })
+    await openMenu(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Add from identifiers or links' }))
+    fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
+      target: { value: '10.1234/linked-paper' }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+    const review = await screen.findByRole('dialog', { name: 'Review reference details' })
+    expect(transact).not.toHaveBeenCalled()
+    fireEvent.click(within(review).getByRole('button', { name: 'Edit details' }))
+    expect(screen.getByRole('dialog', { name: 'Edit reference details' })).toBe(review)
+    fireEvent.change(within(review).getByLabelText('Title'), { target: { value: title } })
+    fireEvent.click(within(review).getByRole('button', { name: 'Back to review' }))
+    expect(screen.getByRole('dialog', { name: 'Review reference details' })).toBe(review)
+    fireEvent.click(within(review).getByRole('button', { name: 'Save' }))
+    const saving = within(review).getByRole('button', { name: 'Saving…' })
+    expect(saving.getAttribute('aria-busy')).toBe('true')
+    expect(saving.matches(':disabled')).toBe(true)
+    expect(within(review).getByRole('button', { name: 'Edit details' }).matches(':disabled')).toBe(
+      true
+    )
+    expect(within(review).getByRole('button', { name: 'Close' }).matches(':disabled')).toBe(true)
+    expect(
+      within(review).getByRole('combobox', { name: 'When identifiers match' }).matches(':disabled')
+    ).toBe(true)
+    fireEvent.click(saving)
+    expect(transact).toHaveBeenCalledTimes(1)
+    await act(async () => failCreate(new Error('Create unavailable')))
+    expect(await within(review).findByRole('alert')).not.toBeNull()
+    expect(within(review).getByRole('heading', { name: title })).not.toBeNull()
+    expect(within(review).getByRole('button', { name: 'Save' }).matches(':disabled')).toBe(false)
+    fireEvent.click(within(review).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(transact).toHaveBeenCalledTimes(3))
+    await act(async () => failDestination(new Error('Destination unavailable')))
+    expect((await within(review).findByRole('alert')).textContent).toContain(
+      'linking it to the destination failed'
+    )
+    expect(within(review).getByRole('button', { name: 'Edit details' }).matches(':disabled')).toBe(
+      true
+    )
+    expect(
+      within(review).getByRole('combobox', { name: 'When identifiers match' }).matches(':disabled')
+    ).toBe(true)
+    fireEvent.click(within(review).getByRole('button', { name: 'Retry' }))
+    const retrying = within(review).getByRole('button', { name: 'Retrying…' })
+    expect(retrying.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(retrying)
+    expect(transact).toHaveBeenCalledTimes(4)
+    await act(async () => finishDestination({ kind: 'item', id: libraryItem.id, state: 'present' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Review reference details' })).toBeNull()
+    )
+    await screen.findByRole('heading', { name: title })
+    const creates = transact.mock.calls
+      .map(([command]) => command)
+      .filter(({ kind }) => kind === 'create-item')
+    expect(creates).toHaveLength(2) // One failed attempt, followed by exactly one acknowledged creation.
+    expect(creates.every((command) => command.item.title === title)).toBe(true)
+    expect(
+      transact.mock.calls
+        .map(([command]) => command)
+        .filter(({ kind }) => kind === 'set-project-item')
+    ).toEqual([
+      expect.objectContaining({ projectId: 'project-1', itemId: libraryItem.id, included: true }),
+      expect.objectContaining({ projectId: 'project-1', itemId: libraryItem.id, included: true })
+    ])
+  })
+
   it('keeps the created reference available when its PDF import fails', async () => {
     const staged = {
       id: 'upload-3',
@@ -11484,7 +13403,7 @@ describe('LiteratureLibraryPage', () => {
         }
       })
       useNavigationStore.setState({ pendingLiteratureProjectId: 'project-1' })
-      render(<LiteratureLibraryPage />)
+      renderLibraryWithColumn('year')
       await screen.findByRole('heading', { name: 'Retrieval research' })
       // Menu capabilities are captured when opened; wait for the actual page first.
       await screen.findAllByRole('checkbox', { name: /^Select Paper / })

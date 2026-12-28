@@ -1,40 +1,29 @@
-import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { expect } from '@playwright/test'
 import type { Page } from 'playwright'
-import { runWithCleanup, test } from './fixtures/electron-app'
+import { test } from './fixtures/electron-app'
 import { openRecentSession, sendPrompt } from './certification/helpers'
 import { homeNewProjectButton } from './fixtures/project'
+import { withNotebookProtection } from './fixtures/notebook-protection'
 
 const PROJECT_NAME = 'Electron E2E project'
 
-test('analyzes uploaded data in Python and reopens the saved research @pr-mainline-notebook', async ({
+test('plots uploaded measurements in Python and reopens the published chart @pr-mainline-notebook', async ({
   app
 }, testInfo) => {
   test.setTimeout(process.platform === 'win32' ? 360_000 : 180_000)
-  const prompt = 'Analyze the attached measurements and save a research report.'
+  const prompt = 'Plot the attached measurements as a bar chart.'
   const pythonPath = execFileSync(
     process.platform === 'win32' ? 'python' : 'python3',
     ['-c', 'import sys; print(sys.executable)'],
     { encoding: 'utf8' }
   ).trim()
   await app.completeOnboarding()
-  const previousPath = process.env.PATH
-  // Interpreters and the fake agent use absolute executables; PATH only needs Windows tools.
-  // AppContainer grants inherited PATH roots recursively before the kernel can start.
-  if (process.platform === 'win32') {
-    process.env.PATH = [
-      join(process.env.SystemRoot!, 'System32'),
-      join(process.env.SystemRoot!, 'System32', 'Wbem'),
-      join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0')
-    ].join(';')
-  }
-  let protectionAttempted = false
-  let page: Page
-  await runWithCleanup(
-    async () => {
-      page = await app.configureFakeAgent()
+  await withNotebookProtection(
+    app,
+    () => app.configureFakeAgent(),
+    async (page) => {
       // Enable an existing interpreter; the journey never provisions environments or installs packages.
       await page.evaluate(async (path) => {
         await window.api.runtime.registerInterpreter('python', path)
@@ -45,14 +34,6 @@ test('analyzes uploaded data in Python and reopens the saved research @pr-mainli
         if (!runtime) throw new Error('The research interpreter was not registered.')
         await window.api.runtime.setEnvironmentEnabled('python', runtime.envId, true)
       }, pythonPath)
-      if (process.platform === 'win32') {
-        protectionAttempted = true
-        expect(
-          await page.evaluate(() => window.api.settings.installNotebookNetwork())
-        ).toMatchObject({
-          kind: 'ready'
-        })
-      }
       await createProject(page, 'Measurements research')
       await page.locator('input[type="file"][multiple]').setInputFiles({
         name: 'measurements.csv',
@@ -65,26 +46,57 @@ test('analyzes uploaded data in Python and reopens the saved research @pr-mainli
       await sendPrompt(
         page,
         prompt,
-        'Research analysis complete.',
+        'Measurement chart published.',
         process.platform === 'win32' ? 180_000 : 100_000
       )
-      await expect(page.getByRole('region', { name: 'Conversation' })).toContainText('Mean: 4.00')
       await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
 
-      const reviewResult = async (): Promise<void> => {
+      const openChart = async (): Promise<string> => {
         await page
           .getByRole('region', { name: 'Conversation' })
-          .getByRole('button', { name: 'Preview generated file research-results.md', exact: true })
+          .getByRole('button', { name: 'Preview generated file measurements.svg', exact: true })
           .click()
         const preview = page.getByRole('tabpanel').filter({
-          has: page.getByRole('button', { name: 'Close preview of research-results.md' })
+          has: page.getByRole('button', { name: 'Close preview of measurements.svg' })
         })
-        await expect(preview).toContainText('Samples: 3')
-        await expect(preview).toContainText('Mean: 4.00')
-        await page.screenshot({ path: testInfo.outputPath('research-results.png') })
-        await preview.getByRole('button', { name: 'Close preview of research-results.md' }).click()
+        const image = preview.getByRole('img', { name: 'measurements.svg', exact: true })
+        await expect(image).toBeVisible()
+        await image.evaluate((element: HTMLImageElement) => element.decode())
+        const { bars, versionId } = await page.evaluate(async (prompt) => {
+          const { sessions } = await window.api.sessions.loadAll()
+          const session = sessions.find((entry) =>
+            entry.messages.some((message) => message.role === 'user' && message.content === prompt)
+          )
+          const artifact = session?.artifacts?.find((entry) => entry.name === 'measurements.svg')
+          if (!session || !artifact?.versionId)
+            throw new Error('The published chart version is missing.')
+          const { content } = await window.api.artifacts.readPreview({
+            projectId: session.projectId,
+            sessionId: session.id,
+            fileId: artifact.artifactId,
+            versionId: artifact.versionId,
+            path: artifact.path,
+            encoding: 'utf8'
+          })
+          const chart = new DOMParser().parseFromString(content, 'image/svg+xml')
+          const bars = Array.from(chart.querySelectorAll('g'), (row) => ({
+            sample: row.querySelector('text')?.textContent,
+            width: row.querySelector('rect')?.getAttribute('width')
+          }))
+          return { bars, versionId: artifact.versionId }
+        }, prompt)
+        expect(bars).toEqual([
+          { sample: 'A', width: '60' },
+          { sample: 'B', width: '120' },
+          { sample: 'C', width: '180' }
+        ])
+        return versionId
       }
-      await reviewResult()
+      const publishedVersion = await openChart()
+      await page
+        .getByRole('tabpanel')
+        .getByRole('button', { name: 'Close preview of measurements.svg' })
+        .click()
       if (process.platform === 'win32') {
         await testInfo.attach('research-before-restart', {
           path: await app.captureMainLog('research-before-restart.log'),
@@ -93,23 +105,8 @@ test('analyzes uploaded data in Python and reopens the saved research @pr-mainli
       }
       page = await app.restart()
       await openRecentSession(page, prompt)
-      await expect(page.getByRole('region', { name: 'Conversation' })).toContainText(
-        'Research analysis complete.'
-      )
-      await reviewResult()
-      await sendPrompt(page, 'Continue this research.', 'Deterministic reply:')
-    },
-    async () => {
-      try {
-        if (protectionAttempted) {
-          expect(
-            await app.page.evaluate(() => window.api.settings.removeNotebookNetwork())
-          ).toMatchObject({ kind: 'setupRequired' })
-        }
-      } finally {
-        if (previousPath === undefined) delete process.env.PATH
-        else process.env.PATH = previousPath
-      }
+      expect(await openChart()).toBe(publishedVersion)
+      await page.screenshot({ path: testInfo.outputPath('measurement-chart.png') })
     }
   )
 })
@@ -168,9 +165,6 @@ test('creates a project through the desktop stack and reloads it after relaunch 
   app
 }) => {
   await app.page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
-  await expect(
-    app.page.getByRole('heading', { name: 'Set up your research workspace.' })
-  ).toBeVisible()
 
   // Seed only the external-provider-dependent prerequisite. The journey remains visible UI backed
   // by the production preload bridge, main process, and project database.

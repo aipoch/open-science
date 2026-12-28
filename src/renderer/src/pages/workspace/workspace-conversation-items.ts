@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatSession, ToolActivity } from '@/stores/session-store-contract'
 import { ACP_CONTEXT_COMPACTION_ACTIVITY_TOOL_NAME } from '../../../../shared/acp'
+import { isAgentFrameworkId } from '../../../../shared/agent-framework-id'
 import type { HandoffLifecycleEvent } from '../../../../shared/handoff-lifecycle'
 import {
   isHiddenControlMessage,
@@ -309,7 +310,7 @@ const createSessionConfigChangeItems = (
           : undefined
     const segment = outputSegmentId && segments.get(outputSegmentId)
     const runtimeTarget: PersistedMessageAgentTarget | undefined =
-      segment && ['claude-code', 'codex', 'opencode', 'codebuddy'].includes(segment.frameworkId)
+      segment && isAgentFrameworkId(segment.frameworkId)
         ? {
             frameworkId: segment.frameworkId as PersistedMessageAgentTarget['frameworkId'],
             backendId: segment.backendId,
@@ -405,7 +406,18 @@ const createConversationItems = (
         }
       ]
     }) ?? []
-  const handoffs: ConversationItem[] = projectHandoffLifecycle(handoffEvents).map((handoff) => ({
+  // Session history is scoped to the selected branch and loaded page; its handoffs follow their user messages.
+  const visibleUsers =
+    handoffEvents.length && (session?.conversationGraph || session?.historyPage)
+      ? new Set(messages.filter(({ message }) => message.role === 'user').map(({ id }) => id))
+      : undefined
+  const handoffs: ConversationItem[] = projectHandoffLifecycle(
+    handoffEvents.filter(
+      (event) =>
+        event.sessionId === session?.id &&
+        (!visibleUsers || visibleUsers.has(event.provenance.originatingUserMessageId))
+    )
+  ).map((handoff) => ({
     ...handoff,
     type: 'handoff',
     createdAt: handoff.timelineAt,

@@ -3,14 +3,25 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { createLogger } from '@aipoch/diagnostics/node'
 import type { AcpPermissionResponse, AcpPermissionSettlementState } from '../../shared/acp'
-import type { AcpPermissionGrant, AcpPermissionRequest } from '../../shared/acp-permission-contract'
+import {
+  isAppOwnedNotebookCodeReview,
+  isAppOwnedNotebookRuntimeReview,
+  type AcpPermissionGrant,
+  type AcpPermissionRequest,
+  type PendingNotebookReview
+} from '../../shared/acp-permission-contract'
 import type {
   PermissionCapability,
   PermissionGrantRecord,
   PermissionGrantScope
 } from '../../shared/permission-grants'
-import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
+import type {
+  PermissionProfileId,
+  SessionPermissionProfileState
+} from '../../shared/permission-profiles'
 import type { SessionPermissionRuntimeContext } from '../../shared/session-persistence'
+import { restrictPermissionProfile } from './permission-profile-controller'
+import type { TaskInteractionDecisionSource } from '../../shared/task-interaction'
 import {
   canonicalAppMcpServerName,
   resolveCanonicalMcpToolIdentity
@@ -29,6 +40,7 @@ import {
   type PermissionDiagnostic
 } from '../permission-grants/diagnostics'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
+import { IMAGE_MCP_TOOL_IDENTITIES } from './auto-operation-policy'
 import {
   isManagedSkillPermission,
   isMcpToolName,
@@ -45,6 +57,7 @@ import { extractProviderToolName } from './runtime-events'
 type PendingPermission = {
   request: AcpPermissionRequest
   appOwned?: true
+  refreshRequest?: () => AcpPermissionRequest
   beforeRespond?: (optionId: string | undefined) => Promise<void>
   decisionAuthority?: PermissionDiagnostic['authority']
   automaticRequest?: RequestPermissionRequest
@@ -65,7 +78,43 @@ type PendingPermission = {
 
 type EmitPermissionRequest = (request: AcpPermissionRequest) => void
 
+type TaskNotebookReviewScope = Readonly<{ projectId: string; messageBranchId: string }>
+
+const notebookReviewMatches = (
+  request: AcpPermissionRequest,
+  promptMessageId: string,
+  scope?: TaskNotebookReviewScope
+): boolean => {
+  if (!scope) return false
+  const review = isAppOwnedNotebookRuntimeReview(request)
+    ? request.rawInput.notebookRuntimeSelection
+    : isAppOwnedNotebookCodeReview(request)
+      ? request.rawInput.notebookCodeRisk
+      : undefined
+  return (
+    review?.promptMessageId === promptMessageId &&
+    review.projectId === scope.projectId &&
+    review.messageBranchId === scope.messageBranchId
+  )
+}
+
+const taskPermissionOptions = (request: AcpPermissionRequest): AcpPermissionRequest['options'] =>
+  request.options.filter(
+    (option) =>
+      (option.scope === undefined || option.scope === 'once') &&
+      ['allow_once', 'reject_once'].includes(option.kind.toLowerCase())
+  )
+
+type TaskPermissionDecision = Readonly<{
+  source: TaskInteractionDecisionSource
+  assertCurrent: () => void
+  assertScope?: () => Promise<void>
+  commit: (operation: () => Promise<boolean>) => Promise<boolean>
+  record: (status: 'unconfirmed' | 'released') => Promise<void>
+}>
+
 type AppPermissionRequest = Readonly<{
+  onNetworkAddressesApproved?: (addresses: readonly string[]) => void
   requestId?: string
   durable?: true
   networkApproval?: Readonly<{
@@ -74,10 +123,13 @@ type AppPermissionRequest = Readonly<{
     commandFingerprint: string
     hostname: string
     port: number
-    runtime: 'bash'
+    protocol?: 'http' | 'https'
+    runtime: 'bash' | 'python' | 'r' | 'repl'
+    evidence?: import('../../shared/network-destination-grants').NetworkBlockEvidence
   }>
   onAdmitted?: () => void
   canResume?: () => boolean
+  refreshRequest?: () => AcpPermissionRequest
   beforeRespond?: (optionId: string | undefined) => Promise<void>
   sessionId: string
   title: string
@@ -105,6 +157,7 @@ type RestoredPermissionContinuation = {
   readonly requestId: string
   readonly promptMessageId: string
   readonly fingerprint: string
+  readonly taskResponse?: true
   interactionSequence?: number
   agentFrameId?: string
   messageBranchId?: string
@@ -634,7 +687,8 @@ const resolveCategoryKey = (
           resolveLegacyClaudeMcpIdentity(toolCall.title))
         : undefined)
 
-    if (!identity) return undefined
+    // Ask confirms each new image request. Keep any prior grants stored so nothing is deleted.
+    if (!identity || IMAGE_MCP_TOOL_IDENTITIES.has(identity)) return undefined
 
     const notebookContext =
       (trustedIdentity
@@ -845,7 +899,9 @@ class AcpPermissionBroker {
   private readonly livePermissionProfiles = new Map<
     string,
     {
-      profile: Readonly<SessionPermissionProfileState>
+      profile: Readonly<
+        Pick<SessionPermissionProfileState, 'selectedProfile' | 'autoReviewStrategy'>
+      >
       isCurrent: () => boolean
       providerUpdatesBlocked: boolean
     }
@@ -853,9 +909,17 @@ class AcpPermissionBroker {
 
   private readonly fullAccessListeners = new Map<string, Set<() => void>>()
 
-  hasFullAccess(sessionId: string): boolean {
+  permissionProfileForApproval(sessionId: string): PermissionProfileId | undefined {
     const live = this.livePermissionProfiles.get(sessionId)
-    return live?.profile.selectedProfile === 'full' && live.isCurrent()
+    if (!live) return undefined
+    // Queued changes and uncertain resume outcomes must not fall back to saved privileges.
+    return live.isCurrent()
+      ? restrictPermissionProfile(live.profile.selectedProfile, this.permissionProfileCeiling?.())
+      : 'ask'
+  }
+
+  hasFullAccess(sessionId: string): boolean {
+    return this.permissionProfileForApproval(sessionId) === 'full'
   }
 
   subscribeFullAccess(sessionId: string, listener: (allowed: boolean) => void): () => void {
@@ -879,7 +943,7 @@ class AcpPermissionBroker {
     const live = this.livePermissionProfiles.get(sessionId)
     if (live)
       this.livePermissionProfiles.set(sessionId, {
-        ...live,
+        profile: live.isCurrent() ? live.profile : { selectedProfile: 'ask' },
         isCurrent: () => false,
         providerUpdatesBlocked: true
       })
@@ -900,7 +964,8 @@ class AcpPermissionBroker {
       state: AcpPermissionSettlementState,
       request: AcpPermissionRequest
     ) => void,
-    private readonly permissionWaitHooks?: PermissionWaitHooks
+    private readonly permissionWaitHooks?: PermissionWaitHooks,
+    private readonly permissionProfileCeiling?: () => PermissionProfileId | undefined
   ) {}
 
   // Returns serializable pending requests for runtime snapshots.
@@ -913,6 +978,73 @@ class AcpPermissionBroker {
           pending.durablePersistenceSettled === true
       )
       .map(({ request }) => request)
+  }
+
+  getTaskPermissions(
+    sessionId: string,
+    promptMessageId: string,
+    notebookScope?: TaskNotebookReviewScope
+  ): AcpPermissionRequest[] {
+    return this.getPendingRequests().filter((request) => {
+      if (request.sessionId !== sessionId || request.delegated) return false
+      const pending = this.pendingRequests.get(request.requestId)
+      return Boolean(
+        pending &&
+        this.isPendingCurrent(pending) &&
+        (pending.appOwned
+          ? notebookReviewMatches(request, promptMessageId, notebookScope)
+          : pending.policyContext?.promptMessageId === promptMessageId)
+      )
+    })
+  }
+
+  respondTaskPermission(
+    sessionId: string,
+    promptMessageId: string,
+    requestId: string,
+    optionId: string,
+    decision: TaskPermissionDecision,
+    notebookScope?: TaskNotebookReviewScope
+  ): Promise<boolean> {
+    const request = this.getTaskPermissions(sessionId, promptMessageId, notebookScope).find(
+      (item) => item.requestId === requestId
+    )
+    if (!request || !taskPermissionOptions(request).some((item) => item.optionId === optionId)) {
+      return Promise.resolve(false)
+    }
+    return this.respond({ requestId, optionId }, decision)
+  }
+
+  pendingNotebookReviews(sessionId: string): PendingNotebookReview[] {
+    return this.getPendingRequests().flatMap<PendingNotebookReview>((request) => {
+      if (request.sessionId !== sessionId) return []
+      if (isAppOwnedNotebookCodeReview(request)) {
+        const { runId } = request.rawInput.notebookCodeRisk
+        return typeof runId === 'string' ? [{ kind: 'code', runId }] : []
+      }
+      if (isAppOwnedNotebookRuntimeReview(request)) {
+        const { projectId, promptMessageId, messageBranchId, language } =
+          request.rawInput.notebookRuntimeSelection
+        if (
+          typeof projectId === 'string' &&
+          projectId &&
+          typeof promptMessageId === 'string' &&
+          promptMessageId &&
+          typeof messageBranchId === 'string' &&
+          messageBranchId
+        )
+          return [
+            {
+              kind: 'runtime',
+              projectId,
+              promptMessageId,
+              messageBranchId,
+              ...(language === 'python' || language === 'r' ? { language } : {})
+            }
+          ]
+      }
+      return []
+    })
   }
 
   hasPendingForSession(sessionId: string): boolean {
@@ -947,7 +1079,18 @@ class AcpPermissionBroker {
     profile: Readonly<SessionPermissionProfileState>,
     isCurrent: () => boolean
   ): void {
-    this.livePermissionProfiles.set(sessionId, { profile, isCurrent, providerUpdatesBlocked: true })
+    // Use the intersection until the provider confirms. Retain Auto's review strategy
+    // when upgrading from Auto, and use the requested one when leaving Full for Auto.
+    const previous = this.livePermissionProfiles.get(sessionId)?.profile
+    const interim =
+      profile.selectedProfile === 'ask' || previous?.selectedProfile === 'full'
+        ? profile
+        : (previous ?? { selectedProfile: 'ask' as const })
+    this.livePermissionProfiles.set(sessionId, {
+      profile: interim,
+      isCurrent,
+      providerUpdatesBlocked: true
+    })
     this.notifyFullAccess(sessionId)
   }
 
@@ -959,6 +1102,11 @@ class AcpPermissionBroker {
   ): boolean {
     const live = this.livePermissionProfiles.get(sessionId)
     if (!live || !live.isCurrent() || live.providerUpdatesBlocked) return false
+    if (
+      restrictPermissionProfile(profile.selectedProfile, live.profile.selectedProfile) !==
+      profile.selectedProfile
+    )
+      return false
     this.setLivePermissionProfile(sessionId, profile, live.isCurrent)
     return true
   }
@@ -982,11 +1130,10 @@ class AcpPermissionBroker {
       if (!isCurrent()) break
       if (pending.request.sessionId !== sessionId || !pending.automaticRequest) continue
 
-      const optionId = resolveAutomaticPermission(pending.automaticRequest, {
-        ...pending.policyContext,
-        profile: profile.selectedProfile,
-        autoReviewStrategy: profile.autoReviewStrategy
-      })
+      const optionId = this.resolveCurrentAutomaticPermission(
+        pending.automaticRequest,
+        pending.policyContext
+      )
       if (!optionId) continue
       if (!isCurrent()) break
 
@@ -1065,7 +1212,7 @@ class AcpPermissionBroker {
       frameworkId: pending.policyContext?.frameworkId,
       modelRoute: pending.policyContext?.modelRoute,
       profile:
-        this.livePermissionProfiles.get(pending.request.sessionId)?.profile.selectedProfile ??
+        this.permissionProfileForApproval(pending.request.sessionId) ??
         pending.policyContext?.profile,
       capability: pending.capability,
       toolKind: pending.request.toolKind,
@@ -1152,6 +1299,7 @@ class AcpPermissionBroker {
         appOwned: true,
         durablePersisted: input.durable === true,
         beforeRespond: input.beforeRespond,
+        refreshRequest: input.refreshRequest,
         ...(input.permissionPrompts
           ? { policyContext: { profile: 'ask', permissionPrompts: input.permissionPrompts } }
           : {})
@@ -1181,8 +1329,12 @@ class AcpPermissionBroker {
     const requestId = randomUUID()
     const mcpServerNames = policyContext?.mcpServerNames ?? []
     const isMcp = isMcpPermission(params, mcpServerNames)
-    const isWebSearch = !isMcp && isNativeWebSearchPermission(params, policyContext)
-    const isWebFetch = !isMcp && isNativeWebFetchPermission(params, policyContext)
+    const isWebSearch =
+      policyContext?.hostWebOperation === 'search' ||
+      (!isMcp && isNativeWebSearchPermission(params, policyContext))
+    const isWebFetch =
+      policyContext?.hostWebOperation === 'fetch' ||
+      (!isMcp && isNativeWebFetchPermission(params, policyContext))
     const codexGroupMatch =
       policyContext?.frameworkId === 'codex' && !isMcp
         ? codexCommandGroup(params, policyContext.shellDialect)
@@ -1300,11 +1452,12 @@ class AcpPermissionBroker {
       toolCallId: params.toolCall.toolCallId,
       title: resolvePermissionTitle(params, isMcp),
       status: params.toolCall.status ?? undefined,
-      providerToolName: isWebSearch
-        ? 'WebSearch'
-        : isWebFetch
-          ? 'WebFetch'
-          : extractProviderToolName(params.toolCall),
+      providerToolName:
+        isWebSearch && !isMcp
+          ? 'WebSearch'
+          : isWebFetch && !isMcp
+            ? 'WebFetch'
+            : extractProviderToolName(params.toolCall),
       isMcp,
       ...(mcpIdentity ? { mcpIdentity } : {}),
       toolKind: params.toolCall.kind ?? undefined,
@@ -1497,7 +1650,7 @@ class AcpPermissionBroker {
       live
         ? {
             ...context,
-            profile: live.profile.selectedProfile,
+            profile: this.permissionProfileForApproval(request.sessionId) ?? 'ask',
             autoReviewStrategy: live.profile.autoReviewStrategy
           }
         : context
@@ -1509,12 +1662,21 @@ class AcpPermissionBroker {
     policyContext?: PermissionPolicyContext
   ): string | undefined {
     const liveProfile = this.livePermissionProfiles.get(request.sessionId)
-    if (!liveProfile) return resolveAutomaticPermission(request, policyContext)
+    if (!liveProfile) {
+      if (!this.permissionProfileCeiling) return resolveAutomaticPermission(request, policyContext)
+      return resolveAutomaticPermission(request, {
+        ...policyContext,
+        profile: restrictPermissionProfile(
+          policyContext?.profile ?? 'ask',
+          this.permissionProfileCeiling()
+        )
+      })
+    }
     if (!liveProfile.isCurrent()) return undefined
 
     return resolveAutomaticPermission(request, {
       ...policyContext,
-      profile: liveProfile.profile.selectedProfile,
+      profile: this.permissionProfileForApproval(request.sessionId) ?? 'ask',
       autoReviewStrategy: liveProfile.profile.autoReviewStrategy
     })
   }
@@ -1702,18 +1864,20 @@ class AcpPermissionBroker {
   }
 
   // Resolves one pending request and reports whether it was found.
-  async respond(response: AcpPermissionResponse): Promise<boolean> {
+  async respond(response: AcpPermissionResponse, task?: TaskPermissionDecision): Promise<boolean> {
     const pending = this.pendingRequests.get(response.requestId)
 
     if (!pending) {
       return false
     }
 
+    task?.assertCurrent()
     this.pendingRequests.delete(response.requestId)
-    pending.decisionAuthority ??= 'human'
+    pending.decisionAuthority ??= task?.source ?? 'human'
 
     // Keep the claimed request cancellable until its provider decision is released.
     this.respondingRequests.set(response.requestId, pending)
+    let taskCommitStarted = false
     try {
       if (pending.beforeRespond) {
         const optionId =
@@ -1804,12 +1968,42 @@ class AcpPermissionBroker {
       }
 
       // Legacy Session grants are owned by Open-Science. The Agent receives only its one-shot option.
-      if (pending.categoryKey) {
+      if (pending.categoryKey && !task) {
         this.rememberSessionGrant(pending.request, pending.categoryKey, response.optionId)
       }
 
+      if (task) {
+        return await task.commit(async () => {
+          task.assertCurrent()
+          if (pending.settled || !this.isPendingCurrent(pending)) return false
+          taskCommitStarted = true
+          await task.record('unconfirmed')
+          const persistence = this.persistLiveSettlement(pending)
+          if (persistence) await persistence
+          await task.assertScope?.()
+          if (pending.settled || !this.isPendingCurrent(pending)) return false
+          task.assertCurrent()
+          this.settlePending(
+            pending,
+            { outcome: { outcome: 'selected', optionId: providerOptionId } },
+            settlementState
+          )
+          await task.record('released')
+          return true
+        })
+      }
       const persistence = this.persistLiveSettlement(pending)
       if (persistence) await persistence
+      // The root can downgrade while a delegated approval is being persisted.
+      if (
+        pending.decisionAuthority === 'automatic_policy' &&
+        pending.automaticRequest &&
+        this.resolveCurrentAutomaticPermission(pending.automaticRequest, pending.policyContext) !==
+          providerOptionId
+      ) {
+        this.settlePending(pending, { outcome: { outcome: 'cancelled' } }, 'cancelled')
+        return true
+      }
       if (pending.decisionAuthority === 'registry_grant') {
         const match =
           pending.capability &&
@@ -1841,7 +2035,12 @@ class AcpPermissionBroker {
     } catch (error) {
       // A durable app decision that failed to commit still owns its live wait. Keep it actionable
       // and do not release privileged work as if the human had denied the request.
-      if (pending.beforeRespond && !pending.settled) {
+      if ((pending.beforeRespond || (task && !taskCommitStarted)) && !pending.settled) {
+        if (task) pending.decisionAuthority = undefined
+        if (pending.refreshRequest) {
+          pending.request = pending.refreshRequest()
+          this.emitPermissionRequest(pending.request)
+        }
         this.pendingRequests.set(response.requestId, pending)
         throw error
       }
@@ -2104,4 +2303,10 @@ export {
   resolveNotebookPermissionContext,
   type AppPermissionRequest
 }
-export type { DurablePermissionWaitCandidate, PermissionWaitHooks, RestoredPermissionContinuation }
+export { taskPermissionOptions }
+export type {
+  DurablePermissionWaitCandidate,
+  PermissionWaitHooks,
+  RestoredPermissionContinuation,
+  TaskPermissionDecision
+}

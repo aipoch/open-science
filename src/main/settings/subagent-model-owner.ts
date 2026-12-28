@@ -1,4 +1,5 @@
-import { providerValidationFailed, type SubagentModelConfiguration } from '../../shared/settings'
+import type { SubagentModelConfiguration } from '../../shared/settings'
+import { providerValidationFailed } from '../../shared/settings-runtime'
 import type { ResolvedSubagentModelSnapshot } from '../../shared/session-persistence'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import { createDelegateExecutionBackendLease } from '../delegation/execution-backend-lease'
@@ -15,6 +16,7 @@ import type { ProviderAccountsModule } from './provider-accounts'
 import { providerRuntimeValidationTarget } from './provider-validation-state'
 import type { SettingsRepository } from './repository'
 import type { StoredSettings } from './types'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 
 type InheritedSubagentModel = Readonly<{
   providerId?: string
@@ -58,7 +60,13 @@ class SubagentModelOwner {
     const target = this.options.providers.resolveRuntimeTarget(
       provider,
       { kind: 'required', model: candidate.model },
-      framework
+      framework,
+      {
+        allowInsecureHttp: providerNetworkDestinationIsTrusted(
+          provider.baseUrl ?? '',
+          settings.notebookNetwork?.trustedPrivateDestinations ?? []
+        )
+      }
     )
     if (providerValidationFailed(provider, providerRuntimeValidationTarget(target, framework))) {
       throw new Error(
@@ -118,7 +126,13 @@ class SubagentModelOwner {
       const target = this.options.providers.resolveRuntimeTarget(
         provider,
         { kind: 'required', model: configuration.model },
-        framework
+        framework,
+        {
+          allowInsecureHttp: providerNetworkDestinationIsTrusted(
+            provider.baseUrl ?? '',
+            settings.notebookNetwork?.trustedPrivateDestinations ?? []
+          )
+        }
       )
       if (providerValidationFailed(provider, providerRuntimeValidationTarget(target, framework))) {
         throw new Error('The configured Subagent model provider validation failed.')

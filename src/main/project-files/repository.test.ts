@@ -1,4 +1,7 @@
-import { listAllSessionArtifacts } from '../../renderer/src/pages/workspace/session-artifact-download-data'
+import {
+  listAllSessionArtifacts,
+  SessionArtifactIndexIncompleteError
+} from '../../renderer/src/pages/workspace/session-artifact-download-data'
 import { listAllProjectFiles } from '../../renderer/src/pages/workspace/project-artifact-download-data'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
@@ -13,7 +16,7 @@ import {
   forkEditedConversationMessage
 } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { PENDING_UPLOAD_SESSION_ID } from '../../shared/uploads'
+import { PENDING_UPLOAD_SESSION_ID, toPersistedUploadedAttachment } from '../../shared/uploads'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { UploadRepository } from '../uploads/repository'
@@ -281,6 +284,39 @@ describe('ManagedFileIndexRepository', () => {
       }
     }
   )
+
+  it('offers repair for mixed failures but not for unsupported legacy IDs alone', async () => {
+    const path = join(storageRoot, 'artifacts', PROJECT_ID, SESSION_ID, 'plot.png')
+    await writeManagedFile(path, 'image')
+    const artifact = {
+      id: `${SESSION_ID}:message-1:plot.png`,
+      name: 'plot.png',
+      kind: 'managed-file' as const,
+      path
+    }
+    const session = createSession({ artifacts: [artifact] })
+    await repository.syncSession(session)
+    expect(await repository.getOverview(PROJECT_ID)).toMatchObject({
+      isIndexComplete: false,
+      onlyUnsupportedLegacyArtifacts: true
+    })
+    expect(
+      (await repository.getOverview({ projectId: PROJECT_ID, sessionId: 'other' })).isIndexComplete
+    ).toBe(true)
+
+    await repository.syncSession(
+      createSession({
+        artifacts: [
+          artifact,
+          { ...artifact, id: 'missing', path: join(storageRoot, 'artifacts', 'missing.png') }
+        ]
+      }),
+      { force: true }
+    )
+    const mixed = await repository.getOverview(PROJECT_ID)
+    expect(mixed.isIndexComplete).toBe(false)
+    expect(mixed.onlyUnsupportedLegacyArtifacts).toBeUndefined()
+  })
 
   it('adopts a path-only legacy Artifact into an immutable v1 before indexing it', async () => {
     const artifactPath = join(
@@ -1424,6 +1460,68 @@ describe('ManagedFileIndexRepository', () => {
     })
   })
 
+  it('keeps a Task upload reference from claiming or restoring the published file', async () => {
+    const filename = 'measurements.csv'
+    const sourcePath = join(storageRoot, filename)
+    const content = 'sample,value\na,1'
+    await writeManagedFile(sourcePath, content)
+    const staged = await uploadRepository.stageLocalFile({
+      transferId: 'task-upload-transfer',
+      sourcePath,
+      name: filename,
+      mimeType: 'text/csv',
+      size: Buffer.byteLength(content)
+    })
+    const [published] = await uploadRepository.finalizePendingSessionUploads(
+      SESSION_ID,
+      [staged],
+      PROJECT_ID
+    )
+    expect(published.versionId).toEqual(expect.any(String))
+    const readFile = (): ReturnType<typeof client.managedFile.findUniqueOrThrow> =>
+      client.managedFile.findUniqueOrThrow({
+        where: {
+          projectId_source_sourceFileId: {
+            projectId: PROJECT_ID,
+            source: 'upload',
+            sourceFileId: published.id
+          }
+        }
+      })
+    const referencingSession = createSession({
+      messages: [
+        {
+          id: 'task-prompt',
+          role: 'user',
+          content: 'Analyze this upload',
+          status: 'complete',
+          eventIds: [],
+          uploads: [{ ...toPersistedUploadedAttachment(published), taskInput: true }],
+          createdAt: 1_710_000_000_100,
+          updatedAt: 1_710_000_000_200
+        }
+      ]
+    })
+
+    const activeFile = await readFile()
+    expect(activeFile).toMatchObject({
+      sessionId: SESSION_ID,
+      sourceVersionId: published.versionId,
+      messageId: null,
+      deletedAt: null
+    })
+    await expect(repository.syncSession(referencingSession, { force: true })).resolves.toEqual([])
+    await expect(readFile()).resolves.toEqual(activeFile)
+
+    const token = await repository.softDeleteSession(PROJECT_ID, SESSION_ID)
+    const deletedFile = await readFile()
+    expect(deletedFile).toMatchObject({ deletedAt: expect.any(Date), deleteOperationId: token })
+    await expect(
+      repository.syncSession({ ...referencingSession, id: 'other-session' })
+    ).resolves.toEqual([])
+    await expect(readFile()).resolves.toEqual(deletedFile)
+  })
+
   it('repairs a legacy Upload projection that copied the referencing Session scope', async () => {
     const sourceSessionId = 'session-source-legacy'
     const uploadId = 'upload-cross-session-legacy'
@@ -2283,6 +2381,11 @@ describe('ManagedFileIndexRepository', () => {
       isIndexComplete: true
     })
 
+    // Detach the derived index from the native owner to model an actual orphan.
+    await client.fileOriginSession.updateMany({
+      where: { projectId: PROJECT_ID, sessionId: SESSION_ID },
+      data: { sessionId: `${SESSION_ID}-native-owner` }
+    })
     await repository.reconcileActiveSessions([])
     await repository.reconcileActiveSessions([])
     await expect(repository.getOverview(PROJECT_ID)).resolves.toMatchObject({
@@ -2290,6 +2393,10 @@ describe('ManagedFileIndexRepository', () => {
       isIndexComplete: true
     })
 
+    await client.fileOriginSession.updateMany({
+      where: { projectId: PROJECT_ID, sessionId: `${SESSION_ID}-native-owner` },
+      data: { sessionId: SESSION_ID }
+    })
     await repository.reconcileActiveSessions([session])
     await repository.reconcileActiveSessions([session])
     await expect(repository.getOverview(PROJECT_ID)).resolves.toMatchObject({
@@ -2348,6 +2455,11 @@ describe('ManagedFileIndexRepository', () => {
       })
     )
 
+    // Detach the derived index from the native owner to model an actual orphan.
+    await client.fileOriginSession.updateMany({
+      where: { projectId: PROJECT_ID, sessionId: SESSION_ID },
+      data: { sessionId: `${SESSION_ID}-native-owner` }
+    })
     await repository.reconcileProjectSessions(PROJECT_ID, [])
 
     await expect(repository.getOverview(PROJECT_ID)).resolves.toMatchObject({ totalCount: 0 })
@@ -3319,6 +3431,103 @@ describe('ManagedFileIndexRepository', () => {
     })
   })
 
+  it('exports a healthy Session when another Session has a dangling Artifact reference', async () => {
+    const artifactPath = join(storageRoot, 'artifacts', PROJECT_ID, SESSION_ID, 'result.txt')
+    const siblingArtifactPath = join(
+      storageRoot,
+      'artifacts',
+      PROJECT_ID,
+      'broken-session',
+      'partial.txt'
+    )
+    const healthy = createSession({
+      artifacts: [
+        { id: 'artifact-result', kind: 'managed-file', path: artifactPath, name: 'result.txt' }
+      ]
+    })
+    const broken = createSession({
+      id: 'broken-session',
+      artifacts: [
+        {
+          id: 'dangling-artifact',
+          kind: 'managed-file',
+          path: join(storageRoot, 'artifacts', PROJECT_ID, 'broken-session', 'missing.txt'),
+          name: 'missing.txt',
+          artifactId: 'missing-lineage',
+          versionId: 'missing-version'
+        },
+        {
+          id: 'artifact-partial',
+          kind: 'managed-file',
+          path: siblingArtifactPath,
+          name: 'partial.txt'
+        }
+      ]
+    })
+    await writeManagedFile(artifactPath, 'result')
+    await writeManagedFile(siblingArtifactPath, 'partial')
+    await repository.syncSession(healthy)
+    await repository.syncSession(broken)
+
+    const request = { projectId: PROJECT_ID, sessionId: healthy.id }
+    await expect(repository.getOverview(request)).resolves.toEqual({
+      totalCount: 1,
+      uploadCount: 0,
+      artifactCount: 1,
+      artifactGroupCount: 1,
+      isIndexComplete: true
+    })
+    await expect(repository.getOverview({ projectId: PROJECT_ID })).resolves.toMatchObject({
+      totalCount: 2,
+      isIndexComplete: false
+    })
+    await expect(repository.readExportFiles({ projectId: PROJECT_ID })).rejects.toThrow(
+      'Some Project Files could not be indexed yet.'
+    )
+    await expect(
+      repository.readExportFiles({ projectId: PROJECT_ID, sessionId: broken.id })
+    ).rejects.toThrow('could not be indexed yet')
+    const snapshot = await repository.readExportFiles(request)
+    expect(snapshot).toMatchObject([
+      {
+        name: 'result.txt',
+        sessionId: healthy.id,
+        source: 'artifact',
+        sourceVersionId: expect.any(String)
+      }
+    ])
+    const loaders = {
+      projectId: PROJECT_ID,
+      getOverview: repository.getOverview.bind(repository),
+      readExportFiles: repository.readExportFiles.bind(repository),
+      repairIndex: async () => {
+        await repository.syncSession(broken, { force: true })
+      }
+    }
+    await expect(listAllSessionArtifacts({ ...loaders, sessionId: healthy.id })).resolves.toEqual(
+      snapshot
+    )
+    await expect(
+      listAllSessionArtifacts({ ...loaders, sessionId: broken.id })
+    ).rejects.toBeInstanceOf(SessionArtifactIndexIncompleteError)
+    await expect(listAllProjectFiles(loaders)).rejects.toThrow(
+      'Some Project Files could not be indexed yet.'
+    )
+  })
+
+  it.each([PROJECT_ID, undefined])(
+    'keeps Session exports blocked during reconciliation failure for scope %s',
+    async (projectId) => {
+      const request = { projectId: PROJECT_ID, sessionId: SESSION_ID }
+      repository.markReconciliationIncomplete(projectId)
+
+      await expect(repository.getOverview(request)).resolves.toMatchObject({
+        isIndexComplete: false
+      })
+      await expect(repository.readExportFiles(request)).rejects.toThrow('could not be indexed yet')
+    }
+  )
+
   it('reports incomplete until a missing file can be indexed', async () => {
     const missingPath = join(
       storageRoot,
@@ -3391,9 +3600,53 @@ describe('ManagedFileIndexRepository', () => {
       })
     )
 
+    // Detach the derived index from the native owner to model an actual orphan.
+    await client.fileOriginSession.updateMany({
+      where: { projectId: PROJECT_ID, sessionId: SESSION_ID },
+      data: { sessionId: `${SESSION_ID}-native-owner` }
+    })
     await repository.reconcileActiveSessions([])
 
     await expect(repository.getOverview(PROJECT_ID)).resolves.toMatchObject({ totalCount: 0 })
+  })
+
+  it('preserves native import rows witnessed before Session JSON publication', async () => {
+    const artifactPath = join(
+      storageRoot,
+      'artifacts',
+      'default-project',
+      SESSION_ID,
+      'message-1',
+      'result.txt'
+    )
+    await writeManagedFile(artifactPath, 'imported')
+    await repository.syncSession(
+      createSession({
+        artifacts: [
+          { id: 'artifact-1', kind: 'managed-file', path: artifactPath, name: 'result.txt' }
+        ]
+      })
+    )
+    await client.fileOriginSession.upsert({
+      where: { projectId_sessionId: { projectId: PROJECT_ID, sessionId: SESSION_ID } },
+      create: { projectId: PROJECT_ID, sessionId: SESSION_ID, state: 'active' },
+      update: { state: 'active' }
+    })
+    await repository.reconcileActiveSessions([])
+    expect((await repository.getOverview(PROJECT_ID)).totalCount).toBe(1)
+
+    // A native witness protects import publication; it cannot undo an explicit deletion receipt.
+    const token = await repository.softDeleteSession(PROJECT_ID, SESSION_ID)
+    await repository.reconcileActiveSessions([])
+    expect((await repository.getOverview(PROJECT_ID)).totalCount).toBe(0)
+    await expect(
+      client.managedFileSessionSync.findUniqueOrThrow({
+        where: { projectId_sessionId: { projectId: PROJECT_ID, sessionId: SESSION_ID } }
+      })
+    ).resolves.toMatchObject({ deleteOperationId: token, deletedAt: expect.any(Date) })
+    // An explicit rollback still owns its receipt and can restore the original projection.
+    await repository.restoreSession(PROJECT_ID, SESSION_ID, token)
+    expect((await repository.getOverview(PROJECT_ID)).totalCount).toBe(1)
   })
 
   it('keeps native Artifact Versions readable with a deleted origin Session', async () => {
@@ -3646,6 +3899,11 @@ describe('ManagedFileIndexRepository', () => {
         ]
       })
     )
+    // Detach the derived index from the native owner to model an actual orphan.
+    await client.fileOriginSession.updateMany({
+      where: { projectId: PROJECT_ID, sessionId: SESSION_ID },
+      data: { sessionId: `${SESSION_ID}-native-owner` }
+    })
     let shouldFail = true
     const recoveringRepository = new ManagedFileIndexRepository(
       async () => {

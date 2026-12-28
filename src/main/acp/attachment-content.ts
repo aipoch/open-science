@@ -231,3 +231,22 @@ export const buildDeferredMediaNotice = (input: {
   kind: 'image' | 'PDF'
 }): string =>
   `[Attached ${input.kind} "${input.name}" (${formatBytes(input.size)}) is too large for automatic in-memory processing and is available on disk via the linked resource below.]`
+
+// One unreadable image must not fail the whole turn: the other attachments still reach the model,
+// and the agent is told which file to report so the user can replace it.
+export const buildUnreadableImageNotice = (input: { name: string; size: number }): string => {
+  const reason =
+    input.size === 0 ? 'it is empty' : 'the file is damaged or is not a supported image'
+  return [
+    `[Attached image "${input.name}" (${formatBytes(input.size)}) could not be read because ${reason}, so it was not included in this message. The other attachments were processed normally.`,
+    `Tell the user that "${input.name}" could not be read and ask them to upload a valid copy.]`
+  ].join('\n')
+}
+
+// A valid image can still exceed a safety limit. It is omitted like an unreadable image, but the
+// Agent must not describe it as damaged and the attachment is not marked as unreadable.
+export const buildOversizedImageNotice = (input: { name: string; size: number }): string =>
+  [
+    `[Attached image "${input.name}" (${formatBytes(input.size)}) exceeds the image size or pixel processing limits, so it was not included in this message. The other attachments were processed normally.`,
+    `Tell the user that "${input.name}" is too large to process and ask them to resize it or upload a smaller copy.]`
+  ].join('\n')

@@ -1,17 +1,32 @@
+import { processBirthIdentity } from './windows-update-handoff'
+import { setTimeout as delay } from 'node:timers/promises'
 import { systemBootIdentity } from '../system-boot-identity'
-import { cancelDebSystemdGate, type DebSystemdGate } from './deb-systemd-gate'
+import { windowsProcessIsAlive } from '../windows-process-query'
 import { z } from 'zod'
 import { createHash, randomUUID } from 'node:crypto'
 import { installationFs } from './installation-filesystem'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { boundedRuntimeDiagnostic, createLogger } from '@aipoch/diagnostics/node'
 import {
   inspectInstallationProcesses,
-  inspectInstallationProcessesAsync
+  inspectInstallationProcessesAsync,
+  inspectProcessNames,
+  inspectProcessNamesAsync
 } from './installation-occupancy'
 import { UpdateLifecycleError, type UpdateRecoveryStatus } from '../../shared/update'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from '../runtime-startup-options'
+import {
+  POST_UPDATE_RECLAIM_FILE,
+  capturePostUpdateReclaimEntry,
+  provePostUpdateReclaim,
+  readPostUpdateReclaimLedger,
+  reclaimPostUpdateEntry,
+  recordPostUpdateReclaim,
+  settlePostUpdateReclaim,
+  type PostUpdateReclaimDeps
+} from './post-update-reclamation'
 
 const {
   createReadStream,
@@ -30,6 +45,7 @@ const {
   writeFileSync
 } = installationFs
 const { readdir, readlink, realpath, stat } = installationFs.promises
+const hostPlatform = process.platform
 
 export type InstallationLocation = { installationRoot: string; stateRoot?: string }
 export type InstallationRuntime = {
@@ -53,7 +69,7 @@ export type InstallationUpdateRecord = {
   targetManifest?: InstallationManifest
   stoppedClean?: boolean
   runtimeExited?: boolean
-  preparedDebGate?: DebSystemdGate
+  preparedDebGate?: import('./deb-systemd-gate').DebSystemdGate
   executor?: {
     channel: 'supervised-mac' | 'supervised-appimage' | 'supervised-deb'
     directory: string
@@ -123,6 +139,7 @@ export function completeInstallationStartup(
         'The verified startup installation has changed.'
       )
     rmSync(join(directory, 'verified-startup.json'))
+    provePostUpdateReclaim(directory, operationId)
   })
 }
 
@@ -194,7 +211,10 @@ function atomicWrite(path: string, value: unknown): void {
   }
   renameSync(temporary, path)
   // Windows cannot open a directory handle through Node; the file itself is still flushed.
-  if (process.platform !== 'win32') {
+  // Tests may temporarily override process.platform to exercise another platform's policy. The
+  // directory handle capability belongs to the actual host, so capture the host platform before
+  // the injectable process.platform value can change.
+  if (hostPlatform !== 'win32') {
     const dir = openSync(dirname(path), 'r')
     try {
       fsyncSync(dir)
@@ -358,6 +378,51 @@ function occupants(directory: string): InstallationRuntime[] {
   }
   return live
 }
+/** Snapshot live helpers before stopping their owner. Only observe those identities here;
+ * the final native handoff scan retains its independent, platform-specific budget. */
+export function captureInstallationHelperExit(
+  location: InstallationLocation,
+  runtime: InstallationRuntime
+): (signal?: AbortSignal) => Promise<void> {
+  const helpers = coordinated(location, (directory) =>
+    occupants(directory)
+      .filter((candidate) => isOwnedInstallationHelper(candidate, runtime))
+      .map(({ pid }) => ({ pid, birth: processBirthIdentity(pid) }))
+  )
+  return async (signal) => {
+    signal?.throwIfAborted()
+    if (!helpers.length) return
+    const timeout = AbortSignal.timeout(5000)
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    try {
+      while (
+        helpers.some(({ pid, birth }) => {
+          // Keep this OS observation below desktop composition; no service-stop dependency.
+          try {
+            process.kill(pid, 0)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+          }
+          const current = processBirthIdentity(pid)
+          // Unreadable identity is not proof of exit. A reused PID is not our old helper.
+          return !birth || !current || current === birth
+        })
+      ) {
+        await delay(50, undefined, { signal: combined })
+      }
+      combined.throwIfAborted()
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (timeout.aborted)
+        throw new UpdateLifecycleError(
+          'installation-busy',
+          'Services still hold this installation.'
+        )
+      throw error
+    }
+  }
+}
+
 export function captureInstallationManifest(
   installationRoot: string,
   version: string
@@ -425,6 +490,104 @@ export function installationRecoveryStatus(record: InstallationUpdateRecord): Up
     canRecover: true
   }
 }
+function hasExitedWindowsProcess(pid: number): boolean {
+  if (process.platform !== 'win32') return false
+  try {
+    return !windowsProcessIsAlive(pid)
+  } catch {
+    // An unreadable or reused PID is not proof that the installation is free.
+    return false
+  }
+}
+function createInstallationBusyError(
+  otherRuntimePids: readonly number[],
+  foreignProcessPids: readonly number[],
+  processNames?: ReadonlyMap<number, string>
+): UpdateLifecycleError | undefined {
+  const names = processNames ?? inspectProcessNames([...otherRuntimePids, ...foreignProcessPids])
+  // The scanner and diagnostic lookup can outlive a holder. Recheck at the rejection boundary.
+  foreignProcessPids = foreignProcessPids.filter((pid) => !hasExitedWindowsProcess(pid))
+  if (!otherRuntimePids.length && !foreignProcessPids.length) return undefined
+  const detail =
+    foreignProcessPids.length && !otherRuntimePids.length ? 'foreign-process' : 'other-runtime'
+  const blockingPids = [...otherRuntimePids, ...foreignProcessPids]
+  const message =
+    detail === 'foreign-process'
+      ? 'Another process is using installation files.'
+      : 'Another service is using this installation.'
+  return new UpdateLifecycleError('installation-busy', message, {
+    phase: 'preparing',
+    runtime: 'running',
+    installation: 'unchanged',
+    canCancel: true,
+    canRecover: false,
+    canRetryInstall: false,
+    detail,
+    blockingProcesses: blockingPids.map((pid) => ({ pid, name: names.get(pid) }))
+  })
+}
+async function createInstallationBusyErrorAsync(
+  otherRuntimePids: readonly number[],
+  foreignProcessPids: readonly number[],
+  signal?: AbortSignal
+): Promise<UpdateLifecycleError | undefined> {
+  const processNames = await inspectProcessNamesAsync(
+    [...otherRuntimePids, ...foreignProcessPids],
+    signal
+  )
+  return createInstallationBusyError(otherRuntimePids, foreignProcessPids, processNames)
+}
+
+function handleOccupancyScanFailure(cause: unknown, signal?: AbortSignal): number[] {
+  signal?.throwIfAborted()
+  if (process.platform !== 'darwin') throw cause
+  const reason = cause instanceof Error ? cause.message : String(cause)
+  createLogger('update').warn('macOS installation occupancy could not be inspected', {
+    detail: 'occupancy-unknown',
+    reason: boundedRuntimeDiagnostic(reason)
+  })
+  return []
+}
+
+type AllowedProcessIds = number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+
+async function resolveAllowedProcessIds(
+  source: AllowedProcessIds | undefined,
+  signal?: AbortSignal
+): Promise<number[] | undefined> {
+  if (typeof source !== 'function') return source
+  try {
+    return await source(signal)
+  } catch (cause) {
+    // Enumerating Electron and Crashpad helpers is part of the process scan.
+    handleOccupancyScanFailure(cause, signal)
+    return [process.pid]
+  }
+}
+
+function blockingForeignProcesses(pids: number[]): number[] {
+  if (process.platform !== 'darwin' || !pids.length) return pids
+  // A bundle replacement can coexist with external references to the original files.
+  createLogger('update').info('macOS installation files in use', {
+    detail: 'foreign-process',
+    processIds: pids
+  })
+  return []
+}
+
+async function scanInstallationProcesses(
+  root: string,
+  inspect: (root: string, signal?: AbortSignal) => number[] | Promise<number[]>,
+  signal?: AbortSignal
+): Promise<number[]> {
+  signal?.throwIfAborted()
+  try {
+    return await inspect(root, signal)
+  } catch (cause) {
+    return handleOccupancyScanFailure(cause, signal)
+  }
+}
+
 export function beginInstallationUpdate(
   options: InstallationLocation & {
     targetVersion: string
@@ -433,7 +596,7 @@ export function beginInstallationUpdate(
     runtime: InstallationRuntime
     targetManifest?: InstallationManifest
     currentManifest?: InstallationManifest
-    preparedDebGate?: DebSystemdGate
+    preparedDebGate?: import('./deb-systemd-gate').DebSystemdGate
     inspectProcesses?: (root: string) => number[]
     allowedProcessIds?: number[]
   }
@@ -448,11 +611,15 @@ export function beginInstallationUpdate(
     const ownHelper = (runtime: InstallationRuntime): boolean =>
       isOwnedInstallationHelper(runtime, options.runtime)
     const helperPids = new Set(registered.filter(ownHelper).map((runtime) => runtime.pid))
-    const processPids = (options.inspectProcesses ?? inspectInstallationProcesses)(
-      realpathSync(options.installationRoot)
-    )
-    if (
-      processPids.some(
+    const root = realpathSync(options.installationRoot)
+    let processPids: number[]
+    try {
+      processPids = (options.inspectProcesses ?? inspectInstallationProcesses)(root)
+    } catch (cause) {
+      processPids = handleOccupancyScanFailure(cause)
+    }
+    const foreignProcesses = blockingForeignProcesses(
+      processPids.filter(
         (pid) =>
           pid !== process.pid &&
           pid !== options.runtime.pid &&
@@ -460,10 +627,6 @@ export function beginInstallationUpdate(
           !options.allowedProcessIds?.includes(pid)
       )
     )
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Another process is using this installation.'
-      )
     const others = registered.filter(
       (runtime) =>
         !ownHelper(runtime) &&
@@ -471,11 +634,13 @@ export function beginInstallationUpdate(
           runtime.generation !== options.runtime.generation ||
           runtime.configRoot !== options.runtime.configRoot)
     )
-    if (others.length)
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Another service is using this installation.'
+    if (others.length || foreignProcesses.length) {
+      const error = createInstallationBusyError(
+        others.map(({ pid }) => pid),
+        foreignProcesses
       )
+      if (error) throw error
+    }
     const record: InstallationUpdateRecord = {
       schema: 1,
       operationId: randomUUID(),
@@ -499,6 +664,29 @@ export function beginInstallationUpdate(
     return record
   })
 }
+
+/** Release a reservation before runtime shutdown or an installer has started. */
+export function releasePreparingInstallationUpdate(
+  location: InstallationLocation,
+  operationId: string
+): void {
+  coordinated(location, (directory) => {
+    const record = readRecord(directory)
+    if (
+      !record ||
+      record.operationId !== operationId ||
+      record.phase !== 'preparing' ||
+      record.executor ||
+      record.preparedDebGate
+    )
+      throw new UpdateLifecycleError(
+        'install-failed',
+        'The installation operation cannot be deferred.'
+      )
+    rmSync(join(directory, 'update-in-progress.json'))
+  })
+}
+
 export function advanceInstallationUpdate(
   location: InstallationLocation,
   operationId: string,
@@ -599,6 +787,9 @@ export function finishInstallationRecovery(
       )
     if (intent === 'complete' && occupants(directory).length)
       throw new UpdateLifecycleError('installation-busy', 'Services still hold this installation.')
+    // Record the exact rollback/staging paths while the hash-bound executor request is still
+    // reachable from the update record; they are reclaimed only after this startup proves ready.
+    recordPostUpdateReclaim(directory, capturePostUpdateReclaimEntry(directory, record))
     // Write and fsync the successor before removing protection: any crash leaves either the
     // update record or this verified ticket carrying the same reviewed configuration.
     atomicWrite(join(directory, 'verified-startup.json'), {
@@ -631,8 +822,14 @@ export async function captureInstallationManifestAsync(
     for await (const chunk of createReadStream(root, { signal })) hash.update(chunk)
     return { version, files: { '@image': hash.digest('hex') } }
   }
+  const regularFiles: Array<{ relativePath: string; path: string }> = []
+  const symlinks: Array<{ relativePath: string; target: string }> = []
   async function walk(directory: string): Promise<void> {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
+    // Code-unit order: the manifest must not depend on the process locale.
+    const entries = (await readdir(directory, { withFileTypes: true })).sort((left, right) =>
+      left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+    )
+    for (const entry of entries) {
       signal?.throwIfAborted()
       const path = join(directory, entry.name)
       if (entry.isDirectory()) {
@@ -648,20 +845,52 @@ export async function captureInstallationManifestAsync(
       )
         throw new Error('Unsupported installation link or file.')
       if (entry.isSymbolicLink()) {
-        files[relative(root, path)] = `symlink:${await readlink(path)}`
+        symlinks.push({ relativePath: relative(root, path), target: await readlink(path) })
         continue
       }
-      const hash = createHash('sha256')
-      for await (const chunk of createReadStream(path, { signal })) hash.update(chunk)
-      files[relative(root, path)] = hash.digest('hex')
+      regularFiles.push({ relativePath: relative(root, path), path })
     }
   }
   await walk(root)
+  const hashingAbort = new AbortController()
+  const hashingSignal = signal
+    ? AbortSignal.any([signal, hashingAbort.signal])
+    : hashingAbort.signal
+  const hashes = new Array<string>(regularFiles.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = next++
+      if (index >= regularFiles.length) return
+      hashingSignal.throwIfAborted()
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(regularFiles[index].path, {
+        signal: hashingSignal
+      }))
+        hash.update(chunk)
+      hashes[index] = hash.digest('hex')
+    }
+  }
+  const workers = Array.from({ length: Math.min(8, Math.max(1, regularFiles.length)) }, () =>
+    worker()
+  )
+  try {
+    await Promise.all(workers)
+  } catch (error) {
+    hashingAbort.abort(error)
+    // Return only after sibling streams released their handles; a caller may delete the tree next.
+    await Promise.allSettled(workers)
+    throw error
+  }
+  for (const [index, entry] of regularFiles.entries()) files[entry.relativePath] = hashes[index]
+  for (const entry of symlinks) files[entry.relativePath] = `symlink:${entry.target}`
   if (!Object.keys(files).length) throw new Error('Installation is empty.')
   return { version, files }
 }
 export async function beginInstallationUpdateAsync(
-  options: Parameters<typeof beginInstallationUpdate>[0],
+  options: Omit<Parameters<typeof beginInstallationUpdate>[0], 'allowedProcessIds'> & {
+    allowedProcessIds?: AllowedProcessIds
+  },
   signal?: AbortSignal
 ): Promise<InstallationUpdateRecord> {
   const currentManifest = await captureInstallationManifestAsync(
@@ -670,15 +899,45 @@ export async function beginInstallationUpdateAsync(
     signal
   )
   signal?.throwIfAborted()
-  const processIds = options.inspectProcesses
-    ? options.inspectProcesses(options.installationRoot)
-    : await inspectInstallationProcessesAsync(options.installationRoot, signal)
+  const processIds = await scanInstallationProcesses(
+    options.installationRoot,
+    options.inspectProcesses ?? inspectInstallationProcessesAsync,
+    signal
+  )
   signal?.throwIfAborted()
-  return beginInstallationUpdate({
-    ...options,
-    currentManifest,
-    inspectProcesses: () => processIds
-  })
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
+  signal?.throwIfAborted()
+  try {
+    return beginInstallationUpdate({
+      ...options,
+      allowedProcessIds,
+      currentManifest,
+      inspectProcesses: () => processIds
+    })
+  } catch (cause) {
+    if (
+      process.platform !== 'darwin' ||
+      !(cause instanceof UpdateLifecycleError) ||
+      !cause.recovery?.blockingProcesses?.length
+    )
+      throw cause
+    const processNames = await inspectProcessNamesAsync(
+      cause.recovery.blockingProcesses.map(({ pid }) => pid),
+      signal
+    )
+    throw new UpdateLifecycleError(
+      cause.reason,
+      cause.message,
+      {
+        ...cause.recovery,
+        blockingProcesses: cause.recovery.blockingProcesses.map(({ pid }) => ({
+          pid,
+          name: processNames.get(pid)
+        }))
+      },
+      { cause }
+    )
+  }
 }
 
 export async function verifyInstallationManifestAsync(
@@ -716,7 +975,11 @@ export async function inspectInstallationStartupAsync(
   signal?: AbortSignal
 ): Promise<InstallationStartupTicket | undefined> {
   const ticket = coordinated(location, readStartupTicket)
-  if (!ticket) return undefined
+  if (!ticket) {
+    // A previous verified startup already proved the installed bundle; retry retained cleanup.
+    schedulePostUpdateReclamation(location)
+    return undefined
+  }
   // Match the writer's path spelling: native realpath expands Windows 8.3 names.
   if (
     ticket.installationRoot !== realpathSync(location.installationRoot) ||
@@ -740,7 +1003,63 @@ export async function completeInstallationStartupAsync(
   coordinated(location, (directory) => {
     unchangedSnapshot(readStartupTicket(directory), ticket)
     rmSync(join(directory, 'verified-startup.json'))
+    provePostUpdateReclaim(directory, operationId)
   })
+  // Runtime readiness for this operation is the proof the replacement launches. The rollback copy
+  // is now obsolete; reclaim it without delaying or failing the ready transition.
+  schedulePostUpdateReclamation(location)
+}
+
+const reclamationLog = createLogger('post-update-reclamation')
+const reclamations = new Map<string, Promise<void>>()
+/** Fire-and-forget, single-flight per installation. Failures only retain files. */
+export function schedulePostUpdateReclamation(
+  location: InstallationLocation,
+  deps?: PostUpdateReclaimDeps
+): Promise<void> {
+  let directory: string
+  try {
+    directory = installationStateDirectory(location)
+    if (!existsSync(join(directory, POST_UPDATE_RECLAIM_FILE))) return Promise.resolve()
+  } catch {
+    return Promise.resolve()
+  }
+  const active = reclamations.get(directory)
+  if (active) return active
+  const run = reclaimProvenInstallationArtifacts(location, deps)
+    .catch((error) => reclamationLog.warn('Post-update cleanup deferred', { error: String(error) }))
+    .finally(() => reclamations.delete(directory))
+  reclamations.set(directory, run)
+  return run
+}
+
+/** Removes only proven, recorded staging and executor paths. Never touches the active bundle. */
+export async function reclaimProvenInstallationArtifacts(
+  location: InstallationLocation,
+  deps?: PostUpdateReclaimDeps
+): Promise<void> {
+  const proven = coordinated(location, (directory) =>
+    // An update in progress may still need its rollback copy; wait until it settles.
+    readRecord(directory)
+      ? []
+      : readPostUpdateReclaimLedger(directory).filter((entry) => entry.proven)
+  )
+  if (!proven.length) return
+  const stateDirectory = installationStateDirectory(location)
+  const settled: string[] = []
+  for (const entry of proven) {
+    const outcome = await reclaimPostUpdateEntry(
+      entry,
+      { stateDirectory, installationRoot: location.installationRoot },
+      deps
+    )
+    if (outcome !== 'retained') settled.push(entry.operationId)
+    if (outcome === 'abandoned')
+      reclamationLog.warn('Post-update cleanup left unrecognised files in place', {
+        operationId: entry.operationId
+      })
+  }
+  coordinated(location, (directory) => settlePostUpdateReclaim(directory, settled))
 }
 export async function checkInstallationResultAsync(
   location: InstallationLocation,
@@ -790,8 +1109,10 @@ export async function finishInstallationRecoveryAsync(
       'install-failed',
       'The installer has already received this operation.'
     )
-  if (record.preparedDebGate && record.phase !== 'handoff')
+  if (record.preparedDebGate && record.phase !== 'handoff') {
+    const { cancelDebSystemdGate } = await import('./deb-systemd-gate.js')
     await cancelDebSystemdGate(record.preparedDebGate)
+  }
   const expected = intent === 'cancel' ? record.oldManifest : record.targetManifest
   if (
     !expected ||
@@ -806,6 +1127,7 @@ export async function finishInstallationRecoveryAsync(
     unchangedSnapshot(readRecord(directory), record)
     if (intent === 'complete' && occupants(directory).length)
       throw new UpdateLifecycleError('installation-busy', 'Services still hold this installation.')
+    recordPostUpdateReclaim(directory, capturePostUpdateReclaimEntry(directory, record))
     atomicWrite(join(directory, 'verified-startup.json'), {
       schema: 1,
       intent,
@@ -825,39 +1147,81 @@ export async function advanceInstallationUpdateAsync(
   phase: InstallationUpdateRecord['phase'],
   stoppedClean?: boolean,
   options: {
-    allowedProcessIds?: number[]
+    allowedProcessIds?: AllowedProcessIds
     signal?: AbortSignal
     inspectProcesses?: (root: string, signal?: AbortSignal) => Promise<number[]>
   } = {}
 ): Promise<InstallationUpdateRecord> {
   if (phase === 'handoff') {
-    const processIds = await (options.inspectProcesses ?? inspectInstallationProcessesAsync)(
+    const processIds = await scanInstallationProcesses(
       location.installationRoot,
+      options.inspectProcesses ?? inspectInstallationProcessesAsync,
       options.signal
     )
-    if (processIds.some((pid) => pid !== process.pid && !options.allowedProcessIds?.includes(pid)))
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Another process is using this installation.'
-      )
+    const allowed = await resolveAllowedProcessIds(options.allowedProcessIds, options.signal)
+    options.signal?.throwIfAborted()
+    const foreignProcesses = blockingForeignProcesses(
+      processIds.filter((pid) => pid !== process.pid && !allowed?.includes(pid))
+    )
+    if (foreignProcesses.length) {
+      const record = inspectInstallationUpdate(location)
+      if (!record || record.operationId !== operationId)
+        throw new UpdateLifecycleError('install-failed', 'The installation operation has changed.')
+      const processNames = await inspectProcessNamesAsync(foreignProcesses, options.signal)
+      const blockingProcesses = foreignProcesses
+        .filter((pid) => !hasExitedWindowsProcess(pid))
+        .map((pid) => ({ pid, name: processNames.get(pid) }))
+      if (blockingProcesses.length)
+        throw new UpdateLifecycleError(
+          'installation-busy',
+          'Another process is using this installation.',
+          {
+            // Occupancy refused the transition; retain the persisted phase and stop evidence.
+            ...installationRecoveryStatus(record),
+            canRetryInstall: false,
+            detail: 'foreign-process',
+            blockingProcesses
+          }
+        )
+    }
   }
   options.signal?.throwIfAborted()
   return advanceInstallationUpdate(location, operationId, phase, stoppedClean)
 }
 
-/** Read-only occupancy preflight; it neither acquires update admission nor stops any service. */
+type InstallationAvailabilityOptions = InstallationLocation & {
+  runtime?: InstallationRuntime
+  allowedProcessIds?: AllowedProcessIds
+  requireIdle?: boolean
+  inspectProcesses?: typeof inspectInstallationProcessesAsync
+}
+
 export async function inspectInstallationAvailability(
-  options: InstallationLocation & {
-    runtime?: InstallationRuntime
-    allowedProcessIds?: number[] | (() => number[])
-    inspectProcesses?: typeof inspectInstallationProcessesAsync
-  },
+  options: InstallationAvailabilityOptions,
   signal?: AbortSignal
+): Promise<void> {
+  await checkInstallationAvailability(options, signal)
+}
+
+/** Recheck runtime registrations and the operation record under the coordinator before replacing. */
+export async function replaceInstallationIfIdle(
+  options: InstallationAvailabilityOptions,
+  replacement: { verify?: () => Promise<void>; commit: () => void },
+  signal?: AbortSignal
+): Promise<void> {
+  await checkInstallationAvailability({ ...options, requireIdle: true }, signal, replacement)
+}
+
+async function checkInstallationAvailability(
+  options: InstallationAvailabilityOptions,
+  signal?: AbortSignal,
+  replacement?: Parameters<typeof replaceInstallationIfIdle>[1]
 ): Promise<void> {
   let processes: number[]
   try {
-    processes = await (options.inspectProcesses ?? inspectInstallationProcessesAsync)(
+    processes = await scanInstallationProcesses(
       options.installationRoot,
+      options.inspectProcesses ?? inspectInstallationProcessesAsync,
       signal
     )
   } catch (cause) {
@@ -878,11 +1242,18 @@ export async function inspectInstallationAvailability(
     )
   }
   signal?.throwIfAborted()
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
+  signal?.throwIfAborted()
+  if (replacement?.verify) await replacement.verify()
+  signal?.throwIfAborted()
+  let conflict: { otherRuntimePids: number[]; foreignProcessPids: number[] } | undefined
   coordinated(options, (directory) => {
-    const allowedProcessIds =
-      typeof options.allowedProcessIds === 'function'
-        ? options.allowedProcessIds()
-        : options.allowedProcessIds
+    signal?.throwIfAborted()
+    if (options.requireIdle && (readRecord(directory) || readStartupTicket(directory)))
+      throw new UpdateLifecycleError(
+        'installation-busy',
+        'An installation operation is already active.'
+      )
     const bootstrap = (
       globalThis as typeof globalThis & {
         [key: symbol]:
@@ -917,9 +1288,8 @@ export async function inspectInstallationAvailability(
           candidate.generation !== options.runtime?.generation ||
           candidate.configRoot !== options.runtime?.configRoot)
     )
-    if (
-      others.length ||
-      processes.some(
+    const foreignProcesses = blockingForeignProcesses(
+      processes.filter(
         (pid) =>
           pid !== process.pid &&
           pid !== options.runtime?.pid &&
@@ -927,20 +1297,23 @@ export async function inspectInstallationAvailability(
           !allowedProcessIds?.includes(pid)
       )
     )
-      throw new UpdateLifecycleError(
-        'installation-busy',
-        'Another process is using this installation.',
-        {
-          phase: 'preparing',
-          runtime: 'running',
-          installation: 'unchanged',
-          canCancel: true,
-          canRecover: false,
-          canRetryInstall: false,
-          detail: 'other-runtime'
-        }
-      )
+    if (others.length || foreignProcesses.length) {
+      conflict = {
+        otherRuntimePids: others.map(({ pid }) => pid),
+        foreignProcessPids: foreignProcesses
+      }
+    } else {
+      replacement?.commit()
+    }
   })
+  if (conflict) {
+    const error = await createInstallationBusyErrorAsync(
+      conflict.otherRuntimePids,
+      conflict.foreignProcessPids,
+      signal
+    )
+    if (error) throw error
+  }
 }
 
 export function bindInstallationExecutor(

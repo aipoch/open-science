@@ -4,19 +4,44 @@ export const RUNTIME_PAYLOAD_CAPABILITY = 'bounded-payload-v1' as const
 export const RUNTIME_PAYLOAD_PAGE_BYTES = 1024 * 1024
 export const RUNTIME_PAYLOAD_INLINE_BYTES = 8 * 1024 * 1024
 // Transport admission is independent of domain codecs; Session projection compatibility is tested.
+export const MAX_RUNTIME_PAYLOAD_TRANSFERS = 4
 export const MAX_RUNTIME_PAYLOAD_BYTES = 512 * 1024 * 1024
+export const RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES = new Map<string, number>([
+  ['artifacts:import-environment-lock', 23 * 1024 * 1024]
+])
 export const RUNTIME_PAYLOAD_UPLOAD_CHANNELS = new Set([
+  'artifacts:import-environment-lock',
+  'managed-file-versions:save-text-edit',
+  'managed-file-versions:save-binary-edit',
+  'pdf-translation:generate-pdf',
   'sessions:save-session',
   'sessions:update-configuration'
 ])
-export const RUNTIME_PAYLOAD_CHANNELS = new Set([
+// Bound expensive reads before dispatch. Other commands can still page their completed result.
+export const RUNTIME_PAYLOAD_READ_CHANNELS = new Set([
+  'projects:list',
+  'sessions:list',
+  'sessions:load-all',
+  'sessions:load-usage',
+  'settings:export-skill',
+  'specialist:export-save',
+  'artifacts:export-environment-lock',
+  'artifacts:export-reproducibility-receipt',
+  'notebook:export-ipynb',
+  'notebook:export-ipynb-all',
+  'sessions:export-conversation',
   'sessions:load-one',
-  'sessions:save-session',
-  'sessions:update-configuration',
+  'sessions:load-history-page',
+  'notebook:run-evidence',
+  'notebook:run-figure',
+  'notebook:state'
+])
+export const RUNTIME_PAYLOAD_CHANNELS = new Set([
+  ...RUNTIME_PAYLOAD_READ_CHANNELS,
+  ...RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   'sessions:edit-details',
   'sessions:set-delegation-policy',
-  'sessions:update-archive',
-  'notebook:state'
+  'sessions:update-archive'
 ])
 
 const snapshotId = z.string().uuid()
@@ -38,6 +63,12 @@ export const runtimePayloadDescriptorSchema = z
   })
   .strict()
 export type RuntimePayloadDescriptor = z.infer<typeof runtimePayloadDescriptorSchema>
+export const isRuntimePayloadDescriptor = (value: unknown): value is RuntimePayloadDescriptor =>
+  value !== null &&
+  typeof value === 'object' &&
+  '$payload' in value &&
+  runtimePayloadDescriptorSchema.safeParse(value).success
+
 export const runtimePayloadPageSchema = z
   .object({
     snapshotId,

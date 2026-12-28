@@ -1,3 +1,4 @@
+import type { DictationOwner } from './dictation/owner'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../shared/artifacts'
 import type {
@@ -17,9 +18,11 @@ import type {
   SetGrantedLocalRootAccessRequest
 } from '../shared/local-fs'
 import type {
+  DictationLanguage,
   LocalModelApi,
   LocalModelCapability,
-  LocalModelSnapshot
+  LocalModelSnapshot,
+  OcrLanguage
 } from '../shared/local-models'
 import type {
   InitializeLocalePreferenceRequest,
@@ -49,7 +52,10 @@ import type {
   RemotePairingRequestId,
   RevokeRemoteBrowserRequest,
   RevokeRemoteBrowsersRequest,
-  SetRemoteAccessModeRequest
+  SetRemoteAccessModeRequest,
+  SelectLanAddressRequest,
+  SetPinggyTokenRequest,
+  SetPinggyRegionRequest
 } from '../shared/remote-access'
 import { remoteAccessApplicationCommandContracts } from '../shared/remote-access'
 import type {
@@ -71,10 +77,12 @@ import type {
   DataRootValidationResult,
   DiscardMigratedCopyResult,
   MigrationOutcome,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
 } from '../shared/storage'
+import { clearNotebookCacheCommandContract } from '../shared/storage-commands'
 import type {
   AppInfo,
   UpdateApplyOptions,
@@ -89,7 +97,7 @@ import {
   type ApplicationCommandRegistrar
 } from './application-command-router'
 import type { BackgroundResultActivityOwner } from './background-result-delivery/ipc'
-import type { CallerContext } from './caller-context'
+import { requireLocalHumanCaller, type CallerContext } from './caller-context'
 import type { CliCommandOwner } from './cli-install/ipc'
 import type { GithubCommandOwner } from './github-ipc'
 import type { PdfStructureReader } from './literature/pdf-structure/reader'
@@ -155,6 +163,11 @@ const localFsCommands = Object.freeze({
   openPath: defineApplicationCommand<'local-fs:open-path', readonly [path: string], string>(
     'local-fs:open-path'
   ),
+  openInBrowser: defineApplicationCommand<
+    'local-fs:open-in-browser',
+    readonly [path: string],
+    void
+  >('local-fs:open-in-browser'),
   readPreview: defineApplicationCommand<
     'local-fs:read-preview',
     readonly [request: ReadArtifactPreviewRequest],
@@ -179,12 +192,12 @@ const logsCommands = Object.freeze({
   getStatus: defineApplicationCommand<'logs:get-status', readonly [], LogFileStatus>(
     'logs:get-status'
   ),
-  openFile: defineApplicationCommand<'logs:open-file', readonly [], OpenLogFileResult>(
+  openFile: defineApplicationCommand<'logs:open-file', readonly [name?: string], OpenLogFileResult>(
     'logs:open-file'
   ),
   revealInFolder: defineApplicationCommand<
     'logs:reveal-in-folder',
-    readonly [],
+    readonly [name?: string],
     RevealLogFileResult
   >('logs:reveal-in-folder')
 })
@@ -274,7 +287,27 @@ const remoteAccessCommands = Object.freeze({
     'remote-access:set-mode',
     readonly [request: SetRemoteAccessModeRequest],
     RemoteAccessSnapshot
-  >('remote-access:set-mode', remoteAccessApplicationCommandContracts.setMode)
+  >('remote-access:set-mode', remoteAccessApplicationCommandContracts.setMode),
+  refreshOffer: defineApplicationCommand<
+    'remote-access:refresh-offer',
+    readonly [],
+    RemoteAccessSnapshot
+  >('remote-access:refresh-offer', remoteAccessApplicationCommandContracts.refreshOffer),
+  selectLanAddress: defineApplicationCommand<
+    'remote-access:select-lan-address',
+    readonly [request: SelectLanAddressRequest],
+    RemoteAccessSnapshot
+  >('remote-access:select-lan-address', remoteAccessApplicationCommandContracts.selectLanAddress),
+  setPinggyToken: defineApplicationCommand<
+    'remote-access:set-pinggy-token',
+    readonly [request: SetPinggyTokenRequest],
+    RemoteAccessSnapshot
+  >('remote-access:set-pinggy-token', remoteAccessApplicationCommandContracts.setPinggyToken),
+  setPinggyRegion: defineApplicationCommand<
+    'remote-access:set-pinggy-region',
+    readonly [request: SetPinggyRegionRequest],
+    RemoteAccessSnapshot
+  >('remote-access:set-pinggy-region', remoteAccessApplicationCommandContracts.setPinggyRegion)
 })
 
 const reviewerCommands = Object.freeze({
@@ -317,6 +350,11 @@ const storageCommands = Object.freeze({
   cancelMigrate: defineApplicationCommand<'storage:cancel-migrate', readonly [], void>(
     'storage:cancel-migrate'
   ),
+  clearNotebookCache: defineApplicationCommand<
+    'storage:clear-notebook-cache',
+    readonly [],
+    NotebookCacheClearResult
+  >('storage:clear-notebook-cache', clearNotebookCacheCommandContract),
   commitAndRelaunch: defineApplicationCommand<
     'storage:commit-and-relaunch',
     readonly [request: StorageParentRequest],
@@ -432,6 +470,21 @@ const pdfStructureCommands = {
 }
 
 const localModelCommands = Object.freeze({
+  prepareTranscription: defineApplicationCommand<
+    'local-models:prepare-transcription',
+    readonly [string, DictationLanguage],
+    void
+  >('local-models:prepare-transcription'),
+  transcribe: defineApplicationCommand<
+    'local-models:transcribe',
+    readonly [string, string, DictationLanguage?, 'preview'?],
+    string
+  >('local-models:transcribe'),
+  cancelTranscription: defineApplicationCommand<
+    'local-models:cancel-transcription',
+    readonly [string],
+    void
+  >('local-models:cancel-transcription'),
   getSnapshot: defineApplicationCommand<
     'local-models:get-snapshot',
     readonly [capability?: LocalModelCapability],
@@ -439,7 +492,7 @@ const localModelCommands = Object.freeze({
   >('local-models:get-snapshot'),
   install: defineApplicationCommand<
     'local-models:install',
-    readonly [capability?: LocalModelCapability],
+    readonly [capability?: LocalModelCapability, attemptId?: string],
     LocalModelSnapshot
   >('local-models:install'),
   cancel: defineApplicationCommand<
@@ -451,7 +504,12 @@ const localModelCommands = Object.freeze({
     'local-models:remove',
     readonly [capability?: LocalModelCapability],
     LocalModelSnapshot
-  >('local-models:remove')
+  >('local-models:remove'),
+  setOcrLanguages: defineApplicationCommand<
+    'local-models:set-ocr-languages',
+    readonly [languages: readonly OcrLanguage[]],
+    LocalModelSnapshot
+  >('local-models:set-ocr-languages')
 })
 
 const backgroundResultCommands = Object.freeze({
@@ -554,6 +612,7 @@ type HostApplicationCommandDependencies = Readonly<{
     PdfStructureReader,
     'parse' | 'cancel' | 'readThumbnail' | 'clearCache' | 'readCached'
   >
+  dictation?: Pick<DictationOwner, 'prepare' | 'transcribe' | 'cancel'>
   localModels: LocalModelApi
   cli: CliCommandOwner
   github: GithubCommandOwner
@@ -565,6 +624,7 @@ type HostApplicationCommandDependencies = Readonly<{
     | 'listDrives'
     | 'listGrantedRoots'
     | 'openPath'
+    | 'openInBrowser'
     | 'readPreview'
     | 'removeGrantedRoot'
     | 'revealInFolder'
@@ -595,6 +655,10 @@ type HostApplicationCommandDependencies = Readonly<{
     | 'reject'
     | 'revoke'
     | 'revokeBrowsers'
+    | 'refreshOffer'
+    | 'selectLanAddress'
+    | 'setPinggyToken'
+    | 'setPinggyRegion'
   >
   reviewer: Pick<
     ReviewerCommandOwner,
@@ -622,6 +686,7 @@ type HostApplicationCommandDependencies = Readonly<{
       target?: RendererSessionPersistenceTarget
     ) => Promise<DataRootValidationResult>
     cancelMigrate: () => void
+    clearNotebookCache: () => Promise<NotebookCacheClearResult>
     commitAndRelaunch: (
       request: StorageParentRequest,
       target?: RendererSessionPersistenceTarget
@@ -689,6 +754,10 @@ const registerHostApplicationCommands = (
         localCommand(callerContext, 'local-fs:open-path', () =>
           dependencies.localFs.openPath(args[0])
         ),
+      'local-fs:open-in-browser': ({ args, callerContext }) =>
+        localCommand(callerContext, 'local-fs:open-in-browser', () =>
+          dependencies.localFs.openInBrowser(args[0])
+        ),
       'local-fs:read-preview': ({ args, callerContext }) =>
         localCommand(callerContext, 'local-fs:read-preview', () =>
           dependencies.localFs.readPreview(args[0])
@@ -709,11 +778,11 @@ const registerHostApplicationCommands = (
     scope.registerGroup(hostApplicationCommandGroups[3], {
       'logs:get-status': ({ callerContext }) =>
         localCommand(callerContext, 'logs:get-status', () => dependencies.logs.getStatus()),
-      'logs:open-file': ({ callerContext }) =>
-        localCommand(callerContext, 'logs:open-file', () => dependencies.logs.openFile()),
-      'logs:reveal-in-folder': ({ callerContext }) =>
+      'logs:open-file': ({ callerContext, args }) =>
+        localCommand(callerContext, 'logs:open-file', () => dependencies.logs.openFile(args[0])),
+      'logs:reveal-in-folder': ({ callerContext, args }) =>
         localCommand(callerContext, 'logs:reveal-in-folder', () =>
-          dependencies.logs.revealInFolder()
+          dependencies.logs.revealInFolder(args[0])
         )
     })
     scope.registerGroup(hostApplicationCommandGroups[4], {
@@ -790,6 +859,22 @@ const registerHostApplicationCommands = (
       'remote-access:set-mode': ({ args, callerContext }) => {
         requireDesktopCaller(callerContext)
         return dependencies.remoteAccess.setMode(args[0].mode)
+      },
+      'remote-access:refresh-offer': ({ callerContext }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.remoteAccess.refreshOffer()
+      },
+      'remote-access:select-lan-address': ({ args, callerContext }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.remoteAccess.selectLanAddress(args[0].address)
+      },
+      'remote-access:set-pinggy-token': ({ args, callerContext }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.remoteAccess.setPinggyToken(args[0].token)
+      },
+      'remote-access:set-pinggy-region': ({ args, callerContext }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.remoteAccess.setPinggyRegion(args[0].region)
       }
     })
     scope.registerGroup(hostApplicationCommandGroups[6], {
@@ -821,6 +906,10 @@ const registerHostApplicationCommands = (
       'storage:cancel-migrate': ({ callerContext }) =>
         localCommand(callerContext, 'storage:cancel-migrate', () =>
           dependencies.storage.cancelMigrate()
+        ),
+      'storage:clear-notebook-cache': ({ callerContext }) =>
+        localCommand(callerContext, 'storage:clear-notebook-cache', () =>
+          dependencies.storage.clearNotebookCache()
         ),
       'storage:commit-and-relaunch': ({ args, callerContext }) =>
         localCommand(callerContext, 'storage:commit-and-relaunch', () =>
@@ -883,44 +972,53 @@ const registerHostApplicationCommands = (
         )
     })
     scope.registerGroup(hostApplicationCommandGroups[9], {
-      'local-models:get-snapshot': ({ callerContext, args }) =>
-        localCommand(callerContext, 'local-models:get-snapshot', () =>
-          dependencies.localModels.getSnapshot(args[0])
+      'local-models:prepare-transcription': ({
+        callerContext,
+        callerLease,
+        args: [id, language]
+      }) =>
+        localCommand(callerContext, 'local-models:prepare-transcription', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.prepare(id, callerContext, callerLease, language)
+        }),
+      'local-models:transcribe': ({
+        callerContext,
+        callerLease,
+        args: [id, audio, language, mode]
+      }) =>
+        localCommand(callerContext, 'local-models:transcribe', () => {
+          if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+          return dependencies.dictation.transcribe(
+            id,
+            audio,
+            callerContext,
+            callerLease,
+            language,
+            mode
+          )
+        }),
+      'local-models:cancel-transcription': ({ callerContext, callerLease, args: [id] }) =>
+        localCommand(callerContext, 'local-models:cancel-transcription', () =>
+          dependencies.dictation?.cancel(id, callerContext, callerLease)
         ),
-      'local-models:install': ({ callerContext, args }) =>
-        localCommand(callerContext, 'local-models:install', () =>
-          dependencies.localModels.install(args[0])
-        ),
-      'local-models:cancel': ({ callerContext, args }) =>
-        localCommand(callerContext, 'local-models:cancel', () =>
-          dependencies.localModels.cancel(args[0])
-        ),
-      'local-models:remove': ({ callerContext, args }) =>
-        localCommand(callerContext, 'local-models:remove', () =>
-          dependencies.localModels.remove(args[0])
-        )
+      'local-models:get-snapshot': ({ args }) => dependencies.localModels.getSnapshot(args[0]),
+      'local-models:install': ({ args }) => dependencies.localModels.install(...args),
+      'local-models:cancel': ({ args }) => dependencies.localModels.cancel(args[0]),
+      'local-models:remove': ({ args }) => dependencies.localModels.remove(args[0]),
+      'local-models:set-ocr-languages': ({ args }) =>
+        dependencies.localModels.setOcrLanguages(args[0])
     })
     scope.registerGroup(hostApplicationCommandGroups[10], {
       'pdf-structure:read-cached': ({ callerContext, callerLease, args: [request] }) =>
-        localCommand(callerContext, 'pdf-structure:read-cached', () =>
-          dependencies.pdfStructure.readCached(request, callerContext, callerLease)
-        ),
+        dependencies.pdfStructure.readCached(request, callerContext, callerLease),
       'pdf-structure:parse': ({ callerContext, callerLease, args: [request] }) =>
-        localCommand(callerContext, 'pdf-structure:parse', () =>
-          dependencies.pdfStructure.parse(request, callerContext, callerLease)
-        ),
+        dependencies.pdfStructure.parse(request, callerContext, callerLease),
       'pdf-structure:cancel': ({ callerContext, callerLease, args: [requestId] }) =>
-        localCommand(callerContext, 'pdf-structure:cancel', () =>
-          dependencies.pdfStructure.cancel(requestId, callerContext, callerLease)
-        ),
+        dependencies.pdfStructure.cancel(requestId, callerContext, callerLease),
       'pdf-structure:read-thumbnail': ({ callerContext, callerLease, args: [request] }) =>
-        localCommand(callerContext, 'pdf-structure:read-thumbnail', () =>
-          dependencies.pdfStructure.readThumbnail(request, callerContext, callerLease)
-        ),
+        dependencies.pdfStructure.readThumbnail(request, callerContext, callerLease),
       'pdf-structure:clear-cache': ({ callerContext, callerLease }) =>
-        localCommand(callerContext, 'pdf-structure:clear-cache', () =>
-          dependencies.pdfStructure.clearCache(callerContext, callerLease)
-        )
+        dependencies.pdfStructure.clearCache(callerContext, callerLease)
     })
     scope.registerGroup(hostApplicationCommandGroups[11], {
       'background-result-delivery:session-activity': ({ args }) =>
@@ -950,15 +1048,16 @@ const registerHostApplicationCommands = (
     })
     scope.registerGroup(hostApplicationCommandGroups[14], {
       'specialist:get-handoff-events': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.getEvents(args[0])
       },
-      'specialist:retry-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
-        return dependencies.completionHandoff.retry(args[0])
+      'specialist:retry-handoff': async ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        const handoff = await dependencies.completionHandoff.retry(args[0])
+        return callerContext.surface === 'electron' ? handoff : undefined
       },
       'specialist:cancel-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.cancel(args[0])
       }
     })

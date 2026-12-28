@@ -45,6 +45,7 @@ import { ApplicationCallerLeaseRegistry } from './caller-lifecycle'
 import { createManagedPreviewOwnerRegistry } from './managed-preview-ipc'
 import { ManagedPreviewResources } from './managed-preview-resources'
 import { LocalFsService } from './local-fs/service'
+import { HeadlessTaskApi } from './web-service/task-api'
 import type { ManagedPreviewResource, ManagedPreviewRangeResult } from '../shared/preview-resources'
 
 const EMPTY_OWNER = Object.freeze({})
@@ -93,8 +94,17 @@ const project = (id: string): Project => ({
 const dependencies = (): ApplicationCommandCompositionDependencies =>
   ({
     pdfTranslation: EMPTY_OWNER,
+    sideChat: {
+      list: vi.fn(),
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn()
+    } as never,
     acp: EMPTY_OWNER,
-    notebook: EMPTY_OWNER,
+    notebook: {
+      workflows: { configureResourceReleaseGuard: vi.fn() }
+    } as unknown as ApplicationCommandCompositionDependencies['notebook'],
     notebookEnvironment: EMPTY_OWNER,
     notebookRuntime: EMPTY_OWNER,
     settingsCore: EMPTY_OWNER,
@@ -111,12 +121,25 @@ const dependencies = (): ApplicationCommandCompositionDependencies =>
     } as unknown as ApplicationCommandCompositionDependencies['specialist'],
     memory: EMPTY_OWNER,
     literature: EMPTY_OWNER,
+    schedules: {
+      history: vi.fn(),
+      summaries: vi.fn(),
+      get: vi.fn(),
+      create: vi.fn(),
+      delete: vi.fn(),
+      edit: vi.fn()
+    },
     bookmarks: EMPTY_OWNER,
     sessionReplay: EMPTY_OWNER,
     pdfAnnotations: EMPTY_OWNER,
     dataContent: EMPTY_OWNER,
+    speech: {
+      readSegment: vi.fn(),
+      cancel: vi.fn(),
+      close: vi.fn(async () => {})
+    } as never,
     host: EMPTY_OWNER
-  }) as ApplicationCommandCompositionDependencies
+  }) as unknown as ApplicationCommandCompositionDependencies
 
 const expectedLocalWebCommands = (): string[] =>
   RENDERER_CONTRACT_CATALOG.flatMap(({ channel, kind, surfaceInstallation }) =>
@@ -137,7 +160,7 @@ const expectedRemoteRejections = (): string[] =>
     channel !== null &&
     kind === 'method' &&
     surfaceInstallation.localWeb === 'web-rpc' &&
-    surfaceInstallation.remoteWeb === 'rejecting-stub'
+    surfaceInstallation.remoteWeb !== 'web-rpc'
       ? [channel]
       : []
   ).sort()
@@ -247,15 +270,22 @@ describe('application command composition', () => {
       'acp:respond-elicitation',
       'acp:respond-permission',
       'acp:respond-plan',
+      'acp:set-foreground-sessions',
       'bookmarks:create',
       'bookmarks:delete',
       'bookmarks:list',
       'bookmarks:resolve-pdf-source',
       'bookmarks:update-note',
+      'caseAttachments:close',
+      'caseAttachments:open',
+      'caseAttachments:progress',
+      'caseAttachments:read',
       'lifecycle:claim-runtime-writer',
       'literature:add-pdf',
       'literature:cancel-pdf-import',
+      'literature:cancel-related',
       'literature:citation-styles',
+      'literature:collect',
       'literature:complete-metadata',
       'literature:export-record',
       'literature:format-document',
@@ -268,13 +298,17 @@ describe('application command composition', () => {
       'literature:jobs',
       'literature:journals',
       'literature:lookup-metadata',
+      'literature:overview-batch',
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
+      'literature:study-snapshot',
       'literature:supplement-attachment',
       'literature:supplement-attachment-progress',
       'literature:supplements',
+      'literature:team',
       'literature:transact',
       'memory:clear-all',
       'memory:create-category',
@@ -297,14 +331,26 @@ describe('application command composition', () => {
       'pdf-structure:parse',
       'pdf-structure:read-cached',
       'pdf-structure:read-thumbnail',
+      'projects:cancel-prompt-optimization',
       'projects:create',
       'projects:delete',
       'projects:get',
       'projects:list',
       'projects:list-deletion-cleanup',
+      'projects:optimize-prompt',
+      'projects:record-optimization-event',
       'projects:retry-deletion-cleanup',
       'projects:update',
       'projects:update-archive',
+      'resource-recording:get-state',
+      'resource-recording:start',
+      'resource-recording:stop',
+      'schedules:create',
+      'schedules:delete',
+      'schedules:edit',
+      'schedules:get',
+      'schedules:history',
+      'schedules:list',
       'session-replay:get',
       'session-replay:get-selection-snapshot',
       'session-replay:list',
@@ -323,13 +369,24 @@ describe('application command composition', () => {
       'sessions:import-package',
       'sessions:inspect-diagnostics',
       'sessions:link-pdf-context',
+      'sessions:org-case-cancel-import',
+      'sessions:org-case-detail',
+      'sessions:org-case-import',
+      'sessions:org-cases-list',
       'sessions:package-operation',
+      'sessions:rename',
       'sessions:retry-runtime-terminal-commit',
       'sessions:set-delegation-policy',
+      'sessions:set-pinned',
       'sessions:unlink-pdf-context',
       'sessions:update-archive',
       'sessions:use-case-catalog',
+      'sessions:use-case-has-attachments',
+      'sessions:use-case-introduction',
       'settings:get-settings',
+      'speech:cancel-read-answer',
+      'speech:read-answer-pcm-chunk',
+      'speech:read-answer-segment',
       'tags:create',
       'tags:delete',
       'tags:reorder',
@@ -345,6 +402,42 @@ describe('application command composition', () => {
     const composition = createApplicationCommandComposition(dependencies())
 
     expect(composition.localWeb.commandNames()).toEqual(expectedLocalWebCommands())
+  })
+
+  it('admits paired Web Film controls and retains local-only export and deletion', async () => {
+    const composition = createApplicationCommandComposition(dependencies())
+    for (const name of [
+      'preview-resources:export-research-video',
+      'preview-resources:cancel-research-video-export',
+      'preview-resources:research-video-progress',
+      'research-video:active-sessions',
+      'research-video:remove'
+    ]) {
+      expect(composition.desktop.commandNames()).toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
+      expect(composition.remoteWeb.commandNames()).not.toContain(name)
+      expect(composition.task.commandNames()).not.toContain(name)
+    }
+    for (const name of [
+      'research-video:start',
+      'research-video:status',
+      'research-video:cancel',
+      'research-video:acquire-preview'
+    ]) {
+      expect(composition.desktop.commandNames()).toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
+      expect(composition.remoteWeb.commandNames()).toContain(name)
+      expect(composition.task.commandNames()).not.toContain(name)
+    }
+    for (const surface of [
+      composition.desktop,
+      composition.localWeb,
+      composition.remoteWeb,
+      composition.task
+    ]) {
+      expect(surface.commandNames()).not.toContain('research-video:progress')
+    }
+    await composition.dispose()
   })
 
   it('partitions remote Web dispatch from fail-closed pre-dispatch rejections', async () => {
@@ -420,8 +513,86 @@ describe('application command composition', () => {
         args: [request]
       })
     ).rejects.toThrow('identity')
+    inspect.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        source: 'artifact',
+        projectId: 'project-1',
+        fileId: 'different-file',
+        sessionId: 'session-1'
+      }
+    })
+    await expect(
+      composition.remoteWeb.invoke('managed-file-versions:inspect', {
+        ...invocation('remote'),
+        args: [{ source: 'artifact', fileId: 'file-1' }]
+      })
+    ).rejects.toThrow('identity')
     await composition.dispose()
   })
+
+  it.each([{}, { versionNumber: 2 }])(
+    'acquires HTML with selection %j through the real Task command view',
+    async (selection) => {
+      const identity = { source: 'artifact', fileId: 'file-1', ...selection }
+      const inspect = vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          projectId: 'project-1',
+          fileId: identity.fileId,
+          headVersionId: 'version-2',
+          selectedVersion: {
+            id: 'version-2',
+            versionNumber: 2,
+            fileId: identity.fileId,
+            displayName: 'report.html',
+            contentType: 'text/html'
+          }
+        }
+      })
+      const acquire = vi.fn().mockResolvedValue({
+        id: 'resource-1',
+        url: 'managed-preview://resource-1',
+        mimeType: 'text/html',
+        size: 42
+      })
+      const release = vi.fn()
+      const composition = createApplicationCommandComposition({
+        ...dependencies(),
+        dataContent: {
+          managedFileVersions: { inspect },
+          managedPreview: { acquire, release }
+        } as never
+      })
+      // Keep the production Task allowlist and router between the API and its service owners.
+      const tasks = new HeadlessTaskApi({ commands: composition.task, agent: {} as never })
+      try {
+        const acquired = await tasks.acquireArtifact(identity.fileId, selection)
+        expect(acquired).toMatchObject({
+          resourceId: 'resource-1',
+          url: 'managed-preview://resource-1',
+          name: 'report.html',
+          mimeType: 'text/html',
+          size: 42
+        })
+        expect(inspect).toHaveBeenCalledExactlyOnceWith(identity)
+        expect(acquire).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+          source: 'artifact',
+          projectId: 'project-1',
+          fileId: identity.fileId,
+          versionId: 'version-2',
+          mimeType: 'text/html'
+        })
+        await acquired.release()
+        expect(release).toHaveBeenCalledExactlyOnceWith(acquire.mock.calls[0][0], {
+          resourceId: 'resource-1'
+        })
+      } finally {
+        await tasks.dispose()
+        await composition.dispose()
+      }
+    }
+  )
 
   it.each([
     ['localWeb', 'web', 'local'],
@@ -457,7 +628,7 @@ describe('application command composition', () => {
         })
       ).resolves.toEqual({
         ok: true,
-        value: { ...value, canEdit: surface === 'electron', canDiff: surface === 'electron' }
+        value: { ...value, canEdit: location === 'local', canDiff: location === 'local' }
       })
       expect(inspect).toHaveBeenCalledWith(request)
       await composition.dispose()
@@ -486,6 +657,11 @@ describe('application command composition', () => {
       'settings:bootstrap',
       'cli:install',
       'settings:get-preflight',
+      'notebook-env:status',
+      'notebook-env:provision',
+      'settings:get-notebook-network-status',
+      'settings:install-notebook-network',
+      'notebook:memory-policy-state',
       'settings:list-skills',
       'settings:list-connectors',
       'settings:get-connector-detail',
@@ -502,10 +678,12 @@ describe('application command composition', () => {
       'projects:list',
       'projects:create',
       'projects:update',
+      'projects:update-archive',
       'projects:update-session-defaults',
       'settings:get-settings',
       'settings:set-agent-routing',
       'sessions:load-all',
+      'sessions:load-one',
       'sessions:save-session',
       'sessions:bind-task-session',
       'sessions:admit-task-turn',
@@ -513,6 +691,7 @@ describe('application command composition', () => {
       'sessions:settle-task-completion',
       'sessions:fail-task-run',
       'sessions:set-delegation-policy',
+      'sessions:update-archive',
       'sessions:update-configuration',
       'acp:get-plan-projection',
       'acp:respond-plan',
@@ -521,11 +700,12 @@ describe('application command composition', () => {
       'reviewer:run',
       'artifacts:finalize-run',
       'artifacts:resolve-version-descriptors',
+      'managed-file-versions:inspect',
       'preview-resources:acquire',
       'preview-resources:release'
     ])
     await expect(
-      composition.localWeb.invoke('sessions:export-conversation', invocation())
+      composition.task.invoke('sessions:export-conversation', invocation())
     ).rejects.toThrow(
       'Application command is unavailable in this view: sessions:export-conversation'
     )
@@ -832,6 +1012,101 @@ it('routes Task doctor prerequisites to the existing Settings owners', async () 
   )
   await composition.dispose()
 })
+
+it.each(['desktop', 'localWeb'] as const)(
+  'validates speech pulls and cancellation only on local surfaces: %s',
+  async (surface) => {
+    const requestId = crypto.randomUUID()
+    const messageId = 'message'
+    const first = { requestId, messageId, content: 'Read aloud.', sequence: 0 }
+    const next = { requestId, sequence: 1 }
+    const readSegment = vi.fn(async (_client: object, { sequence }: { sequence: number }) => ({
+      requestId,
+      messageId,
+      sequence,
+      audioBase64: 'AQ==',
+      isLast: sequence === 1
+    }))
+    const cancel = vi.fn()
+    const close = vi.fn(async () => {})
+    const composition = createApplicationCommandComposition({
+      ...dependencies(),
+      speech: { readSegment, cancel, close } as never
+    })
+    const caller = invocation()
+    const channel = 'speech:read-answer-segment'
+    for (const invalid of [
+      { ...first, content: 'a'.repeat(200001) },
+      { ...first, sequence: 1 },
+      { ...next, sequence: 0 },
+      { ...next, sequence: 128 }
+    ]) {
+      await expect(
+        composition[surface].invoke(channel, { ...caller, args: [invalid] })
+      ).rejects.toThrow()
+    }
+    for (const view of [composition.remoteWeb, composition.task]) {
+      expect(view.commandNames()).not.toContain(channel)
+      expect(view.commandNames()).not.toContain('speech:cancel-read-answer')
+    }
+    expect(readSegment).not.toHaveBeenCalled()
+    for (const request of [first, next]) {
+      await expect(
+        composition[surface].invoke(channel, { ...caller, args: [request] })
+      ).resolves.toMatchObject({ requestId, sequence: request.sequence })
+      expect(readSegment).toHaveBeenLastCalledWith(
+        caller.callerLease,
+        request,
+        caller.callerLease.signal
+      )
+    }
+    await composition[surface].invoke('speech:cancel-read-answer', { ...caller, args: [requestId] })
+    expect(cancel).toHaveBeenCalledWith(caller.callerLease, requestId)
+    await composition.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  }
+)
+
+it.each(['desktop', 'localWeb'] as const)(
+  'validates PCM speech pulls only on local surfaces: %s',
+  async (surface) => {
+    const requestId = crypto.randomUUID()
+    const messageId = 'message'
+    const readPcmChunk = vi.fn(async (_client: object, request: { sequence: number }) => ({
+      supported: true as const,
+      requestId,
+      messageId,
+      sequence: request.sequence,
+      pcmBase64: request.sequence === 0 ? 'AEA=' : '',
+      sampleRate: 24_000 as const,
+      channels: 1 as const,
+      isLast: request.sequence === 1
+    }))
+    const cancel = vi.fn()
+    const close = vi.fn(async () => {})
+    const composition = createApplicationCommandComposition({
+      ...dependencies(),
+      speech: { readPcmChunk, readSegment: vi.fn(), cancel, close } as never
+    })
+    const caller = invocation()
+    const first = { requestId, messageId, content: 'Read aloud.', sequence: 0 }
+    const next = { requestId, sequence: 1 }
+    for (const view of [composition.remoteWeb, composition.task]) {
+      expect(view.commandNames()).not.toContain('speech:read-answer-pcm-chunk')
+    }
+    await expect(
+      composition[surface].invoke('speech:read-answer-pcm-chunk', { ...caller, args: [first] })
+    ).resolves.toMatchObject({ supported: true, sequence: 0 })
+    await expect(
+      composition[surface].invoke('speech:read-answer-pcm-chunk', { ...caller, args: [next] })
+    ).resolves.toMatchObject({ supported: true, isLast: true })
+    expect(readPcmChunk).toHaveBeenCalledTimes(2)
+    await composition[surface].invoke('speech:cancel-read-answer', { ...caller, args: [requestId] })
+    expect(cancel).toHaveBeenCalledWith(caller.callerLease, requestId)
+    await composition.dispose()
+    expect(close).toHaveBeenCalledOnce()
+  }
+)
 
 it('validates bounded reference exports through the shared Web command boundary', async () => {
   const exported = { chunk: '{"title":"Reference"}', digest: 'a'.repeat(64) }
@@ -1305,14 +1580,20 @@ it('holds update admission through final saves and reopens only after update abo
 it('keeps real handoff admission held after renderer durability and releases it on abort or refusal', async () => {
   const composition = createApplicationCommandComposition(dependencies())
   const rootAbort = vi.fn()
+  const packageHandoffHeld = { current: false }
+  let packageActive = true
+  const session = { projectId: 'project', sessionId: 'session' }
+  const summary = { projectId: session.projectId, id: session.sessionId, title: 'Research' }
+  let activeSessions = [session]
+  const shutdownForUpdateGate = vi.fn(async () => ({ reaped: true }))
   let durable = true
   const handoff = await composeHandoff({
     holdUpdateAdmission: () => composition.holdUpdateAdmission(),
     declareElectronAdapter: vi.fn(),
     webSessionPersistenceFlush: {},
     settingsService: { hasActiveInstall: () => false, holdInstallAdmission: () => vi.fn() },
-    sessionPackageDesktopLifecycle: { isActive: () => false },
-    packageHandoffHeld: { current: false },
+    sessionPackageDesktopLifecycle: { isActive: () => packageActive },
+    packageHandoffHeld,
     getActiveDelegatedSessions: () => [],
     getActiveSideChatSessions: () => [],
     notebookLifecycle: {
@@ -1321,16 +1602,32 @@ it('keeps real handoff admission held after renderer durability and releases it 
     },
     runtime: {
       holdUpdateAdmission: () => rootAbort,
-      shutdownForUpdateGate: async () => ({ reaped: true }),
-      getQuitBlockingPromptSessions: () => []
+      shutdownForUpdateGate,
+      getQuitBlockingPromptSessions: () => activeSessions
     },
     sideChatRuntime: { suspendAll: async () => ({ reaped: true }), resumeAfterHandoff: vi.fn() },
     translate: (text: string) => text,
     confirmRendererDurability: async () => durable,
     notifyRendererDurabilityAborted: vi.fn(),
+    loadSessionSummaries: async () => [summary],
     modules: { add: async () => undefined }
   } as unknown as Parameters<typeof composeHandoff>[0])
-  await expect(handoff.prepareDesktopUpdate({ force: true })).resolves.toMatchObject({
+  await expect(handoff.prepareDesktopUpdate()).rejects.toThrow('Session package operation')
+  expect(packageHandoffHeld.current).toBe(false)
+  packageActive = false
+  await expect(handoff.prepareDesktopUpdate()).resolves.toMatchObject({
+    completed: false,
+    blockedBy: ['agent'],
+    blockedTasks: [{ ...session, kind: 'agent', title: summary.title }]
+  })
+  expect(packageHandoffHeld.current).toBe(false)
+  expect(shutdownForUpdateGate).not.toHaveBeenCalled()
+  expect(activeSessions).toEqual([session])
+  await expect(
+    composition.localWeb.invoke('acp:prompt', invocation()).catch((error) => error.message)
+  ).resolves.not.toBe('The local service is stopping.')
+  activeSessions = []
+  await expect(handoff.prepareDesktopUpdate()).resolves.toMatchObject({
     stopAuthorized: true
   })
   await expect(composition.localWeb.invoke('acp:prompt', invocation())).rejects.toMatchObject({
@@ -1350,4 +1647,114 @@ it('keeps real handoff admission held after renderer durability and releases it 
     composition.localWeb.invoke('acp:prompt', invocation()).catch((error) => error.message)
   ).resolves.not.toBe('The local service is stopping.')
   await composition.dispose()
+})
+
+it.each(
+  (['electron', 'localWeb', 'remoteWeb'] as const).flatMap((surface) =>
+    (['literature:related', 'literature:lookup-metadata'] as const).map((channel) => ({
+      surface,
+      channel
+    }))
+  )
+)('cancels $channel within its caller lease through $surface', async ({ surface, channel }) => {
+  const entered = Promise.withResolvers<AbortSignal>()
+  const related = vi.fn(async (_request: unknown, signal: AbortSignal) => {
+    entered.resolve(signal)
+    await new Promise<void>((_resolve, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    )
+  })
+  const composition = createApplicationCommandComposition({
+    ...dependencies(),
+    literature: { related, lookupMetadata: related } as never
+  })
+  const call = invocation(surface === 'remoteWeb' ? 'remote' : 'local')
+  const requestId = '11111111-1111-4111-8111-111111111111'
+  const request = {
+    requestId,
+    itemId: 'paper',
+    expectedMetadataRevision: 1,
+    direction: 'references'
+  }
+  try {
+    const lookup = composition[surface].invoke(channel, {
+      ...call,
+      args: channel === 'literature:related' ? [request] : ['pmid:123', requestId]
+    })
+    const rejected = expect(lookup).rejects.toThrow()
+    const signal = await entered.promise
+    const other = {
+      ...call,
+      callerContext: { ...call.callerContext, leaseId: 'other' },
+      callerLease: { ...call.callerLease, leaseId: 'other' }
+    }
+    await composition[surface].invoke('literature:cancel-related', {
+      ...other,
+      args: [{ requestId }]
+    })
+    expect(signal.aborted).toBe(false)
+    await composition[surface].invoke('literature:cancel-related', {
+      ...call,
+      args: [{ requestId }]
+    })
+    expect(signal.aborted).toBe(true)
+    await rejected
+    const nextId = '22222222-2222-4222-8222-222222222222'
+    await composition[surface].invoke('literature:cancel-related', {
+      ...call,
+      args: [{ requestId: nextId }]
+    })
+    await expect(
+      composition[surface].invoke('literature:related', {
+        ...call,
+        args: [{ ...request, requestId: nextId }]
+      })
+    ).rejects.toThrow()
+    await expect(
+      composition[surface].invoke('literature:lookup-metadata', {
+        ...call,
+        args: ['pmid:123', nextId]
+      })
+    ).rejects.toThrow()
+    expect(related).toHaveBeenCalledTimes(1)
+    await expect(
+      composition[surface].invoke('literature:cancel-related', {
+        ...call,
+        args: [{ requestId: '../invalid' }]
+      })
+    ).rejects.toThrow()
+  } finally {
+    await composition.dispose()
+  }
+})
+
+it('shares citation lookup capacity with callers that omit the request ID', async () => {
+  const release = Promise.withResolvers<void>()
+  const lookupMetadata = vi.fn(async () => {
+    await release.promise
+    throw new Error('Provider unavailable')
+  })
+  const composition = createApplicationCommandComposition({
+    ...dependencies(),
+    literature: { lookupMetadata } as never
+  })
+  const invoke = (requestId?: string): Promise<unknown> =>
+    composition.localWeb.invoke('literature:lookup-metadata', {
+      ...invocation(),
+      args: requestId ? ['pmid:123', requestId] : ['pmid:123']
+    })
+  const active = Promise.allSettled(Array.from({ length: 200 }, () => invoke()))
+  try {
+    await vi.waitFor(() => expect(lookupMetadata).toHaveBeenCalledTimes(200))
+    await expect(invoke(crypto.randomUUID())).rejects.toThrow('Too many active citation requests.')
+    await expect(invoke()).rejects.toThrow('Too many active citation requests.')
+    release.resolve()
+    await active
+    await expect(invoke()).rejects.toThrow('Provider unavailable')
+    expect(lookupMetadata).toHaveBeenCalledTimes(201)
+  } finally {
+    release.resolve()
+    await active
+    await composition.dispose()
+  }
 })

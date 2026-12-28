@@ -1,29 +1,43 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ApplicationModuleBuilder } from '../application-runtime'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { CODEX_SHARED_PROVIDER_ID, CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings'
+import {
+  CODEX_SHARED_PROVIDER_ID,
+  CODEX_SUBSCRIPTION_PROVIDER_ID
+} from '../../shared/settings-runtime'
 import { RestrictedInferenceRunner } from '../acp/restricted-inference-runner'
 import { SessionDetailsModelOwner } from '../settings/session-details-model-owner'
 import { composeSessionSurfaces } from '../composition/session-surfaces'
+
+const persistenceHandlers = vi.hoisted(() => ({ loadOne: vi.fn() }))
 
 // Keep unrelated surface installation outside this feature's behavioral boundary.
 vi.mock('../desktop-surface-declarations', () => ({ createSpecialistElectronSurface: vi.fn() }))
 vi.mock('../specialist/application-commands', () => ({ createSpecialistApplicationOwner: vi.fn() }))
 vi.mock('../session-persistence/ipc', () => ({
   withSessionDeletionCleanup: (operation: unknown) => operation,
-  createSessionPersistenceHandlersWithAttributionAuthority: vi.fn()
+  createSessionPersistenceHandlersWithAttributionAuthority: vi.fn(() => persistenceHandlers)
 }))
 vi.mock('../runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  persistenceHandlers.loadOne = vi.fn()
+  vi.restoreAllMocks()
+})
 
-it.each([
-  { type: 'codex-isolated', status: 'queued' },
-  { type: 'codex-shared', status: 'queued' },
-  { type: 'codex-isolated', status: 'failed' },
-  { type: 'codex-shared', status: 'failed' }
-] as const)(
-  'generates $status Session details through the composed $type subscription runner',
-  async ({ type, status }) => {
+it.each(
+  (
+    [
+      { type: 'codex-isolated', status: 'queued' },
+      { type: 'codex-shared', status: 'queued' },
+      { type: 'codex-isolated', status: 'failed' },
+      { type: 'codex-shared', status: 'failed' }
+    ] as const
+  ).flatMap((entry) =>
+    (['codex', 'open-science-agent'] as const).map((frameworkId) => ({ ...entry, frameworkId }))
+  )
+)(
+  'generates $status Session details through the composed $frameworkId/$type subscription runner',
+  async ({ type, status, frameworkId }) => {
     const providerId =
       type === 'codex-shared' ? CODEX_SHARED_PROVIDER_ID : CODEX_SUBSCRIPTION_PROVIDER_ID
     let session: PersistedChatSession = {
@@ -35,7 +49,7 @@ it.each([
       status: 'idle',
       createdAt: 1,
       updatedAt: 1,
-      agentFrameworkId: 'codex',
+      agentFrameworkId: frameworkId,
       agentModel: 'model',
       agentConfiguration: { providerId, model: 'model', reasoningEffort: 'high' },
       sessionDetailsSource: 'fallback',
@@ -63,13 +77,20 @@ it.each([
       repository: {
         getSettings: async () => ({
           version: 2,
-          providers: [{ id: providerId, type, name: 'Codex' }],
-          sessionDetailsModel: { mode: 'inherit', reasoningEffort: 'high' }
+          providers: [{ id: providerId, type, name: 'Codex' }]
+          // Exercise the default inherited details-model configuration.
         })
       },
       providers: {
         resolveRuntimeTarget: vi.fn(() => {
-          throw new Error('Subscription must retain its native route.')
+          if (frameworkId === 'codex') throw new Error('Subscription must retain its native route.')
+          return {
+            providerId,
+            providerType: type,
+            effectiveModel: 'model',
+            apiEndpoints: ['responses'],
+            frameworkCompatible: true
+          }
         })
       },
       backendResolver: { captureConfiguredSelection: vi.fn() }
@@ -77,13 +98,20 @@ it.each([
     const run = vi.spyOn(RestrictedInferenceRunner.prototype, 'run').mockResolvedValue({
       text: '{"title":"Proteins","description":"Investigate proteins"}',
       stopReason: 'end_turn',
-      frameworkId: 'codex',
+      frameworkId,
       model: 'model'
     })
     const modules: ApplicationModuleBuilder = {
       add: async (dependencies, create) => (await create(dependencies)).capability
     }
     const publish = vi.fn()
+    const sessionPersistenceBackend = {
+      deleteSession: vi.fn(),
+      list: vi.fn(),
+      loadOne: vi.fn(async ({ projectId, sessionId }: { projectId: string; sessionId: string }) =>
+        projectId === session.projectId && sessionId === session.id ? session : undefined
+      )
+    }
     const { sessionDetailsOwner } = await composeSessionSurfaces({
       modules,
       configRoot: process.cwd(),
@@ -92,10 +120,7 @@ it.each([
       settingsService: {
         admitSessionDetailsExecutionTarget: (value: PersistedChatSession) => models.admit(value)
       },
-      sessionPersistenceBackend: {
-        deleteSession: vi.fn(),
-        loadAll: async () => ({ sessions: [session] })
-      },
+      sessionPersistenceBackend,
       sessionPersistenceCoordinator: {
         mutateSessionDetailsAuthority: async (
           _projectId: string,
@@ -110,16 +135,17 @@ it.each([
       specialistService: { subscribe: vi.fn() }
     } as unknown as Parameters<typeof composeSessionSurfaces>[0])
     try {
-      await sessionDetailsOwner.start()
+      await sessionDetailsOwner.start([])
+      await sessionDetailsOwner.recoverSession(session)
       await vi.waitFor(() => expect(session.sessionDetailsGeneration?.status).toBe('succeeded'))
       expect(run).toHaveBeenCalledOnce()
       expect(run).toHaveBeenCalledWith(
         expect.objectContaining({
           target: {
-            frameworkId: 'codex',
+            frameworkId,
             providerId,
             model: { kind: 'required', id: 'model' },
-            reasoningEffort: 'high'
+            reasoningEffort: 'low'
           }
         })
       )
@@ -132,3 +158,71 @@ it.each([
     }
   }
 )
+
+it('starts Session Details without hydrating the startup catalog', async () => {
+  let sessionModule:
+    | {
+        start: () => Promise<void>
+        dispose: () => Promise<void>
+      }
+    | undefined
+  const modules: ApplicationModuleBuilder = {
+    add: async (dependencies, create) => {
+      const module = await create(dependencies)
+      if (module.name === 'session-details')
+        sessionModule = {
+          start: module.start as () => Promise<void>,
+          dispose: module.dispose as () => Promise<void>
+        }
+      return module.capability
+    }
+  }
+  const loadOne = vi.fn()
+  persistenceHandlers.loadOne = loadOne
+  const { sessionDetailsOwner, sessionPersistenceHandlers } = await composeSessionSurfaces({
+    modules,
+    configRoot: process.cwd(),
+    surfaceAdapters: [],
+    applicationEvents: { publish: vi.fn() },
+    settingsService: {},
+    messageAttributionAuthority: {},
+    sessionPersistenceBackend: {
+      deleteSession: vi.fn(),
+      list: vi.fn(async () => ({ sessions: [] })),
+      loadOne: vi.fn()
+    },
+    sessionPersistenceCoordinator: {
+      mutateSessionDetailsAuthority: vi.fn()
+    },
+    specialistService: { subscribe: vi.fn() },
+    composition: { phase: vi.fn() }
+  } as unknown as Parameters<typeof composeSessionSurfaces>[0])
+  const start = vi.spyOn(sessionDetailsOwner, 'start')
+  const recover = vi.spyOn(sessionDetailsOwner, 'recoverSession').mockResolvedValue()
+  const opened: PersistedChatSession = {
+    id: 'opened',
+    projectId: 'project',
+    title: 'Opened',
+    cwd: '/workspace',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  loadOne.mockResolvedValue(opened)
+  await sessionModule!.start()
+  expect(start).toHaveBeenCalledExactlyOnceWith([])
+  await expect(
+    sessionPersistenceHandlers.loadOne({ projectId: opened.projectId, sessionId: opened.id })
+  ).resolves.toBe(opened)
+  expect(recover).not.toHaveBeenCalled()
+  await expect(
+    sessionPersistenceHandlers.loadOne({
+      projectId: opened.projectId,
+      sessionId: opened.id,
+      recoverSessionDetails: true
+    })
+  ).resolves.toBe(opened)
+  await vi.waitFor(() => expect(recover).toHaveBeenCalledWith(opened))
+  await sessionModule!.dispose()
+})

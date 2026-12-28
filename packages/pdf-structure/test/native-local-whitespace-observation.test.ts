@@ -2,7 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { nativeWhitespaceGaps, splitPdfNumericRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 it.each([false, true])(
   'observes only the matched native glyph span while preserving a real space glyph (%s)',

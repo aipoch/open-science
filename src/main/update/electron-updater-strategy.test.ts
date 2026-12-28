@@ -1,8 +1,25 @@
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import * as protection from './installation-protection'
+import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
-import { UPDATE_INSTALLATION_REQUIRED } from '../../shared/update'
+import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { windowsDownloadPreference } from './windows-background-download'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { Logger } from '@aipoch/diagnostics/node'
 import { ElectronUpdaterStrategy, type ElectronUpdaterDeps } from './electron-updater-strategy'
@@ -17,6 +34,10 @@ afterEach(() => clearApplicationShutdownTrigger())
 // The default autoUpdater is never exercised here (every test injects a FakeUpdater); mock the module
 // so importing the strategy doesn't pull a real Electron runtime into the test process. A stub
 // CancellationToken stands in for the real class so the default token factory works in download().
+vi.mock('electron', async (load) => {
+  const electron = await load<typeof import('electron')>()
+  return { ...electron, app: { ...electron.app, quit: vi.fn(), relaunch: vi.fn() } }
+})
 vi.mock('electron-updater', () => ({
   AppImageUpdater: class {},
   DebUpdater: class {},
@@ -110,6 +131,325 @@ const createStrategy = (deps: ElectronUpdaterDeps): ElectronUpdaterStrategy =>
   new ElectronUpdaterStrategy({ platform: 'darwin', arch: 'arm64', ...deps })
 
 describe('ElectronUpdaterStrategy', () => {
+  it.each([true, false])(
+    'rechecks and retries a recovered installer offline (relaunch=%s)',
+    async (relaunch) => {
+      const root = await mkdtemp(join(tmpdir(), 'windows-retry-'))
+      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const localPath = join(root, 'setup.exe')
+      await writeFile(localPath, 'cached installer')
+      const updater = new FakeUpdater()
+      const executeInstall = vi.fn(async () => {})
+      const showItemInFolder = vi.fn()
+      const prepareInstallHandoff = vi.fn(async () => ({
+        operationId: 'retry-operation',
+        handoff: vi.fn(),
+        cancel: vi.fn()
+      }))
+      const strategy = createStrategy({
+        prepareInstallHandoff,
+        recheckInstall: async () => ({ reason: undefined }),
+        platform: 'win32',
+        updater,
+        executeInstall,
+        showItemInFolder,
+        currentVersion: '1.0.0',
+        retryInstaller: {
+          state: 'ready',
+          current: '1.0.0',
+          latest: '1.1.0',
+          localPath,
+          retryInstallation: true
+        }
+      })
+      expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
+      expect(await strategy.revealInstaller()).toBe('revealed')
+      expect(showItemInFolder).toHaveBeenCalledWith(localPath)
+      expect(executeInstall).not.toHaveBeenCalled()
+      expect(await strategy.recheck()).toMatchObject({
+        state: 'ready',
+        localPath,
+        retryInstallation: true
+      })
+      await strategy.apply({ relaunch })
+      expect(prepareInstallHandoff).toHaveBeenCalledTimes(relaunch ? 1 : 0)
+      expect(executeInstall).toHaveBeenCalledWith(
+        expect.objectContaining({ localPath, retryInstallation: true }),
+        expect.objectContaining({ relaunch }),
+        relaunch ? 'retry-operation' : undefined
+      )
+      expect(updater.downloadUpdate).not.toHaveBeenCalled()
+      expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    'success',
+    'invalid-pair',
+    'handoff-failure',
+    'invalid-signature',
+    'target-changed',
+    'candidate-changed'
+  ] as const)(
+    'uses an admitted signed macOS patch and preserves ZIP fallback (%s)',
+    async (scenario) => {
+      const updater = new FakeUpdater()
+      const directory = await mkdtemp(join(tmpdir(), 'mac-sparkle-strategy-'))
+      onTestFinished(() => rm(directory, { recursive: true, force: true }))
+      const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+      const signed = (b: Buffer): string => sign(null, b, privateKey).toString('base64')
+      const hash = (b: Buffer): string => createHash('sha512').update(b).digest('base64')
+      const patch = Buffer.from('patch')
+      const zip = Buffer.from('larger complete ZIP')
+      const file = {
+        url: 'releases/0.3.0/aipoch-open-science-0.3.0-mac-arm64.zip',
+        sha512: hash(zip),
+        size: zip.length,
+        sparkleDelta: {
+          from: '0.2.0',
+          sourceBuild: '2',
+          targetBuild: '3',
+          size: patch.length,
+          signature: signed(patch),
+          zipSignature: signed(zip),
+          sha512: hash(patch),
+          pairSignature: signed(
+            Buffer.from(
+              JSON.stringify([
+                '0.2.0',
+                '0.3.0',
+                scenario === 'invalid-pair' ? 'x64' : 'arm64',
+                '2',
+                '3',
+                hash(zip),
+                hash(patch)
+              ])
+            )
+          )
+        }
+      }
+      const request = vi.fn(async () => new Response(new Uint8Array(patch)))
+      const source = join(directory, 'installed.app')
+      await mkdir(source)
+      const currentVersion = join(source, 'version')
+      await writeFile(currentVersion, '0.2.0')
+      const applyDelta = vi.fn(async (target: string, input: string) => {
+        expect(await readFile(input)).toEqual(patch)
+        await mkdir(target)
+      })
+      const verifyBundle = vi.fn(async (path: string) => {
+        expect((await stat(path)).isDirectory()).toBe(true)
+      })
+      const exchange = vi.fn(() => {
+        if (scenario === 'handoff-failure') throw new Error('Replacement failed')
+      })
+      const admission = vi
+        .spyOn(protection, 'replaceInstallationIfIdle')
+        .mockImplementation(async (_options, { verify, commit }) => {
+          await verify?.()
+          commit()
+        })
+      onTestFinished(() => admission.mockRestore())
+      const sparkle = new MacSparkleUpdate(
+        Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64'),
+        directory,
+        'arm64',
+        source,
+        { exchange, allowedProcessIds: () => [] },
+        request,
+        applyDelta,
+        verifyBundle
+      )
+      const recoverInstall = vi.fn(async () => ({}))
+      const beforeInstallHandoff = vi.fn(async () => {})
+      const strategy = createStrategy({
+        updater,
+        currentVersion: '0.2.0',
+        fetchImpl: offlineFetch(),
+        macSparkle: sparkle,
+        downloadPreference: Promise.resolve({ enabled: true, setEnabled: vi.fn() }),
+        recoverInstall,
+        beforeInstallHandoff
+      })
+      updater.checkForUpdates.mockImplementation(async () => {
+        updater.emit('update-available', { version: '0.3.0', files: [file] })
+      })
+      updater.runDownload = async () => {
+        updater.emit('update-downloaded', {
+          version: '0.3.0',
+          files: [file],
+          downloadedFile: join(directory, 'update.zip')
+        })
+      }
+      await strategy.check()
+      expect(strategy.getBackgroundDownloadOffer()).toBe(strategy.getStatus())
+      const ready = await strategy.downloadInBackground('0.3.0')
+      expect(ready.state).toBe('ready')
+      if (scenario === 'invalid-pair') {
+        expect(request).not.toHaveBeenCalled()
+        expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+        return
+      }
+      expect(await strategy.getInstaller()).toMatchObject({
+        fileName: 'Open-Science.app',
+        format: 'app'
+      })
+      expect(applyDelta).toHaveBeenCalledOnce()
+      expect(verifyBundle).toHaveLastResolvedWith(undefined)
+      expect(admission).not.toHaveBeenCalled()
+      expect(await sparkle.prepare('0.3.0', new AbortController().signal)).toBe(ready.localPath)
+      if (
+        scenario === 'invalid-signature' ||
+        scenario === 'target-changed' ||
+        scenario === 'candidate-changed'
+      ) {
+        verifyBundle.mockImplementationOnce(async (path) => {
+          if (scenario === 'invalid-signature') throw new Error('Invalid prepared signature')
+          if (scenario === 'target-changed') {
+            const changed = new Date(0)
+            await utimes(source, changed, changed)
+          } else {
+            await rename(path, path + '.verified')
+            await mkdir(path)
+          }
+        })
+        await expect(sparkle.install('0.3.0')).rejects.toThrow(
+          scenario === 'invalid-signature'
+            ? 'Invalid prepared signature'
+            : 'Prepared installation changed before replacement'
+        )
+        expect(exchange).not.toHaveBeenCalled()
+        expect(await readFile(currentVersion, 'utf8')).toBe('0.2.0')
+        return
+      }
+      // A metadata-only change on first macOS launch must not invalidate the installed directory.
+      if (process.platform !== 'win32') await chmod(source, 0o700)
+      await strategy.apply({ relaunch: false })
+      expect(applyDelta).toHaveBeenCalledOnce()
+      expect(beforeInstallHandoff.mock.invocationCallOrder[0]).toBeLessThan(
+        exchange.mock.invocationCallOrder[0]
+      )
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          href: `https://statics.aipoch.com/open-science/app/stable/${file.url}.from-0.2.0.delta`
+        }),
+        expect.anything()
+      )
+      if (scenario === 'success') {
+        expect(exchange).toHaveBeenCalledExactlyOnceWith(ready.localPath, source)
+        expect(updater.quitAndInstall).not.toHaveBeenCalled()
+      } else {
+        expect(recoverInstall).toHaveBeenCalledOnce()
+        expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+        expect(beforeInstallHandoff).toHaveBeenCalledTimes(2)
+        expect(updater.quitAndInstall).toHaveBeenCalledOnce()
+      }
+    }
+  )
+  it('honors persisted opt-out, cancels an owned transfer, and keeps manual download available', async ({
+    onTestFinished
+  }) => {
+    const updater = new FakeUpdater()
+    const profile = await mkdtemp(join(tmpdir(), 'update-preference-'))
+    onTestFinished(() => rm(profile, { recursive: true, force: true }))
+    const preference = windowsDownloadPreference(profile)
+    expect(preference.enabled).toBe(true)
+    preference.setEnabled(false)
+    const strategy = createStrategy({
+      updater,
+      downloadPreference: Promise.resolve(windowsDownloadPreference(profile)),
+      fetchImpl: offlineFetch()
+    })
+    await strategy.check()
+    await strategy.downloadInBackground('0.3.0')
+    expect(updater.downloadUpdate).not.toHaveBeenCalled()
+    await strategy.setAutomaticDownloads(true)
+    expect(windowsDownloadPreference(profile).enabled).toBe(true)
+    const transfer = Promise.withResolvers<void>()
+    updater.runDownload = () => transfer.promise
+    const pending = strategy.downloadInBackground('0.3.0')
+    expect(strategy.getStatus()).toMatchObject({ state: 'downloading', backgroundDownload: true })
+    expect(await strategy.setAutomaticDownloads(false)).toMatchObject({
+      state: 'available',
+      automaticDownloads: false
+    })
+    expect(updater.downloadUpdate.mock.calls[0][0]?.cancelled).toBe(true)
+    transfer.resolve()
+    await pending
+    await strategy.setAutomaticDownloads(true)
+    await strategy.check()
+    expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
+    await strategy.download()
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('publishes Windows readiness only after the next-launch installer is prepared', async () => {
+    const updater = new FakeUpdater()
+    const directory = await mkdtemp(join(tmpdir(), 'windows-next-launch-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const installer = join(directory, 'setup.exe')
+    await writeFile(installer, 'downloaded installer')
+    const started = Promise.withResolvers<void>()
+    const receipt = Promise.withResolvers<void>()
+    const broadcast = vi.fn()
+    const stageForNextLaunch = vi.fn(async () => {
+      started.resolve()
+      await receipt.promise
+    })
+    const strategy = createStrategy({
+      updater,
+      platform: 'win32',
+      currentVersion: '0.2.0',
+      broadcast,
+      downloadPreference: Promise.resolve({
+        enabled: true,
+        setEnabled: vi.fn(),
+        stageForNextLaunch
+      }),
+      fetchImpl: offlineFetch()
+    })
+    updater.runDownload = async () => {
+      updater.emit('update-downloaded', {
+        version: '0.3.0',
+        downloadedFile: installer,
+        files: [{ url: 'setup.exe', sha512: 'checksum' }]
+      })
+    }
+    await strategy.check()
+    const download = strategy.downloadInBackground('0.3.0')
+    await started.promise
+    try {
+      expect(strategy.getStatus().state).toBe('downloading')
+      expect(await strategy.getInstaller()).toBeNull()
+      expect((await strategy.apply()).state).toBe('downloading')
+      expect(broadcast).not.toHaveBeenCalledWith(
+        'update:status',
+        expect.objectContaining({ state: 'ready' })
+      )
+    } finally {
+      receipt.resolve()
+    }
+    expect(await download).toMatchObject({ state: 'ready', latest: '0.3.0' })
+    expect(await strategy.getInstaller()).toMatchObject({ fileName: 'setup.exe', format: 'exe' })
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+  })
+
+  it('retries a failed background transfer after a fresh check offers the same version', async () => {
+    const updater = new FakeUpdater()
+    updater.downloadUpdate.mockRejectedValueOnce(new Error('Connection interrupted'))
+    const strategy = createStrategy({
+      updater,
+      downloadPreference: Promise.resolve({ enabled: true, setEnabled: vi.fn() }),
+      fetchImpl: offlineFetch()
+    })
+    await strategy.check()
+    expect((await strategy.downloadInBackground('0.3.0')).state).toBe('error')
+    expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
+    await strategy.check()
+    expect((await strategy.downloadInBackground('0.3.0')).state).toBe('ready')
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['up-to-date', 'error'])(
     'releases a waiting download after a provider check returns %s',
     async (outcome) => {
@@ -1657,28 +1997,64 @@ describe('Windows native installer handoff', () => {
     }
   )
 
-  it('cancels the prepared profile handoff when final preparation fails', async () => {
-    const updater = new FakeUpdater()
-    const handoff = vi.fn()
-    const cancel = vi.fn()
-    const executeInstall = vi.fn()
-    const strategy = new ElectronUpdaterStrategy({
-      updater,
-      platform,
-      broadcast: vi.fn(),
-      executeInstall,
-      beforeInstallHandoff: async () => {
-        throw new Error('Preparation failed')
-      },
-      prepareInstallHandoff: async () => ({ operationId: 'test-operation', handoff, cancel })
-    })
-    await markUpdateReady(strategy, updater)
-    await strategy.apply()
-    expect(cancel).toHaveBeenCalledOnce()
-    expect(handoff).not.toHaveBeenCalled()
-    expect(executeInstall).not.toHaveBeenCalled()
-    expect(updater.quitAndInstall).not.toHaveBeenCalled()
-  })
+  it.each([false, true])(
+    'logs and cancels a refused final profile handoff (foreign process: %s)',
+    async (foreignProcess) => {
+      const updater = new FakeUpdater()
+      const handoff = vi.fn()
+      const cancel = vi.fn()
+      const executeInstall = vi.fn()
+      const log = createLogSpy()
+      const failure = foreignProcess
+        ? new UpdateLifecycleError(
+            'installation-busy',
+            'Another process is using this installation.',
+            {
+              phase: 'stopped',
+              runtime: 'stopped-clean',
+              installation: 'unchanged',
+              canCancel: true,
+              canRecover: true,
+              canRetryInstall: false,
+              detail: 'foreign-process',
+              blockingProcesses: [{ pid: 123 }]
+            }
+          )
+        : new Error('Preparation failed')
+      const strategy = new ElectronUpdaterStrategy({
+        updater,
+        platform,
+        broadcast: vi.fn(),
+        executeInstall,
+        log,
+        beforeInstallHandoff: async () => {
+          throw failure
+        },
+        prepareInstallHandoff: async () => ({ operationId: 'test-operation', handoff, cancel })
+      })
+      await markUpdateReady(strategy, updater)
+      await strategy.apply()
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(handoff).not.toHaveBeenCalled()
+      expect(executeInstall).not.toHaveBeenCalled()
+      expect(updater.quitAndInstall).not.toHaveBeenCalled()
+      expect(diagnosticRecords(log)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            operation: 'update-apply',
+            outcome: 'failed',
+            reason: foreignProcess ? 'installation-busy' : 'install-failed',
+            ...(foreignProcess ? { detail: 'foreign-process', blockingProcesses: '123' } : {})
+          })
+        ])
+      )
+      if (foreignProcess)
+        expect(strategy.getStatus()).toMatchObject({
+          reason: 'installation-busy',
+          recovery: (failure as UpdateLifecycleError).recovery
+        })
+    }
+  )
 
   it('does not prepare a successor profile for non-relaunching updates', async () => {
     const updater = new FakeUpdater()
@@ -1804,6 +2180,71 @@ describe('read-only installation update admission', () => {
     expect(await cancelling).toMatchObject({ outcome: 'cancelled', reason: undefined })
     expect(strategy.getStatus().outcome).toBe('cancelled')
     expect(updater.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same candidate while another profile or research delays restarting', async () => {
+    const updater = new FakeUpdater()
+    const prepareInstall = vi
+      .fn()
+      .mockResolvedValue(undefined)
+      .mockRejectedValueOnce(
+        new UpdateLifecycleError(
+          'installation-busy',
+          'Another service is using this installation.',
+          {
+            detail: 'other-runtime',
+            phase: 'preparing',
+            runtime: 'running',
+            installation: 'unchanged',
+            canCancel: true,
+            canRecover: false,
+            canRetryInstall: false
+          }
+        )
+      )
+    const installGate = vi
+      .fn()
+      .mockResolvedValue({ completed: true, reaped: true })
+      .mockResolvedValueOnce({
+        completed: false,
+        reaped: false,
+        blockedBy: ['agent'],
+        canForce: true
+      })
+    const strategy = createStrategy({ updater, platform: 'darwin', prepareInstall, installGate })
+    await strategy.check()
+    const candidate = { latest: '0.3.0', localPath: '/cached/update.zip', artifactSha512: 'digest' }
+    updater.runDownload = async () => {
+      updater.emit('update-downloaded', {
+        version: candidate.latest,
+        downloadedFile: candidate.localPath,
+        files: [{ url: 'https://cdn/update.zip', sha512: candidate.artifactSha512 }]
+      })
+    }
+    await markUpdateReady(strategy, updater)
+
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      state: 'ready',
+      reason: 'installation-busy',
+      recovery: { detail: 'other-runtime' }
+    })
+    expect(installGate).not.toHaveBeenCalled()
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      state: 'ready',
+      reason: 'active-work',
+      recovery: undefined
+    })
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+
+    expect(await strategy.apply()).toMatchObject({
+      ...candidate,
+      reason: undefined,
+      canForce: undefined
+    })
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce()
+    expect(updater.quitAndInstall).toHaveBeenCalledOnce()
   })
 })
 

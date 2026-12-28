@@ -3,14 +3,12 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { proveNativeCaptionRaisedGlyphOwnership } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-raised-glyphs.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-raised-glyphs.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 function fixture(): {
   table: { cropRect: number[] }

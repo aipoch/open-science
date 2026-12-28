@@ -17,7 +17,8 @@ import {
 import codexNativeModelInstructions from './codex-native-model-instructions.md?raw'
 import { terminateProcessTree } from '../process-tree'
 import { CODEX_VERSION } from '../settings/managed-codex'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings'
+import { writeAgentConfigFiles } from '../settings/agent-config-files'
+import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 
 const fakeChild = new EventEmitter() as ChildProcessWithoutNullStreams
 afterEach(async () => {
@@ -222,6 +223,8 @@ describe('codexFramework', () => {
       expect(await readFile(join(runtimeHome, 'auth.json'), 'utf8')).toContain('secret')
       const configToml = await readFile(join(runtimeHome, 'config.toml'), 'utf8')
       expect(configToml).toContain('cli_auth_credentials_store = "file"')
+      expect(configToml).toContain('features.plugins = false')
+      expect(configToml).toContain('features.remote_plugin = false')
       expect(configToml).toContain('model_provider = "subscription-route"')
       expect(configToml).not.toContain('mcp_servers')
       expect(configToml).not.toContain('unsafe-tool')
@@ -316,7 +319,7 @@ describe('codexFramework', () => {
       expect(prepared.env.CODEX_HOME).toBe(runtimeHome)
       expect(existsSync(join(runtimeHome, 'auth.json'))).toBe(false)
       expect(await readFile(join(runtimeHome, 'config.toml'), 'utf8')).toBe(
-        'cli_auth_credentials_store = "ephemeral"\n'
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\n'
       )
     } finally {
       await rm(root, { recursive: true, force: true })
@@ -413,7 +416,9 @@ describe('codexFramework', () => {
         remote_plugin: false,
         code_mode: {
           direct_only_tool_namespaces:
-            index === 2 ? ['mcp__skills', 'mcp__open_science_plan'] : ['mcp__skills']
+            index === 2
+              ? ['mcp__skills', 'mcp__open_science_plan', 'mcp__open_science_schedule']
+              : ['mcp__skills']
         },
         shell_tool: false
       }))
@@ -428,6 +433,43 @@ describe('codexFramework', () => {
     ['win32', 'powershell']
   ] as const)('reports the %s command shell as %s', (platform, shellDialect) => {
     expect(createCodexFramework({ platform }).commandShellDialect).toBe(shellDialect)
+  })
+
+  it('publishes a complete startup config while concurrent providers prepare the same home', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'codex-startup-'))
+    try {
+      const framework = createCodexFramework()
+      const files = Array.from(
+        { length: 8 },
+        (_, index) =>
+          framework.prepareModelConfig(
+            {
+              type: 'custom',
+              apiEndpoints: ['responses'],
+              baseUrl: 'https://gateway.example/v1/responses',
+              model: 'gpt-coding',
+              key: 'test-' + index
+            },
+            { storageRoot, executablePath: '/runtime/codex-acp', nativeVersion: CODEX_VERSION }
+          ).configFiles![0]
+      )
+      const { path, content } = files[0]
+      expect(content).toContain('features.plugins = false\nfeatures.remote_plugin = false\n')
+      expect(content).toContain('thread_unload_delay_secs = 0')
+      await mkdir(join(storageRoot, 'codex'), { recursive: true })
+      const previous = 'cli_auth_credentials_store = "ephemeral"\n'
+      await writeFile(path, previous)
+      await Promise.all(
+        files.map(async (file) => {
+          expect(file).toEqual(files[0])
+          expect([previous, content]).toContain(await readFile(path, 'utf8'))
+          await writeAgentConfigFiles([file])
+          expect(await readFile(path, 'utf8')).toBe(content)
+        })
+      )
+    } finally {
+      await rm(storageRoot, { recursive: true, force: true })
+    }
   })
 
   it('configures an isolated Responses provider without serializing its key', () => {
@@ -460,7 +502,9 @@ describe('codexFramework', () => {
     })
     expect(config.configFiles?.[0]).toEqual({
       path: join('/data', 'codex', 'config.toml'),
-      content: 'cli_auth_credentials_store = "ephemeral"\n',
+      content:
+        'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+      contentAddressed: true,
       mode: 0o600
     })
     const modelCatalogFile = config.configFiles?.[1]
@@ -486,7 +530,7 @@ describe('codexFramework', () => {
     })
   })
 
-  it.each(['gpt-5.4', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'])(
+  it.each(['gpt-5.5', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna'])(
     'keeps bundled metadata for trusted official model %s',
     (model) => {
       const framework = createCodexFramework()
@@ -510,7 +554,9 @@ describe('codexFramework', () => {
       expect(config.configFiles).toEqual([
         {
           path: join('/data', 'codex', 'config.toml'),
-          content: 'cli_auth_credentials_store = "ephemeral"\n',
+          content:
+            'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+          contentAddressed: true,
           mode: 0o600
         }
       ])
@@ -524,7 +570,7 @@ describe('codexFramework', () => {
       vendorId: 'openai' as const,
       apiEndpoints: ['responses' as const],
       baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-5.4',
+      model: 'gpt-5.5',
       key: 'sk-plaintext-secret'
     }
     const config = framework.prepareModelConfig(activeProvider, {
@@ -543,7 +589,7 @@ describe('codexFramework', () => {
   it.each([
     ['gpt-6-astra', '0.144.6'],
     ['gpt-6.1-sol', '0.144.6'],
-    ['gpt-6.1-sol', CODEX_VERSION]
+    ['gpt-5.4', CODEX_VERSION]
   ])('adds local metadata for unbundled official model %s on Codex %s', (model, nativeVersion) => {
     const framework = createCodexFramework()
     const config = framework.prepareModelConfig(
@@ -590,7 +636,7 @@ describe('codexFramework', () => {
         type: 'custom',
         apiEndpoints: ['responses'],
         baseUrl: 'https://api.openai.com/v1/responses',
-        model: 'gpt-5.4',
+        model: 'gpt-5.5',
         key: 'sk-plaintext-secret'
       },
       {
@@ -604,7 +650,9 @@ describe('codexFramework', () => {
     expect(config.configFiles).toEqual([
       {
         path: join('/data', 'codex', 'config.toml'),
-        content: 'cli_auth_credentials_store = "ephemeral"\n',
+        content:
+          'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n',
+        contentAddressed: true,
         mode: 0o600
       }
     ])
@@ -703,7 +751,11 @@ describe('codexFramework', () => {
       developer_instructions: 'Stable bridge guidance.',
       features: {
         code_mode: {
-          direct_only_tool_namespaces: ['mcp__skills', 'mcp__open_science_plan']
+          direct_only_tool_namespaces: [
+            'mcp__skills',
+            'mcp__open_science_plan',
+            'mcp__open_science_schedule'
+          ]
         }
       },
       model_context_window: 128_000,
@@ -718,7 +770,9 @@ describe('codexFramework', () => {
     })
     // The bridge aliases its app-owned namespaced notebook tools, so no Codex tool-deferral override
     // belongs in config.toml.
-    expect(config.configFiles?.[0]?.content).toBe('cli_auth_credentials_store = "ephemeral"\n')
+    expect(config.configFiles?.[0]?.content).toBe(
+      'features.plugins = false\nfeatures.remote_plugin = false\ncli_auth_credentials_store = "ephemeral"\nthread_unload_delay_secs = 0\n'
+    )
     expect(config.authentication).toBeUndefined()
     expect(config.sessionModel).toBe(CODEX_BRIDGE_MODEL)
     expect(config.providerConfiguration).toEqual({
@@ -1263,59 +1317,65 @@ describe('codexFramework', () => {
     })
   })
 
-  it.each([
-    ['ask', 'read-only'],
-    ['auto', 'agent'],
-    ['full', 'agent-full-access']
-  ] as const)('maps the %s profile to Codex mode %s', (profile, modeId) => {
-    const framework = createCodexFramework()
-    const modes = {
-      currentModeId: 'agent',
-      availableModes: ['read-only', 'agent', 'agent-full-access'].map((id) => ({ id, name: id }))
-    }
-
-    expect(framework.mapPermissionProfile(profile, modes)).toMatchObject({
-      modeId,
-      state: {
-        selectedProfile: profile,
-        effectiveProfile: profile,
-        currentModeId: modeId,
-        fullAccessAvailable: true
-      }
-    })
-  })
-
-  it('fails closed when Codex does not advertise the read-only mode required by Ask', () => {
-    const framework = createCodexFramework()
-
-    expect(() =>
-      framework.mapPermissionProfile('ask', {
-        currentModeId: 'agent',
-        availableModes: [{ id: 'agent', name: 'Agent' }]
-      })
-    ).toThrow(/not available: ask/i)
-  })
-
-  it('uses conservative review when Codex does not advertise its native Auto mode', () => {
-    const framework = createCodexFramework()
-
-    expect(
-      framework.mapPermissionProfile('auto', {
-        currentModeId: 'agent-full-access',
-        availableModes: [
-          { id: 'read-only', name: 'Read only' },
-          { id: 'agent-full-access', name: 'Full access' }
-        ]
-      })
-    ).toMatchObject({
-      modeId: 'read-only',
-      state: {
-        effectiveProfile: 'auto',
+  it.each(['ask', 'auto', 'full'] as const)(
+    'keeps the %s profile on native read-only',
+    (profile) => {
+      const framework = createCodexFramework()
+      const modes = {
         currentModeId: 'read-only',
-        autoReviewStrategy: 'conservative'
+        availableModes: ['read-only', 'workspace-write', 'agent', 'agent-full-access'].map(
+          (id) => ({
+            id,
+            name: id
+          })
+        )
       }
-    })
-  })
+
+      const mapped = framework.mapPermissionProfile(profile, modes)
+      expect(mapped.modeId).toBeUndefined()
+      expect(mapped).toMatchObject({
+        state: {
+          selectedProfile: profile,
+          effectiveProfile: profile,
+          currentModeId: 'read-only',
+          fullAccessAvailable: true
+        }
+      })
+      if (profile === 'auto') expect(mapped.state.autoReviewStrategy).toBe('conservative')
+    }
+  )
+
+  it.each(['ask', 'auto', 'full'] as const)(
+    'fails closed for %s without native read-only',
+    (profile) => {
+      const framework = createCodexFramework()
+
+      expect(() =>
+        framework.mapPermissionProfile(profile, {
+          currentModeId: 'agent',
+          availableModes: ['agent', 'workspace-write', 'agent-full-access'].map((id) => ({
+            id,
+            name: id
+          }))
+        })
+      ).toThrow(/not available/i)
+      expect(() => framework.mapPermissionProfile(profile, undefined)).toThrow(/not available/i)
+    }
+  )
+
+  it.each(['agent', 'workspace-write', 'agent-full-access'])(
+    'corrects a resumed %s session before use',
+    (currentModeId) => {
+      const modes = {
+        currentModeId,
+        availableModes: ['read-only', currentModeId].map((id) => ({ id, name: id }))
+      }
+      expect(createCodexFramework().mapPermissionProfile('full', modes)).toMatchObject({
+        modeId: 'read-only',
+        state: { effectiveProfile: 'full', currentModeId: 'read-only', fullAccessAvailable: true }
+      })
+    }
+  )
 
   it('runs an app-managed JavaScript adapter with Electron as Node', () => {
     const spawnProcess = vi.fn().mockReturnValue(fakeChild)
@@ -1369,6 +1429,7 @@ describe('codexFramework', () => {
         OPENAI_API_KEY: 'inherited-openai-key',
         CODEX_API_KEY: 'inherited-codex-key',
         CODEX_PATH: '/untrusted/codex',
+        INITIAL_AGENT_MODE: 'agent-full-access',
         CODEX_CONFIG: '{"untrusted":true}'
       },
       spawnProcess
@@ -1378,6 +1439,7 @@ describe('codexFramework', () => {
       executablePath: '/usr/local/bin/codex-acp',
       env: {
         CODEX_HOME: '/data/codex',
+        INITIAL_AGENT_MODE: 'workspace-write',
         CODEX_API_KEY: 'app-key',
         CODEX_CONFIG: '{"app":true}'
       },
@@ -1386,6 +1448,8 @@ describe('codexFramework', () => {
 
     const env = spawnProcess.mock.calls[0][2].env as NodeJS.ProcessEnv
     expect(env).toMatchObject({
+      INITIAL_AGENT_MODE: 'read-only',
+      CODEX_ACP_PROMPT_SUGGESTIONS: 'false',
       PATH: expect.stringContaining('/isolated-parent-bin'),
       CODEX_HOME: '/data/codex',
       CODEX_API_KEY: 'app-key',
@@ -1414,7 +1478,7 @@ describe('codexFramework', () => {
         CODEX_HOME: '/data/codex-subscription',
         HTTP_PROXY: 'http://system-proxy.example.test:3128',
         HTTPS_PROXY: 'http://system-proxy.example.test:3128',
-        NO_PROXY: 'localhost,127.0.0.1,::1'
+        NO_PROXY: 'system-bypass.example.test'
       },
       args: []
     })
@@ -1423,9 +1487,11 @@ describe('codexFramework', () => {
     expect(env).toMatchObject({
       HTTP_PROXY: 'http://system-proxy.example.test:3128',
       HTTPS_PROXY: 'http://system-proxy.example.test:3128',
-      NO_PROXY: 'localhost,127.0.0.1,::1'
+      NO_PROXY: expect.stringContaining('system-bypass.example.test')
     })
     expect(env.ALL_PROXY).toBeUndefined()
+    expect(env.NO_PROXY?.split(',')).toContain('127.0.0.1')
+    expect(env.no_proxy).toBe(env.NO_PROXY)
     expect(env.NO_PROXY).not.toContain('stale-bypass.example.test')
 
     framework.spawn({
@@ -1438,8 +1504,29 @@ describe('codexFramework', () => {
     expect(directEnv.HTTP_PROXY).toBeUndefined()
     expect(directEnv.HTTPS_PROXY).toBeUndefined()
     expect(directEnv.ALL_PROXY).toBeUndefined()
-    expect(directEnv.NO_PROXY).toBeUndefined()
+    expect(directEnv.NO_PROXY?.split(',')).toContain('127.0.0.1')
+    expect(directEnv.NO_PROXY).not.toContain('stale-bypass.example.test')
+    expect(directEnv.no_proxy).toBe(directEnv.NO_PROXY)
   })
+
+  it.each(['inherit', undefined] as const)(
+    'keeps loopback direct without explicit proxy variables on Windows (mode %s)',
+    (proxyEnvironmentMode) => {
+      const spawnProcess = vi.fn().mockReturnValue(fakeChild)
+      const framework = createCodexFramework({ platform: 'win32', sourceEnv: {}, spawnProcess })
+      framework.spawn({
+        executablePath: 'codex-acp.exe',
+        proxyEnvironmentMode,
+        env: { no_proxy: 'existing.internal' },
+        args: []
+      })
+      const env = spawnProcess.mock.calls[0][2].env as NodeJS.ProcessEnv
+      expect(env.NO_PROXY?.split(',')).toEqual(
+        expect.arrayContaining(['existing.internal', '127.0.0.1'])
+      )
+      expect(env.no_proxy).toBe(env.NO_PROXY)
+    }
+  )
 
   it('preserves inherited proxies when subscription proxy resolution fails', () => {
     const spawnProcess = vi.fn().mockReturnValue(fakeChild)
@@ -1461,8 +1548,10 @@ describe('codexFramework', () => {
 
     expect(spawnProcess.mock.calls[0][2].env).toMatchObject({
       HTTPS_PROXY: 'http://inherited-proxy.example.test:3128',
-      NO_PROXY: 'inherited-bypass.example.test'
+      NO_PROXY: expect.stringContaining('inherited-bypass.example.test')
     })
+    expect(spawnProcess.mock.calls[0][2].env.NO_PROXY).toContain('127.0.0.1')
+    expect(spawnProcess.mock.calls[0][2].env.no_proxy).toContain('127.0.0.1')
   })
 })
 

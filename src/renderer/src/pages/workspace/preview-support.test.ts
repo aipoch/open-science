@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getPreviewFormat,
   getPreviewFormatForFile,
+  hasPreviewRenderer,
   getPreviewThumbnailReadEncoding
 } from './preview-support'
 
@@ -16,6 +17,9 @@ describe('preview support format detection', () => {
     ['svg', undefined, 'image'],
     ['tif', undefined, 'tiff'],
     ['tiff', undefined, 'tiff'],
+    ['mp4', undefined, 'video'],
+    ['m4v', 'application/octet-stream', 'video'],
+    ['webm', undefined, 'video'],
     ['iqtree', undefined, 'text'],
     ['nwk', undefined, 'text'],
     ['state', undefined, 'text'],
@@ -66,6 +70,8 @@ describe('preview support format detection', () => {
     ['image/png', 'image'],
     ['image/tiff', 'tiff'],
     ['image/x-tiff', 'tiff'],
+    ['video/mp4', 'video'],
+    ['video/webm', 'video'],
     ['text/markdown', 'markdown'],
     ['chemical/x-pdb', 'pdb'],
     ['chemical/x-mdl-rxnfile', 'molecule'],
@@ -82,6 +88,7 @@ describe('preview support format detection', () => {
 
   it('falls back to unknown for unsupported extensions and legacy Word documents', () => {
     expect(getPreviewFormat('zip', 'application/zip')).toBe('unknown')
+    expect(getPreviewFormat('avi', 'video/x-msvideo')).toBe('unknown')
     expect(getPreviewFormat('doc')).toBe('unknown')
     expect(
       getPreviewFormat(
@@ -99,6 +106,9 @@ describe('preview support format detection', () => {
   })
 
   it('derives the preview format from source-neutral file metadata', () => {
+    expect(hasPreviewRenderer({ name: 'data', mimeType: 'text/csv' })).toBe(true)
+    expect(hasPreviewRenderer({ name: 'plot.constructor' })).toBe(false)
+    expect(hasPreviewRenderer({ name: 'example.zip' })).toBe(false)
     expect(getPreviewFormatForFile({ name: 'results.csv', mimeType: 'text/plain' })).toBe('csv')
     expect(getPreviewFormatForFile({ name: 'analysis.treefile' })).toBe('text')
     expect(getPreviewFormatForFile({ name: 'analysis.R' })).toBe('code')

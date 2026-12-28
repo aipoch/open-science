@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
+import { win32 } from 'node:path'
 
 import type { DarwinProcessIdentity, DarwinProcessTable } from '@aipoch/process-tree-native'
 
@@ -16,6 +17,7 @@ export type ProcessTreeLogger = { error: (message: string, error?: unknown) => v
 // caller that must guarantee released file handles (the update-install gate) can refuse to proceed.
 export type ProcessTreeKillResult = {
   reaped: boolean
+  candidateSamples?: DarwinCandidateObservation[]
   diagnostics?: {
     failureCategory:
       | 'leader-identity-unavailable'
@@ -27,11 +29,6 @@ export type ProcessTreeKillResult = {
     ambiguousIdentityCount: number
   }
 }
-
-type OwnedPosixProcessGroup = Readonly<{
-  kind: 'owned-posix-process-group'
-  id: number
-}>
 
 type PosixProcessIdentity = Readonly<{
   pid: number
@@ -49,16 +46,43 @@ type PosixProcessTable = Readonly<{
   complete: boolean
 }>
 
+type DarwinCandidateObservation = {
+  pid: number
+  birthToken: string
+  parentBirthToken?: string
+  pgid: number
+  sid: number
+  coalitionId?: string
+  leaderCoalitionId?: string
+  observedAt: number
+  origin: 'leader-group' | 'orphan-session'
+  reason:
+    | 'marker-unreadable'
+    | 'identity-unavailable'
+    | 'exited'
+    | 'pid-reused'
+    | 'permission-denied'
+    | 'group-identity-unconfirmed'
+}
+
 type PosixProcessTracker = {
   leaderPid: number
-  // undefined until the first complete sample, null once that sample proves the leader was already
-  // absent. Null is permanent: a later process with the same pid is an unowned replacement.
-  leaderIdentity: PosixProcessIdentity | null | undefined
+  // Null permanently records missing spawn-time proof; later samples cannot adopt a reused pid.
+  leaderIdentity: PosixProcessIdentity | null
   identities: Map<number, PosixProcessIdentity>
   // A failed environment read is an unresolved observation about this exact birth identity, not
   // evidence of ownership and not a permanent failure of every later snapshot. Retain vanished
   // candidates: disappearance alone does not prove that they left no escaped descendants.
-  ambiguousIdentities: Map<string, PosixProcessIdentity>
+  ambiguousIdentities: Map<
+    string,
+    PosixProcessIdentity & { observation: DarwinCandidateObservation }
+  >
+  // Negative evidence applies to a kernel birth identity. Carry it between snapshots even
+  // when a later read of the same exiting process can no longer return its coalition.
+  foreignBirths: Set<string>
+  // A census can already be in flight when a sibling is spawned. Its absence from that older
+  // table cannot invalidate the direct spawn receipt, even if the sibling has since exited.
+  peerLeaderBirths: Set<string>
   complete: boolean
   ownershipToken: string | undefined
 }
@@ -80,22 +104,12 @@ export const createPosixProcessTreeOwnership = (
   return { env: { ...(env ?? process.env), [PROCESS_TREE_OWNERSHIP_ENV]: token }, token }
 }
 
-// A detached POSIX child is the leader of a private process group whose stable id is its spawn pid.
-// Keep that ownership receipt on the child handle so teardown can still address the group after the
-// leader exits and its descendants are reparented. Unregistered children retain PPID-tree teardown.
-const ownedPosixProcessGroups = new WeakMap<ChildProcess, OwnedPosixProcessGroup>()
 const trackedPosixProcessTrees = new WeakMap<ChildProcess, PosixProcessTracker>()
 const activePosixProcessTrackers = new Set<PosixProcessTracker>()
 let ownershipSampleTimer: NodeJS.Timeout | undefined
 let ownershipSampling: Promise<PosixProcessTable> | undefined
 let ownershipResampleRequested = false
 let ownershipSampleBurstDeadline = 0
-
-export const registerOwnedPosixProcessGroup = (child: ChildProcess): void => {
-  const groupId = child.pid
-  if (groupId === undefined || !Number.isSafeInteger(groupId) || groupId <= 0) return
-  ownedPosixProcessGroups.set(child, { kind: 'owned-posix-process-group', id: groupId })
-}
 
 // File replacement must wait for confirmed tree teardown, not the adapter's close event.
 const processTreeReapCallbacks = new WeakMap<ChildProcess, () => void>()
@@ -127,6 +141,24 @@ export const capturePosixProcessTreeIdentity = (
   child: ChildProcess
 ): PosixProcessIdentity | undefined =>
   trackedPosixProcessTrees.get(child)?.leaderIdentity ?? undefined
+
+// Read only the original tracker's proven members. This never performs a fresh process census or
+// adopts a numeric pid supplied by a renderer, and is not a capability to signal those processes.
+export const ownedPosixProcessIdentities = (
+  child: ChildProcess
+): {
+  identities: ReadonlyArray<{ pid: number; birthToken: string }>
+  complete: boolean
+} => {
+  const tracker = trackedPosixProcessTrees.get(child)
+  if (!tracker?.leaderIdentity) return { identities: [], complete: false }
+  return {
+    identities: [...tracker.identities.values()].flatMap((identity) =>
+      identity.birthToken ? [{ pid: identity.pid, birthToken: identity.birthToken }] : []
+    ),
+    complete: tracker.complete && tracker.ambiguousIdentities.size === 0
+  }
+}
 
 // Upper bound for awaiting a direct child's real exit (POSIX) or taskkill's own completion (Windows).
 // Bounded so a wedged process can never hang app teardown; the caller (before-quit) also time-bounds
@@ -227,8 +259,8 @@ const waitUntil = (condition: () => boolean, ms: number): Promise<boolean> =>
         resolve(false)
         return
       }
-      const timer = setTimeout(poll, Math.min(PROCESS_GROUP_POLL_MS, remaining))
-      timer.unref?.()
+      // Awaited teardown retains its bounded poll after the direct child handle closes.
+      setTimeout(poll, Math.min(PROCESS_GROUP_POLL_MS, remaining))
     }
     poll()
   })
@@ -550,20 +582,63 @@ const samePosixIdentity = (
   actual.pid === expected.pid &&
   actual.birthToken === expected.birthToken
 
-const ownsRecordedLinuxLeaderGroup = (
+function rememberDarwinForeignProcesses(
   tracker: PosixProcessTracker,
-  table: PosixProcessTable
-): boolean => {
-  if (process.platform !== 'linux') return false
-  const leader = tracker.leaderIdentity
-  if (!leader || !table.complete) return false
-  const currentLeader = table.processes.get(tracker.leaderPid)
-  if (currentLeader) return samePosixIdentity(leader, currentLeader)
-  // Preserve the established Linux group-receipt behavior. Darwin does not use this numeric-only
-  // fallback because a later session can reuse the dead leader's pid/group id.
-  return [...table.processes.values()].some(
-    ({ pgid, sid }) => pgid === tracker.leaderPid && sid === tracker.leaderPid
-  )
+  table: PosixProcessTable,
+  childrenByParentBirth: Map<string, PosixProcessIdentity[]>
+): void {
+  const leader = tracker.leaderIdentity!
+  const previous = tracker.foreignBirths
+  const leaderOrder = BigInt(leader.birthOrder!)
+  const live = new Set<string>()
+  const roots = [...previous, ...tracker.peerLeaderBirths]
+  for (const candidate of table.processes.values()) {
+    const birth = candidate.birthToken
+    if (
+      !birth ||
+      tracker.ambiguousIdentities.has(birth) ||
+      samePosixIdentity(candidate, tracker.identities.get(candidate.pid))
+    )
+      continue
+    if (previous.has(birth) || tracker.peerLeaderBirths.has(birth)) live.add(birth)
+    else if (
+      candidate.birthOrder &&
+      BigInt(candidate.birthOrder) > leaderOrder &&
+      leader.coalitionId &&
+      candidate.coalitionId &&
+      candidate.coalitionId !== leader.coalitionId
+    ) {
+      live.add(birth)
+      roots.push(birth)
+    }
+  }
+  // Positive ancestry from an independently spawned sibling or foreign coalition also covers
+  // a descendant that later becomes an orphan in our coalition. A missing marker never does.
+  while (roots.length) {
+    for (const child of childrenByParentBirth.get(roots.pop()!) ?? []) {
+      const birth = child.birthToken
+      if (
+        !birth ||
+        live.has(birth) ||
+        tracker.ambiguousIdentities.has(birth) ||
+        samePosixIdentity(child, tracker.identities.get(child.pid))
+      )
+        continue
+      live.add(birth)
+      roots.push(birth)
+    }
+  }
+  tracker.foreignBirths = live
+}
+
+function unavailableDarwinIdentity(pid: number): DarwinCandidateObservation['reason'] {
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return 'exited'
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') return 'permission-denied'
+  }
+  return 'identity-unavailable'
 }
 
 const captureTrackedDescendants = (
@@ -586,15 +661,6 @@ const captureTrackedDescendants = (
     }
   }
   const observedLeader = table.processes.get(tracker.leaderPid)
-  if (tracker.leaderIdentity === undefined) {
-    if (observedLeader === undefined) {
-      tracker.complete = false
-      tracker.leaderIdentity = null
-      return
-    }
-    tracker.leaderIdentity = observedLeader
-    tracker.identities.set(tracker.leaderPid, observedLeader)
-  }
   const roots = new Set<number>()
   if (samePosixIdentity(tracker.leaderIdentity, observedLeader)) roots.add(tracker.leaderPid)
   for (const identity of tracker.identities.values()) {
@@ -664,6 +730,8 @@ const captureTrackedDescendants = (
     const leaderBirthOrder = tracker.leaderIdentity.birthOrder
       ? BigInt(tracker.leaderIdentity.birthOrder)
       : undefined
+    if (leaderBirthOrder !== undefined)
+      rememberDarwinForeignProcesses(tracker, table, childrenByParentBirth)
     for (const candidate of table.processes.values()) {
       if (
         leaderBirthOrder === undefined ||
@@ -676,6 +744,7 @@ const captureTrackedDescendants = (
       if (candidateBirthOrder <= leaderBirthOrder) continue
 
       const birthToken = candidate.birthToken!
+      if (tracker.foreignBirths.has(birthToken)) continue
       // parentBirthToken supplies positive ancestry evidence above, but never negative evidence:
       // XNU pinsertchild(..., in_exec) can replace p_puniqueid with launchd's identity when an
       // orphan execs. Even a parent generation older than our leader cannot exclude this candidate.
@@ -703,40 +772,37 @@ const captureTrackedDescendants = (
         continue
       }
 
-      if (!binding) {
-        tracker.ambiguousIdentities.set(birthToken, candidate)
-        continue
+      const record = (reason: DarwinCandidateObservation['reason']): void => {
+        if (tracker.ambiguousIdentities.has(birthToken)) return
+        tracker.ambiguousIdentities.set(birthToken, {
+          ...candidate,
+          observation: {
+            pid: candidate.pid,
+            birthToken,
+            parentBirthToken: candidate.parentBirthToken,
+            pgid: candidate.pgid,
+            sid: candidate.sid,
+            coalitionId: candidate.coalitionId,
+            leaderCoalitionId: tracker.leaderIdentity?.coalitionId,
+            observedAt: Date.now(),
+            origin: sameLeaderGroup ? 'leader-group' : 'orphan-session',
+            reason
+          }
+        })
       }
-      // Ordinary descendants retain the leader's resource coalition across fork, exec and
-      // reparenting. The native snapshot brackets its coalition read with matching kernel birth
-      // identities. Use that evidence directly: a second read can race with an external service's
-      // exit/PID reuse and turn proven nonownership into permanent evidence debt.
-      // Never use a later observation to discharge an already ambiguous historical identity.
-      const leaderCoalition = tracker.leaderIdentity.coalitionId
-      if (
-        !tracker.ambiguousIdentities.has(birthToken) &&
-        leaderCoalition &&
-        candidate.coalitionId &&
-        candidate.coalitionId !== leaderCoalition
-      ) {
-        continue
-      }
-      const ownershipToken = binding.getDarwinEnvironmentValue(
+      const ownershipToken = binding?.getDarwinEnvironmentValue(
         candidate.pid,
         PROCESS_TREE_OWNERSHIP_ENV
       )
       // The environment query and process table are separate observations. Revalidate the kernel
       // identity before trusting a matching marker; a reused PID never transfers ownership.
-      const current = binding.getDarwinProcess(candidate.pid)
-      if (
-        ownershipToken === null ||
-        !current ||
-        !samePosixIdentity(candidate, normalizeDarwinProcess(current))
-      ) {
-        tracker.ambiguousIdentities.set(birthToken, candidate)
+      const current = binding?.getDarwinProcess(candidate.pid)
+      if (!current || !samePosixIdentity(candidate, normalizeDarwinProcess(current))) {
+        record(current ? 'pid-reused' : unavailableDarwinIdentity(candidate.pid))
         continue
       }
-      if (ownershipToken === tracker.ownershipToken) {
+      if (ownershipToken == null) record('marker-unreadable')
+      else if (ownershipToken === tracker.ownershipToken) {
         // The random spawn-time marker is inherited across exec and reparenting. It supplies a real
         // ownership link when every intermediary disappeared between topology samples; the unique id
         // still guards the later signal against PID reuse.
@@ -745,7 +811,7 @@ const captureTrackedDescendants = (
       } else if (sameLeaderGroup) {
         // This may be a long-lived owned member whose environment is unavailable, or a later group
         // that reused the leader's numeric id. Do not signal an ambiguous process or claim success.
-        tracker.ambiguousIdentities.set(birthToken, candidate)
+        record('group-identity-unconfirmed')
       }
       // A later nonmatching/absent marker cannot discharge an earlier unreadable observation:
       // exec preserves the process birth identity while replacing its environment. Only positive
@@ -796,7 +862,6 @@ const scheduleTrackedProcessSample = (): void => {
 
 export const trackOwnedPosixProcessTree = (child: ChildProcess, ownershipToken?: string): void => {
   if (trackedPosixProcessTrees.has(child)) return
-  registerOwnedPosixProcessGroup(child)
   if (process.platform !== 'linux' && process.platform !== 'darwin') return
   const leaderPid = child.pid
   if (leaderPid === undefined || !Number.isSafeInteger(leaderPid) || leaderPid <= 0) return
@@ -812,10 +877,20 @@ export const trackOwnedPosixProcessTree = (child: ChildProcess, ownershipToken?:
     leaderIdentity,
     identities: leaderIdentity ? new Map([[leaderPid, leaderIdentity]]) : new Map(),
     ambiguousIdentities: new Map(),
+    foreignBirths: new Set(),
+    peerLeaderBirths: new Set(),
     complete: true,
     ownershipToken
   }
   trackedPosixProcessTrees.set(child, tracker)
+  if (process.platform === 'darwin' && leaderIdentity?.birthToken) {
+    for (const peer of activePosixProcessTrackers) {
+      // Both roots were witnessed as direct children of this process in private sessions.
+      peer.peerLeaderBirths.add(leaderIdentity.birthToken)
+      if (peer.leaderIdentity?.birthToken)
+        tracker.peerLeaderBirths.add(peer.leaderIdentity.birthToken)
+    }
+  }
   activePosixProcessTrackers.add(tracker)
   if (process.platform === 'darwin') {
     ownershipSampleBurstDeadline = Math.max(
@@ -831,13 +906,25 @@ export const trackOwnedPosixProcessTree = (child: ChildProcess, ownershipToken?:
   void sampleActiveProcessTrees().finally(scheduleTrackedProcessSample)
 }
 
-const stopTrackedProcessTree = async (tracker: PosixProcessTracker): Promise<PosixProcessTable> => {
-  if (ownershipSampling) await ownershipSampling
+const stopSamplingTracker = (tracker: PosixProcessTracker): void => {
   activePosixProcessTrackers.delete(tracker)
   if (activePosixProcessTrackers.size === 0 && ownershipSampleTimer) {
     clearTimeout(ownershipSampleTimer)
     ownershipSampleTimer = undefined
   }
+}
+
+// A completed interactive CLI can hand its descendants to the user without signaling them.
+export const releasePosixProcessTree = (child: ChildProcess): void => {
+  const tracker = trackedPosixProcessTrees.get(child)
+  if (!tracker) return
+  stopSamplingTracker(tracker)
+  trackedPosixProcessTrees.delete(child)
+}
+
+const stopTrackedProcessTree = async (tracker: PosixProcessTracker): Promise<PosixProcessTable> => {
+  if (ownershipSampling) await ownershipSampling
+  stopSamplingTracker(tracker)
   const finalSample = await collectPosixProcessTable()
   captureTrackedDescendants(tracker, finalSample)
   return finalSample
@@ -934,7 +1021,15 @@ const terminateWindowsTree = async (
 
   let killer: ChildProcess
   try {
-    killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
+    const windowsRoot = process.env.SystemRoot || process.env.WINDIR
+    const comSpec = process.env.ComSpec
+    const system32 = comSpec && win32.isAbsolute(comSpec) ? win32.dirname(comSpec) : undefined
+    const taskkill = windowsRoot
+      ? win32.join(windowsRoot, 'System32', 'taskkill.exe')
+      : system32
+        ? win32.join(system32, 'taskkill.exe')
+        : 'taskkill'
+    killer = spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })
   } catch (error) {
     log?.error('taskkill failed to launch; falling back to direct kill', error)
     killDirectChild(child, signal)
@@ -1032,59 +1127,45 @@ const terminatePosixTree = async (
   }
 }
 
-// An explicitly owned detached group is stronger identity than a live PPID relationship: it remains
-// addressable after the leader exits and descendants are reparented. Signal only the recorded private
-// group, never infer a group from an arbitrary child or from the application's own process state.
-const terminateOwnedPosixProcessGroup = async (
-  group: OwnedPosixProcessGroup,
-  signal: NodeJS.Signals | undefined,
-  log: ProcessTreeLogger | undefined
-): Promise<ProcessTreeKillResult> => {
-  const gracefulSignal = signal ?? 'SIGTERM'
-  // Snapshot before signaling the leader so descendants that created their own process group/session
-  // remain addressable even if the leader exits immediately. The owned group independently covers
-  // same-group descendants after reparenting, when PPID discovery can no longer find them.
-  const snapshot = await collectDescendantPids(group.id)
-  signalProcessGroup(group.id, gracefulSignal)
-  signalPids(snapshot.pids, gracefulSignal)
-  const gracefulExit = await Promise.all([
-    waitForProcessGroupExit(group.id, TERMINATE_GRACE_MS),
-    waitForPidsExit(snapshot.pids, TERMINATE_GRACE_MS)
-  ])
-  if (gracefulExit.every(Boolean)) return { reaped: snapshot.complete }
-
-  const survivors = snapshot.pids.filter(isProcessAlive)
-  if (isProcessGroupAlive(group.id)) {
-    log?.error(
-      `owned process group ${group.id} did not exit after ${gracefulSignal}; escalating to SIGKILL`
-    )
-  }
-  if (survivors.length > 0) {
-    log?.error(
-      `owned process tree left ${survivors.length} detached descendant(s) alive after ${gracefulSignal}; escalating to SIGKILL`
-    )
-  }
-  signalProcessGroup(group.id, 'SIGKILL')
-  signalPids(survivors, 'SIGKILL')
-  const forcedExit = await Promise.all([
-    waitForProcessGroupExit(group.id, SIGKILL_GRACE_MS),
-    waitForPidsExit(snapshot.pids, SIGKILL_GRACE_MS)
-  ])
-  return { reaped: snapshot.complete && forcedExit.every(Boolean) }
-}
-
-export const terminateOwnedPosixProcessGroupById = (
+// Ordinary recovery requires historical birth. Legacy receipts may instead prove ownership with
+// an exact, randomly generated environment entry; pin birth BEFORE querying that entry so a PID
+// replacement between observations cannot inherit the authorization.
+export const terminateOwnedPosixProcessGroupById = async (
   groupId: number,
   signal?: NodeJS.Signals,
-  log?: ProcessTreeLogger
-): Promise<ProcessTreeKillResult> =>
-  Number.isSafeInteger(groupId) && groupId > 0
-    ? terminateOwnedPosixProcessGroup(
-        { kind: 'owned-posix-process-group', id: groupId },
-        signal,
-        log
-      )
-    : Promise.resolve({ reaped: false })
+  log?: ProcessTreeLogger,
+  birthToken?: string,
+  legacyEnvironment?: Readonly<{ name: string; value: string }>
+): Promise<ProcessTreeKillResult> => {
+  if (!Number.isSafeInteger(groupId) || groupId <= 0) return { reaped: false }
+  const leader = currentRecordedPosixIdentity(groupId)
+  if (!leader || leader.pgid !== groupId || leader.sid !== groupId) return { reaped: false }
+  if (birthToken !== undefined) {
+    if (leader.birthToken !== birthToken) return { reaped: false }
+  } else {
+    if (!legacyEnvironment?.name || !legacyEnvironment.value) return { reaped: false }
+    const { name, value } = legacyEnvironment
+    if (name.includes('=') || name.includes('\0') || value.includes('\0')) return { reaped: false }
+    try {
+      const matches =
+        process.platform === 'linux'
+          ? readFileSync(`/proc/${groupId}/environ`, 'utf8')
+              .split('\0')
+              .includes(`${name}=${value}`)
+          : process.platform === 'darwin' &&
+            loadDarwinProcessBinding()?.getDarwinEnvironmentValue(groupId, name) === value
+      if (!matches) return { reaped: false }
+    } catch {
+      return { reaped: false }
+    }
+  }
+  // A vanished group cannot prove that escaped descendants are gone.
+  if (!isProcessGroupAlive(groupId)) return { reaped: false }
+  const snapshot = await collectPosixProcessTable()
+  if (!snapshot.complete) return { reaped: false }
+  // The recorded-tree signal helpers recheck this same birth on every signal.
+  return terminateRecordedPosixTree(leader, snapshot, signal, log)
+}
 
 // Scan the process table for any process carrying the given ownership marker in its environment.
 // Returns the list of pids found. An incomplete scan (permission denied, /proc unreadable) returns
@@ -1223,9 +1304,21 @@ const scanForOwnedDescendants = async (
 
           // Permission denied: check if this process could be a setuid descendant
           const pid = parseInt(pidStr, 10)
-          if (couldBeDescendant(pid)) {
-            hadRelevantPermissionDenied = true
+          if (!couldBeDescendant(pid)) continue
+          if (code === 'EACCES' || code === 'EPERM') {
+            // A kernel worker can start after the leader but cannot inherit its userspace marker.
+            // Require the kernel's status field; an ordinary task can choose a kworker-like name.
+            try {
+              const status = readFileSync(`/proc/${pidStr}/status`, 'utf8')
+              if (/\nKthread:[ \t]+1\n/u.test(status)) continue
+            } catch (statusError) {
+              // The candidate can exit between the denied environ read and the status read.
+              const statusCode = (statusError as NodeJS.ErrnoException).code
+              if (statusCode === 'ENOENT' || statusCode === 'ESRCH') continue
+              throw statusError
+            }
           }
+          hadRelevantPermissionDenied = true
         }
       }
       // An unreadable potential descendant makes absence of the marker inconclusive.
@@ -1296,6 +1389,10 @@ const currentRecordedPosixIdentity = (pid: number): PosixProcessIdentity | undef
   return undefined
 }
 
+export const readCurrentPosixProcessTreeIdentity = (
+  pid: number
+): PosixProcessIdentity | undefined => currentRecordedPosixIdentity(pid)
+
 /** Positive identity proof only; an unavailable identity does not prove process exit. */
 export const isRecordedPosixLeaderCurrent = (leader: {
   pid: number
@@ -1303,6 +1400,10 @@ export const isRecordedPosixLeaderCurrent = (leader: {
 }): boolean =>
   leader.birthToken !== undefined &&
   currentRecordedPosixIdentity(leader.pid)?.birthToken === leader.birthToken
+
+export const hasVerifiedPosixProcessTreeMember = (child: ChildProcess): boolean =>
+  process.platform !== 'win32' &&
+  ownedPosixProcessIdentities(child).identities.some(isRecordedPosixLeaderCurrent)
 
 const signalRecordedPosixGroup = (
   leader: PosixProcessIdentity,
@@ -1341,6 +1442,8 @@ const terminateRecordedPosixTree = async (
     leaderIdentity: leader,
     identities: new Map([[leader.pid, leader]]),
     ambiguousIdentities: new Map(),
+    foreignBirths: new Set(),
+    peerLeaderBirths: new Set(),
     complete: true,
     ownershipToken: undefined
   }
@@ -1524,6 +1627,11 @@ const terminateTrackedPosixProcessTree = async (
     )
     return {
       reaped: false,
+      ...(ambiguousIdentityCount && {
+        candidateSamples: [...tracker.ambiguousIdentities.values()]
+          .slice(0, 8)
+          .map((entry) => entry.observation)
+      }),
       diagnostics: {
         failureCategory,
         recovery:
@@ -1537,21 +1645,16 @@ const terminateTrackedPosixProcessTree = async (
     }
   }
   if (unsupportedPlatform || unusableLinuxSnapshot || tracker.leaderIdentity === null) {
-    // A missing Darwin receipt still retains the explicit group as a best-effort cleanup path, but
-    // it cannot prove that a descendant did not escape the group.
-    if (process.platform === 'darwin') {
-      const ownedGroup = ownedPosixProcessGroups.get(child)
-      if (ownedGroup) {
-        await terminateOwnedPosixProcessGroup(ownedGroup, signal, log)
-        return outcome(false)
-      }
-    }
     killDirectChild(child, gracefulSignal)
     if (!(await waitForExit(child, TERMINATE_GRACE_MS))) {
       log?.error(
         `process ${child.pid ?? '(no pid)'} did not exit after ${gracefulSignal}; escalating to SIGKILL`
       )
-      forceKillChild(child)
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // Only the original live ChildProcess handle may be signaled without a birth receipt.
+      }
       await waitForExit(child, SIGKILL_GRACE_MS)
     }
     return outcome(false)
@@ -1559,58 +1662,52 @@ const terminateTrackedPosixProcessTree = async (
   const live = [...tracker.identities.values()].filter((identity) =>
     samePosixIdentity(identity, finalSample.processes.get(identity.pid))
   )
-  const ownedGroups = (identities: readonly PosixProcessIdentity[]): Set<number> =>
-    new Set([
-      ...identities
-        .filter(({ pid, pgid, sid }) => pgid === tracker.leaderPid || (pid === pgid && pid === sid))
-        .map(({ pgid }) => pgid)
-    ])
-  const gracefulGroups = ownedGroups(live)
-  if (ownsRecordedLinuxLeaderGroup(tracker, finalSample)) {
-    gracefulGroups.add(tracker.leaderPid)
-  }
-  for (const pgid of gracefulGroups) {
-    signalProcessGroup(pgid, gracefulSignal)
-  }
-  signalPids(
-    live.map(({ pid }) => pid),
-    gracefulSignal
-  )
+  const signalGroups = (
+    identities: readonly PosixProcessIdentity[],
+    stopSignal: NodeJS.Signals
+  ): number[] =>
+    identities
+      .filter(({ pid, pgid, sid }) => pid === pgid && pid === sid)
+      .filter((identity) => signalRecordedPosixGroup(identity, stopSignal))
+      .map(({ pid }) => pid)
+  const gracefulGroups = signalGroups(live, gracefulSignal)
+  signalRecordedPosixProcesses(live, gracefulSignal)
   const gracefulExit = await Promise.all([
     waitForPidsExit(
       live.map(({ pid }) => pid),
       TERMINATE_GRACE_MS
     ),
-    ...[...gracefulGroups].map((pgid) => waitForProcessGroupExit(pgid, TERMINATE_GRACE_MS))
+    ...[...new Set([tracker.leaderPid, ...gracefulGroups])].map((pgid) =>
+      waitForProcessGroupExit(pgid, TERMINATE_GRACE_MS)
+    )
   ])
-  if (gracefulExit.every(Boolean)) return outcome(true, finalSample.complete)
+  if (gracefulExit.every(Boolean))
+    return outcome(!isProcessGroupAlive(tracker.leaderPid), finalSample.complete)
 
   const beforeForce = await collectPosixProcessTable()
   const survivors = live.filter((identity) =>
     samePosixIdentity(identity, beforeForce.processes.get(identity.pid))
   )
-  const forcedGroups = ownedGroups(survivors)
-  if (ownsRecordedLinuxLeaderGroup(tracker, beforeForce)) {
-    forcedGroups.add(tracker.leaderPid)
-  }
   if (survivors.length > 0) {
     log?.error(
       `owned process tree left ${survivors.length} exact descendant(s) alive after ${gracefulSignal}; escalating to SIGKILL`
     )
-    signalPids(
-      survivors.map(({ pid }) => pid),
-      'SIGKILL'
-    )
   }
-  for (const pgid of forcedGroups) signalProcessGroup(pgid, 'SIGKILL')
+  const forcedGroups = signalGroups(survivors, 'SIGKILL')
+  signalRecordedPosixProcesses(survivors, 'SIGKILL')
   const forcedExit = await Promise.all([
     waitForPidsExit(
       survivors.map(({ pid }) => pid),
       SIGKILL_GRACE_MS
     ),
-    ...[...forcedGroups].map((pgid) => waitForProcessGroupExit(pgid, SIGKILL_GRACE_MS))
+    ...[...new Set([tracker.leaderPid, ...forcedGroups])].map((pgid) =>
+      waitForProcessGroupExit(pgid, SIGKILL_GRACE_MS)
+    )
   ])
-  return outcome(forcedExit.every(Boolean), finalSample.complete && beforeForce.complete)
+  return outcome(
+    forcedExit.every(Boolean) && !isProcessGroupAlive(tracker.leaderPid),
+    finalSample.complete && beforeForce.complete
+  )
 }
 
 // Terminates a child process and every descendant it spawned, then waits for the direct child to actually
@@ -1625,7 +1722,6 @@ const terminateProcessTreeOnce = async (
   log?: ProcessTreeLogger
 ): Promise<ProcessTreeKillResult> => {
   const trackedTree = trackedPosixProcessTrees.get(child)
-  const ownedGroup = ownedPosixProcessGroups.get(child)
   const ownership = processTreeOwnership.get(child)
   let result: ProcessTreeKillResult
   try {
@@ -1635,9 +1731,7 @@ const terminateProcessTreeOnce = async (
         ? terminateWindowsTree(child, signal, log)
         : trackedTree
           ? terminateTrackedPosixProcessTree(child, trackedTree, signal, log)
-          : ownedGroup
-            ? terminateOwnedPosixProcessGroup(ownedGroup, signal, log)
-            : terminatePosixTree(child, signal, log))
+          : terminatePosixTree(child, signal, log))
   } catch (error) {
     log?.error('Process tree teardown failed', error)
     result = { reaped: false }

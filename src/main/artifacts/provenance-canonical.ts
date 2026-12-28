@@ -26,11 +26,14 @@ const canonicalize = (value: CanonicalJson): CanonicalJson => {
   if (Array.isArray(value)) return value.map(canonicalize)
   if (value === null || typeof value !== 'object') return value
 
-  return Object.fromEntries(
-    Object.entries(value)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, canonicalize(entry)])
-  )
+  // Assign in canonical order without allocating a second set of entry pairs.
+  // A literal __proto__ must remain an enumerable JSON field.
+  const result: Record<string, CanonicalJson> = Object.hasOwn(value, '__proto__')
+    ? Object.create(null)
+    : {}
+  const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right))
+  for (const [key, entry] of entries) result[key] = canonicalize(entry)
+  return result
 }
 
 const canonicalJson = (value: CanonicalJson): string => JSON.stringify(canonicalize(value))

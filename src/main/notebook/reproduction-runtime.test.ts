@@ -17,6 +17,11 @@ import {
   type CreateNotebookReproductionRuntimeDependencies
 } from './reproduction-runtime'
 import { pythonBin, rScriptBin } from '@aipoch/environment'
+import { healthyNotebookExecutionAdmission } from './memory-policy.test-support'
+import {
+  NotebookExecutionAdmissionError,
+  type NotebookExecutionAdmission
+} from './execution-admission'
 
 const serializeLock = (
   platform: string = process.platform,
@@ -78,7 +83,10 @@ describe('Notebook reproduction runtime', () => {
     )
   })
   const replayAcrossLocks = async (
-    locks: NotebookEnvironmentLock[]
+    locks: NotebookEnvironmentLock[],
+    createExecutionAdmission: (
+      signal?: AbortSignal
+    ) => NotebookExecutionAdmission = healthyNotebookExecutionAdmission
   ): Promise<{
     replay: (
       index: number,
@@ -136,6 +144,7 @@ describe('Notebook reproduction runtime', () => {
         requirements,
         storageRoot,
         attemptRoot,
+        createExecutionAdmission,
         processSandbox: { wrap: vi.fn() },
         projectId: 'project',
         sessionId: 'session',
@@ -181,6 +190,30 @@ describe('Notebook reproduction runtime', () => {
       })
     return { replay, runMicromamba, execute, environmentProgress, requirements }
   }
+
+  it('stops an isolated reproduction step before dispatch when memory is refused', async () => {
+    const lock: NotebookEnvironmentLock = JSON.parse(serializeLock())
+    let refused = false
+    const { replay, execute } = await replayAcrossLocks([lock], () => ({
+      prepare: async () => {
+        if (refused)
+          throw new NotebookExecutionAdmissionError(
+            'NOTEBOOK_MEMORY_PRESSURE',
+            'Execution was not started.'
+          )
+      },
+      assertCurrent: () => undefined
+    }))
+    expect((await replay(0)).status).toBe('completed')
+    refused = true
+    expect(await replay(0)).toMatchObject({
+      status: 'failed',
+      kernelDispatched: false,
+      executionStarted: false,
+      recovery: { execution: 'not-started' }
+    })
+    expect(execute).toHaveBeenCalledOnce()
+  })
 
   it('restores the captured state at each R runtime step', async () => {
     const lock: NotebookEnvironmentLock = JSON.parse(serializeLock(process.platform, 'r'))
@@ -402,6 +435,7 @@ describe('Notebook reproduction runtime', () => {
         requirements: [requirement],
         storageRoot,
         attemptRoot,
+        createExecutionAdmission: healthyNotebookExecutionAdmission,
         processSandbox,
         projectId: 'artifact-reproducibility',
         sessionId: 'reproduction-1',
@@ -722,6 +756,81 @@ describe('Notebook reproduction runtime', () => {
     expect(runMicromamba).toHaveBeenCalledOnce()
   })
 
+  it('holds the working-cache lease across Conda restoration and releases it afterwards', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'reproduction-storage-'))
+    const attemptRoot = await mkdtemp(join(tmpdir(), 'reproduction-attempt-'))
+    const serialized = serializeLock('linux')
+    const lockChecksum = await sha256(serialized)
+    const lockPath = join(
+      storageRoot,
+      'runtime',
+      'provenance',
+      'environment-locks',
+      `${lockChecksum}.json`
+    )
+    await mkdir(dirname(lockPath), { recursive: true })
+    await writeFile(lockPath, serialized)
+    const order: string[] = []
+    const release = vi.fn(async (options: { retainForRecovery?: boolean }) => {
+      order.push(`release:${options.retainForRecovery === true}`)
+      return true
+    })
+    const retainWorkingCache = vi.fn(async (root: string) => {
+      order.push('retain')
+      expect(root).toBe(join(storageRoot, 'runtime'))
+      return release
+    })
+    const requirements: ArtifactReproducibilityEnvironmentRequirement[] = [
+      {
+        requirementId: `environment-lock:${lockChecksum}`,
+        kernelKind: 'python',
+        environmentName: 'default-python',
+        lockChecksum,
+        lockState: 'available'
+      }
+    ]
+    const input = {
+      requirements,
+      storageRoot,
+      attemptRoot,
+      processSandbox: { wrap: vi.fn() },
+      projectId: 'artifact-reproducibility',
+      sessionId: 'reproduction-working-cache'
+    }
+    const dependencies = {
+      micromamba: '/tools/micromamba',
+      platform: 'linux' as const,
+      retainWorkingCache,
+      verifyEnvironment: vi.fn(async () => undefined),
+      verifyExecutable: vi.fn(async () => undefined)
+    }
+
+    await expect(
+      createNotebookReproductionRuntime(input, {
+        ...dependencies,
+        runMicromamba: vi.fn(async () => void order.push('create'))
+      })
+    ).resolves.toBeDefined()
+    expect(order).toEqual(['retain', 'create', 'release:false'])
+
+    order.length = 0
+    const unconfirmedAttempt = await mkdtemp(join(tmpdir(), 'reproduction-attempt-'))
+    await expect(
+      createNotebookReproductionRuntime(
+        { ...input, attemptRoot: unconfirmedAttempt },
+        {
+          ...dependencies,
+          runMicromamba: vi.fn(async () => {
+            order.push('create')
+            throw new Error('RUNTIME_CHILD_UNCONFIRMED: micromamba tree may still be extracting')
+          })
+        }
+      )
+    ).rejects.toThrow('RUNTIME_CHILD_UNCONFIRMED')
+    // A possibly-live extractor keeps the shared working cache out of finalization.
+    expect(order).toEqual(['retain', 'create', 'release:true'])
+  })
+
   it.each(['python', 'r'] as const)(
     'stops %s restoration at cancellation boundaries',
     async (kernelKind) => {
@@ -786,7 +895,10 @@ describe('Notebook reproduction runtime', () => {
               restoreNativeLock,
               verifyExecutable,
               verifyEnvironment,
-              createExecutor
+              createExecutor,
+              // Each Windows lease release deletes and the next selection re-hardens the working
+              // cache; this loop exercises cancellation boundaries, not cache finalization.
+              retainWorkingCache: async () => async () => true
             }
           )
         ).rejects.toBe(reason)
@@ -905,6 +1017,7 @@ describe('Notebook reproduction runtime', () => {
         requirements,
         storageRoot,
         attemptRoot,
+        createExecutionAdmission: healthyNotebookExecutionAdmission,
         processSandbox: { wrap: vi.fn() },
         projectId: 'artifact-reproducibility',
         sessionId: 'reproduction-1'

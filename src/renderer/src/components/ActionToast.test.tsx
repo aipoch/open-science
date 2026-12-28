@@ -42,7 +42,7 @@ describe('ActionToast', () => {
     const action = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Open Connectors'
     )
-    const toast = container.querySelector('[role="status"]')
+    const toast = container.firstElementChild
     act(() => {
       action?.focus()
       toast?.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
@@ -58,7 +58,25 @@ describe('ActionToast', () => {
 
     act(() => action?.blur())
     await act(async () => vi.advanceTimersByTime(6000))
+    expect(onDismiss).toHaveBeenCalledWith('timeout')
     expect(onDismiss).toHaveBeenCalledOnce()
+  })
+
+  it('emits a single user dismissal if its timer expires before the owner unmounts', async () => {
+    const onDismiss = vi.fn()
+    await act(async () =>
+      root.render(
+        <ActionToast
+          title="Saved"
+          dismissLabel="Close"
+          onDismiss={onDismiss}
+          autoDismissMs={1000}
+        />
+      )
+    )
+    act(() => container.querySelector('button')!.click())
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(onDismiss.mock.calls).toEqual([['user']])
   })
 
   it('keeps its dismissal deadline when a parent passes a new callback', async () => {
@@ -81,6 +99,30 @@ describe('ActionToast', () => {
     await act(async () => renderToast())
     await act(async () => vi.advanceTimersByTime(3000))
 
+    expect(onDismiss).toHaveBeenCalledOnce()
+  })
+
+  it('keeps compact controls and the original timeout when metadata arrives', async () => {
+    const onDismiss = vi.fn()
+    const renderToast = (meta?: string): void =>
+      root.render(
+        <ActionToast
+          title="Running"
+          compactMeta={meta}
+          autoDismissMs={6000}
+          actionLabel="View"
+          onAction={vi.fn()}
+          dismissLabel="Close"
+          onDismiss={onDismiss}
+        />
+      )
+    await act(async () => renderToast())
+    const action = container.querySelector('button')
+    await act(async () => vi.advanceTimersByTime(3000))
+    await act(async () => renderToast('25%'))
+    expect(container.querySelector('[data-action-toast-compact]')?.textContent).toContain('25%')
+    expect(container.querySelector('button')).toBe(action)
+    await act(async () => vi.advanceTimersByTime(3000))
     expect(onDismiss).toHaveBeenCalledOnce()
   })
 

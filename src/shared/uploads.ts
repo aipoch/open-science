@@ -109,8 +109,11 @@ export type UploadedAttachment = {
   size: number
   checksum?: string
   createdAt?: string
+  taskInput?: true
 }
 
+// Upload IPC/finalization contract. The durable unreadable-image marker is deliberately absent:
+// only Main prompt preparation may prove that an image cannot be decoded and set it on a Message.
 const uploadedAttachmentSchema = z
   .object({
     draftReceipt: z.string().optional(),
@@ -142,11 +145,21 @@ export type PersistedUploadedAttachment = {
   mimeType?: string
   size: number
   sha256?: string
+  // Task API selected this exact Version. Replay must not substitute the managed head.
+  taskInput?: true
   // Reader-only legacy fields. The Session sanitizer deliberately never emits either field, so
   // every newly written Session JSON remains path-free and uses sha256 as its checksum name.
   path?: string
   checksum?: string
+  // Durable proof that prompt preparation could not decode this image. It survives reload so the
+  // message bubble can keep warning the user to replace the file.
+  imageUnreadable?: true
 }
+
+// A prepared prompt upload and a Message attachment are the same file only when both the logical
+// upload id and the immutable content version match. A newer Version must never inherit a warning.
+export const uploadIdentityKey = (upload: Readonly<{ id: string; versionId?: string }>): string =>
+  `${upload.id}\u0000${upload.versionId ?? ''}`
 
 export const toPersistedUploadedAttachment = (
   attachment: UploadedAttachment
@@ -160,6 +173,7 @@ export const toPersistedUploadedAttachment = (
   originalName: attachment.originalName,
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
+  ...(attachment.taskInput ? { taskInput: true as const } : {}),
   ...(attachment.checksum ? { sha256: attachment.checksum } : {})
 })
 
@@ -229,6 +243,7 @@ export const toRuntimeUploadedAttachment = (
   path: getUploadedAttachmentPath(attachment, projectId),
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
+  ...(attachment.taskInput ? { taskInput: true as const } : {}),
   ...(attachment.sha256 || attachment.checksum
     ? { checksum: attachment.sha256 ?? attachment.checksum }
     : {})
@@ -281,3 +296,22 @@ export { uploadedAttachmentSchema }
 export const getUploadedAttachmentName = (
   attachment: Pick<UploadedAttachment, 'originalName' | 'name'>
 ): string => attachment.originalName || attachment.name
+
+/** Session uploads are delivered as references for these agent frameworks. */
+export const usesUploadReferences = (frameworkId: string | undefined): boolean =>
+  frameworkId === 'opencode' || frameworkId === 'open-science-agent'
+
+export type UploadedFileManifestEntry = Readonly<{
+  name: string
+  imageNumber?: number
+  notebookPath?: string
+}>
+
+export const formatUploadedFilesManifest = (
+  files:
+    | readonly UploadedFileManifestEntry[]
+    | Readonly<{
+        history: readonly UploadedFileManifestEntry[]
+        current: readonly UploadedFileManifestEntry[]
+      }>
+): string => `Attached files (in upload order)\n${JSON.stringify(files)}`

@@ -1,14 +1,14 @@
 import { z } from 'zod'
+import { AGENT_FRAMEWORK_ID_VALUES } from './agent-framework-id'
 import { defineApplicationCommandContract } from './application-command-contract'
 import type { PersistedConversationGraph } from './conversation-graph'
-import type { ReasoningEffort } from './model-preference-contract'
-import { isReasoningEffort } from './settings'
+import { isReasoningEffort, type ReasoningEffort } from './model-preference-contract'
 import type { SideChatEntry } from './side-chat-entry-contract'
 export { type SideChatEntry } from './side-chat-entry-contract'
 export type SideChatModelSelection = Readonly<{
   providerId: string
   model?: string
-  reasoningEffort?: import('./settings').ReasoningEffort
+  reasoningEffort?: ReasoningEffort
 }>
 
 export type SideChatParentBranch = Readonly<{ frameId: string; branchId: string }>
@@ -20,7 +20,11 @@ export function sideChatParentBranch(
   return frame ? { frameId: frame.id, branchId: frame.activeBranchId } : undefined
 }
 
+// send_message advisories have a separate limit from user prompts and replay.
 export const SIDE_CHAT_MESSAGE_LIMIT = 12_000
+export const SIDE_CHAT_INPUT_LIMIT = 128_000
+export const SIDE_CHAT_TRANSCRIPT_JSON_LIMIT = 512_000
+export const SIDE_CHAT_FALLBACK_HISTORY_LIMIT = 12_000
 
 export type SideChatTargetState = 'running' | 'waiting' | 'idle' | 'completed'
 
@@ -174,7 +178,7 @@ export const sideChatCommandContracts = {
     z
       .object({
         sideSessionId: identity,
-        frameworkId: z.enum(['claude-code', 'opencode', 'codex', 'codebuddy']),
+        frameworkId: z.enum(AGENT_FRAMEWORK_ID_VALUES),
         model: z.string().optional()
       })
       .strict()

@@ -1,5 +1,13 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  type BigIntStats,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 const MARKER_FILE = '.open-science-notebook-cache.json'
 const MARKER_KIND = 'notebook-workload-cache'
@@ -37,6 +45,55 @@ const isExpectedPhysicalChild = (parent: string, child: string, name: string): b
 export const notebookWorkloadCacheRoot = (runtimeRoot: string): string =>
   join(runtimeRoot, 'cache', 'notebook')
 
+export const NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE = 'NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE'
+
+// Raised when a kernel, shell or package operation tries to prepare the cache while a user-initiated
+// clear owns it. Admission fails fast instead of racing the recursive removal.
+export class NotebookWorkloadCacheMaintenanceError extends Error {
+  readonly code = NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE
+  constructor() {
+    super(
+      `${NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE}: Notebook caches are being cleared. Try again when clearing finishes.`
+    )
+    this.name = 'NotebookWorkloadCacheMaintenanceError'
+  }
+}
+
+// Process-wide admission fence keyed by cache root. Every workload spawn prepares the cache first,
+// so holding this key keeps new kernels, shells and package operations out of the subtree.
+const maintenanceRoots = new Set<string>()
+
+// A clear can start before the runtime exists. Resolve the nearest existing ancestor so the
+// fence has the same key before and after preparation, including through a data-folder alias.
+const physicalRuntimePath = (path: string): string => {
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    const parent = dirname(path)
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error
+    return join(physicalRuntimePath(parent), basename(path))
+  }
+}
+
+export const isNotebookWorkloadCacheUnderMaintenance = (runtimeRoot: string): boolean =>
+  maintenanceRoots.size > 0 &&
+  maintenanceRoots.has(pathKey(physicalRuntimePath(resolve(runtimeRoot))))
+
+// Returns a release callback, or undefined when another maintenance operation already holds the root.
+export const beginNotebookWorkloadCacheMaintenance = (
+  runtimeRoot: string
+): (() => void) | undefined => {
+  const key = pathKey(physicalRuntimePath(resolve(runtimeRoot)))
+  if (maintenanceRoots.has(key)) return undefined
+  maintenanceRoots.add(key)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    maintenanceRoots.delete(key)
+  }
+}
+
 export const notebookWorkloadCacheEnv = (runtimeRoot: string): NodeJS.ProcessEnv => {
   const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
   return {
@@ -61,6 +118,9 @@ export const notebookWorkloadCacheEnv = (runtimeRoot: string): NodeJS.ProcessEnv
 export const prepareNotebookWorkloadCache = (runtimeRoot: string): NodeJS.ProcessEnv => {
   if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
     throw new Error('Notebook workload cache requires an absolute runtime root.')
+  }
+  if (isNotebookWorkloadCacheUnderMaintenance(runtimeRoot)) {
+    throw new NotebookWorkloadCacheMaintenanceError()
   }
   const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
   const cacheParent = dirname(cacheRoot)
@@ -180,4 +240,69 @@ export const removeNotebookWorkloadCache = (runtimeRoot: string): boolean => {
   } catch {
     return false
   }
+}
+
+export type NotebookWorkloadCacheClearResult = {
+  // Bytes released by unlinking files whose last hard link lived in the cache. Hard-linked package
+  // files still referenced by an environment do not free space and are not counted.
+  removedBytes: number
+  // Entries that could not be removed (for example, files another process still holds open).
+  retainedEntries: number
+}
+
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+
+// Mirrors prepare/remove validation: the parent and root must be real directories at their expected
+// physical locations, and the protected ownership marker must name this root.
+export const resolveNotebookWorkloadCacheForClear = (
+  runtimeRoot: string
+): { path: string; dev: bigint; ino: bigint } | undefined => {
+  if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
+    throw new Error('Notebook workload cache requires an absolute runtime root.')
+  }
+  const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
+  const cacheParent = dirname(cacheRoot)
+  let parentState: ReturnType<typeof lstatSync>
+  try {
+    parentState = lstatSync(cacheParent)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+  if (!parentState.isDirectory() || parentState.isSymbolicLink()) {
+    throw new Error('Notebook workload cache parent is not a trusted directory.')
+  }
+  if (!isExpectedPhysicalChild(runtimeRoot, cacheParent, 'cache')) {
+    throw new Error('Notebook workload cache parent resolves to an unexpected physical path.')
+  }
+  let state: BigIntStats
+  try {
+    state = lstatSync(cacheRoot, { bigint: true })
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+  if (!state.isDirectory() || state.isSymbolicLink()) {
+    throw new Error('Notebook workload cache path is not a trusted directory.')
+  }
+  if (!isExpectedPhysicalChild(cacheParent, cacheRoot, 'notebook')) {
+    throw new Error('Notebook workload cache resolves to an unexpected physical path.')
+  }
+  const marker = {
+    schema: 1,
+    kind: MARKER_KIND,
+    canonicalRoot: notebookWorkloadCacheRoot(realpathSync.native(runtimeRoot))
+  }
+  let existing: WorkloadCacheMarker
+  try {
+    existing = JSON.parse(
+      readFileSync(join(cacheParent, MARKER_FILE), 'utf8')
+    ) as WorkloadCacheMarker
+  } catch {
+    throw new Error('Notebook workload cache ownership marker is missing or unreadable.')
+  }
+  if (!markerMatches(existing, marker)) {
+    throw new Error('Notebook workload cache ownership marker does not match this location.')
+  }
+  return { path: marker.canonicalRoot, dev: state.dev, ino: state.ino }
 }

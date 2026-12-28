@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/closed-parent-count-grid.jsonl'))
 const parse = (x: ReturnType<typeof load>): ReturnType<typeof refineTable> =>
@@ -45,7 +43,7 @@ it.each(['broken-border', 'missing-value', 'extra-divider'])(
 )
 
 const { recoverClosedCellGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- inferred anonymous fixture
 function closedProseFixture() {

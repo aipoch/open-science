@@ -1,5 +1,6 @@
 import { load } from 'js-yaml'
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
+import { get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -9,15 +10,126 @@ import {
   assertDifferentialObservation,
   buildLocalUpdaterConfig,
   classifyUpdaterDownloadStatus,
+  applyWithOccupancyRecheck,
   invokeWebRpc,
+  inspectUpdaterSuccessor,
   parseArguments,
   parseSingleRange,
   redactPackagedAppOutput,
   rewriteFeedPaths,
-  observeInstaller
+  sha512Base64,
+  verifyCachedInstaller,
+  observeInstaller,
+  startAssetServer
 } from './windows-updater-certification.mjs'
 
 describe('Windows updater certification', () => {
+  it('requires the matching update operation and real successor readiness before cleanup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'updater-ready-'))
+    const operationId = '00000000-0000-4000-8000-000000000001'
+    const directory = join(root, 'Open-Science', 'UpdateHandoffs', operationId)
+    const input = {
+      appDataRoots: [root],
+      executable: 'C:\\app\\open-science.exe',
+      parentPid: 123,
+      expectedVersion: '1.2.3'
+    }
+    try {
+      await mkdir(directory, { recursive: true })
+      await writeFile(
+        join(directory, 'request.json'),
+        JSON.stringify({
+          schema: 1,
+          operationId,
+          applicationPath: input.executable,
+          parentPid: 123,
+          targetVersion: '1.2.3'
+        })
+      )
+      await writeFile(join(directory, 'installed.receipt'), `${operationId}\r\ninstalled\r\n`)
+      await expect(inspectUpdaterSuccessor(input)).rejects.toThrow('no valid ready receipt')
+      await writeFile(join(directory, 'ready.receipt'), `${operationId}\r\nready\r\n`)
+      await expect(inspectUpdaterSuccessor({ ...input, parentPid: 456 })).rejects.toThrow(
+        'No handoff request matches'
+      )
+      expect(await inspectUpdaterSuccessor(input)).toEqual({
+        operationId,
+        successorReadyVerified: true
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('closes pending fixture downloads during cleanup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'updater-server-'))
+    const asset = join(root, 'installer.exe')
+    const file = await open(asset, 'w')
+    await file.truncate(32 * 1024 * 1024)
+    await file.close()
+    const server = await startAssetServer({
+      assets: [{ route: '/installer.exe', path: asset }],
+      currentInstallerRoute: '/installer.exe'
+    })
+    const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+      get(`${server.url}/installer.exe`, resolve).on('error', reject)
+    })
+    // Leave the response unread, as an interrupted updater can do. Idle-only shutdown cannot
+    // finish while this owned response is backpressured.
+    response.pause()
+    const closing = server.close()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        closing,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Fixture server cleanup remained blocked.')),
+            2_000
+          )
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+      response.destroy()
+      await closing
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    }
+  })
+
+  it('retries apply once after an external holder releases the installation', async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({
+        state: 'ready',
+        reason: 'installation-busy',
+        recovery: { detail: 'foreign-process' }
+      })
+      .mockResolvedValueOnce({ state: 'ready', recovery: { canRetryInstall: true } })
+      .mockResolvedValueOnce({ state: 'applying' })
+    await applyWithOccupancyRecheck(invoke)
+    expect(invoke.mock.calls).toEqual([['apply'], ['recheck'], ['apply']])
+  })
+
+  it('waits through a transient runtime disconnect before retrying apply', async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({
+        state: 'ready',
+        reason: 'installation-busy',
+        recovery: { detail: 'foreign-process' }
+      })
+      .mockResolvedValueOnce({
+        state: 'ready',
+        reason: 'runtime-not-controlled',
+        error: 'Desktop runtime is disconnected.'
+      })
+      .mockResolvedValueOnce({ state: 'ready', recovery: { canRetryInstall: true } })
+      .mockResolvedValueOnce({ state: 'applying' })
+    await applyWithOccupancyRecheck(invoke)
+    expect(invoke.mock.calls).toEqual([['apply'], ['recheck'], ['recheck'], ['apply']])
+  })
+
   it('redacts packaged app tokens before output reaches CI diagnostics', () => {
     expect(
       redactPackagedAppOutput(
@@ -76,7 +188,7 @@ describe('Windows updater certification', () => {
             'C:\\updates\\aipoch-open-science-0.11.1-win-x64-setup.exe'
         }),
         signal: controller.signal,
-        timeoutMs: 370_000
+        timeoutMs: 490_000
       })
     )
   })
@@ -213,6 +325,17 @@ describe('Windows updater certification', () => {
     expect(load(result.source)).toHaveProperty('publisherName', 'Old Signer')
   })
 
+  it('upgrades the legacy Windows publisher name to the full certificate DN', () => {
+    const result = buildLocalUpdaterConfig(
+      'provider: generic\nurl: https://example.test\nupdaterCacheDirName: app-updater\npublisherName: AIPOCH PTE. LTD.\n',
+      'http://127.0.0.1:4321'
+    )
+
+    expect(load(result.source)).toHaveProperty('publisherName', [
+      'CN=AIPOCH PTE. LTD., O=AIPOCH PTE. LTD., L=Singapore, C=SG'
+    ])
+  })
+
   it('accepts one bounded HTTP range and rejects multipart ranges', () => {
     expect(parseSingleRange('bytes=10-19', 100)).toEqual({ start: 10, end: 19 })
     expect(parseSingleRange('bytes=90-', 100)).toEqual({ start: 90, end: 99 })
@@ -251,6 +374,23 @@ describe('Windows updater certification', () => {
     expect(() =>
       assertDifferentialObservation({ ...observation, downloadedInstallerBytes: 100 })
     ).toThrow(/complete differential path/)
+  })
+
+  it('uses the exact previous installer bytes for differential reconstruction', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'updater-cache-hash-'))
+    const source = join(root, 'source.exe')
+    const cached = join(root, 'cached.exe')
+    try {
+      await writeFile(source, Buffer.from('previous installer'))
+      await copyFile(source, cached)
+      await expect(verifyCachedInstaller(source, cached)).resolves.toBe(await sha512Base64(source))
+      await writeFile(cached, Buffer.from('different installer'))
+      await expect(verifyCachedInstaller(source, cached)).rejects.toThrow(
+        'unexpected installer cache'
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('requires both release artifact directories and an evidence output', () => {

@@ -1,6 +1,26 @@
 import type { ActiveSession } from '@agentclientprotocol/sdk'
 
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import { AcpSessionAggregate, type AcpSessionAggregateAttachInput } from './session-aggregate'
+
+// Existing-ID helper admission is host-owned. A failed open may outlive its reservation while
+// disposal completes, so every admitted identity stays protected until the next host process.
+const storageCleanupClaims = new Set<string>()
+const admittedStorageIdentities = new Set<string>()
+const reserveAcpSessionStorageCleanup = (
+  sessionIds: readonly string[]
+): (() => void) | undefined => {
+  const identities = [...new Set(sessionIds)]
+  if (identities.some((id) => storageCleanupClaims.has(id) || admittedStorageIdentities.has(id)))
+    return undefined
+  for (const id of identities) storageCleanupClaims.add(id)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    for (const id of identities) storageCleanupClaims.delete(id)
+  }
+}
 
 type RegistryOptions = {
   onAttachmentChanged?: (entry: AcpSessionRegistryEntry) => void
@@ -14,12 +34,17 @@ type AcpSessionAttachment = Readonly<{
   generation: number
   session: ActiveSession
 }>
+type SessionDeletionTarget = Pick<
+  AcpSessionAttachment,
+  'appSessionId' | 'providerSessionId' | 'generation'
+>
 type SessionRecord = {
+  pendingDeletion?: SessionDeletionTarget & { readonly connectionEpoch: number }
   aggregate: AcpSessionAggregate
   generation: number
   attachment?: AcpSessionAttachment
 }
-type AcpSessionRegistryEntry = Readonly<SessionRecord & { appSessionId: string }>
+type AcpSessionRegistryEntry = Readonly<SessionRecord & { appSessionId: string; deleting?: true }>
 type AcpPrimarySessionIdentityReservation = Readonly<{
   assertCurrent: () => void
   renew: (publishedAppSessionId?: string) => boolean
@@ -75,7 +100,9 @@ class AcpSessionRegistry {
   }
   lookup(appSessionId: string): AcpSessionRegistryEntry | undefined {
     const record = this.records.get(appSessionId)
-    return record ? registryEntry(appSessionId, record) : undefined
+    if (!record) return undefined
+    const entry = registryEntry(appSessionId, record)
+    return this.identityEpochs.get(appSessionId)?.deletions ? { ...entry, deleting: true } : entry
   }
   resolveAppSessionId(providerSessionId: string): string {
     return this.providerAliases.get(providerSessionId)?.appSessionId ?? providerSessionId
@@ -115,6 +142,8 @@ class AcpSessionRegistry {
       return { collision: supersededError() }
     }
     const sessionIds = [...new Set(request.sessionIds)]
+    if (sessionIds.some((id) => storageCleanupClaims.has(id)))
+      return { collision: new Error('Session native storage cleanup is in progress.') }
     const deleting = sessionIds.find((id) => (this.identityEpochs.get(id)?.deletions ?? 0) > 0)
     if (deleting) {
       return {
@@ -133,7 +162,12 @@ class AcpSessionRegistry {
       )
     })
     if (primaryCollision) {
-      return { collision: new Error(`Primary session id collision: ${primaryCollision}`) }
+      return {
+        collision: new ApplicationCommandError(
+          'session-in-use',
+          `Primary session id collision: ${primaryCollision}`
+        )
+      }
     }
     const reservation = request.reservation ?? this.createReservation()
     const owner =
@@ -151,6 +185,7 @@ class AcpSessionRegistry {
       if (owner.blocked) this.options.addStartupBlocker?.(owner.token)
     }
     for (const sessionId of sessionIds) {
+      admittedStorageIdentities.add(sessionId)
       if (!owner.deletionEpochs.has(sessionId)) {
         const epoch = this.epoch(sessionId)
         owner.deletionEpochs.set(sessionId, epoch.value)
@@ -177,6 +212,7 @@ class AcpSessionRegistry {
     const wasAttached = record.attachment !== undefined
     if (record.attachment) this.deleteAlias(record.attachment)
     record.aggregate.attach(input)
+    delete record.pendingDeletion
     record.generation = ++this.nextAttachmentGeneration
     record.attachment = Object.freeze({
       appSessionId,
@@ -196,14 +232,28 @@ class AcpSessionRegistry {
     this.options.onAttachmentChanged?.(registryEntry(appSessionId, record))
     return registryEntry(appSessionId, record)
   }
-  detach(attachment: AcpSessionAttachment, mode: 'provider' | 'connection'): boolean {
+  detach(
+    attachment: AcpSessionAttachment,
+    mode: 'provider' | 'connection' | { failedDeletionEpoch: number },
+    preserveFreshMainContext = false
+  ): boolean {
     const record = this.records.get(attachment.appSessionId)
     if (!record?.attachment || record.attachment.generation !== attachment.generation) return false
     this.deleteAlias(record.attachment)
     record.attachment = undefined
+    if (typeof mode === 'object') {
+      // Retain only the cleanup identity. A closed SDK session must never route another turn.
+      const { appSessionId, providerSessionId, generation } = attachment
+      record.pendingDeletion = Object.freeze({
+        appSessionId,
+        providerSessionId,
+        generation,
+        connectionEpoch: mode.failedDeletionEpoch
+      })
+    }
     if (mode === 'provider') record.aggregate.detachProvider()
     else {
-      record.aggregate.detachConnection()
+      record.aggregate.detachConnection(preserveFreshMainContext)
       if (this.currentSessionIdValue === attachment.appSessionId) {
         this.currentSessionIdValue = undefined
       }
@@ -211,9 +261,34 @@ class AcpSessionRegistry {
     this.options.onAttachmentChanged?.(registryEntry(attachment.appSessionId, record))
     return true
   }
+  clearPendingDeletion(target: NonNullable<SessionRecord['pendingDeletion']>): void {
+    const record = this.records.get(target.appSessionId)
+    if (record?.pendingDeletion === target) delete record.pendingDeletion
+  }
+  supersedeSessionAffinity(appSessionId: string): void {
+    const record = this.records.get(appSessionId)
+    if (!record) return
+    record.aggregate.clearFreshMainContext()
+    delete record.pendingDeletion
+  }
   beginDelete(appSessionId: string): AcpSessionDeletion {
-    const startingGeneration = this.records.get(appSessionId)?.generation
-    const wasActiveAtStart = this.records.get(appSessionId)?.attachment !== undefined
+    const initial = this.records.get(appSessionId)
+    const startingGeneration = initial?.generation
+    const wasActiveAtStart = initial?.attachment !== undefined
+    // A detached retry no longer owns the live provider alias. Check it again and
+    // fence both identities until the provider request has settled.
+    const retryId = initial?.pendingDeletion?.providerSessionId
+    if (retryId) {
+      const collision = this.options.foreignIdentityCollision?.([retryId])
+      if (collision) throw collision
+      if (this.isIdentityClaimed(retryId) || this.identityEpochs.get(retryId)?.deletions)
+        throw new Error('ACP Session archive target is already in use.')
+      if (retryId !== appSessionId) {
+        const retryEpoch = this.epoch(retryId)
+        retryEpoch.value += 1
+        retryEpoch.deletions += 1
+      }
+    }
     const epoch = this.epoch(appSessionId)
     epoch.value += 1
     epoch.deletions += 1
@@ -234,6 +309,7 @@ class AcpSessionRegistry {
             this.currentSessionIdValue = this.entries(true)[0]?.appSessionId
           }
         }
+        if (retryId && retryId !== appSessionId) this.releaseEpoch(retryId, 'deletions')
         this.releaseEpoch(appSessionId, 'deletions')
         result = {
           removed: Boolean(matches),
@@ -344,11 +420,12 @@ class AcpSessionRegistry {
     if (epoch.deletions === 0 && epoch.reservations === 0) this.identityEpochs.delete(sessionId)
   }
 }
-export { AcpSessionRegistry }
+export { AcpSessionRegistry, reserveAcpSessionStorageCleanup }
 export type {
   AcpPrimarySessionIdentityReservation,
   AcpPrimarySessionIdentityReservationResult,
   AcpSessionAttachment,
   AcpSessionDeletion,
+  SessionDeletionTarget,
   AcpSessionRegistryEntry
 }

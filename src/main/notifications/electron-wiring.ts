@@ -1,5 +1,8 @@
 import { desktopNativeRequestSchema, type DesktopNativeHandler } from '../desktop-native-contract'
 import type { Notification } from 'electron'
+import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { dirname, extname, join, basename } from 'node:path'
 
 import type { ComputeApprovalRequest } from '../../shared/compute'
 import type {
@@ -26,6 +29,7 @@ import {
 // to the existing TaskNotificationService tests (which only see the primitive filter rules).
 export type BuildTaskNotificationShowDeps = {
   notificationCtor?: typeof Notification
+  nativeAvailable?: () => boolean
   liveNotifications: Set<Notification>
   log: Pick<Logger, 'info' | 'warn'>
   headless: boolean
@@ -34,7 +38,7 @@ export type BuildTaskNotificationShowDeps = {
 
 type TaskNotificationAvailabilityDeps = Pick<
   BuildTaskNotificationShowDeps,
-  'notificationCtor' | 'headless'
+  'notificationCtor' | 'headless' | 'nativeAvailable'
 >
 
 export const getTaskNotificationAvailability = (
@@ -42,9 +46,42 @@ export const getTaskNotificationAvailability = (
 ): NotificationDesktopAvailability => {
   if (deps.headless || !deps.notificationCtor) return 'unavailable'
   try {
+    if (deps.nativeAvailable?.() === false) return 'unavailable'
     return deps.notificationCtor.isSupported() ? 'supported' : 'unavailable'
   } catch {
     return 'unavailable'
+  }
+}
+
+// Notification Center can raise a native exception before Electron reports a JavaScript failure.
+export function canUseMacTaskNotifications(packaged: boolean, executable: string): boolean {
+  if (!packaged) return false
+  try {
+    const executableDirectory = dirname(realpathSync(executable))
+    const contents = dirname(executableDirectory)
+    if (
+      basename(executableDirectory) !== 'MacOS' ||
+      basename(contents) !== 'Contents' ||
+      extname(dirname(contents)) !== '.app'
+    )
+      return false
+    const identifier = execFileSync(
+      '/usr/bin/plutil',
+      [
+        '-extract',
+        'CFBundleIdentifier',
+        'raw',
+        '-expect',
+        'string',
+        '-o',
+        '-',
+        join(contents, 'Info.plist')
+      ],
+      { encoding: 'utf8', timeout: 1_000, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim()
+    return /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/u.test(identifier)
+  } catch {
+    return false
   }
 }
 

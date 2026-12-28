@@ -64,7 +64,17 @@ for (const [directory, version, code, hook] of [
     await writeFile(join(packed, 'resources', script), 'exit 0\r\n')
   }
   await writeFile(join(projectDir, 'installer.nsh'), hook)
-  for (const file of ['windows-install-publication.nsh', 'windows-install-publication.ps1']) {
+  // The current hook generates extraction lists from the final archive during NSIS compilation.
+  // stageWindowsExtractor below compiles the install helper the hook embeds. The hook also includes
+  // the cleanup, diagnostics, and update-handoff fragments, so copy those too.
+  for (const file of [
+    'windows-install-publication.nsh',
+    'prepare-windows-extraction.cjs',
+    'windows-app-running.nsh',
+    'windows-install-processes.nsh',
+    'windows-program-cleanup.nsh',
+    'windows-install-diagnostics.nsh'
+  ]) {
     await writeFile(join(projectDir, file), await readFile(`build/${file}`))
   }
   // prepackaged intentionally bypasses afterSign; stage the same verified installer tool.

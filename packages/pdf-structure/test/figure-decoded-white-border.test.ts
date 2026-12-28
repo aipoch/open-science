@@ -3,11 +3,11 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { createCanvas, Path2D } from '@napi-rs/canvas'
 const { collectGraphicsBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { OPS, getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { recordPaintedOperationBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 const raster = (
   rgba = false

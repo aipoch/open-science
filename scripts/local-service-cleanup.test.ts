@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   birth: vi.fn(),
   alive: vi.fn(),
   acquire: vi.fn(),
+  waitForStop: vi.fn(),
   release: vi.fn(),
+  recover: vi.fn(),
   receipts: vi.fn()
 }))
 vi.mock('node:fs/promises', async (importOriginal) => ({
@@ -18,10 +20,18 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
   readFile: mocks.readOwner
 }))
 vi.mock('../src/main/process-birth-identity', () => ({ processBirthIdentity: mocks.birth }))
-vi.mock('../src/main/runtime-stop-confirmation', () => ({ isRuntimeProcessAlive: mocks.alive }))
-vi.mock('../src/main/runtime-ownership', () => ({ acquireRuntimeDirectorySync: mocks.acquire }))
+vi.mock('../src/main/runtime-stop-confirmation', () => ({
+  isRuntimeProcessAlive: mocks.alive,
+  waitForRuntimeStopped: mocks.waitForStop
+}))
+vi.mock('../src/main/runtime-ownership', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/main/runtime-ownership')>()),
+  acquireRuntimeDirectorySync: mocks.acquire
+}))
+import { RuntimeOwnershipConflict } from '../src/main/runtime-ownership'
 vi.mock('../src/main/delegation/process-ownership', () => ({
   DelegatedProcessOwnership: class {
+    recover = mocks.recover
     receipts = mocks.receipts
   }
 }))
@@ -125,7 +135,7 @@ describe('captured fixture root permission repair', () => {
     const link = join(container, 'root-link')
     await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(captureFixtureRoot(link)).rejects.toThrow('not a symbolic link')
-    expect((await lstat(root)).ino).toBe(captured.ino)
+    expect((await lstat(root, { bigint: true })).ino).toBe(captured.ino)
   })
 })
 
@@ -136,6 +146,7 @@ describe('isolated fixture process cleanup', () => {
     mocks.birth.mockReturnValue('birth-1')
     mocks.alive.mockReturnValue(true)
     mocks.acquire.mockReturnValue({ release: mocks.release })
+    mocks.recover.mockResolvedValue(undefined)
     mocks.receipts.mockReturnValue([])
     vi.spyOn(process, 'kill').mockImplementation(() => {
       mocks.alive.mockReturnValue(false)
@@ -202,6 +213,22 @@ describe('isolated fixture process cleanup', () => {
     })
     await expect(cleanupObservedFixtureService(observed)).rejects.toThrow('directory remains owned')
     expect(process.kill).not.toHaveBeenCalled()
+  })
+
+  it('recovers receipts under the directory lock after the observed service exits', async () => {
+    mocks.birth.mockReturnValue(undefined)
+    const observed = await observeFixtureService(target.configRoot)
+    mocks.alive.mockReturnValue(false)
+    mocks.receipts.mockReturnValue([{ receiptId: 'owned-job' }])
+    mocks.recover.mockImplementation(async () => {
+      expect(mocks.acquire).toHaveBeenCalledExactlyOnceWith(target.configRoot)
+      expect(mocks.release).not.toHaveBeenCalled()
+      mocks.receipts.mockReturnValue([])
+    })
+    await cleanupObservedFixtureService(observed)
+    expect(mocks.recover).toHaveBeenCalledTimes(2)
+    expect(process.kill).not.toHaveBeenCalled()
+    expect(mocks.release).toHaveBeenCalledOnce()
   })
 
   it('retains unresolved agent receipts after an observation-only service exits', async () => {
@@ -365,6 +392,22 @@ describe('isolated fixture process cleanup', () => {
     ])
     expect(mocks.acquire).not.toHaveBeenCalled()
   })
+
+  it.runIf(process.platform === 'win32')(
+    'requires lock release after a delayed Windows exit',
+    async () => {
+      mocks.alive.mockReturnValue(false)
+      mocks.acquire.mockImplementation(() => {
+        throw new RuntimeOwnershipConflict(target.configRoot)
+      })
+      mocks.waitForStop
+        .mockResolvedValueOnce({ release: mocks.release })
+        .mockRejectedValueOnce(new Error('still locked'))
+      await cleanupFixtureService(target)
+      expect(mocks.release).toHaveBeenCalledOnce()
+      await expect(cleanupFixtureService(target)).rejects.toThrow('still locked')
+    }
+  )
 
   it('retains a lock failure instead of deleting lock or owner evidence', async () => {
     mocks.alive.mockReturnValue(false)

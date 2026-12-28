@@ -144,7 +144,19 @@ export type FinalizeRunArtifactsResult =
 // Renderer request to open one managed artifact through main-process path validation.
 export type OpenArtifactFileRequest = {
   path: string
+  /** Optional display name used when the resolved storage path has no usable extension. */
+  suggestedName?: string
 }
+
+// Renderer request to open the current managed artifact through the authenticated local Web service.
+export type OpenArtifactInBrowserRequest = {
+  projectId: string
+  artifactId: string
+  versionNumber?: number
+}
+
+// Maximum bytes for one managed preview read or an asset buffered in full by the renderer.
+export const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 
 // Renderer request for a bounded text preview of one managed artifact.
 export type ReadArtifactPreviewRequest = {

@@ -1,4 +1,5 @@
 import type { ComputeJobOwnerLiveness } from '@aipoch/compute/node'
+import { createResearchFilmLifecycle } from '../research-video/lifecycle'
 import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import {
   LIFECYCLE_CHANNELS,
@@ -16,7 +17,10 @@ import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { NotebookInputRegistry } from '../notebook/input-registry'
 import { seedDefaultPermissionGrants } from '../permission-grants/defaults'
-import { reconcilePermissionGrantOwners } from '../permission-grants/reconciliation'
+import {
+  reconcilePermissionGrantOwners,
+  planPermissionGrantOwnerReconciliation
+} from '../permission-grants/reconciliation'
 import { createPermissionGrantRegistry } from '../permission-grants/registry'
 import { isPermissionGrantScopeLive } from '../permission-grants/scope-liveness'
 import { createManagedFileIndexRepository } from '../project-files/repository'
@@ -34,15 +38,18 @@ import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { MainMessageAttributionAuthority } from '../session-persistence/message-attribution-authority'
 import { SideChatRuntimeOwner } from '../side-chat/runtime-owner'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
+import { ResponsesReasoningReplayStore } from '../settings/responses-reasoning-replay-store'
 import { createDelegatedActivityProjection } from '../storage/detect-active'
 import {
   markManagedProjectWorkspacesRetained,
   markManagedWorkspaceRetained,
   reconcileProvisionalManagedWorkspaces,
+  planProvisionalManagedWorkspaceReconciliation,
   restoreManagedProjectWorkspacesActive,
   restoreManagedWorkspaceActive
 } from '../storage/managed-workspace-ownership'
 import { createDefaultUploadRepository } from '../uploads/ipc'
+import type { WebEvidenceLifecycle } from '../web/evidence-lifecycle'
 
 export async function composeSessionAuthority({
   uploadRepository,
@@ -53,6 +60,7 @@ export async function composeSessionAuthority({
   projectRepository,
   packagePublicationOwner,
   sessionPackageService,
+  webEvidenceLifecycle,
   immutableInputAuthority,
   artifactProvenanceRepository,
   provenanceMessageSnapshots,
@@ -69,6 +77,7 @@ export async function composeSessionAuthority({
     current?: Pick<SessionPersistenceCoordinator, 'adoptPublishedSession'>
   }
   sessionPackageService: import('../session-package/service').SessionPackageService
+  webEvidenceLifecycle?: WebEvidenceLifecycle
   immutableInputAuthority: ImmutableInputAuthority
   artifactProvenanceRepository: ArtifactProvenanceRepository
   provenanceMessageSnapshots: ProvenanceMessageSnapshotRepository
@@ -77,6 +86,7 @@ export async function composeSessionAuthority({
   }
   composition: DiagnosticOperation
 }): Promise<{
+  researchFilmLifecycle: ReturnType<typeof createResearchFilmLifecycle>
   artifactHandlersRef: { current: ArtifactHandlers | undefined }
   reviewerCommandOwnerRef: { current: ReviewerCommandOwner | undefined }
   reviewerProjectRuntime: ReviewerProjectRuntimeOwner
@@ -116,6 +126,9 @@ export async function composeSessionAuthority({
       reconcileActiveSessions(
         sessions: ReadonlyArray<{ projectId: string; sessionId: string }>
       ): Promise<void>
+      planSessionReconciliation(
+        sessions: ReadonlyArray<{ projectId: string; sessionId: string }>
+      ): Promise<Array<{ projectId: string; sessionId: string; apply(): Promise<void> }>>
     }
   }
   projectRuntimeQuiescenceRef: { current?: ProjectRuntimeQuiescenceOwner }
@@ -174,13 +187,18 @@ export async function composeSessionAuthority({
   const notebookInputRegistry = new NotebookInputRegistry({
     storageRoot: resolveDataRoot(),
     inputAuthority: immutableInputAuthority,
-    resolveArtifactVersionIdentity: async (projectId, versionId) => {
+    resolveVersionIdentity: async (projectId, versionId) => {
       const [artifact] = await projectFilesRepository.readHostArtifactCatalog({
         projectId,
         versionId,
         finalizedArtifactsOnly: true
       })
-      return artifact?.source === 'artifact' ? { sourceFileId: artifact.sourceFileId } : undefined
+      return artifact
+        ? {
+            sourceFileId: artifact.sourceFileId,
+            sourceKind: artifact.source === 'upload' ? 'upload-version' : 'artifact-version'
+          }
+        : undefined
     }
   })
   const isComputeJobOwnerLive = async ({
@@ -216,6 +234,9 @@ export async function composeSessionAuthority({
       reconcileActiveSessions(
         sessions: ReadonlyArray<{ projectId: string; sessionId: string }>
       ): Promise<void>
+      planSessionReconciliation(
+        sessions: ReadonlyArray<{ projectId: string; sessionId: string }>
+      ): Promise<Array<{ projectId: string; sessionId: string; apply(): Promise<void> }>>
     }
   } = {}
   const projectRuntimeQuiescenceRef: { current?: ProjectRuntimeQuiescenceOwner } = {}
@@ -282,6 +303,7 @@ export async function composeSessionAuthority({
       .map((chat) => ({ projectId: chat.projectId, sessionId: chat.parentSessionId }))
 
   const managedWorkspaceRecoveryCutoff = Date.now()
+  const researchFilmLifecycle = createResearchFilmLifecycle({ dataRoot: resolveDataRoot })
   const sessionPersistenceCoordinator = new SessionPersistenceCoordinator(
     sessionRepository,
     projectFilesRepository,
@@ -292,7 +314,19 @@ export async function composeSessionAuthority({
     {
       reconcileSessions: async (sessions) => {
         await reconcilePermissionGrantOwners(permissionGrantRegistry, { sessions })
-        await sessionCacheOwnerRef.current?.reconcileActiveSessions(sessions)
+      },
+      planReconciliation: async (sessions) => {
+        const permissions = await planPermissionGrantOwnerReconciliation(permissionGrantRegistry, {
+          sessions
+        })
+        return [
+          ...permissions.flatMap(({ owner, apply }) =>
+            owner.kind === 'session'
+              ? [{ projectId: owner.projectId, sessionId: owner.sessionId, apply }]
+              : []
+          ),
+          ...((await sessionCacheOwnerRef.current?.planSessionReconciliation(sessions)) ?? [])
+        ]
       }
     },
     undefined,
@@ -326,6 +360,8 @@ export async function composeSessionAuthority({
       }
     },
     {
+      planProvisional: (sessions) =>
+        planProvisionalManagedWorkspaceReconciliation(sessions, managedWorkspaceRecoveryCutoff),
       reconcileProvisional: (sessions) =>
         reconcileProvisionalManagedWorkspaces(sessions, managedWorkspaceRecoveryCutoff),
       markProjectRetained: markManagedProjectWorkspacesRetained,
@@ -333,10 +369,19 @@ export async function composeSessionAuthority({
       markRetained: markManagedWorkspaceRetained,
       restoreActive: restoreManagedWorkspaceActive
     },
-    (session) => sessionPackageService.prepareSessionDeletion(session)
+    (session) => sessionPackageService.prepareSessionDeletion(session),
+    researchFilmLifecycle,
+    webEvidenceLifecycle,
+    {
+      deleteSession: (projectId, sessionId) =>
+        new ResponsesReasoningReplayStore(resolveDataRoot()).deleteSession(projectId, sessionId),
+      deleteProject: (projectId) =>
+        new ResponsesReasoningReplayStore(resolveDataRoot()).deleteProject(projectId)
+    }
   )
   packagePublicationOwner.current = sessionPersistenceCoordinator
   return {
+    researchFilmLifecycle,
     artifactHandlersRef,
     reviewerCommandOwnerRef,
     reviewerProjectRuntime,

@@ -1,5 +1,5 @@
 import { useLiteratureHost } from '../renderer-host'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { noticeIconClassNames } from '@/components/ui/notice-chrome'
@@ -49,6 +49,7 @@ export const LiteratureFullTextLookup = ({
 
   const { t } = useTranslation()
   const [attempt, setAttempt] = useState(0)
+  const retryRequested = useRef<number | undefined>(undefined)
   const [result, setResult] = useState<Extract<LiteratureFullTextResult, { mode: 'search' }>>()
   const [searching, setSearching] = useState(true)
   const [adding, setAdding] = useState<string>()
@@ -69,6 +70,7 @@ export const LiteratureFullTextLookup = ({
   useEffect(() => {
     lifecycle.current += 1
     notifiedCandidate.current = undefined
+    retryRequested.current = undefined
     return () => {
       lifecycle.current += 1
     }
@@ -134,6 +136,7 @@ export const LiteratureFullTextLookup = ({
   }, [adding, hostApi.literature, item.id, notifyAdded, restoreFailure])
   useEffect(() => {
     let active = true
+    const explicitRetry = retryRequested.current === attempt
     void (async () => {
       if (typeof hostApi.literature.fullText !== 'function') {
         throw new Error("No handler registered for 'literature:full-text'")
@@ -156,7 +159,10 @@ export const LiteratureFullTextLookup = ({
         if (task.status === 'failed') restoreFailure(task.candidate, task.retryAt)
       }
       const found = await hostApi.literature.fullText({ mode: 'search', itemId: item.id })
-      if (active && found.mode === 'search') setResult(found)
+      if (active && found.mode === 'search') {
+        setResult(found)
+        if (explicitRetry) setError((current) => (current === 'attach' ? undefined : current))
+      }
     })()
       .catch((failure: unknown) => {
         if (active)
@@ -168,7 +174,10 @@ export const LiteratureFullTextLookup = ({
           )
       })
       .finally(() => {
-        if (active) setSearching(false)
+        if (active) {
+          if (retryRequested.current === attempt) retryRequested.current = undefined
+          setSearching(false)
+        }
       })
     return () => {
       active = false
@@ -176,10 +185,11 @@ export const LiteratureFullTextLookup = ({
   }, [item.id, item.metadataRevision, attempt, t, notifyAdded, restoreFailure, hostApi.literature])
 
   const retry = (): void => {
+    retryRequested.current = attempt + 1
     setSearching(true)
     setResult(undefined)
     setError(undefined)
-    setAttempt((value) => value + 1)
+    setAttempt(attempt + 1)
   }
   const attach = async (candidate: LiteratureFullTextCandidate): Promise<void> => {
     if (adding || savingCredential || (retryAfter[new URL(candidate.url).origin] ?? 0) > now) return
@@ -464,39 +474,40 @@ export const LiteratureFullTextLookup = ({
               <p>{t('Searching for a matching full-text PDF…')}</p>
             </div>
           ) : failed ? (
-            <div role="alert" className="mb-3">
-              <ErrorNotice
-                icon={AlertCircle}
-                tone={error === 'runtime' ? 'teal' : 'amber'}
-                title={
-                  error === 'runtime'
-                    ? t('Full-text search is not ready')
-                    : error === 'attach' || error === 'rate-limited'
-                      ? t('PDF could not be added')
-                      : t('Full-text search failed. Try again.')
-                }
-                description={
-                  error === 'runtime'
-                    ? t('Restart Open-Science to enable full-text search.')
-                    : error === 'rate-limited'
+            <Alert
+              role="alert"
+              className="mb-3"
+              level={error === 'runtime' ? 'info' : 'warning'}
+              icon={AlertCircle}
+              title={
+                error === 'runtime'
+                  ? t('Full-text search is not ready')
+                  : error === 'attach' || error === 'rate-limited'
+                    ? t('PDF could not be added')
+                    : t('Full-text search failed. Try again.')
+              }
+              description={
+                error === 'runtime'
+                  ? t('Restart Open-Science to enable full-text search.')
+                  : error === 'rate-limited'
+                    ? t(
+                        'This source is limiting downloads (HTTP 429). Wait before trying again, choose another source, or upload a PDF.'
+                      )
+                    : error === 'attach'
                       ? t(
-                          'This source is limiting downloads (HTTP 429). Wait before trying again, choose another source, or upload a PDF.'
+                          'PDF could not be added. The link may have expired, require sign-in, or exceed 50 MB. Search again or upload a PDF.'
                         )
-                      : error === 'attach'
-                        ? t(
-                            'PDF could not be added. The link may have expired, require sign-in, or exceed 50 MB. Search again or upload a PDF.'
-                          )
-                        : t(
-                            'Check the source status above and your connection, then try again. You can also add a PDF from your device.'
-                          )
-                }
-                primaryButton={
+                      : t(
+                          'Check the source status above and your connection, then try again. You can also add a PDF from your device.'
+                        )
+              }
+              actions={{
+                primary:
                   error === 'runtime' || error === 'attach' || error === 'rate-limited'
                     ? undefined
                     : { label: t('Retry'), onClick: retry }
-                }
-              />
-            </div>
+              }}
+            />
           ) : missingIdentifiers ? (
             <div className="space-y-3 py-2">
               <p>

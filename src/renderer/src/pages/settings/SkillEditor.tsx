@@ -13,7 +13,7 @@ import type { SkillPackageFileInfo, SkillReference } from '@aipoch/skills/docume
 import { serializePersonalSkillDocument } from '@aipoch/skills/document'
 import { isSkillPackageBudgetedPath, SKILL_IMPORT_LIMITS } from '@aipoch/skills/document'
 import { parseSkillDocument, parseSkillDocumentWithStatus } from '@aipoch/skills/document'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { FileDropOverlay } from '@/components/FileDropOverlay'
 import { Button } from '@/components/ui/button'
 import { isSafeSkillReferenceName } from '@aipoch/skills/document'
@@ -30,7 +30,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useFileDropZone } from '@/hooks/useFileDropZone'
 import { useSettingsStore } from '@/stores/settings-store'
-import { SettingsIconAction, SettingsLoadNotice } from './SettingsLayout'
+import { SettingsEditorActions, SettingsIconAction, SettingsLoadNotice } from './SettingsLayout'
 
 type SkillEditorReference = SkillReference & { sizeBytes?: number }
 
@@ -159,7 +159,7 @@ type SkillEditorProps = {
 }
 
 const SkillEditorAlert = ({ message }: { message: string }): React.JSX.Element => (
-  <ErrorNotice inline role="alert" tone="amber" className="mt-2" description={message} />
+  <Alert level="warning" variant="inline" role="alert" className="mt-2" description={message} />
 )
 
 // Create/edit form for a personal skill: Identity (name/description) + Content (SKILL.md body).
@@ -766,7 +766,7 @@ const SkillEditor = ({
           </fieldset>
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2 bg-card px-5 py-3">
+        <SettingsEditorActions busy={busy} className="flex shrink-0 justify-end bg-card px-5 py-3">
           <Button type="button" variant="ghost" onClick={onCancel} disabled={busy}>
             {tCommon('Cancel')}
           </Button>
@@ -776,9 +776,9 @@ const SkillEditor = ({
             disabled={!canSave || busy}
             aria-busy={saving || savingExternally}
           >
-            {saving ? t('Saving…') : initial.id ? t('Save') : t('Create skill')}
+            {saving ? t('Saving…') : initial.id ? t('Save changes') : t('Create skill')}
           </Button>
-        </div>
+        </SettingsEditorActions>
       </div>
     </TooltipProvider>
   )
@@ -862,11 +862,11 @@ const SkillEditLoader = ({
     if (loadState === 'not-found') {
       return (
         <div role="alert" className="flex min-h-64 justify-center p-5">
-          <ErrorNotice
+          <Alert
+            level="error"
             icon={AlertTriangle}
-            tone="red"
             title={t('This Skill is no longer available.')}
-            primaryButton={{ label: t('Back'), onClick: onDone }}
+            actions={{ primary: { label: t('Back'), onClick: onDone } }}
           />
         </div>
       )

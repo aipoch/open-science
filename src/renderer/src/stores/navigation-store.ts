@@ -1,16 +1,21 @@
+import {
+  useWorkspaceTabs,
+  openWorkspaceTab,
+  sessionTab,
+  tabPane,
+  panePreviewId,
+  type WorkspacePane
+} from './workspace-tabs-store'
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../shared/pdf-annotations'
 import { create } from 'zustand'
+import type { NavigationView, ResourceCenterIntent } from '@/lib/settings-navigation'
 
 import { recordLastOpenedProject } from '@/lib/last-opened-project'
 import type { CustomizeGoal } from '@/lib/customize-chat'
 import type { ComposerDoc } from '@/pages/workspace/composer/composer-doc'
 
 import { useProjectStore } from './project-store'
-import {
-  dialogPreviewGuardScope,
-  previewLeaveGuards,
-  workbenchPreviewGuardScope
-} from './preview-leave-guard'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from './preview-leave-guard'
 import { createPendingPdfContext, usePreviewWorkbenchStore } from './preview-workbench-store'
 import type { PreviewFileItem } from './preview-workbench-contract'
 import {
@@ -24,12 +29,22 @@ import {
   type SessionPdfContextSource
 } from '../../../shared/session-persistence'
 
-export type NavigationView = 'home' | 'library' | 'workspace'
+export type { NavigationView, ResourceCenterIntent } from '@/lib/settings-navigation'
 export type NavigationOrigin = 'user' | 'notification' | 'automatic'
+export type ResourceCenterResource = 'marketplace' | 'skills' | 'specialists' | 'connectors'
+// A compact list expands around its visible case, even when the grid changes column count.
+export type MarketplaceListSnapshot = {
+  search: string
+  category: string
+  count: number
+  scrollTop: number
+  anchor?: { slug: string; offset: number }
+}
 
 // Workspace owns the mutable composer draft. It projects only the capability Global Search needs,
 // avoiding a second draft model or cross-Project mention handoff.
 export type ArtifactMentionAvailability = {
+  draftKey?: string
   projectId: string
   canMention: boolean
 }
@@ -60,8 +75,13 @@ export type WslSupportPrefillIntent = {
 }
 
 type NavigationStore = {
+  scheduleScope?: { projectId: string; sessionId?: string; taskId?: string; revision: number }
+  openSchedule: (projectId: string, sessionId?: string, taskId?: string) => void
+  closeSchedule: () => void
   view: NavigationView
   activeProjectId: string | undefined
+  marketplaceListContext: { projectId: string; list: MarketplaceListSnapshot } | undefined
+  resourceCenterIntent: ResourceCenterIntent | undefined
   // Advances only for explicit user navigation. Deferred startup intents observe this instead of
   // treating lifecycle/deep-link redirects as user choices.
   userNavigationRevision: number
@@ -80,6 +100,7 @@ type NavigationStore = {
   pendingWslSetupAfterProjectCreation: boolean
   // A same-Project Artifact selected from global search. WorkspacePage consumes it once and appends
   // its immutable Version reference to the currently active composer draft.
+  pendingArtifactMentionTarget?: string
   pendingArtifactMention: ProjectFileItem | undefined
   // One user-level Literature Item selected outside Workspace Preview. Library consumes this once
   // and opens its detail without encoding transient UI selection into a route or persisted state.
@@ -100,6 +121,15 @@ type NavigationStore = {
   recordUserNavigation: () => void
   goHome: (origin: NavigationOrigin) => void
   returnFromLibrary: (origin: NavigationOrigin) => void
+  returnToProject: (origin: NavigationOrigin) => void
+  openMarketplace: (origin: NavigationOrigin, list?: MarketplaceListSnapshot) => void
+  openResourceCenter: (
+    origin: NavigationOrigin,
+    intent?: ResourceCenterIntent,
+    afterNavigate?: () => void
+  ) => void
+  clearResourceCenterIntent: () => void
+  updateMarketplaceList: (projectId: string, list: MarketplaceListSnapshot) => void
   openLibrary: (origin: NavigationOrigin, options?: { section?: 'library' }) => void
   openLiteratureItem: (
     itemId: string,
@@ -118,7 +148,8 @@ type NavigationStore = {
     projectId: string,
     sessionId: string,
     origin: NavigationOrigin,
-    afterNavigate?: () => void
+    afterNavigate?: () => void,
+    targetPane?: WorkspacePane
   ) => boolean
   // Opens a session knowing only its id (e.g. a desktop-notification click); a no-op when the
   // session no longer exists or hasn't loaded yet.
@@ -162,7 +193,7 @@ type NavigationStore = {
   requestWslSetupProjectCreation: () => void
   consumeProjectCreation: () => void
   consumeWslSetupProjectCreation: () => void
-  requestArtifactMention: (file: ProjectFileItem) => void
+  requestArtifactMention: (file: ProjectFileItem, target?: string) => void
   consumeArtifactMention: () => ProjectFileItem | undefined
   consumeLiteratureItem: (expectedItemId?: string) => string | undefined
   consumeLiteratureLibrarySection: () => 'library' | undefined
@@ -178,13 +209,25 @@ const navigationState = (
   next: Pick<NavigationStore, 'view'> & Partial<Pick<NavigationStore, 'activeProjectId'>>
 ): Pick<
   NavigationStore,
+  | 'scheduleScope'
   | 'view'
   | 'activeProjectId'
   | 'userNavigationRevision'
   | 'explicitNavigationRevision'
   | 'pendingLiteraturePdfImport'
+  | 'marketplaceListContext'
 > => ({
   view: next.view,
+  scheduleScope:
+    next.view === 'home' || (next.activeProjectId && next.activeProjectId !== state.activeProjectId)
+      ? undefined
+      : state.scheduleScope,
+  // A Project handoff survives the round trip, but never leaks into Home or another Project.
+  marketplaceListContext:
+    next.view === 'home' ||
+    (next.activeProjectId !== undefined && next.activeProjectId !== state.activeProjectId)
+      ? undefined
+      : state.marketplaceListContext,
   pendingLiteraturePdfImport: undefined,
   activeProjectId:
     next.view === 'home' ? undefined : (next.activeProjectId ?? state.activeProjectId),
@@ -198,6 +241,38 @@ const navigationState = (
 // latest conversation instead of a blank workspace.
 const findMostRecentSessionId = (projectId: string): string | undefined =>
   findMostRecentProjectSessionId(useSessionStore.getState().sessions, projectId)
+
+const selectSessionForNavigation = (session: {
+  projectId: string
+  id: string
+  contentLoaded?: boolean
+  needsStartupRecovery?: boolean
+}): void => {
+  const request = { projectId: session.projectId, sessionId: session.id }
+  const recoverSessionDetails = session.needsStartupRecovery === true
+  if (session.contentLoaded === false) {
+    useSessionStore.setState({
+      selectedSessionId: session.id,
+      sessionDetailsRecoveryRequest: recoverSessionDetails ? request : undefined
+    })
+    return
+  }
+  useSessionStore.getState().selectSession(session.id)
+  useSessionStore.setState({ sessionDetailsRecoveryRequest: undefined })
+  if (!recoverSessionDetails) return
+  const loadOne = typeof window === 'undefined' ? undefined : window.api?.sessions?.loadOne
+  if (typeof loadOne !== 'function') return
+  void loadOne({ ...request, recoverSessionDetails: true })
+    .then((loaded) => {
+      if (!loaded) return
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((candidate) =>
+          candidate.id === session.id ? { ...candidate, needsStartupRecovery: false } : candidate
+        )
+      }))
+    })
+    .catch(() => undefined)
+}
 
 const isActiveProject = (projectId: string): boolean =>
   useProjectStore
@@ -216,7 +291,7 @@ const isActiveSession = (projectId: string, sessionId: string): boolean =>
     )
 
 const requestPreviewLeaveForNavigation = (
-  target: { view: NavigationView; projectId?: string },
+  target: { view: NavigationView; projectId?: string; pane?: WorkspacePane },
   action: () => void
 ): boolean => {
   const navigation = useNavigationStore.getState()
@@ -224,26 +299,39 @@ const requestPreviewLeaveForNavigation = (
     navigation.view !== 'workspace' ||
     (target.view === 'workspace' && target.projectId === navigation.activeProjectId)
   if (staysInCurrentWorkspace) {
-    action()
-    return true
+    return previewLeaveGuards.request(
+      target.pane
+        ? workbenchPreviewGuardScope(target.projectId, panePreviewId(target.projectId, target.pane))
+        : undefined,
+      action
+    )
   }
 
-  const preview = usePreviewWorkbenchStore.getState()
-  const dialogScope = dialogPreviewGuardScope(
-    preview.fileDialogItem?.projectId,
-    preview.fileDialogItem?.id
-  )
-  const workbenchScope = workbenchPreviewGuardScope(preview.activeProjectId, preview.activeItemId)
-  return previewLeaveGuards.request(dialogScope, () =>
-    previewLeaveGuards.request(workbenchScope, action)
-  )
+  return previewLeaveGuards.requestAll(action)
 }
 
 // Owns which top-level screen is visible and which project the workspace is scoped to. Session
 // selection stays in the session store; this store coordinates it when navigating.
 export const useNavigationStore = create<NavigationStore>((set, get) => ({
+  openSchedule: (projectId, sessionId, taskId) => {
+    if (get().view !== 'workspace' || get().activeProjectId !== projectId) return
+    if (sessionId && !isActiveSession(projectId, sessionId)) return
+    set((state) => ({
+      userNavigationRevision: state.userNavigationRevision + 1,
+      explicitNavigationRevision: state.explicitNavigationRevision + 1,
+      scheduleScope: {
+        projectId,
+        sessionId,
+        taskId,
+        revision: state.explicitNavigationRevision + 1
+      }
+    }))
+  },
+  closeSchedule: () => set({ scheduleScope: undefined }),
   view: 'home',
   activeProjectId: undefined,
+  marketplaceListContext: undefined,
+  resourceCenterIntent: undefined,
   userNavigationRevision: 0,
   explicitNavigationRevision: 0,
   pendingCustomizePrefill: undefined,
@@ -275,11 +363,15 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
     )
   },
 
-  // Library retains the Workspace selection, including an unsent New Conversation. Opening the
-  // Project again would instead select its latest Session and replace that context.
   returnFromLibrary: (origin) => {
+    if (get().view === 'library') get().returnToProject(origin)
+  },
+
+  // Full-page modules retain the selected conversation and unsent draft on return.
+  // Opening the Project again would select its latest Session instead.
+  returnToProject: (origin) => {
     const { view, activeProjectId } = get()
-    if (view !== 'library') return
+    if (view !== 'library' && view !== 'marketplace') return
     if (!activeProjectId || !isActiveProject(activeProjectId)) {
       get().goHome(origin)
       return
@@ -290,6 +382,39 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
     set((state) => navigationState(state, origin, { view: 'workspace', activeProjectId }))
     usePreviewWorkbenchStore.getState().activateProject(activeProjectId, undefined, true)
   },
+
+  // Marketplace leaves Workspace through the same unsaved-preview guard as Library.
+  openMarketplace: (origin, list) =>
+    requestPreviewLeaveForNavigation({ view: 'marketplace' }, () =>
+      set((state) => ({
+        ...navigationState(state, origin, { view: 'marketplace' }),
+        resourceCenterIntent: { resource: 'marketplace' },
+        marketplaceListContext:
+          list && state.view === 'workspace' && state.activeProjectId
+            ? { projectId: state.activeProjectId, list }
+            : undefined
+      }))
+    ),
+
+  openResourceCenter: (origin, intent = { resource: 'skills' }, afterNavigate) =>
+    requestPreviewLeaveForNavigation({ view: 'marketplace' }, () => {
+      set((state) => ({
+        ...navigationState(state, origin, { view: 'marketplace' }),
+        resourceCenterIntent: intent,
+        marketplaceListContext: undefined
+      }))
+      afterNavigate?.()
+    }),
+
+  clearResourceCenterIntent: () => set({ resourceCenterIntent: undefined }),
+
+  // Only an existing Project handoff accepts updates; stale events cannot seed another Project.
+  updateMarketplaceList: (projectId, list) =>
+    set((state) =>
+      state.activeProjectId === projectId && state.marketplaceListContext?.projectId === projectId
+        ? { marketplaceListContext: { projectId, list } }
+        : state
+    ),
 
   openLibrary: (origin, options) =>
     requestPreviewLeaveForNavigation({ view: 'library' }, () =>
@@ -350,7 +475,11 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
       const mostRecentSessionId = findMostRecentSessionId(projectId)
 
       if (mostRecentSessionId) {
-        useSessionStore.getState().selectSession(mostRecentSessionId)
+        const session = useSessionStore
+          .getState()
+          .sessions.find((candidate) => candidate.id === mostRecentSessionId)
+        if (session && origin !== 'automatic') selectSessionForNavigation(session)
+        else useSessionStore.getState().selectSession(mostRecentSessionId)
       } else {
         useSessionStore.getState().clearSelection()
       }
@@ -368,11 +497,19 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Opens a specific session inside its project's workspace. An optional continuation runs only
   // after navigation, including when a dirty-preview confirmation deferred it.
-  openSession: (projectId, sessionId, origin, afterNavigate) => {
+  openSession: (projectId, sessionId, origin, afterNavigate, targetPane) => {
     if (!isActiveSession(projectId, sessionId)) return false
-    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId }, () => {
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    const pane = targetPane ?? (layout && tabPane(layout, sessionTab(sessionId))) ?? 'conversation'
+    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId, pane }, () => {
       if (!isActiveSession(projectId, sessionId)) return false
-      useSessionStore.getState().selectSession(sessionId)
+      const session = useSessionStore
+        .getState()
+        .sessions.find(
+          (candidate) => candidate.projectId === projectId && candidate.id === sessionId
+        )
+      if (session) selectSessionForNavigation(session)
+      else useSessionStore.getState().selectSession(sessionId)
 
       if (origin === 'user') recordLastOpenedProject(projectId)
 
@@ -380,6 +517,9 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
         navigationState(state, origin, { view: 'workspace', activeProjectId: projectId })
       )
       usePreviewWorkbenchStore.getState().activateProject(projectId, undefined, true)
+      openWorkspaceTab(projectId, sessionTab(sessionId), targetPane)
+      if (useWorkspaceTabs.getState().projects[projectId]?.preview.active === sessionTab(sessionId))
+        usePreviewWorkbenchStore.getState().openPanel()
       afterNavigate?.()
       return true
     })
@@ -557,16 +697,21 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Mentions never route between Projects. Keeping this guard at the Navigation boundary prevents a
   // dialog caller from leaking an Artifact locator into whichever composer happens to mount next.
-  requestArtifactMention: (file) =>
+  requestArtifactMention: (file, target) =>
     set((state) =>
-      state.view === 'workspace' && state.activeProjectId === file.projectId
-        ? { pendingArtifactMention: file }
+      state.view === 'workspace' &&
+      state.activeProjectId === file.projectId &&
+      (!target || state.artifactMentionAvailability?.draftKey === target)
+        ? {
+            pendingArtifactMention: file,
+            pendingArtifactMentionTarget: target ?? state.artifactMentionAvailability?.draftKey
+          }
         : state
     ),
 
   consumeArtifactMention: () => {
     const file = get().pendingArtifactMention
-    set({ pendingArtifactMention: undefined })
+    set({ pendingArtifactMention: undefined, pendingArtifactMentionTarget: undefined })
     return file
   },
 

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { connectFigureGraphics } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-connectivity.mjs')).href
+  pathToFileURL(resolve('resources/paint/connectivity.mjs')).href
 )
 type Graphic = { rect: number[] }
 

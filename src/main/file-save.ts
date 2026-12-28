@@ -1,3 +1,5 @@
+import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import { compactResearchFilmHtml } from './research-video/shareable-html'
 import { desktopFileInteraction } from './desktop-interaction'
 import { runtimeMetadata } from './runtime-metadata'
 import { callerContextForEvent, requireDesktopCaller } from './caller-context'
@@ -7,7 +9,7 @@ import { Zip, ZipDeflate } from 'fflate'
 
 import { ipcMainHandle } from './ipc-handler-registry'
 import { constants } from 'node:fs'
-import { copyFile, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises'
+import { copyFile, open, readFile, stat, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -29,6 +31,7 @@ import type {
 import { englishNativeTranslator, type NativeTranslator } from './locale/main-process-messages'
 import { toErrorMessage } from './error-message'
 import { publishUserFile } from './user-file-publisher'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from './owned-temporary-directory'
 
 type RegisterFileSaveHandlersOptions = {
   resolveManagedFilePath?: (
@@ -42,6 +45,7 @@ type RegisterFileSaveHandlersOptions = {
     }
   ) => Promise<ManagedFilePathResolution>
   openManagedFile?: (sourcePath: string) => Promise<ManagedFileHandle>
+  openComputeOutput?: (request: { path: string }) => Promise<ManagedFileHandle>
   openNotebookInput?: (request: { path: string }) => Promise<ManagedFileHandle>
   openLatestManagedFile?: (
     source: 'artifact' | 'upload',
@@ -105,8 +109,10 @@ const assertSaveManagedFileRequest: (
     (source !== 'artifact' &&
       source !== 'upload' &&
       source !== 'notebook-input' &&
+      source !== 'compute-output' &&
       source !== 'literature' &&
       source !== 'local') ||
+    (candidate.compactResearchFilm !== undefined && candidate.compactResearchFilm !== true) ||
     typeof candidate.suggestedName !== 'string'
   ) {
     throw new Error('Invalid managed file save request.')
@@ -640,6 +646,7 @@ export const createFileSaveCommands = (
         },
         {
           ...publishOptions,
+          userSelectedDestination: true,
           signal: AbortSignal.any([
             invocation.callerLease.signal,
             ...(operation ? [operation.controller.signal] : []),
@@ -704,46 +711,43 @@ export const createFileSaveCommands = (
       assertSaveManagedFileRequest(request)
       const versionedRequest =
         request.source === 'artifact' || request.source === 'upload' ? request : undefined
-      const notebookInputRequest = request.source === 'notebook-input' ? request : undefined
-      const pathRequest =
-        request.source === 'local' || request.source === 'literature'
-          ? { source: request.source, path: request.path }
-          : undefined
-      if (versionedRequest) {
-        if (
-          versionedRequest.versionId
-            ? !options.openManagedFileVersion
-            : !options.openLatestManagedFile
-        ) {
-          throw new Error('Managed file Version lease is not configured.')
-        }
-      } else if (
-        notebookInputRequest ? !options.openNotebookInput : !options.resolveManagedFilePath
+      if (
+        versionedRequest &&
+        (versionedRequest.versionId
+          ? !options.openManagedFileVersion
+          : !options.openLatestManagedFile)
       ) {
-        throw new Error('Managed file resolver is not configured.')
+        throw new Error('Managed file Version lease is not configured.')
       }
-
-      const pathManagedFile = notebookInputRequest
-        ? await options.openNotebookInput!({ path: notebookInputRequest.path })
-        : pathRequest
-          ? await (options.openManagedFile ?? openManagedFile)(
-              getManagedFilePath(
-                await options.resolveManagedFilePath!(pathRequest.source, {
-                  path: pathRequest.path
-                })
-              )
-            )
-          : undefined
-      const requestedBaseName = basename(request.suggestedName.trim())
-      const safeName =
-        requestedBaseName && requestedBaseName !== '.' && requestedBaseName !== '..'
-          ? requestedBaseName
-          : versionedRequest
-            ? versionedRequest.fileId
-            : basename((notebookInputRequest ?? pathRequest)!.path)
+      const fallbackName =
+        'path' in request
+          ? request.source === 'compute-output'
+            ? 'download'
+            : request.path
+          : request.fileId
+      const safeName = getSafeFilename(request.suggestedName, fallbackName)
       const dialogOptions = {
         defaultPath: join(runtimeMetadata().downloadsPath, safeName),
         title: (options.translate ?? englishNativeTranslator)('Save file')
+      }
+      // Capture path-based identities before Save As. Opaque keys only enter their owning resolver.
+      let pathManagedFile: ManagedFileHandle | undefined
+      if (request.source === 'compute-output' || request.source === 'notebook-input') {
+        const openLease =
+          request.source === 'compute-output'
+            ? options.openComputeOutput
+            : options.openNotebookInput
+        if (!openLease) throw new Error('Managed file resolver is not configured.')
+        pathManagedFile = await openLease({ path: request.path })
+      } else if (request.source === 'local' || request.source === 'literature') {
+        if (!options.resolveManagedFilePath)
+          throw new Error('Managed file resolver is not configured.')
+        const resolved = await options.resolveManagedFilePath(request.source, {
+          path: request.path
+        })
+        pathManagedFile = await (options.openManagedFile ?? openManagedFile)(
+          getManagedFilePath(resolved)
+        )
       }
       try {
         const { canceled, filePath } = await desktopFileInteraction().chooseSavePath(
@@ -768,11 +772,23 @@ export const createFileSaveCommands = (
               })
           : pathManagedFile!
         try {
-          await publish(filePath, (temporaryPath) => managedFile.copyTo(temporaryPath), {
-            ...(managedFile.assertCanCopyTo
-              ? { validateDestination: () => managedFile.assertCanCopyTo!(filePath) }
-              : {})
-          })
+          await publish(
+            filePath,
+            async (temporaryPath) => {
+              await managedFile.copyTo(temporaryPath)
+              if (request.compactResearchFilm) {
+                assertResearchVideoPlayerSize((await stat(temporaryPath)).size)
+                const html = await readFile(temporaryPath)
+                const compact = await compactResearchFilmHtml(html, invocation.callerLease.signal)
+                if (compact !== html) await writeFile(temporaryPath, compact)
+              }
+            },
+            {
+              ...(managedFile.assertCanCopyTo
+                ? { validateDestination: () => managedFile.assertCanCopyTo!(filePath) }
+                : {})
+            }
+          )
           return { saved: true, filePath }
         } finally {
           if (versionedRequest) await managedFile.close()
@@ -937,7 +953,7 @@ export const createFileSaveCommands = (
           limits: options.projectArtifactExportLimits ?? PROJECT_ARTIFACT_EXPORT_LIMITS,
           createTemporaryRoot:
             options.createProjectArtifactTemporaryRoot ??
-            (() => mkdtemp(join(tmpdir(), 'open-science-project-export-')))
+            (() => createOwnedTemporaryDirectory(tmpdir(), OS_TEMPORARY_PREFIXES.projectExport))
         })
         return {
           saved: true,

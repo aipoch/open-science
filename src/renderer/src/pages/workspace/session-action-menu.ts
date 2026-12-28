@@ -11,25 +11,30 @@ import {
   Pin,
   PinOff,
   Trash2,
+  Video,
   PackageCheck,
-  Package
+  PackageOpen
 } from 'lucide-react'
 
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import type {
   ActionMenuBinding,
   ActionMenuDefinition,
   ActionMenuRecipeEntry
 } from '@/components/action-menu'
 import type { ChatSession, SessionStatus } from '@/stores/session-store-contract'
+import { isSessionDeletionAllowed } from '@/stores/session-actionability'
 import { projectPresentedSessionActionability } from './session-wait-reason'
 
 export type SessionActionId =
   | 'toggle-pin'
   | 'edit'
+  | 'view-artifacts'
   | 'download-artifacts'
   | 'check-artifacts'
   | 'view-notebook'
   | 'view-replay'
+  | 'research-explanation'
   | 'discuss'
   | 'export'
   | 'export-package'
@@ -43,16 +48,20 @@ export type SessionActionInvocation = Readonly<{
   presentedStatus: SessionStatus
 }>
 
+export { isImportedSession } from '@/stores/session-actionability'
+
 export const SESSION_ACTION_CATALOG = {
   'toggle-pin': { labelKey: 'Pin', icon: Pin },
   edit: { labelKey: 'Edit…', icon: Pencil },
+  'view-artifacts': { labelKey: 'View artifacts', icon: PackageOpen },
   'download-artifacts': { labelKey: 'Download all artifacts', icon: Download },
   'check-artifacts': { labelKey: 'Check session artifacts', icon: PackageCheck },
   'view-notebook': { labelKey: 'View notebook', icon: BookOpen },
   'view-replay': { labelKey: 'View replay', icon: Play },
+  'research-explanation': { labelKey: 'Generate research film', icon: Video },
   discuss: { labelKey: 'Discuss', icon: MessageSquare },
   export: { labelKey: 'Export conversation…', icon: Download },
-  'export-package': { labelKey: 'Export Session package', icon: Package },
+  'export-package': { labelKey: 'Export Session package', icon: SciencePackageIcon },
   'export-diagnostics': { labelKey: 'Export diagnostics…', icon: Stethoscope },
   fork: { labelKey: 'Fork', icon: GitBranch },
   archive: { labelKey: 'Archive', icon: Archive },
@@ -65,9 +74,11 @@ export const SESSION_ACTION_RECIPE = [
   { kind: 'separator' },
   { kind: 'action', action: 'discuss' },
   { kind: 'action', action: 'view-replay' },
+  { kind: 'action', action: 'view-artifacts' },
   { kind: 'action', action: 'download-artifacts' },
   { kind: 'action', action: 'check-artifacts' },
   { kind: 'action', action: 'view-notebook' },
+  { kind: 'action', action: 'research-explanation' },
   {
     kind: 'submenu',
     labelKey: 'Export',
@@ -85,11 +96,14 @@ type SessionActionOptions = {
   canDeleteConversations: boolean
   canDownloadArtifacts: boolean
   canArchiveSession?: (session: ChatSession) => boolean
+  canTogglePin?: boolean
   onTogglePin: (session: ChatSession) => void
   onRenameSession: (session: ChatSession) => void
   onDownloadArtifacts?: (session: ChatSession) => void
+  onOpenArtifacts?: (session: ChatSession) => void
   onCheckArtifacts?: (session: ChatSession) => void
   onViewNotebook?: (session: ChatSession) => void
+  onOpenResearchFilm?: (session: ChatSession) => void | Promise<void>
   onViewReplay?: (session: ChatSession) => void
   onDiscussSession?: (session: ChatSession) => Promise<void>
   onExportSession?: (session: ChatSession) => void
@@ -140,11 +154,16 @@ export const createSessionActionBindings = (
     execute: ({ session }) => options.onTogglePin(session),
     labelKey: ({ session }: SessionActionInvocation) => (session.pinned ? 'Unpin' : 'Pin'),
     icon: ({ session }: SessionActionInvocation) => (session.pinned ? PinOff : Pin),
+    hidden: options.canTogglePin === false,
     disabled: !options.canMutateConversations
   },
   edit: {
     execute: ({ session }) => options.onRenameSession(session),
     disabled: !options.canMutateConversations
+  },
+  'view-artifacts': {
+    execute: ({ session }) => options.onOpenArtifacts?.(session),
+    hidden: !options.onOpenArtifacts
   },
   'download-artifacts': {
     execute: ({ session }) => options.onDownloadArtifacts?.(session),
@@ -163,6 +182,11 @@ export const createSessionActionBindings = (
     execute: ({ session }) => options.onViewReplay?.(session),
     hidden: !options.onViewReplay,
     disabled: ({ session }) => Boolean(session.isPending)
+  },
+  'research-explanation': {
+    execute: ({ session }) => options.onOpenResearchFilm?.(session),
+    hidden: ({ session }) =>
+      !options.onOpenResearchFilm || Boolean(session.isPending || session.firstPromptDraft)
   },
   discuss: {
     execute: ({ session }) => options.onDiscussSession?.(session),
@@ -197,8 +221,10 @@ export const createSessionActionBindings = (
     disabled: ({ session }) => !options.canArchiveSession?.(session)
   },
   delete: {
-    execute: ({ session }) => options.onDeleteSession?.(session),
-    hidden: !options.onDeleteSession,
+    execute: ({ session }) => {
+      if (isSessionDeletionAllowed(session)) options.onDeleteSession?.(session)
+    },
+    hidden: ({ session }) => !options.onDeleteSession || !isSessionDeletionAllowed(session),
     disabled: !options.canDeleteConversations
   }
 })

@@ -15,6 +15,7 @@ import {
 import { estimateHistoryTokens, resolveHistoryReplayBudget } from '../../shared/history-preamble'
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { AgentModelRoute } from '../agent-framework'
+import { freshSessionAttachment } from './session-agent-target'
 import { createAcpHandlerWorkflows } from './handler-workflows'
 
 const createSession = (): PersistedChatSession =>
@@ -130,13 +131,13 @@ const createHarness = (
   const startContinuationWhenDispatchAdmitted = vi.fn(
     async (
       request: unknown,
-      validate: () => Promise<void>,
+      validate: (resume: typeof resumeSession) => Promise<void>,
       _messageId?: string,
       _queued?: () => void,
       admitDispatch?: (operation: () => Promise<void>) => Promise<void>
     ) => {
       const dispatch = async (): Promise<void> => {
-        await validate()
+        await validate(resumeSession)
         await startContinuation(request)
       }
       return admitDispatch ? admitDispatch(dispatch) : dispatch()
@@ -148,6 +149,7 @@ const createHarness = (
       hasLiveSession,
       captureSessionBackend,
       resumeSession,
+      resetSessionContext: vi.fn(),
       startPrompt,
       getLatestUserPrompt: vi.fn(),
       startContinuation,
@@ -195,6 +197,23 @@ describe('ACP resume Session workflow', () => {
       operation: (projectId: string) => Promise<Result>
     ): Promise<Result> => operation(persistedProjectId)
   }
+
+  it('creates the first writer for an idle branch and reuses a committed binding after a lost response', async () => {
+    const harness = createHarness(undefined, archiveAvailability)
+    harness.hasLiveSession.mockReturnValue(false)
+    const session = harness.session
+    session.id = 'branch-local-8ac15d3d-c33b-4186-9683-e3c82ab4ea12'
+    session.branchSource = { sessionId: 'source' }
+    session.pendingHistoryReplay = { kind: 'all' }
+    const request = { sessionId: session.id, cwd: session.cwd }
+    await harness.workflows.resumeSession(request)
+    expect(freshSessionAttachment in harness.resumeSession.mock.calls[0][0]).toBe(true)
+    session.providerSessionId = 'native-1'
+    await harness.workflows.resumeSession(request)
+    const retry = harness.resumeSession.mock.calls[1][0]
+    expect(freshSessionAttachment in retry).toBe(false)
+    expect(retry).toMatchObject({ providerSessionId: 'native-1' })
+  })
 
   it('commits restart recovery before a dormant runtime attaches', async () => {
     const harness = createHarness(undefined, archiveAvailability)

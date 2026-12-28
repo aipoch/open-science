@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactSaveProgress } from '../../../../shared/file-save'
 
-// The host owns the transfer; the dialog observes it until the save promise settles.
+type Transfer = { operationId: string; browserSignal?: AbortSignal }
 export const useArtifactSaveProgress = (): {
-  begin: (totalFiles: number) => string
+  begin: (totalFiles: number, browser?: boolean) => Transfer
+  report: (processed: number) => void
   end: () => void
   cancel: () => Promise<void>
   progress: ArtifactSaveProgress | undefined
@@ -11,6 +12,7 @@ export const useArtifactSaveProgress = (): {
   cancelError: boolean
   progressUnavailable: boolean
 } => {
+  const browserController = useRef<AbortController | undefined>(undefined)
   const activeId = useRef<string | undefined>(undefined)
   const [operationId, setOperationId] = useState<string>()
   const [progress, setProgress] = useState<ArtifactSaveProgress>()
@@ -19,19 +21,33 @@ export const useArtifactSaveProgress = (): {
   const [cancelError, setCancelError] = useState(false)
   const [progressUnavailable, setProgressUnavailable] = useState(false)
 
-  const begin = useCallback((totalFiles: number): string => {
+  const begin = useCallback((totalFiles: number, browser = false): Transfer => {
     const id = crypto.randomUUID()
     activeId.current = id
     cancelInFlight.current = false
-    setOperationId(id)
+    browserController.current = browser ? new AbortController() : undefined
+    setOperationId(browser ? undefined : id)
     setProgress({ phase: 'preparing', completedFiles: 0, totalFiles })
     setCancelPending(false)
     setCancelError(false)
     setProgressUnavailable(false)
-    return id
+    return { operationId: id, browserSignal: browserController.current?.signal }
+  }, [])
+
+  const report = useCallback((processed: number): void => {
+    setProgress(
+      (current) =>
+        current && {
+          ...current,
+          phase: current.phase === 'cancelling' ? current.phase : 'running',
+          completedFiles: processed
+        }
+    )
   }, [])
 
   const end = useCallback((): void => {
+    browserController.current?.abort()
+    browserController.current = undefined
     activeId.current = undefined
     setOperationId(undefined)
     setProgress(undefined)
@@ -39,6 +55,8 @@ export const useArtifactSaveProgress = (): {
     setCancelError(false)
     setProgressUnavailable(false)
   }, [])
+
+  useEffect(() => () => browserController.current?.abort(), [])
 
   useEffect(() => {
     if (!operationId || !window.api.getArtifactSaveProgress) return
@@ -71,7 +89,8 @@ export const useArtifactSaveProgress = (): {
     setCancelPending(true)
     setCancelError(false)
     try {
-      await window.api.cancelArtifactSave({ operationId: id })
+      if (browserController.current) browserController.current.abort()
+      else await window.api.cancelArtifactSave({ operationId: id })
       // Acknowledgement is not completion; keep the dialog until the save promise settles.
       if (activeId.current === id) {
         setProgress((current) => current && { ...current, phase: 'cancelling' })
@@ -85,5 +104,5 @@ export const useArtifactSaveProgress = (): {
     }
   }, [])
 
-  return { begin, end, cancel, progress, cancelPending, cancelError, progressUnavailable }
+  return { begin, report, end, cancel, progress, cancelPending, cancelError, progressUnavailable }
 }

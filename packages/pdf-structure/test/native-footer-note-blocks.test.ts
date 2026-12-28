@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const { associateTableNotes, tableNoteOwnershipRect: recoveredNoteContext } = await import(
   pathToFileURL(
-    resolve(process.env.PDF_NOTES_REPLAY_MODULE ?? 'resources/literature-pdf-table-notes.mjs')
+    resolve(process.env.PDF_NOTES_REPLAY_MODULE ?? 'resources/table/notes/associate.mjs')
   ).href
 )
 const noteContext = recoveredNoteContext ?? ((_table: unknown, rect: number[]) => rect)

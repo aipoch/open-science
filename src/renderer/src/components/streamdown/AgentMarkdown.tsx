@@ -1,32 +1,42 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import {
   Component,
   memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ErrorInfo,
   type ComponentProps,
   type ReactNode
 } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { type Components as ReadableMarkdownComponents } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cjk } from '@streamdown/cjk'
 import { createMathPlugin } from '@streamdown/math'
 import {
   Streamdown,
+  defaultRehypePlugins,
   type AllowedTags,
   type Components,
   type LinkSafetyConfig,
   type PluginConfig,
+  type StreamdownProps,
   type ThemeInput
 } from 'streamdown'
+import type { Schema } from 'hast-util-sanitize'
+import type { Plugin, Pluggable } from 'unified'
 import 'katex/dist/katex.min.css'
 
 import { createMarkdownPluginNeedsScanner } from './code-fence'
-import { createIncrementalMarkdownBlocks } from './incremental-markdown-blocks'
+import {
+  createIncrementalMarkdownBlocks,
+  dropUnsettledStreamingTableTail
+} from './incremental-markdown-blocks'
 import { retainMarkdownParser } from './markdown-parser'
 import { AGENT_ALLOWED_TAGS, AGENT_CONTROLS } from './streamdown-config'
 import {
@@ -44,12 +54,16 @@ import { AsyncStreamingBlock } from './AsyncStreamingBlock'
 import { createAgentMarkdownNormalizer } from './normalize-agent-markdown'
 import { useCodeHighlighter } from './use-code-highlighter'
 import { useSmoothStreamingContent } from './use-smooth-streaming-content'
+import { registerAgentMarkdownRoot } from './mermaid-source-registry'
 import { cn } from '@/lib/utils'
 
 type AgentMarkdownExtension = {
   allowedTags: AllowedTags
   components: Components
   literalTagContent?: string[]
+  beforeLinkHardening?: Pluggable
+  fallbackLink?: ReadableMarkdownComponents['a']
+  fallbackImage?: ReadableMarkdownComponents['img']
 }
 
 type AgentMarkdownProps = {
@@ -94,8 +108,13 @@ const NETWORK_FETCHING_MEDIA_ELEMENTS = [
   'use'
 ] as const
 
-type AgentMarkdownErrorBoundaryProps = {
+type ReadableMarkdownFallbackProps = {
   content: string
+  fallbackLink?: AgentMarkdownExtension['fallbackLink']
+  fallbackImage?: AgentMarkdownExtension['fallbackImage']
+}
+
+type AgentMarkdownErrorBoundaryProps = ReadableMarkdownFallbackProps & {
   isAnimating: boolean
   children: ReactNode
   fallback?: ReactNode
@@ -118,12 +137,23 @@ const fallbackComponents = {
   )
 }
 
-// This renderer has no rich plugins, external media, or active links. It keeps common Markdown
+// This renderer defaults to inert links and has no rich plugins or external media. It keeps Markdown
 // readable if Streamdown or one of its optional renderers fails on a streamed message.
-const ReadableMarkdownFallback = ({ content }: { content: string }): React.JSX.Element => (
+const ReadableMarkdownFallback = ({
+  content,
+  fallbackLink,
+  fallbackImage
+}: ReadableMarkdownFallbackProps): React.JSX.Element => (
   <div data-agent-markdown-fallback="" className="agent-markdown-root max-w-full min-w-0">
     <div className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2">
-      <ReactMarkdown remarkPlugins={fallbackRemarkPlugins} components={fallbackComponents}>
+      <ReactMarkdown
+        remarkPlugins={fallbackRemarkPlugins}
+        components={{
+          ...fallbackComponents,
+          a: fallbackLink ?? fallbackComponents.a,
+          img: fallbackImage ?? fallbackComponents.img
+        }}
+      >
         {content}
       </ReactMarkdown>
     </div>
@@ -131,7 +161,7 @@ const ReadableMarkdownFallback = ({ content }: { content: string }): React.JSX.E
 )
 
 class ReadableMarkdownFallbackBoundary extends Component<
-  { content: string },
+  ReadableMarkdownFallbackProps,
   { hasError: boolean }
 > {
   state = { hasError: false }
@@ -155,7 +185,7 @@ class ReadableMarkdownFallbackBoundary extends Component<
         </pre>
       )
     }
-    return <ReadableMarkdownFallback content={this.props.content} />
+    return <ReadableMarkdownFallback {...this.props} />
   }
 }
 
@@ -174,7 +204,8 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
       error
     )
   return (
-    <ErrorNotice
+    <Alert
+      level="warning"
       className="my-2"
       title={
         mediaBlocked
@@ -182,9 +213,9 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           : t('Mermaid syntax could not be rendered')
       }
       description={mediaBlocked ? t('Use a separate Markdown image to load it explicitly.') : error}
-      primaryButton={
-        !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
-      }
+      actions={{
+        primary: !mediaBlocked && !syntaxError ? { label: t('Retry'), onClick: retry } : undefined
+      }}
     >
       {!mediaBlocked && (
         <p className="text-xs leading-5 text-muted-foreground">
@@ -207,7 +238,7 @@ const MermaidErrorPanel = ({ chart, error, retry }: MermaidErrorPanelProps): Rea
           {chart}
         </pre>
       </details>
-    </ErrorNotice>
+    </Alert>
   )
 }
 
@@ -294,12 +325,20 @@ class AgentMarkdownErrorBoundary extends Component<
   render(): ReactNode {
     if (this.state.hasError) {
       if (this.props.fallback !== undefined) return this.props.fallback
-      return <ReadableMarkdownFallbackBoundary content={this.props.content} />
+      return (
+        <ReadableMarkdownFallbackBoundary
+          content={this.props.content}
+          fallbackLink={this.props.fallbackLink}
+          fallbackImage={this.props.fallbackImage}
+        />
+      )
     }
 
     return this.props.children
   }
 }
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 // Renders agent markdown with Streamdown tuned for incremental AI output.
 const RichAgentMarkdown = memo(
@@ -312,15 +351,47 @@ const RichAgentMarkdown = memo(
     incrementalBlocks = false,
     extension
   }: RichAgentMarkdownProps): React.JSX.Element => {
+    const rootRef = useRef<HTMLDivElement>(null)
+    useIsomorphicLayoutEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      return registerAgentMarkdownRoot(root)
+    }, [])
+
     // Append-only streaming re-normalizes just the trailing block instead of the full message.
     const [normalizer] = useState(() => createAgentMarkdownNormalizer())
     const [splitBlocks] = useState(() => createIncrementalMarkdownBlocks())
+    const segmentBlocks = useCallback(
+      (markdown: string): string[] => {
+        const blocks = splitBlocks(markdown)
+        return isAnimating ? dropUnsettledStreamingTableTail(blocks) : blocks
+      },
+      [isAnimating, splitBlocks]
+    )
     useEffect(() => (isAnimating ? retainMarkdownParser() : undefined), [isAnimating])
     const renderedContent = useMemo(() => normalizer(content), [normalizer, content])
     const allowedTags = useMemo(
       () => (extension ? { ...AGENT_ALLOWED_TAGS, ...extension.allowedTags } : AGENT_ALLOWED_TAGS),
       [extension]
     )
+    const beforeLinkHardening = extension?.beforeLinkHardening
+    const rehypePlugins = useMemo((): StreamdownProps['rehypePlugins'] => {
+      if (!beforeLinkHardening) return undefined
+      const [sanitize, schema] = defaultRehypePlugins.sanitize as [Plugin, Schema]
+      return [
+        defaultRehypePlugins.raw,
+        [
+          sanitize,
+          {
+            ...schema,
+            tagNames: [...(schema.tagNames ?? []), ...Object.keys(allowedTags)],
+            attributes: { ...schema.attributes, ...allowedTags }
+          }
+        ],
+        beforeLinkHardening,
+        defaultRehypePlugins.harden
+      ]
+    }, [allowedTags, beforeLinkHardening])
     const plugins = useMarkdownPlugins(renderedContent)
     const renderedComponents = useMemo(() => {
       const merged = {
@@ -340,6 +411,7 @@ const RichAgentMarkdown = memo(
 
     return (
       <div
+        ref={rootRef}
         className={cn(
           'agent-markdown-root max-w-full min-w-0',
           isAnimating && 'agent-markdown-streaming'
@@ -351,12 +423,13 @@ const RichAgentMarkdown = memo(
           controls={AGENT_CONTROLS}
           linkSafety={agentLinkSafety}
           components={renderedComponents}
+          rehypePlugins={rehypePlugins}
           dir="auto"
           mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
           isAnimating={isAnimating}
           animated={false}
           BlockComponent={AsyncStreamingBlock}
-          parseMarkdownIntoBlocksFn={splitBlocks}
+          parseMarkdownIntoBlocksFn={segmentBlocks}
           parseIncompleteMarkdown={isAnimating}
           normalizeHtmlIndentation={!isAnimating}
           allowedTags={allowedTags}
@@ -389,7 +462,13 @@ const PresentedAgentMarkdown = memo(
     extension,
     fallback
   }: RichAgentMarkdownProps): React.JSX.Element => (
-    <AgentMarkdownErrorBoundary content={content} isAnimating={isAnimating} fallback={fallback}>
+    <AgentMarkdownErrorBoundary
+      content={content}
+      isAnimating={isAnimating}
+      fallback={fallback}
+      fallbackLink={extension?.fallbackLink}
+      fallbackImage={extension?.fallbackImage}
+    >
       <RichAgentMarkdown
         content={content}
         isAnimating={isAnimating}

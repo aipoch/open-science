@@ -65,6 +65,13 @@ describe('Bookmark application commands', () => {
       }))
     }
     registerBookmarkApplicationCommands(router.registrar, owner)
+    const edit = { projectId: 'project-1', sessionId: 'session-1', id: bookmark.id, note: 'Edit' }
+    expect(() => bookmarkApplicationCommands.updateNote.contract!.args.parse([edit])).toThrow()
+    await router.dispatcher.invoke(
+      bookmarkApplicationCommands.updateNote,
+      invocation([{ ...edit, expectedNote: '' }])
+    )
+    expect(owner.updateNote).toHaveBeenCalledWith({ ...edit, expectedNote: '' })
 
     await expect(
       router.dispatcher.invoke(

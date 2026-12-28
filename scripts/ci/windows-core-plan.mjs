@@ -21,16 +21,29 @@ export function withWindowsNativePrerequisites(checks) {
 
 export function selectWindowsCoreChecks(plan, modulePlan, changes, manifest, event) {
   if (!plan.bundles.includes('windows_core')) return plan
-  const available = Object.keys(windowsCoreChecks).filter((id) =>
-    plan.lanes.includes(id === 'windows_path' ? 'windows_path' : 'windows_runtime')
+  // The historical replay is a queue gate. Keep it outside impact matching so it cannot
+  // count as mapped evidence and suppress the fallback for an otherwise unmapped change.
+  const classified = event === 'pull_request' || event === 'merge_group'
+  const available = Object.keys(windowsCoreChecks).filter(
+    (id) =>
+      (!classified || id !== 'windows_regressions') &&
+      plan.lanes.includes(id === 'windows_path' ? 'windows_path' : 'windows_runtime')
   )
-  const finish = (checks, reasons) => ({
-    ...plan,
-    windowsCoreChecks: withWindowsNativePrerequisites(checks),
-    reasonChains: [...plan.reasonChains, ...reasons]
-  })
+  const finish = (checks, reasons) => {
+    const windowsCoreChecks = withWindowsNativePrerequisites(checks)
+    const reasonChains = [...plan.reasonChains, ...reasons]
+    if (classified && plan.lanes.includes('windows_runtime')) {
+      if (event === 'merge_group') {
+        windowsCoreChecks.push('windows_regressions')
+        reasonChains.push('Windows core: include historical regression replay in merge queue')
+      } else {
+        reasonChains.push('Windows core: defer historical regression replay to merge queue')
+      }
+    }
+    return { ...plan, windowsCoreChecks, reasonChains }
+  }
   const all = (reason) => finish(available, [`Windows core: ${reason} -> all selected-lane checks`])
-  if (!['pull_request', 'merge_group'].includes(event)) return all('manual validation')
+  if (!classified) return all('manual validation')
   if (plan.mode !== 'selective' || modulePlan.mode !== 'selective')
     return all('full or uncertain impact')
   if (changes.some(({ status }) => !['modified', 'added'].includes(status)))

@@ -23,6 +23,21 @@ export type ResilientDownloadDeps = {
 
 type InternalDownloadOptions = ResilientDownloadOpts & { deps?: ResilientDownloadDeps }
 
+// Resume metadata is committed through `<destination>.part.meta.<uuid>.tmp`. A crash between the
+// exclusive write and the rename leaves that temp file behind; owners of the destination directory
+// use this predicate to clean exactly those names and nothing else.
+const RESUME_METADATA_TEMP_SUFFIX =
+  /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/
+const resumeMetadataPath = (destination: string): string => `${destination}.part.meta`
+const resumeMetadataTempPath = (destination: string): string =>
+  `${resumeMetadataPath(destination)}.${randomUUID()}.tmp`
+export const isResumeMetadataTempPath = (destination: string, candidate: string): boolean => {
+  const prefix = resumeMetadataPath(destination)
+  return (
+    candidate.startsWith(prefix) && RESUME_METADATA_TEMP_SUFFIX.test(candidate.slice(prefix.length))
+  )
+}
+
 const DEFAULT_MAX_RETRIES = 5
 const DEFAULT_STALL_MS = 60_000
 const BASE_BACKOFF_MS = 1_000
@@ -65,6 +80,24 @@ const markTerminal = <E>(error: E): E => {
 
 const isAbortError = (e: unknown): boolean =>
   e instanceof Error && (e.name === 'AbortError' || e.name === 'TimeoutError')
+
+const isIncompleteResponse = (
+  error: unknown,
+  expectedBytes: number | undefined,
+  receivedBytes: number
+): boolean => {
+  const cause: unknown = error instanceof Error ? error.cause : undefined
+  if (!(cause instanceof Error)) return false
+  const code = 'code' in cause ? cause.code : undefined
+  if (code === 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH') return true
+  if (expectedBytes === undefined || receivedBytes >= expectedBytes) return false
+  // Undici reports premature EOF through different errors depending on HTTP framing.
+  return (
+    (code === 'UND_ERR_SOCKET' && cause.message === 'other side closed') ||
+    code === 'HPE_INVALID_EOF_STATE' ||
+    (cause.name === 'HTTPParserError' && cause.message.endsWith('(Invalid EOF state)'))
+  )
+}
 
 const strongEtag = (headers: Headers): ResumeValidator | undefined => {
   const etag = headers.get('etag')?.trim()
@@ -148,7 +181,7 @@ export const downloadWithDependencies = async (
   const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES
   const stallMs = opts.stallTimeoutMs ?? DEFAULT_STALL_MS
   const partPath = `${destPath}.part`
-  const metadataPath = `${partPath}.meta`
+  const metadataPath = resumeMetadataPath(destPath)
   const urlSha256 = createHash('sha256').update(url).digest('hex')
 
   const partSize = async (): Promise<number> => {
@@ -166,7 +199,7 @@ export const downloadWithDependencies = async (
     }
   }
   const writeMetadataAtomically = async (text: string): Promise<void> => {
-    const tempPath = `${metadataPath}.${randomUUID()}.tmp`
+    const tempPath = resumeMetadataTempPath(destPath)
     try {
       // `wx` refuses a pre-existing temp path (including a symlink). Renaming the completed regular
       // file over metadataPath replaces that directory entry instead of following a symlink there.
@@ -434,39 +467,50 @@ export const downloadWithDependencies = async (
       // A stream 'error' is a local disk fault (ENOSPC/EIO/…), not a network problem — terminal.
       file.on('error', (e) => (fileError = markTerminal(e)))
 
-      const nodeStream = Readable.fromWeb(res.body as unknown as NodeReadableStream<Uint8Array>)
-      for await (const chunk of nodeStream) {
-        if (fileError) throw fileError
-        const buf = Buffer.from(chunk as Uint8Array)
-        if (opts.expectedSize != null && transferred + buf.length > opts.expectedSize) {
-          throw new DownloadResponseIntegrityError(
-            `response exceeds expected size (${transferred + buf.length} > ${opts.expectedSize})`
+      // A fetch adapter may stop observing its signal after returning the headers.
+      const nodeStream = Readable.fromWeb(res.body as unknown as NodeReadableStream<Uint8Array>, {
+        signal: combined
+      })
+      try {
+        for await (const chunk of nodeStream) {
+          if (fileError) throw fileError
+          const buf = Buffer.from(chunk as Uint8Array)
+          if (opts.expectedSize != null && transferred + buf.length > opts.expectedSize) {
+            throw new DownloadResponseIntegrityError(
+              `response exceeds expected size (${transferred + buf.length} > ${opts.expectedSize})`
+            )
+          }
+          // Update the hash only AFTER the write is confirmed. If the write callback rejects, the hash
+          // must NOT have consumed these bytes — otherwise it runs ahead of the persisted .part and,
+          // when the next attempt resumes at the same offset (no re-seed), the digest is corrupted.
+          // hash, transferred, and hashSeededTo advance together in lockstep, with no await between
+          // them, so a failed attempt always leaves the three consistent. A write fault is terminal:
+          // a partial write may have reached disk, and re-downloading will not fix a bad disk.
+          await new Promise<void>((resolve, reject) =>
+            file!.write(buf, (e) => (e ? reject(markTerminal(e)) : resolve()))
           )
+          hash.update(buf)
+          transferred += buf.length
+          hashSeededTo = transferred
+          meter.record(transferred)
+          armStall()
+          const bps = meter.bytesPerSecond()
+          opts.onProgress?.({
+            phase: 'downloading',
+            transferred,
+            total,
+            percent: total ? Math.round((transferred / total) * 100) : undefined,
+            bytesPerSecond: bps,
+            etaSeconds: meter.etaSeconds(total),
+            attempt
+          })
         }
-        // Update the hash only AFTER the write is confirmed. If the write callback rejects, the hash
-        // must NOT have consumed these bytes — otherwise it runs ahead of the persisted .part and,
-        // when the next attempt resumes at the same offset (no re-seed), the digest is corrupted.
-        // hash, transferred, and hashSeededTo advance together in lockstep, with no await between
-        // them, so a failed attempt always leaves the three consistent. A write fault is terminal:
-        // a partial write may have reached disk, and re-downloading will not fix a bad disk.
-        await new Promise<void>((resolve, reject) =>
-          file!.write(buf, (e) => (e ? reject(markTerminal(e)) : resolve()))
-        )
-        hash.update(buf)
-        transferred += buf.length
-        hashSeededTo = transferred
-        meter.record(transferred)
-        armStall()
-        const bps = meter.bytesPerSecond()
-        opts.onProgress?.({
-          phase: 'downloading',
-          transferred,
-          total,
-          percent: total ? Math.round((transferred / total) * 100) : undefined,
-          bytesPerSecond: bps,
-          etaSeconds: meter.etaSeconds(total),
-          attempt
-        })
+      } catch (error) {
+        const expectedBytes = contentLength ?? (total === undefined ? undefined : total - offset)
+        if (!combined.aborted && isIncompleteResponse(error, expectedBytes, transferred - offset)) {
+          throw new IncompleteStreamError('short read', { cause: error })
+        }
+        throw error
       }
 
       // Flushing/closing the fd failed — a local disk fault, terminal like the per-chunk writes.

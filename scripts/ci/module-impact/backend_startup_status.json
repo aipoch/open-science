@@ -1,0 +1,16 @@
+{
+  "ownerPaths": ["src/main/diagnostics/backend-startup-status.ts"],
+  "interfacePaths": ["src/main/diagnostics/backend-startup-status.ts"],
+  "consumerModules": ["desktop_composition", "session_diagnostics"],
+  "testFiles": {
+    "owner": [],
+    "contract": [
+      "src/main/backend-startup-recovery.test.ts",
+      "src/main/node-entry.test.ts",
+      "src/main/session-diagnostics/projection.test.ts"
+    ],
+    "consumer": ["src/main/session-diagnostics/export-evidence.integration.test.ts"]
+  },
+  "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
+  "fallbackCapability": "main_runtime"
+}

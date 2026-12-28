@@ -1,13 +1,16 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import {
   sessionPackageRequestSchema,
   type SessionPackageReceipt
 } from '../../shared/session-package'
+import { isEnvironmentManifestStorageKey } from '../notebook/repository'
+import { SessionProjectionRepository } from '../session-persistence/projection'
 import { SessionRepository } from '../session-persistence/repository'
+import { SessionJournalStore } from '../session-persistence/journal'
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import { defaultFileDurability as durability } from '@aipoch/durable-files'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -61,7 +64,8 @@ export class SessionPackageDeletion {
   async prepare(
     session: PersistedChatSession,
     receipt: SessionPackageReceipt,
-    originSessionIds: string[]
+    originSessionIds: string[],
+    logSessionIds: string[]
   ): Promise<void> {
     if (
       !(session.packageOrigin ?? session.forkOrigin) ||
@@ -83,9 +87,19 @@ export class SessionPackageDeletion {
     }
     add('artifacts', session.projectId, session.id)
     for (const file of receipt.files) {
+      // Notebook environment manifests are shared across Sessions by checksum.
+      if (isEnvironmentManifestStorageKey(file.localStorageKey)) continue
       const [kind, projectId, sessionId] = file.localStorageKey.split('/')
+      if (
+        kind === 'execution-file-evidence' &&
+        projectId === session.projectId &&
+        sessionId === 'blobs' &&
+        /^execution-file-evidence\/[^/]+\/blobs\/sha256-[a-f0-9]{64}$/u.test(file.localStorageKey)
+      )
+        continue
       add(kind, projectId, sessionId)
     }
+    for (const id of logSessionIds) add('execution-file-evidence', session.projectId, id)
     // Retained upstream origins may have no included file bytes, but have their own read-only
     // Artifact marker. Recovery verifies every durable claim before deleting anything.
     for (const id of originSessionIds) add('artifacts', session.projectId, id)
@@ -162,22 +176,33 @@ export class SessionPackageDeletion {
           const journal = journalSchema.parse(await readPackageJson(join(root, name)))
           if (name !== `${journal.importId}.json`)
             throw new Error('Cleanup journal identity mismatch.')
+          if (
+            !journal.retainOnly &&
+            (!journal.identities.includes(journal.sessionId) ||
+              journal.directories.some(
+                (directory) => !journal.identities.includes(directory.sessionId)
+              ))
+          )
+            throw new Error('Cleanup journal scope mismatch.')
+          // Older releases kept children linked after deletion. A cleanup intent plus a
+          // committed tombstone proves permanent deletion, including for retain-only packages.
+          const repository = new SessionRepository(
+            this.options.configRoot,
+            {},
+            new SessionProjectionRepository(this.options.getClient)
+          )
+          await repository.recoverDeletedDiscussionChildren(journal.projectId, journal.sessionId)
           // Never infer ownership later from absent rows or paths for an unverifiable package.
           if (journal.retainOnly) {
             counts.retained += 1
             counts.unverifiedOwnership += 1
             continue
           }
-          if (
-            !journal.identities.includes(journal.sessionId) ||
-            journal.directories.some(
-              (directory) => !journal.identities.includes(directory.sessionId)
-            )
+          const session = await repository.loadSessionWithDiagnostics(
+            journal.projectId,
+            journal.sessionId,
+            { mode: 'read-only' }
           )
-            throw new Error('Cleanup journal scope mismatch.')
-          const session = await new SessionRepository(
-            this.options.configRoot
-          ).loadSessionWithDiagnostics(journal.projectId, journal.sessionId, { mode: 'read-only' })
           // A failed/interrupted deletion must never turn into deletion of a still-live Session.
           if (session.status !== 'missing') {
             counts.sessionPresentOrUnreadable += 1
@@ -288,35 +313,98 @@ export class SessionPackageDeletion {
       return false
     }
     let remainingBytes = 64 * 1024 ** 2
+    let remainingLogicalBytes = remainingBytes
     let remainingRows = 100000
-    // A quarantine or backup can retain a reference not present in the live catalog. Inspect only
-    // directory entries, without opening or repairing those alternate authorities during GC.
+    const history = new SessionJournalStore({ maxBytes: remainingBytes, maxCacheEntries: 0 })
+    const validations: (() => Promise<void>)[] = []
+    const watchDirectory = (directory: string, expected: string[]): (() => Promise<void>) => {
+      const validate = async (): Promise<void> => {
+        signal.throwIfAborted()
+        await assertPackageSourcePath(
+          this.options.configRoot,
+          relative(this.options.configRoot, directory).split(sep).join('/')
+        )
+        const current = (await readdir(directory)).sort()
+        if (
+          current.length !== expected.length ||
+          current.some((name, index) => name !== expected[index])
+        )
+          throw new Error('Session catalog changed during package cleanup inspection.')
+      }
+      validations.push(validate)
+      return validate
+    }
+    // Inspect complete append history and the exact legacy backup. A reference-free current
+    // Session cannot rule out earlier references. Unknown files remain retention barriers.
     for (const rootName of ['sessions', 'deleted-sessions']) {
       const root = join(this.options.configRoot, rootName)
-      if (!(await exists(root))) continue
+      if (!(await exists(root))) {
+        validations.push(async () => {
+          if (await exists(root))
+            throw new Error('Session catalog appeared during package cleanup inspection.')
+        })
+        continue
+      }
       await assertPackageSourcePath(this.options.configRoot, rootName)
-      for (const entry of await readdir(root, { withFileTypes: true })) {
+      const entries = await readdir(root, { withFileTypes: true })
+      watchDirectory(root, entries.map((entry) => entry.name).sort())
+      for (const entry of entries) {
         signal.throwIfAborted()
         const project = entry.name
         await assertPackageSourcePath(root, project)
-        // This is navigation state, not a Project directory or research authority.
-        if (rootName === 'sessions' && project === 'manifest.json' && entry.isFile()) continue
-        if (!entry.isDirectory()) return undefined
-        const names = await readdir(join(root, project))
+        // Navigation and lookup indexes contain no research history.
         if (
-          rootName === 'deleted-sessions'
-            ? names.length > 0
-            : names.some((name) => !name.endsWith('.json'))
+          rootName === 'sessions' &&
+          ['manifest.json', 'session-locator.json'].includes(project) &&
+          entry.isFile()
         )
-          return undefined
+          continue
+        if (!entry.isDirectory()) return undefined
+        const directory = join(root, project)
+        const names = (await readdir(directory)).sort()
+        const validateDirectory = watchDirectory(directory, names)
+        if (rootName === 'deleted-sessions' && names.length > 0) return undefined
+        if (names.length > remainingRows) return undefined
+        const owned = new Set<string>()
+        let directoryBytes = 0
         for (const name of names) {
-          const path = join(root, project, name)
+          signal.throwIfAborted()
+          await assertPackageSourcePath(directory, name)
+          const path = join(directory, name)
           const info = await lstat(path)
           if (!info.isFile()) return undefined
-          remainingBytes -= info.size
-          remainingRows--
-          if (remainingBytes < 0 || remainingRows < 0) return undefined
+          directoryBytes += info.size
+          if (directoryBytes > remainingBytes) return undefined
         }
+        const logicalNames = new Set(
+          names
+            .filter((candidate) => /\.jsonl?$/.test(candidate))
+            .map((name) => name.replace(/\.jsonl$/, '.json'))
+        )
+        for (const name of logicalNames) {
+          signal.throwIfAborted()
+          let referenced = false
+          const inspected = await history.visitRetainedHistory(join(directory, name), {
+            maxBytes: remainingBytes,
+            maxRecords: remainingRows,
+            maxLogicalBytes: remainingLogicalBytes,
+            signal,
+            visit: (value) => {
+              referenced ||= references(value)
+            }
+          })
+          if (referenced) return undefined
+          remainingBytes -= inspected.bytes
+          remainingRows -= inspected.records
+          remainingLogicalBytes -= inspected.logicalBytes
+          validations.push(inspected.assertUnchanged)
+          for (const path of inspected.paths) {
+            if (owned.has(path)) return undefined
+            owned.add(path)
+          }
+        }
+        if (names.some((name) => !owned.has(join(directory, name)))) return undefined
+        await validateDirectory()
       }
     }
     const sessions = await new SessionRepository(this.options.configRoot).loadAllWithDiagnostics({
@@ -362,8 +450,39 @@ export class SessionPackageDeletion {
         )
           continue
         if (!project.isDirectory()) return undefined
-        for (const sessionId of await readdir(join(notebooks, project.name)))
+        for (const sessionId of await readdir(join(notebooks, project.name))) {
+          if (
+            rootName === 'execution-file-evidence' &&
+            ['blobs', '.shadow-evidence-v1'].includes(sessionId)
+          )
+            continue
+          if (
+            rootName === 'execution-file-evidence' &&
+            /^\.ownership-[a-zA-Z0-9-]+$/u.test(sessionId)
+          ) {
+            const ownerKey = rootName + '/.project-ownership-' + project.name + '.json'
+            if (!(await exists(join(this.options.storageRoot, ownerKey)))) return undefined
+            await assertPackageSourcePath(this.options.storageRoot, ownerKey)
+            const owner = z
+              .object({
+                schemaVersion: z.literal(1),
+                phase: z.literal('owned'),
+                projectName: z.literal(project.name),
+                ownershipToken: uuid
+              })
+              .safeParse(await readPackageJson(join(this.options.storageRoot, ownerKey)))
+            const path = join(notebooks, project.name, sessionId)
+            const info = await lstat(path)
+            if (
+              owner.success &&
+              sessionId === '.ownership-' + owner.data.ownershipToken &&
+              info.isFile() &&
+              info.size === 0
+            )
+              continue
+          }
           if (project.name !== journal.projectId || !ownedScopes.has(sessionId)) return undefined
+        }
       }
     }
     const removals: Removal[] = []
@@ -417,6 +536,13 @@ export class SessionPackageDeletion {
         }
       }
       if (values.length) removals.push({ table, key, values })
+    }
+    // Collection runs before writer hydration. Recheck the complete read proof after the slower
+    // catalog/SQL scan, so changes to an earlier Session do not get mistaken for stable history.
+    // This is a startup consistency check, not an atomic snapshot against external processes.
+    for (const validate of validations) {
+      signal.throwIfAborted()
+      await validate()
     }
     return removals
   }

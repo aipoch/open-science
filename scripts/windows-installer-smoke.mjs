@@ -7,6 +7,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -36,9 +37,9 @@ const ARTIFACT_MCP_SERVER_ARG = '--open-science-artifact-mcp'
 const NOTEBOOK_MCP_SERVER_ARG = '--open-science-notebook-mcp'
 const CONFIG_DIRECTORY = '.open-science'
 const PROCESS_TIMEOUT_MS = 120_000
-// The silent NSIS install unpacks a 650 MB+ payload; loaded CI runners exceeded the generic
-// process budget twice, so the installer gets its own ceiling (the step budget is 10 minutes).
-const INSTALLER_TIMEOUT_MS = 300_000
+// The silent NSIS install unpacks a 650 MB+ payload; loaded CI runners can need several minutes.
+// Keep the four-install plan and two eight-minute Notebook provisions within the 40-minute job.
+const INSTALLER_TIMEOUT_MS = 330_000
 const STARTUP_TIMEOUT_MS = 60_000
 const SHUTDOWN_TIMEOUT_MS = 60_000
 const HTTP_REQUEST_TIMEOUT_MS = 15_000
@@ -808,8 +809,7 @@ const runPackagedLocalRpcSmoke = async ({
         arguments: {
           filename: 'windows-rpc-smoke.txt',
           mimeType: 'text/plain',
-          content: RPC_SMOKE_CONTENT,
-          encoding: 'utf8',
+          source: { kind: 'inline', content: RPC_SMOKE_CONTENT, encoding: 'utf8' },
           producerRunId: 'installer-smoke-shell-run'
         }
       },
@@ -1090,11 +1090,11 @@ const launchAndProbe = async ({
   }
 }
 
-const assertDatabaseDowngradeBlocked = ({ becameHealthy, output }) => {
+const assertDatabaseDowngradeBlocked = ({ becameHealthy, output, blockedRecord }) => {
   if (becameHealthy) {
     throw new Error(`Ledger-aware downgrade unexpectedly became healthy.\n${output}`)
   }
-  if (!/database_newer_than_app|newer version of Open-Science/i.test(output)) {
+  if (!blockedRecord && !/database_newer_than_app|newer version of Open-Science/i.test(output)) {
     throw new Error(
       `Ledger-aware downgrade did not report the expected compatibility error.\n${output}`
     )
@@ -1117,7 +1117,55 @@ const assertWsl2RestartCleanupBlocked = ({ becameHealthy, output }) => {
   }
 }
 
-const launchAndCaptureBlockedStartup = async ({ installDirectory, env, description }) => {
+// The isolated profile is reused across install cycles. Start at its pre-launch EOF so an
+// earlier blocked startup cannot certify this rollback, including when the logger rotates.
+const watchRollbackLog = async (configRoot, expectedVersion) => {
+  const path = join(configRoot, 'logs', 'main.log')
+  const before = await stat(path).catch((error) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  return async () => {
+    const file = await open(path, 'r').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!file) return
+    try {
+      const current = await file.stat()
+      const start = before?.ino === current.ino && current.size >= before.size ? before.size : 0
+      if (current.size === start) return
+      const { buffer, bytesRead } = await file.read({
+        buffer: Buffer.alloc(current.size - start),
+        position: start
+      })
+      for (const line of buffer.toString('utf8', 0, bytesRead).split('\n')) {
+        if (!line.includes('database startup blocked')) continue
+        let record
+        try {
+          record = JSON.parse(line)
+        } catch {
+          continue // An in-progress write can end in a partial JSON record.
+        }
+        if (
+          record.scope === 'main' &&
+          record.msg === 'database startup blocked' &&
+          record.data?.code === 'database_newer_than_app' &&
+          record.data.appVersion === expectedVersion
+        ) {
+          return record
+        }
+      }
+    } finally {
+      await file.close()
+    }
+  }
+}
+
+const launchAndCaptureBlockedStartup = async ({
+  installDirectory,
+  env,
+  description,
+  readBlock
+}) => {
   const child = spawn(
     join(installDirectory, APP_EXECUTABLE),
     ['--open-science-headless', '--serve=0'],
@@ -1144,26 +1192,56 @@ const launchAndCaptureBlockedStartup = async ({ installDirectory, env, descripti
   )
 
   try {
-    await waitFor(description, async () => (closed ? true : undefined))
+    let blockedRecord
+    await waitFor(description, async () => {
+      blockedRecord = await readBlock?.()
+      return (
+        closed ||
+        Boolean(blockedRecord) ||
+        (readBlock && Boolean(parsePackagedAppEndpoint(output())))
+      )
+    })
     if (closeError) throw closeError
     return {
       becameHealthy: parsePackagedAppEndpoint(output()) !== undefined,
-      output: output()
+      output: output(),
+      blockedRecord
     }
-  } catch (error) {
-    await terminateProcessTree(child)
-    throw error
+  } finally {
+    if (!closed && child.exitCode === null && child.signalCode === null) {
+      await terminateProcessTree(child)
+      await waitFor('the blocked startup process to close', () => closed, TERMINATION_TIMEOUT_MS)
+    }
   }
 }
 
-const launchAndExpectDatabaseBlocked = async ({ installDirectory, env }) => {
-  assertDatabaseDowngradeBlocked(
-    await launchAndCaptureBlockedStartup({
-      installDirectory,
-      env,
-      description: 'the ledger-aware downgrade to block'
-    })
-  )
+const launchAndExpectDatabaseBlocked = async ({
+  installDirectory,
+  env,
+  configRoot,
+  expectedVersion
+}) => {
+  const result = await launchAndCaptureBlockedStartup({
+    installDirectory,
+    env,
+    description: 'the ledger-aware downgrade to block',
+    readBlock: await watchRollbackLog(configRoot, expectedVersion)
+  })
+  assertDatabaseDowngradeBlocked(result)
+  if (result.blockedRecord) {
+    const { t, runId, data } = result.blockedRecord
+    console.log(
+      'Rollback startup blocked:',
+      JSON.stringify({
+        t,
+        runId,
+        appVersion: data.appVersion,
+        code: data.code,
+        migrationId: data.migrationId
+      })
+    )
+  }
+  return result.blockedRecord
 }
 
 const launchAndExpectWsl2RestartCleanupBlocked = async ({ installDirectory, env }) => {
@@ -1487,35 +1565,77 @@ const drillOrphanedUninstallerLock = async ({ installer, installDirectory, env }
 }
 
 const terminateDirectoryProcesses = async (directory, run = runProcess) => {
-  const root = `${directory.replace(/[\\/]+$/u, '')}\\`
+  const resolvedDirectory = win32.resolve(directory)
+  if (!win32.isAbsolute(directory) || resolvedDirectory === win32.parse(resolvedDirectory).root)
+    throw new Error('Process cleanup requires an absolute directory below a volume root.')
+  const root = `${resolvedDirectory.replace(/[\\/]+$/u, '')}\\`
+  const encodedRoot = Buffer.from(root, 'utf8').toString('base64')
   await run(
     'powershell.exe',
     [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      "$root = $args[0]; Get-CimInstance -ClassName Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, 'CurrentCultureIgnoreCase') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-      root
+      `$ErrorActionPreference = 'Stop'; $root = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedRoot}')); $processes = Get-CimInstance -ClassName Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }; $processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $processes | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue | Out-Null; Start-Sleep -Milliseconds 300 }`
     ],
-    { allowNonZero: true }
+    {}
   )
 }
 
-const uninstallAndVerify = async (installDirectory, env) => {
+const uninstallAndVerify = async (
+  installDirectory,
+  env,
+  {
+    processRoot = installDirectory,
+    rollbackVersion,
+    terminate = terminateDirectoryProcesses,
+    run = runProcess
+  } = {}
+) => {
   const uninstaller = await findUninstaller(installDirectory)
-  const installedPaths = [...packagedResourcePaths(installDirectory), uninstaller]
-  await terminateDirectoryProcesses(installDirectory)
-  const result = await runProcess(uninstaller, ['/S', '/KEEP_APP_DATA'], {
+  const installedPaths = packagedResourcePaths(installDirectory)
+  await terminate(installDirectory)
+  // Reap app and MCP children before NSIS starts its self-deleting helper. Killing the smoke
+  // root after the uninstaller returns can terminate that helper before it removes the tree.
+  if (processRoot !== installDirectory) await terminate(processRoot)
+  const result = await run(uninstaller, ['/S', '/KEEP_APP_DATA'], {
     allowNonZero: true,
     env
   })
-  await terminateDirectoryProcesses(installDirectory)
-  await waitFor('the installed application files to be removed', async () => {
-    const pathsRemain = (await Promise.all(installedPaths.map(pathExists))).some(Boolean)
-    if (pathsRemain) return undefined
+  const cleanupCheck = async () => {
+    const remainingPaths = (
+      await Promise.all(
+        installedPaths.map(async (path) => ((await pathExists(path)) ? path : undefined))
+      )
+    ).filter(Boolean)
+    if (remainingPaths.length > 0) return undefined
     if (!(await pathExists(installDirectory))) return true
-    return (await readdir(installDirectory)).length === 0 || undefined
-  })
+    const remainingEntries = await readdir(installDirectory, { withFileTypes: true })
+    // The released 1.3.4 uninstaller predates cleanup of Chromium's updater-created debug.log.
+    return (
+      remainingEntries.every(
+        (entry) =>
+          entry.name === basename(uninstaller) ||
+          (rollbackVersion === '1.3.4' && entry.name === 'debug.log' && entry.isFile())
+      ) || undefined
+    )
+  }
+  try {
+    await waitFor('the installed application files to be removed', cleanupCheck)
+  } catch (error) {
+    const remainingPaths = (
+      await Promise.all(
+        installedPaths.map(async (path) => ((await pathExists(path)) ? path : undefined))
+      )
+    ).filter(Boolean)
+    const remainingEntries = (await pathExists(installDirectory))
+      ? await readdir(installDirectory)
+      : []
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)} Remaining packaged paths: ${remainingPaths.join(', ') || 'none'}. Install directory entries: ${remainingEntries.join(', ') || 'none'}.`,
+      { cause: error }
+    )
+  }
   if (result.code !== 0) {
     console.warn(`Uninstaller reported ${result.code} after removing the application files.`)
   }
@@ -1653,7 +1773,11 @@ const deleteOwnedRegistryKey = async (key, run) => {
   }
 }
 
-const cleanupOwnedSmokeRegistrations = async (root, expectedVersion, { run = runProcess } = {}) => {
+const cleanupOwnedSmokeRegistrations = async (
+  root,
+  expectedVersions,
+  { run = runProcess } = {}
+) => {
   if (!win32.basename(root).startsWith(SMOKE_ROOT_PREFIX)) {
     throw new Error(`Refusing to clean registrations for unexpected smoke root: ${root}`)
   }
@@ -1669,7 +1793,7 @@ const cleanupOwnedSmokeRegistrations = async (root, expectedVersion, { run = run
     const installLocation = registryValue(uninstallOutput, 'InstallLocation')
     const ownedStaleRegistration =
       registryValue(uninstallOutput, 'DisplayName') === APP_DISPLAY_NAME &&
-      registryValue(uninstallOutput, 'DisplayVersion') === expectedVersion &&
+      expectedVersions.includes(registryValue(uninstallOutput, 'DisplayVersion')) &&
       (!installLocation || isOwnedSmokePath(root, installLocation)) &&
       isOwnedSmokePath(root, uninstallTarget) &&
       isOwnedSmokePath(root, quietUninstallTarget)
@@ -1688,12 +1812,12 @@ const cleanupOwnedSmokeRegistrations = async (root, expectedVersion, { run = run
 
 const cleanupSmokeRegistrations = async (
   root,
-  expectedVersion,
+  expectedVersions,
   primaryError,
   cleanup = cleanupOwnedSmokeRegistrations
 ) => {
   try {
-    await cleanup(root, expectedVersion)
+    await cleanup(root, expectedVersions)
   } catch (cleanupError) {
     if (!primaryError) throw cleanupError
     const message = cleanupError instanceof Error ? cleanupError.message : String(cleanupError)
@@ -1702,6 +1826,7 @@ const cleanupSmokeRegistrations = async (
 }
 
 const runOrphanedUninstallerLockSmoke = async (installer) => {
+  const version = installerVersion(installer)
   const root = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), SMOKE_ROOT_PREFIX))
   const installDirectory = join(root, 'installed app 程序')
   const profileDirectory = join(root, 'profile 数据 with spaces')
@@ -1718,7 +1843,7 @@ const runOrphanedUninstallerLockSmoke = async (installer) => {
   } catch (error) {
     primaryError = error
   }
-  await cleanupSmokeRegistrations(root, installerVersion(installer), primaryError)
+  await cleanupSmokeRegistrations(root, [version], primaryError)
   await cleanupSmokeRoot(root, primaryError)
   if (primaryError) throw primaryError
   console.log('Windows orphaned-uninstaller lock smoke completed successfully.')
@@ -1735,6 +1860,9 @@ const main = async () => {
   const previousInstaller = options.previousInstallerDirectory
     ? await findSetupInstaller(options.previousInstallerDirectory)
     : undefined
+  // A failure during upgrade or rollback can leave either installer registered.
+  const expectedVersions = [installerVersion(currentInstaller)]
+  if (previousInstaller) expectedVersions.push(installerVersion(previousInstaller))
   const root = await mkdtemp(join(process.env.RUNNER_TEMP || tmpdir(), SMOKE_ROOT_PREFIX))
   const installDirectory = join(root, 'installed app 程序')
   const lockedInstallDirectory = join(root, 'locked uninstaller 程序')
@@ -1857,7 +1985,12 @@ const main = async () => {
           console.log('Packaged WSL2 restart reconciliation smoke completed successfully.')
         }
         if (cycle.phase === 'rollback' && upgradeProfileGuard.shouldExpectDowngradeBlock()) {
-          await launchAndExpectDatabaseBlocked({ installDirectory, env })
+          await launchAndExpectDatabaseBlocked({
+            installDirectory,
+            env,
+            configRoot: currentConfigRoot,
+            expectedVersion: installerVersion(cycle.installer)
+          })
         }
         if (configRoot) await upgradeProfileGuard.verifyCycle(cycle.phase, configRoot)
         if (cycle.phase === 'previous') {
@@ -1903,7 +2036,7 @@ const main = async () => {
         'Windows installer smoke completed successfully; installation retained for administrator-authorized teardown.'
       )
     } else {
-      await uninstallAndVerify(installDirectory, env)
+      await uninstallAndVerify(installDirectory, env, { processRoot: root })
       console.log('Windows installer smoke completed successfully.')
     }
   } catch (error) {
@@ -1917,11 +2050,7 @@ const main = async () => {
     sentinelCleanupError = error
   }
   if (!options.retainInstallation || primaryError || sentinelCleanupError) {
-    await cleanupSmokeRegistrations(
-      root,
-      installerVersion(currentInstaller),
-      primaryError ?? sentinelCleanupError
-    )
+    await cleanupSmokeRegistrations(root, expectedVersions, primaryError ?? sentinelCleanupError)
     await cleanupSmokeRoot(root, primaryError ?? sentinelCleanupError)
   }
   if (primaryError) throw primaryError
@@ -1978,6 +2107,7 @@ export {
   uninstallAndVerify,
   waitFor,
   waitForShutdownExit,
+  watchRollbackLog,
   windowsProfileEnvironment,
   writeUpgradeSentinel
 }

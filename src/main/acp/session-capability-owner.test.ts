@@ -1,20 +1,33 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolve } from 'node:path'
+import { once } from 'node:events'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { harnessFramework } from '../agent-framework/harness'
+import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-server'
 
+import { SCHEDULE_MCP_NAME, scheduleToolInputs } from '../../shared/session-schedules'
+import type { ScheduleMcp } from '../schedules/mcp'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import type { NotebookRpcConnection } from '../notebook/mcp-server'
+import { NotebookExecutionIntent } from '../notebook/execution-intent'
 import {
   claudeCodeFramework,
   codeBuddyFramework,
   codexFramework,
   opencodeFramework
 } from '../agent-framework'
-import type { AgentMcpHttpHost } from './mcp-http-host'
+import { AgentMcpHttpHost } from './mcp-http-host'
 import {
   AcpSessionCapabilityOwner,
   CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
   REVIEWER_SESSION_CAPABILITY_POLICY,
   SIDE_CHAT_SESSION_CAPABILITY_POLICY,
-  policyAllowsSessionCapability
+  policyAllowsSessionCapability,
+  type SessionCapabilityProvision
 } from './session-capability-owner'
+
+const imageEditPreset = 'openai/gpt-image-2.6'
 
 const createOwner = (
   overrides: ConstructorParameters<typeof AcpSessionCapabilityOwner>[0] = {}
@@ -38,6 +51,706 @@ const createOwner = (
   })
 
 describe('ACP session capability owner', () => {
+  it.each(['revoke', 'dispose'] as const)(
+    'forgets the delegate Notebook connection on %s',
+    async (action) => {
+      const owner = createOwner()
+      const request = {
+        stableAppSessionId: 'session',
+        sessionCwd: '/workspace',
+        projectId: 'project',
+        framework: claudeCodeFramework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+      }
+      const delegate = {
+        notebook: { endpoint: 'http://127.0.0.1:3', token: 'old-delegate-token' },
+        permissionGrant: { projectId: 'project', sessionId: 'parent' }
+      }
+      const delegated = await owner.provision({ ...request, delegate })
+      delegated.commit('session')
+      if (action === 'revoke') owner.revokeSession('session')
+      else owner.dispose()
+      const next = await owner.provision(request)
+      next.commit('session')
+      const refresh = await owner.prepareNotebookConnectionRefresh({
+        appSessionId: 'session',
+        projectId: 'project',
+        cwd: '/workspace',
+        executionIntent: new NotebookExecutionIntent({ projectId: 'project', sessionId: 'session' })
+      })
+      expect(JSON.stringify(refresh.mcpServers)).not.toContain('old-delegate-token')
+      refresh.release()
+      owner.dispose()
+    }
+  )
+
+  it('refreshes only Notebook credentials while preserving other capabilities and the namespace', async () => {
+    let sequence = 0
+    const notebook = {
+      projectId: 'project',
+      mcpEntryPath: '/app/main.js',
+      getRpcConnection: vi.fn(async () => ({
+        endpoint: 'http://127.0.0.1:1',
+        token: `notebook-${++sequence}`
+      }))
+    }
+    const owner = createOwner({ notebook })
+    const provision = await owner.provision({
+      stableAppSessionId: 'session',
+      sessionCwd: '/workspace',
+      projectId: 'project',
+      framework: claudeCodeFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+    })
+    provision.commit('session')
+    const before = owner.mcpServersFor('session')
+    const intent = new NotebookExecutionIntent({ projectId: 'project', sessionId: 'session' })
+    const refresh = await owner.prepareNotebookConnectionRefresh({
+      appSessionId: 'session',
+      projectId: 'project',
+      cwd: '/workspace',
+      executionIntent: intent
+    })
+    const retained = before.filter(({ name }) => !name.includes('notebook'))
+    expect(retained.length).toBeGreaterThan(0)
+    for (const server of retained)
+      expect(refresh.mcpServers.find(({ name }) => name === server.name)).toBe(server)
+    expect(JSON.stringify(refresh.mcpServers)).toContain('notebook-2')
+    expect(notebook.getRpcConnection).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: 'session',
+        executionIntent: intent
+      })
+    )
+    refresh.commit()
+    expect(owner.mcpServersFor('session')).toEqual(refresh.mcpServers)
+    expect(owner.notebookExecutionIntentFor('session')).toBe(intent)
+  })
+  it.each([
+    { outcome: 'discarded', memoryTools: false },
+    { outcome: 'url failure', memoryTools: true },
+    { outcome: 'activation failure', memoryTools: true }
+  ])(
+    'keeps the committed Notebook HTTP route after refresh is $outcome',
+    async ({ outcome, memoryTools }) => {
+      const host = new AgentMcpHttpHost()
+      const releases = [vi.fn(), vi.fn()]
+      const activate = vi.fn()
+      let sequence = 0
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: {
+          memoryTools,
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async () => ({
+            release: releases[sequence],
+            token: `notebook-${++sequence}`,
+            endpoint: 'http://127.0.0.1:1',
+            deferExecution: () => activate
+          })
+        },
+        mcpHttpHost: host
+      })
+      const status = async (
+        servers:
+          | SessionCapabilityProvision['mcpServers']
+          | readonly SessionCapabilityProvision['mcpServers'][number][]
+      ): Promise<number> => {
+        const server = servers.find(({ name }) => name.includes('notebook'))
+        if (!server || !('url' in server)) throw new Error('Expected the Notebook HTTP server')
+        const response = await fetch(server.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+        })
+        const tools = await response.text()
+        if (response.ok) expect(tools.includes('list_memory_categories')).toBe(memoryTools)
+        return response.status
+      }
+      try {
+        const provision = await owner.provision({
+          stableAppSessionId: 'session',
+          sessionCwd: '/workspace',
+          projectId: 'project',
+          framework: harnessFramework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+        })
+        provision.commit('session')
+        const before = owner.mcpServersFor('session')
+        expect(await status(before)).toBe(200)
+
+        const failure = new Error('Refresh failed')
+        const request = {
+          appSessionId: 'session',
+          projectId: 'project',
+          cwd: '/workspace',
+          executionIntent: new NotebookExecutionIntent({
+            projectId: 'project',
+            sessionId: 'session'
+          })
+        }
+        if (outcome === 'url failure') {
+          vi.spyOn(host, 'urlFor').mockImplementationOnce(() => {
+            throw failure
+          })
+          await expect(owner.prepareNotebookConnectionRefresh(request)).rejects.toBe(failure)
+        } else {
+          const refresh = await owner.prepareNotebookConnectionRefresh(request)
+          expect(await status(refresh.mcpServers)).toBe(200)
+          if (outcome === 'activation failure') {
+            activate.mockImplementationOnce(() => {
+              throw failure
+            })
+            expect(() => refresh.commit()).toThrow(failure)
+          }
+          refresh.release()
+          expect(await status(refresh.mcpServers)).toBe(404)
+        }
+
+        expect(owner.mcpServersFor('session')).toBe(before)
+        expect(owner.notebookCredentialFor('session')).toBe('notebook-1')
+        expect(await status(before)).toBe(200)
+        expect(releases[0]).not.toHaveBeenCalled()
+        expect(releases[1]).toHaveBeenCalledOnce()
+        expect(activate).toHaveBeenCalledTimes(outcome === 'activation failure' ? 1 : 0)
+      } finally {
+        owner.revokeSession('session')
+        await host.close()
+      }
+    }
+  )
+
+  it.each(['startup', 'registration', 'url'] as const)(
+    'releases a failed Notebook refresh after HTTP %s failure without changing other capabilities',
+    async (failurePoint) => {
+      const failure = new Error(`Notebook HTTP ${failurePoint} failed`)
+      let fail = false
+      const host = {
+        ensureStarted: vi.fn(async () => {
+          if (fail && failurePoint === 'startup') throw failure
+          return { endpoint: 'http://127.0.0.1:5', token: 'host' }
+        }),
+        registerNotebook: vi.fn(() => {
+          if (fail && failurePoint === 'registration') throw failure
+        }),
+        registerSkillImport: vi.fn(),
+        registerReceiptScope: vi.fn(),
+        urlFor: vi.fn((kind: string, id: string) => {
+          if (fail && failurePoint === 'url') throw failure
+          return `http://127.0.0.1:5/${kind}/${id}`
+        }),
+        unregister: vi.fn()
+      } as unknown as AgentMcpHttpHost
+      const releases = [vi.fn(), vi.fn(), vi.fn()]
+      const activate = vi.fn()
+      const getNotebookConnection = vi.fn(async () => {
+        const index = getNotebookConnection.mock.calls.length - 1
+        return {
+          endpoint: 'http://127.0.0.1:1',
+          token: `notebook-${index + 1}`,
+          release: releases[index],
+          deferExecution: () => activate
+        }
+      })
+      const skillRelease = vi.fn()
+      const getSkillConnection = vi.fn(async () => ({
+        endpoint: 'http://127.0.0.1:2',
+        token: 'skill',
+        release: skillRelease
+      }))
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: {
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: getNotebookConnection
+        },
+        skillImport: { mcpEntryPath: '/app/main.js', getRpcConnection: getSkillConnection },
+        mcpHttpHost: host
+      })
+      const provision = await owner.provision({
+        stableAppSessionId: 'session',
+        sessionCwd: '/workspace',
+        projectId: 'project',
+        framework: harnessFramework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+      })
+      provision.commit('session')
+      const before = owner.mcpServersFor('session')
+      const request = {
+        appSessionId: 'session',
+        projectId: 'project',
+        cwd: '/workspace',
+        executionIntent: new NotebookExecutionIntent({ projectId: 'project', sessionId: 'session' })
+      }
+
+      fail = true
+      await expect(owner.prepareNotebookConnectionRefresh(request)).rejects.toBe(failure)
+      expect(releases[1]).toHaveBeenCalledOnce()
+      expect(releases[0]).not.toHaveBeenCalled()
+      expect(activate).not.toHaveBeenCalled()
+      expect(owner.mcpServersFor('session')).toBe(before)
+      expect(owner.notebookCredentialFor('session')).toBe('notebook-1')
+      expect(getSkillConnection).toHaveBeenCalledOnce()
+      expect(skillRelease).not.toHaveBeenCalled()
+      expect(host.unregister).not.toHaveBeenCalled()
+
+      fail = false
+      const refresh = await owner.prepareNotebookConnectionRefresh(request)
+      refresh.commit()
+      expect(owner.notebookCredentialFor('session')).toBe('notebook-3')
+      expect(releases[0]).toHaveBeenCalledOnce()
+      expect(releases[1]).toHaveBeenCalledOnce()
+      expect(releases[2]).not.toHaveBeenCalled()
+      expect(activate).toHaveBeenCalledOnce()
+      expect(getSkillConnection).toHaveBeenCalledOnce()
+      expect(skillRelease).not.toHaveBeenCalled()
+      for (const server of before.filter(({ name }) => !name.includes('notebook')))
+        expect(refresh.mcpServers.find(({ name }) => name === server.name)).toBe(server)
+    }
+  )
+
+  it('binds Web authority to committed primary host routes and revokes it', async () => {
+    const host = new AgentMcpHttpHost()
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      web: { handlerFor: () => ({ fetchPage: vi.fn() }) },
+      mcpHttpHost: host
+    })
+    try {
+      for (const [id, policy] of [
+        ['primary', CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY],
+        ['reviewer', REVIEWER_SESSION_CAPABILITY_POLICY],
+        ['side', SIDE_CHAT_SESSION_CAPABILITY_POLICY]
+      ] as const) {
+        const provision = await owner.provision({
+          stableAppSessionId: id,
+          framework: harnessFramework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy,
+          sessionCwd: '/workspace',
+          projectId: 'project'
+        })
+        expect(owner.webToolOperationFor(id, 'open-science-web/web_fetch')).toBeUndefined()
+        provision.commit(id)
+        expect(owner.webToolOperationFor(id, 'open-science-web/web_fetch')).toBe(
+          id === 'primary' ? 'fetch' : undefined
+        )
+        expect(owner.webToolOperationFor('other', 'open-science-web/web_fetch')).toBeUndefined()
+        expect(owner.webToolOperationFor(id, 'external/web_fetch')).toBeUndefined()
+        owner.revokeSession(id)
+        expect(owner.webToolOperationFor(id, 'open-science-web/web_fetch')).toBeUndefined()
+      }
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('rejects stale Web URLs and restores the exact committed route on rollback', async () => {
+    const host = new AgentMcpHttpHost()
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      web: { handlerFor: () => ({ fetchPage: vi.fn() }) },
+      mcpHttpHost: host
+    })
+    const request = {
+      stableAppSessionId: 'web-session',
+      framework: harnessFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project'
+    }
+    try {
+      const first = await owner.provision(request)
+      first.commit('web-session')
+      const oldUrl = host.urlFor('web', 'web-session')
+      const { token } = await host.ensureStarted()
+      const status = async (url: string): Promise<number> =>
+        (
+          await fetch(url, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              accept: 'application/json, text/event-stream'
+            },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+          })
+        ).status
+      expect(await status(oldUrl)).toBe(200)
+      const second = await owner.provision(request)
+      const newUrl = host.urlFor('web', 'web-session')
+      expect(newUrl).not.toBe(oldUrl)
+      expect(owner.webToolOperationFor('web-session', 'open-science-web/web_fetch')).toBeUndefined()
+      expect(await status(oldUrl)).toBe(404)
+      await second.release({ ownsStableIdentity: true })
+      expect(host.urlFor('web', 'web-session')).toBe(oldUrl)
+      expect(await status(oldUrl)).toBe(200)
+      expect(await status(newUrl)).toBe(404)
+      expect(owner.webToolOperationFor('web-session', 'open-science-web/web_fetch')).toBe('fetch')
+    } finally {
+      owner.revokeSession('web-session')
+      await host.close()
+    }
+  })
+
+  it('admits Schedule identities only for a committed primary provision', async () => {
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerSchedule: vi.fn(() => 'http://127.0.0.1:5/schedule/session'),
+      captureScheduleRoute: vi.fn(),
+      unregister: vi.fn()
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      schedules: { server: vi.fn() } as unknown as ScheduleMcp,
+      mcpHttpHost: host
+    })
+    for (const [id, policy] of [
+      ['primary', CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY],
+      ['side-chat', SIDE_CHAT_SESSION_CAPABILITY_POLICY]
+    ] as const) {
+      const provision = await owner.provision({
+        stableAppSessionId: id,
+        framework: claudeCodeFramework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy,
+        sessionCwd: '/workspace',
+        projectId: 'project'
+      })
+      expect(owner.piPermissionCapabilitiesFor(id)).toBeUndefined()
+      provision.commit(id)
+      expect([...owner.piPermissionCapabilitiesFor(id)!.allowedToolIdentities].sort()).toEqual(
+        id === 'primary'
+          ? Object.keys(scheduleToolInputs)
+              .map((tool) => `${SCHEDULE_MCP_NAME}/${tool}`)
+              .sort()
+          : []
+      )
+      owner.revokeSession(id)
+      expect(owner.piPermissionCapabilitiesFor(id)).toBeUndefined()
+    }
+  })
+
+  it.each([false, true])(
+    'restores the committed Schedule URL after replacement provisioning rolls back (Notebook refresh: %s)',
+    async (refreshNotebook) => {
+      const host = new AgentMcpHttpHost()
+      let notebookSequence = 0
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: refreshNotebook
+          ? {
+              projectId: 'project-1',
+              mcpEntryPath: '/app/main.js',
+              getRpcConnection: async () => ({
+                endpoint: 'http://127.0.0.1:1',
+                token: `notebook-${++notebookSequence}`
+              })
+            }
+          : undefined,
+        skillImport: undefined,
+        schedules: {
+          server: () => new McpServer({ name: SCHEDULE_MCP_NAME, version: '1' })
+        } as unknown as ScheduleMcp,
+        mcpHttpHost: host
+      })
+      const provision = (): Promise<SessionCapabilityProvision> =>
+        owner.provision({
+          stableAppSessionId: 'session-1',
+          framework: codexFramework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+          sessionCwd: '/workspace',
+          projectId: 'project-1'
+        })
+      const status = async (candidate: Awaited<ReturnType<typeof provision>>): Promise<number> => {
+        const server = candidate.mcpServers.find((server) => server.name === SCHEDULE_MCP_NAME)
+        if (!server || !('url' in server)) throw new Error('Expected the Schedule HTTP server')
+        const response = await fetch(server.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(server.headers.map(({ name, value }) => [name, value])),
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'schedule-test', version: '1' }
+            }
+          })
+        })
+        await response.text()
+        return response.status
+      }
+      try {
+        const committed = await provision()
+        committed.commit('session-1')
+        expect(await status(committed)).toBe(200)
+        if (refreshNotebook) {
+          expect(owner.notebookCredentialFor('session-1')).toBe('notebook-1')
+          const intent = new NotebookExecutionIntent({
+            projectId: 'project-1',
+            sessionId: 'session-1'
+          })
+          const refreshed = await owner.prepareNotebookConnectionRefresh({
+            appSessionId: 'session-1',
+            projectId: 'project-1',
+            cwd: '/workspace',
+            executionIntent: intent
+          })
+          refreshed.commit()
+          expect(owner.notebookCredentialFor('session-1')).toBe('notebook-2')
+          expect(owner.notebookExecutionIntentFor('session-1')).toBe(intent)
+          // The refreshed credential lives in the host route; the agent receives a new route URL.
+          const notebookUrl = (servers: readonly unknown[] | undefined): string | undefined =>
+            (
+              servers?.find(
+                (server) => (server as { name?: string }).name === 'open-science-notebook'
+              ) as { url?: string } | undefined
+            )?.url
+          expect(notebookUrl(owner.mcpServersFor('session-1'))).toBeDefined()
+          expect(notebookUrl(owner.mcpServersFor('session-1'))).not.toBe(
+            notebookUrl(committed.mcpServers)
+          )
+          expect(await status(committed)).toBe(200)
+        }
+        const replacement = await provision()
+        expect(await status(replacement)).toBe(200)
+        await replacement.release({ ownsStableIdentity: true })
+        expect(await status(committed)).toBe(200)
+        expect(await status(replacement)).toBe(404)
+        if (refreshNotebook) expect(owner.notebookCredentialFor('session-1')).toBe('notebook-2')
+      } finally {
+        owner.revokeSession('session-1')
+        await host.close()
+      }
+    }
+  )
+
+  it('releases provisional and committed HTTP Skill loaders without revoking a successor', async () => {
+    const releases: ReturnType<typeof vi.fn>[] = []
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerNotebook: vi.fn(),
+      registerReceiptScope: vi.fn(),
+      urlFor: vi.fn((kind: string, id: string) => `http://127.0.0.1:5/${kind}/${id}`),
+      unregister: vi.fn(),
+      registerSkillRuntime: vi.fn(() => {
+        const release = vi.fn()
+        releases.push(release)
+        return {
+          routingId: `skills-${releases.length}`,
+          server: {
+            type: 'http',
+            name: 'skills',
+            url: `http://127.0.0.1:5/skills/${releases.length}`,
+            headers: []
+          },
+          release
+        }
+      })
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({ artifacts: undefined, skillImport: undefined, mcpHttpHost: host })
+    const prepare = async (): Promise<Awaited<ReturnType<typeof owner.provision>>> => {
+      const provision = await owner.provision({
+        stableAppSessionId: 'session',
+        sessionCwd: process.cwd(),
+        projectId: 'project',
+        framework: harnessFramework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+      })
+      provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+      return provision
+    }
+    const first = await prepare()
+    first.commit('session')
+    expect(host.registerReceiptScope).toHaveBeenCalledWith(
+      'skills-1',
+      JSON.stringify(['project', 'session', 'skills']),
+      'skills'
+    )
+    expect(host.registerReceiptScope).toHaveBeenCalledWith(
+      'session',
+      JSON.stringify(['project', 'session', 'notebook']),
+      'notebook'
+    )
+    const rolledBack = await prepare()
+    await rolledBack.release({ ownsStableIdentity: false })
+    expect(releases[0]).not.toHaveBeenCalled()
+    expect(releases[1]).toHaveBeenCalledOnce()
+    const next = await prepare()
+    next.commit('session')
+    expect(releases[0]).toHaveBeenCalledOnce()
+    await first.release({ ownsStableIdentity: false })
+    expect(releases[2]).not.toHaveBeenCalled()
+    owner.revokeSession('session')
+    expect(releases[2]).toHaveBeenCalledOnce()
+  })
+  it('converts an owned Skill runtime for a stdio-less framework without built-in MCP servers', async () => {
+    const registerSkillRuntime = vi.fn(() => ({
+      routingId: 'skills-only',
+      server: {
+        type: 'http' as const,
+        name: 'skills',
+        url: 'http://127.0.0.1:5/skills/skills-only',
+        headers: []
+      },
+      release: vi.fn()
+    }))
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerSkillRuntime,
+      registerReceiptScope: vi.fn(),
+      unregister: vi.fn()
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      mcpHttpHost: host
+    })
+    const provision = await owner.provision({
+      framework: harnessFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+    const built = provision.includeFrameworkMcpServers([
+      createSkillRuntimeAcpServerConfig({
+        command: process.execPath,
+        entryPath: resolve('entry.js'),
+        root: resolve('skills')
+      })
+    ])
+    expect(registerSkillRuntime).toHaveBeenCalledOnce()
+    expect(built.mcpServers).toEqual([
+      {
+        type: 'http',
+        name: 'skills',
+        url: 'http://127.0.0.1:5/skills/skills-only',
+        headers: []
+      }
+    ])
+    expect(built.descriptor.transport).toBe('http')
+  })
+  it.each([codexFramework, claudeCodeFramework, codeBuddyFramework, opencodeFramework] as const)(
+    'serves the delegated Skill loader over HTTP for $id instead of a stdio helper',
+    async (framework) => {
+      const registerSkillRuntime = vi.fn(() => ({
+        routingId: 'skills-delegate',
+        server: {
+          type: 'http' as const,
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        },
+        release: vi.fn()
+      }))
+      const host = {
+        ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+        registerSkillRuntime,
+        registerReceiptScope: vi.fn(),
+        unregister: vi.fn()
+      } as unknown as AgentMcpHttpHost
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: undefined,
+        skillImport: undefined,
+        mcpHttpHost: host
+      })
+      const provision = await owner.provision({
+        framework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+        sessionCwd: '/workspace',
+        projectId: 'project-1'
+      })
+      const built = provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+      expect(registerSkillRuntime).toHaveBeenCalledOnce()
+      expect(built.mcpServers).toEqual([
+        {
+          type: 'http',
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        }
+      ])
+    }
+  )
+
+  it('rejects a stdio Skill loader when the framework cannot spawn stdio MCP and no host exists', async () => {
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      mcpHttpHost: undefined
+    })
+    const provision = await owner.provision({
+      framework: { ...opencodeFramework, acceptsStdioMcp: false },
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+    expect(() =>
+      provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+    ).toThrow('Skill HTTP host is unavailable')
+  })
+
   it.each([
     [claudeCodeFramework, 'open-science-library'],
     [codexFramework, 'open-science-library'],
@@ -132,6 +845,7 @@ describe('ACP session capability owner', () => {
 
   it('binds first-turn Literature routing to the provider Session after session/new', async () => {
     const registerLiterature = vi.fn()
+    const isEnabled = vi.fn(async () => false)
     const handlerFor = vi.fn(() => ({ readDocument: vi.fn() }))
     const host = {
       ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
@@ -146,7 +860,7 @@ describe('ACP session capability owner', () => {
       notebook: undefined,
       skillImport: undefined,
       literature: {
-        isEnabled: vi.fn(async () => false),
+        isEnabled,
         handlerFor
       },
       mcpHttpHost: host
@@ -166,6 +880,69 @@ describe('ACP session capability owner', () => {
     expect(provision.descriptor.capabilities).toContain('literature')
     expect(handlerFor).toHaveBeenLastCalledWith('session-1', 'project-1')
     expect(registerLiterature).toHaveBeenCalledTimes(2)
+    expect(isEnabled).not.toHaveBeenCalled()
+  })
+
+  it('does not read persistent Literature authority through a provisional routing alias', async () => {
+    const isEnabled = vi.fn(async () => false)
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerLiterature: vi.fn(),
+      urlFor: vi.fn((kind: string, routingId: string) => `http://127.0.0.1:5/${kind}/${routingId}`),
+      unregister: vi.fn(),
+      clear: vi.fn(),
+      close: vi.fn()
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      literature: { isEnabled, handlerFor: () => ({ readDocument: vi.fn() }) },
+      mcpHttpHost: host
+    })
+
+    await owner.provision({
+      framework: claudeCodeFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+
+    expect(isEnabled).not.toHaveBeenCalled()
+  })
+
+  it('reads persistent Literature authority with the stable App Session ID', async () => {
+    const isEnabled = vi.fn(async () => true)
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerLiterature: vi.fn(),
+      urlFor: vi.fn((kind: string, routingId: string) => `http://127.0.0.1:5/${kind}/${routingId}`),
+      unregister: vi.fn(),
+      clear: vi.fn(),
+      close: vi.fn()
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      literature: { isEnabled, handlerFor: () => ({ readDocument: vi.fn() }) },
+      mcpHttpHost: host
+    })
+
+    const provision = await owner.provision({
+      stableAppSessionId: 'session-1',
+      framework: claudeCodeFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+
+    expect(isEnabled).toHaveBeenCalledExactlyOnceWith('session-1', 'project-1')
+    expect(provision.descriptor.capabilities).toContain('literature')
   })
 
   it('keeps concurrent first-turn Literature routes distinct within one millisecond', async () => {
@@ -395,6 +1172,235 @@ describe('ACP session capability owner', () => {
       name: 'OPEN_SCIENCE_ARTIFACT_CURRENT_RUN_FILE',
       value: '/data/delegated/executions/attempt-1.json'
     })
+  })
+
+  it.each([claudeCodeFramework, codexFramework, codeBuddyFramework, opencodeFramework])(
+    'serves every built-in tool for $id through the HTTP host instead of stdio helpers',
+    async (framework) => {
+      const host = new AgentMcpHttpHost()
+      const owner = createOwner({
+        artifacts: {
+          dataRoot: '/data',
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          imageMcp: { getPresetId: async () => imageEditPreset }
+        },
+        skillImport: {
+          mcpEntryPath: '/app/main.js',
+          isEnabled: async () => true,
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:2', token: 'skill' })
+        },
+        plan: {
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4', token: 'plan' })
+        },
+        mcpHttpHost: host
+      })
+      try {
+        const provision = await owner.provision({
+          stableAppSessionId: 'session-http-tools',
+          framework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+          sessionCwd: '/workspace',
+          projectId: 'project'
+        })
+        expect(provision.descriptor.transport).toBe('http')
+        expect(provision.mcpServers.filter((server) => 'command' in server)).toEqual([])
+        expect(provision.descriptor.capabilities).toEqual(
+          expect.arrayContaining(['artifacts', 'images', 'notebook', 'skill-import', 'plan'])
+        )
+      } finally {
+        await host.close()
+      }
+    }
+  )
+
+  it('mounts image tools only when an image model is configured', async () => {
+    const request = {
+      stableAppSessionId: 'session-images',
+      framework: claudeCodeFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project'
+    } as const
+    const disabled = await createOwner().provision(request)
+    expect(disabled.mcpServers.map((server) => server.name)).not.toContain('open-science-images')
+
+    const enabled = await createOwner({
+      artifacts: {
+        dataRoot: '/data',
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        imageMcp: { getPresetId: async () => imageEditPreset }
+      }
+    }).provision(request)
+    expect(enabled.mcpServers.map((server) => server.name)).toContain('open-science-images')
+    expect(enabled.descriptor.capabilities).toContain('images')
+    const image = enabled.mcpServers.find((server) => server.name === 'open-science-images')
+    expect(image && 'env' in image ? image.env : []).toContainEqual({
+      name: 'OPEN_SCIENCE_IMAGE_PRESET_ID',
+      value: imageEditPreset
+    })
+  })
+
+  it('refreshes image guidance availability when configuration changes without skill import', async () => {
+    let presetId: string | undefined
+    const owner = createOwner({
+      skillImport: undefined,
+      artifacts: {
+        dataRoot: '/data',
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        imageMcp: { getPresetId: async () => presetId }
+      }
+    })
+    const input = {
+      framework: claudeCodeFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+    }
+    for (const value of [undefined, imageEditPreset, undefined]) {
+      presetId = value
+      await owner.refreshDynamicAvailability()
+      expect(owner.toolingAvailability(input).images).toBe(Boolean(value))
+      expect(owner.toolingAvailability({ ...input, nativeMcpEnabled: false }).images).toBe(false)
+      expect(
+        owner.toolingAvailability({
+          ...input,
+          policy: { role: 'side-chat', delegation: 'denied' }
+        }).images
+      ).toBe(false)
+    }
+    owner.dispose()
+  })
+
+  it('keeps image bridge tools aligned with mounting, role and capability replacement', async () => {
+    let configured = true
+    const registerBridgeMcpSession = vi.fn()
+    const unregisterBridgeMcpSession = vi.fn()
+    const owner = createOwner({
+      registerBridgeMcpSession,
+      unregisterBridgeMcpSession,
+      artifacts: {
+        dataRoot: '/data',
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        imageMcp: { getPresetId: async () => (configured ? imageEditPreset : undefined) }
+      }
+    })
+    const request = {
+      stableAppSessionId: 'session-images',
+      framework: codexFramework,
+      nativeMcpEnabled: false,
+      bridgeMcpAliasesEnabled: true,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project'
+    }
+    try {
+      const primary = await owner.provision(request)
+      primary.commit('session-images')
+      primary.registerBridgeMcpSession?.('session-images', 'provider-1')
+      expect(primary.descriptor.capabilities).toContain('images')
+      expect(
+        owner
+          .piPermissionCapabilitiesFor('session-images')
+          ?.allowedToolIdentities.has('open-science-images/generate_image')
+      ).toBe(true)
+      expect(
+        primary.bridgeMcpTools
+          ?.filter(({ namespace }) => namespace === 'mcp__open_science_images')
+          .map(({ name }) => name)
+      ).toEqual(['generate_image', 'edit_image'])
+      for (const role of ['reviewer', 'side-chat', 'restricted-inference'] as const) {
+        const restricted = await owner.provision({
+          ...request,
+          stableAppSessionId: role,
+          policy: { role, delegation: 'denied' }
+        })
+        expect(restricted.descriptor.capabilities).not.toContain('images')
+        expect(
+          restricted.bridgeMcpTools?.some(
+            ({ namespace }) => namespace === 'mcp__open_science_images'
+          )
+        ).toBe(false)
+        expect(restricted.bridgeMcpNamespaces).toContain('mcp__open_science_images')
+        await restricted.release({ ownsStableIdentity: true })
+      }
+      configured = false
+      const replacement = await owner.provision(request)
+      replacement.commit('session-images')
+      replacement.registerBridgeMcpSession?.('session-images', 'provider-2')
+      expect(replacement.descriptor.capabilities).not.toContain('images')
+      expect(
+        owner
+          .piPermissionCapabilitiesFor('session-images')
+          ?.allowedToolIdentities.has('open-science-images/generate_image')
+      ).toBe(false)
+      expect(
+        replacement.bridgeMcpTools?.some(
+          ({ namespace }) => namespace === 'mcp__open_science_images'
+        )
+      ).toBe(false)
+      expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
+        'provider-2',
+        replacement.bridgeMcpTools,
+        expect.arrayContaining(['mcp__open_science_images']),
+        { projectId: 'project', sessionId: 'session-images' }
+      )
+      expect(unregisterBridgeMcpSession).toHaveBeenCalledWith('provider-1')
+      owner.revokeSession('session-images')
+      expect(unregisterBridgeMcpSession).toHaveBeenCalledWith('provider-2')
+    } finally {
+      owner.dispose()
+    }
+  })
+
+  it('registers the image server on the HTTP MCP host', async () => {
+    const registerImage = vi.fn()
+    const host = {
+      ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+      registerArtifact: vi.fn(),
+      registerImage,
+      urlFor: vi.fn((kind: string, id: string) => `http://127.0.0.1:5/${kind}/${id}`),
+      registerReceiptScope: vi.fn()
+    } as unknown as AgentMcpHttpHost
+    const owner = createOwner({
+      artifacts: {
+        dataRoot: '/data',
+        projectId: 'project',
+        mcpEntryPath: '/app/main.js',
+        imageMcp: { getPresetId: async () => imageEditPreset }
+      },
+      notebook: undefined,
+      skillImport: undefined,
+      mcpHttpHost: host
+    })
+    const provision = await owner.provision({
+      stableAppSessionId: 'session-image-http',
+      framework: harnessFramework,
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project'
+    })
+    expect(provision.mcpServers.map((server) => server.name)).toContain('open-science-images')
+    expect(registerImage).toHaveBeenCalledWith(
+      'session-image-http',
+      expect.objectContaining({ presetId: imageEditPreset })
+    )
+    provision.commit('session-image-http')
+    expect(host.registerReceiptScope).toHaveBeenCalledWith(
+      'session-image-http',
+      JSON.stringify(['project', 'session-image-http', 'image']),
+      'image'
+    )
   })
 
   it.each([
@@ -971,43 +1977,185 @@ describe('ACP session capability owner', () => {
     expect(unregister).toHaveBeenCalledWith('session-1')
   })
 
-  it('revokes a committed same-ID HTTP route when its replacement fails before registration', async () => {
-    const startupFailure = new Error('MCP host startup failed')
-    const ensureStarted = vi
-      .fn()
-      .mockResolvedValueOnce({ endpoint: 'http://127.0.0.1:3', token: 'host' })
-      .mockRejectedValueOnce(startupFailure)
-    const unregister = vi.fn()
-    const host = {
-      ensureStarted,
-      registerNotebook: vi.fn(),
-      urlFor: vi.fn((kind: string, routingId: string) => `http://127.0.0.1:3/${kind}/${routingId}`),
-      unregister,
-      clear: vi.fn(),
-      close: vi.fn()
-    } as unknown as AgentMcpHttpHost
-    const owner = createOwner({
-      artifacts: undefined,
-      skillImport: undefined,
-      mcpHttpHost: host
-    })
-    const input = {
-      stableAppSessionId: 'session-1',
-      framework: { ...opencodeFramework, acceptsStdioMcp: false },
-      nativeMcpEnabled: true,
-      bridgeMcpAliasesEnabled: false,
-      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
-      sessionCwd: '/workspace',
-      projectId: 'project'
+  it.each(['tcp', 'pipe'] as const)(
+    'keeps the published MCP URL and %s RPC credential after listener loss',
+    async (transport) => {
+      const host = new AgentMcpHttpHost()
+      const request = vi.fn().mockResolvedValue({ status: 'cancelled', skills: [] })
+      const rpc = new NotebookLocalRpcServer({} as never, { transport, skillImporter: { request } })
+      try {
+        const { token } = await host.ensureStarted()
+        const connection = await rpc.issueSkillImportConnection('session')
+        host.registerSkillImport('session', { ...connection, sessionId: 'session' })
+        const url = host.urlFor('skill-import', 'session')
+        // Drop only the sockets. The existing client receives no refreshed URL or token.
+        await Promise.all(
+          [host['listener']!.server, rpc['server']!].map(async (server) => {
+            const listening = once(server, 'listening')
+            server.close()
+            await listening
+          })
+        )
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'request_skill_import',
+              arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+            }
+          })
+        })
+        expect((await response.json()).result.isError).not.toBe(true)
+        expect(request).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session',
+          githubUrl: 'https://github.com/acme/skills/tree/main/demo'
+        })
+      } finally {
+        await host.close()
+        await rpc.close()
+      }
     }
-    const committed = await owner.provision(input)
-    committed.commit('session-1')
+  )
 
-    await expect(owner.provision(input)).rejects.toBe(startupFailure)
+  it.each(['before registration', 'after registration'] as const)(
+    'preserves committed tools and respects RPC revocation when a replacement fails %s',
+    async (stage) => {
+      const host = new AgentMcpHttpHost()
+      const requestImport = vi.fn().mockResolvedValue({ status: 'cancelled', skills: [] })
+      const rpc = new NotebookLocalRpcServer({ execute: vi.fn() } as never, {
+        transport: 'tcp',
+        skillImporter: { request: requestImport }
+      })
+      const connections: NotebookRpcConnection[] = []
+      const skillConnections: NotebookRpcConnection[] = []
+      const owner = createOwner({
+        mcpHttpHost: host,
+        notebook: {
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async ({ sessionId, projectId, executionIntent }) => {
+            const connection = await rpc.issueSessionConnection(
+              sessionId,
+              projectId,
+              'root-frame-session',
+              false,
+              executionIntent
+            )
+            connections.push(connection)
+            return connection
+          },
+          releaseSessionCapabilities: (id, tokens) =>
+            rpc.releaseSessionCapabilitiesIfOwned(id, tokens)
+        },
+        skillImport: {
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async ({ sessionId }) => {
+            const connection = await rpc.issueSkillImportConnection(sessionId, {
+              replaceExisting: false
+            })
+            skillConnections.push(connection)
+            return connection
+          }
+        }
+      })
+      const provision = (): Promise<SessionCapabilityProvision> =>
+        owner.provision({
+          stableAppSessionId: 'session',
+          framework: codexFramework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+          sessionCwd: '/workspace',
+          projectId: 'project'
+        })
+      const { token } = await host.ensureStarted()
+      const post = (url: string, method = 'tools/list', params = {}): Promise<Response> =>
+        fetch(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+        })
+      const checkCredential = (connection: NotebookRpcConnection): Promise<Response> =>
+        fetch(connection.endpoint, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ method: 'capabilitiesCall', params: {} })
+        })
+      try {
+        const committed = await provision()
+        committed.commit('session')
+        const artifact = host.urlFor('artifact', 'session')
+        const notebook = host.urlFor('notebook', 'session')
+        const skill = host.urlFor('skill-import', 'session')
+        if (stage === 'before registration') {
+          vi.spyOn(host, 'ensureStarted').mockRejectedValueOnce(new Error('startup failure'))
+          await expect(provision()).rejects.toThrow('startup failure')
+        } else {
+          const replacement = await provision()
+          const provisionalUrl = host.urlFor('notebook', 'session')
+          await replacement.release({ ownsStableIdentity: true })
+          expect((await post(provisionalUrl)).status).toBe(404)
+        }
+        expect((await post(artifact)).status).toBe(200)
+        expect((await post(notebook)).status).toBe(stage === 'before registration' ? 200 : 404)
+        const requestSkill = (): Promise<Response> =>
+          post(skill, 'tools/call', {
+            name: 'request_skill_import',
+            arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+          })
+        const skillResult = await requestSkill()
+        expect((await skillResult.json()).result.isError).not.toBe(true)
+        expect(requestImport).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session',
+          githubUrl: 'https://github.com/acme/skills/tree/main/demo'
+        })
+        if (stage === 'after registration') {
+          expect((await checkCredential(skillConnections[1])).status).toBe(401)
+          expect((await checkCredential(connections[0])).status).toBe(401)
+          expect((await checkCredential(connections[1])).status).toBe(401)
+          const refresh = await owner.prepareNotebookConnectionRefresh({
+            appSessionId: 'session',
+            projectId: 'project',
+            cwd: '/workspace',
+            executionIntent: new NotebookExecutionIntent({
+              sessionId: 'session',
+              projectId: 'project'
+            })
+          })
+          expect(refresh.providerRefreshRequired).toBe(true)
+          refresh.commit()
+          expect((await checkCredential(connections[2])).status).toBe(200)
+          expect((await post(host.urlFor('notebook', 'session'))).status).toBe(200)
+          expect((await post(notebook)).status).toBe(404)
 
-    expect(unregister).toHaveBeenCalledOnce()
-    expect(unregister).toHaveBeenCalledWith('session-1')
-  })
+          const successor = await provision()
+          successor.commit('session')
+          expect((await checkCredential(skillConnections[0])).status).toBe(401)
+          expect((await (await requestSkill()).json()).result.isError).not.toBe(true)
+          expect(requestImport).toHaveBeenCalledTimes(2)
+        }
+      } finally {
+        owner.revokeSession('session')
+        await host.close()
+        await rpc.close()
+      }
+    }
+  )
 
   it('retains provisional cleanup ownership through disposal', async () => {
     let resolveConnection!: (connection: { endpoint: string; token: string }) => void
@@ -1314,7 +2462,8 @@ describe('ACP session capability owner', () => {
       'currentModelCall',
       'listModelsCall',
       'llmCall',
-      'viewImageCall'
+      'viewImageCall',
+      'readPdfPageCall'
     ])
     expect(reviewer.mcpServers).toEqual([])
     expect(reviewer.descriptor.capabilities).toEqual([])
@@ -1505,7 +2654,8 @@ describe('ACP session capability owner', () => {
       2,
       'provider-session-2',
       expect.any(Array),
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
   })
 
@@ -1586,7 +2736,8 @@ describe('ACP session capability owner', () => {
     expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
       'provider-session-2',
       replacement.bridgeMcpTools,
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
     owner.dispose()
   })

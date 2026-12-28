@@ -4,11 +4,9 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { recoverNativeMeasuredGutterTokens } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-measured-gutters.mjs')).href
+  pathToFileURL(resolve('resources/table/native-measured-gutters.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (
   name = 'native-identifier-and-first-measurement-with-tj-gutter'
 ): ReturnType<typeof JSON.parse> =>

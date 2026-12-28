@@ -1,6 +1,7 @@
 import type {
   ArtifactReproducibilityCheckComparison,
   ArtifactReproducibilityCheckLog,
+  ArtifactReproducibilityFailedStep,
   ArtifactReproducibilityReceiptComparison
 } from '@aipoch/reproducibility/contracts'
 export type {
@@ -47,7 +48,13 @@ export type ExportArtifactReproducibilityReceiptRequest = ArtifactReproducibilit
   suggestedName: string
 }
 
-export type ExportArtifactReproducibilityReceiptResult = { saved: boolean }
+export type ExportArtifactReproducibilityReceiptResult = {
+  saved: boolean
+  /** Present only when a local Web caller should save the file in the browser. */
+  dataBase64?: string
+  suggestedName?: string
+  mimeType?: string
+}
 
 export type ArtifactReproducibilityOutputStorage = {
   omittedOutputChecksums?: string[]
@@ -75,7 +82,13 @@ export type ExportArtifactEnvironmentLockRequest = ArtifactReproducibilityReceip
   lockChecksum: string
 }
 
-export type ExportArtifactEnvironmentLockResult = { saved: boolean }
+export type ExportArtifactEnvironmentLockResult = {
+  saved: boolean
+  /** Present only when a local Web caller should save the archive in the browser. */
+  dataBase64?: string
+  suggestedName?: string
+  mimeType?: string
+}
 
 export type ArtifactEnvironmentLockPackageManager =
   'conda' | 'pip' | 'uv' | 'poetry' | 'renv' | 'pak'
@@ -102,7 +115,11 @@ export type CreateArtifactEnvironmentFromLockResult = {
   reused: boolean
 }
 
-export type ImportArtifactEnvironmentLockRequest = { projectId?: string }
+export type ImportArtifactEnvironmentLockRequest = {
+  projectId?: string
+  /** Browser-selected bundle bytes, encoded as canonical base64. */
+  archiveBase64?: string
+}
 
 export type ImportArtifactEnvironmentLockResult =
   | { imported: false }
@@ -200,4 +217,5 @@ export type ArtifactReproducibilityCheckState = {
   logsTruncated?: boolean
   receipt?: ArtifactReproducibilityReceipt
   errorMessage?: string
+  failedStep?: ArtifactReproducibilityFailedStep
 }

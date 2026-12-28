@@ -1,3 +1,5 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
+import type { EmptyOutputRecovery } from './backend-target'
 import {
   observeProviderFailure,
   type ProviderFailureObserver
@@ -8,11 +10,20 @@ import { pipeline } from 'node:stream/promises'
 
 import { createLogger, errorLogFields, type Logger } from '@aipoch/diagnostics/node'
 import { normalizeMessagesRootUrl } from '@aipoch/providers/protocol'
-import { fetchProviderRequest } from '@aipoch/providers/transport'
 import {
+  DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+  readSseRecords,
+  fetchProviderRequest,
+  withProviderRequestPolicy,
+  type ProviderRequestPolicy
+} from '@aipoch/providers/transport'
+import {
+  copyProviderResponseHeaders,
+  PROVIDER_HOP_BY_HOP_HEADERS,
   ProviderLoopbackHttpHost,
   ProviderLoopbackRequestError,
   writeProviderLoopbackJson as json,
+  withProviderConnectionMarker,
   type ProviderLoopbackHttpRequest
 } from './provider-loopback-http-host'
 import {
@@ -25,19 +36,6 @@ import {
 } from './provider-error-replay'
 
 const ALLOWED_PATHS = new Set(['/v1/messages', '/v1/messages/count_tokens'])
-const HOP_BY_HOP_HEADERS = new Set([
-  'connection',
-  'content-encoding',
-  'content-length',
-  'host',
-  'keep-alive',
-  'proxy-authenticate',
-  'proxy-authorization',
-  'te',
-  'trailer',
-  'transfer-encoding',
-  'upgrade'
-])
 type ProviderErrorSnapshot = Readonly<{
   body: Buffer
   headers: Record<string, string>
@@ -57,9 +55,13 @@ const upstreamOrigin = (baseUrl: string): string | undefined => {
 export type MessagesBridgeTarget = Readonly<{
   id: string
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   baseUrl: string
   key?: string
+  requestPolicy?: ProviderRequestPolicy
   model: string
+  emptyOutputRecovery?: EmptyOutputRecovery
   backgroundModel?: string
   useApiKeyHeader?: boolean
 }>
@@ -78,7 +80,8 @@ const requestHeaders = (
   for (const [name, value] of Object.entries(request.headers)) {
     const normalized = name.toLowerCase()
     if (
-      HOP_BY_HOP_HEADERS.has(normalized) ||
+      PROVIDER_HOP_BY_HOP_HEADERS.has(normalized) ||
+      normalized === 'content-encoding' ||
       // Fetch decodes upstream responses, so it must negotiate its own supported encodings.
       normalized === 'accept-encoding' ||
       normalized === 'authorization' ||
@@ -102,12 +105,41 @@ const requestHeaders = (
   return headers
 }
 
-const responseHeaders = (source: Headers): Record<string, string> => {
-  const headers: Record<string, string> = {}
-  for (const [name, value] of source) {
-    if (!HOP_BY_HOP_HEADERS.has(name.toLowerCase())) headers[name] = value
+async function* observeEmptyOutput(
+  records: AsyncIterable<string>,
+  onExhausted: () => void
+): AsyncGenerator<string> {
+  let thinking = false
+  let otherContent = false
+  for await (const record of records) {
+    const data = record
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5))
+      .join('\n')
+    if (data) {
+      try {
+        const event = JSON.parse(data)
+        if (event.type === 'content_block_start') {
+          const block = event.content_block
+          if (block?.type === 'thinking') thinking = true
+          else if (block?.type !== 'text' || block.text?.trim()) otherContent = true
+        } else if (event.delta?.type === 'text_delta' && event.delta.text?.trim())
+          otherContent = true
+        else if (
+          event.type === 'message_delta' &&
+          event.delta?.stop_reason === 'max_tokens' &&
+          thinking &&
+          !otherContent
+        )
+          onExhausted()
+      } catch {
+        // An unknown record cannot establish that the response contained only thinking.
+        otherContent = true
+      }
+    }
+    yield record + '\n\n'
   }
-  return headers
 }
 
 export class MessagesBridge {
@@ -123,7 +155,8 @@ export class MessagesBridge {
     targets: readonly MessagesBridgeTarget[],
     initialTargetId: string,
     fetchImpl: typeof fetch = fetch,
-    diagnostics: Pick<Logger, 'error'> = defaultDiagnostics
+    diagnostics: Pick<Logger, 'error'> = defaultDiagnostics,
+    options: Readonly<{ token?: string }> = {}
   ) {
     this.targets = new Map(targets.map((target) => [target.id, target]))
     const initial = this.targets.get(initialTargetId)
@@ -134,6 +167,7 @@ export class MessagesBridge {
     this.host = new ProviderLoopbackHttpHost({
       diagnosticName: 'messages',
       credentialMode: 'bearer-or-api-key',
+      ...(options.token ? { token: options.token } : {}),
       createConnection: (origin, token) => Object.freeze({ baseUrl: origin, token }),
       onUnauthorized: (response) =>
         json(response, 401, {
@@ -197,10 +231,21 @@ export class MessagesBridge {
     const target = this.target
     const parsed = await request.readJsonObject()
     const requestedModel = typeof parsed.model === 'string' ? parsed.model : undefined
-    const model =
+    const background =
       target.backgroundModel !== undefined && requestedModel === target.backgroundModel
-        ? requestedModel
-        : target.model
+    const model = background ? requestedModel : target.model
+    const recovery =
+      !background && requestUrl.pathname === '/v1/messages' ? target.emptyOutputRecovery : undefined
+    if (recovery?.mode === 'disable-thinking') {
+      defaultDiagnostics.info('Sending Film model request with thinking disabled', { model })
+      parsed.thinking = { type: 'disabled' }
+      if (
+        parsed.output_config &&
+        typeof parsed.output_config === 'object' &&
+        'effort' in parsed.output_config
+      )
+        delete parsed.output_config.effort
+    }
     const body = JSON.stringify({ ...parsed, model })
     const headersToForward = requestHeaders(request, target.key, target.useApiKeyHeader)
     const replayKey = providerRequestFingerprint(
@@ -209,21 +254,35 @@ export class MessagesBridge {
       providerRequestHeadersFingerprint(headersToForward),
       body
     )
+    const baseUrl = normalizeMessagesRootUrl(target.baseUrl)
+    if (!baseUrl) throw new Error('The Messages provider target has no valid base URL.')
+    const upstreamUrl = `${baseUrl}${requestUrl.pathname}${requestUrl.search}`
+    const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
     const replay = this.deterministicErrors.get(replayKey)
     if (replay) {
       response.writeHead(replay.status, replay.headers)
       response.end(replay.body)
       return
     }
-    const baseUrl = normalizeMessagesRootUrl(target.baseUrl)
-    if (!baseUrl) throw new Error('The Messages provider target has no valid base URL.')
     const startedAt = Date.now()
     let upstream: Response
     try {
+      if (recovery?.mode === 'observe') {
+        const disabled =
+          parsed.thinking &&
+          typeof parsed.thinking === 'object' &&
+          'type' in parsed.thinking &&
+          parsed.thinking.type === 'disabled'
+        recovery.onRequest(disabled ? undefined : target.id)
+      }
       upstream = await fetchProviderRequest(
-        this.fetchImpl,
-        `${baseUrl}${requestUrl.pathname}${requestUrl.search}`,
+        withProviderConnectionMarker(
+          withProviderRequestPolicy(this.fetchImpl, target.requestPolicy, target.key),
+          response
+        ),
+        upstreamUrl,
         {
+          allowInsecureHttp,
           method: 'POST',
           headers: headersToForward,
           body,
@@ -240,7 +299,7 @@ export class MessagesBridge {
       })
       throw error
     }
-    const headers = responseHeaders(upstream.headers)
+    const headers = copyProviderResponseHeaders(upstream.headers)
     if (isDeterministicProviderErrorStatus(upstream.status)) {
       const upstreamBody = await readBoundedProviderErrorBody(upstream, {
         signal: request.signal
@@ -282,6 +341,23 @@ export class MessagesBridge {
     for (const [name, value] of Object.entries(headers)) response.setHeader(name, value)
     if (!upstream.body) {
       response.end()
+      return
+    }
+    if (
+      recovery?.mode === 'observe' &&
+      upstream.ok &&
+      parsed.stream === true &&
+      upstream.headers.get('content-type')?.includes('text/event-stream')
+    ) {
+      const records = readSseRecords(upstream, DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, request.signal)
+      await pipeline(
+        Readable.from(
+          observeEmptyOutput(records, () => {
+            defaultDiagnostics.info('Model exhausted thinking budget without text', { model })
+          })
+        ),
+        response
+      )
       return
     }
     await pipeline(Readable.from(upstream.body as AsyncIterable<Uint8Array>), response)

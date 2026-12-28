@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { NotebookRunDocument } from '../../shared/notebook'
 import type { NotebookRunRepository } from './repository'
+import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookRuntimeService } from './runtime-service'
 
 const document: NotebookRunDocument = {
@@ -56,6 +57,7 @@ describe('NotebookRuntimeService exportIpynb', () => {
       .fn()
       .mockResolvedValue({ saved: true, filePath: '/downloads/export.ipynb' })
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: '/config',
       dataRoot: '/storage',
       projectId: 'default-project',
@@ -109,6 +111,7 @@ describe('NotebookRuntimeService exportIpynb', () => {
       .fn()
       .mockResolvedValue({ saved: true, filePath: '/downloads/session-12345678-python.ipynb' })
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: '/config',
       dataRoot: '/storage',
       projectId: 'default-project',
@@ -141,12 +144,46 @@ describe('NotebookRuntimeService exportIpynb', () => {
     expect(result).toEqual({ saved: true, filePath: '/downloads/session-12345678-python.ipynb' })
   })
 
+  it('returns the notebook content to the authorized browser caller', async () => {
+    const repository = {
+      findExisting: vi.fn().mockResolvedValue(document)
+    } as unknown as NotebookRunRepository
+    const saveIpynb = vi.fn()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: '/config',
+      dataRoot: '/storage',
+      projectId: 'default-project',
+      repository,
+      saveIpynb
+    })
+
+    const result = await service.exportIpynb({
+      sessionId: '12345678-abcd',
+      workspaceCwd: '/workspace',
+      kernel: 'python',
+      browserDownload: true
+    })
+
+    expect(result).toMatchObject({
+      saved: true,
+      download: true,
+      file: { name: 'session-12345678-python.ipynb' }
+    })
+    expect(JSON.parse(result.saved && result.download ? result.file.data : '')).toMatchObject({
+      nbformat: 4,
+      cells: [{ source: ['print("hello")'] }]
+    })
+    expect(saveIpynb).not.toHaveBeenCalled()
+  })
+
   it('rejects an unknown session before opening the save dialog', async () => {
     const repository = {
       findExisting: vi.fn().mockResolvedValue(null)
     } as unknown as NotebookRunRepository
     const saveIpynb = vi.fn()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: '/config',
       dataRoot: '/storage',
       projectId: 'default-project',
@@ -169,6 +206,7 @@ describe('NotebookRuntimeService exportIpynb', () => {
     } as unknown as NotebookRunRepository
     const saveIpynb = vi.fn()
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: '/config',
       dataRoot: '/storage',
       projectId: 'default-project',
@@ -203,6 +241,7 @@ describe('NotebookRuntimeService exportIpynb', () => {
     } as unknown as NotebookRunRepository
     const saveIpynbAll = vi.fn().mockResolvedValue({ saved: true, filePaths: [] })
     const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
       configRoot: '/config',
       dataRoot: '/storage',
       projectId: 'default-project',

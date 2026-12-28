@@ -10,7 +10,8 @@ const publishSession = (
   registry: AcpSessionRegistry,
   appSessionId: string,
   providerSessionId: string,
-  dispose: () => void = vi.fn()
+  dispose: () => void = vi.fn(),
+  frameworkId: 'codex' | 'claude-code' = 'claude-code'
 ): ActiveSession => {
   const session = { sessionId: providerSessionId, dispose } as unknown as ActiveSession
   const reserved = registry.reserve({ sessionIds: [appSessionId, providerSessionId] })
@@ -19,7 +20,7 @@ const publishSession = (
     session,
     cwd: '/workspace',
     projectId: 'project',
-    frameworkId: 'claude-code',
+    frameworkId,
     permissionProfile: {
       selectedProfile: 'ask',
       effectiveProfile: 'ask',
@@ -45,6 +46,7 @@ const dependencies = (
   registry,
   withOperation: (work) => work(),
   currentConnection: () => connection,
+  currentGeneration: () => 1,
   supportsSessionDelete: () => capabilities.delete,
   supportsSessionClose: () => capabilities.close,
   permission: { cancelForSession: vi.fn(), clearSession: vi.fn() },
@@ -64,6 +66,124 @@ const dependencies = (
 })
 
 describe('AcpSessionDeletionWorkflow', () => {
+  const archiveError = (id = 'thread'): acp.RequestError =>
+    new acp.RequestError(-32603, 'Internal error', {
+      details: `failed to archive session: thread ${id} not found`
+    })
+
+  it('retries the matching Codex archive once while keeping its sibling and deletion lease', async () => {
+    vi.useFakeTimers()
+    try {
+      const registry = new AcpSessionRegistry()
+      const dispose = vi.fn()
+      publishSession(registry, 'app', 'thread', dispose, 'codex')
+      publishSession(registry, 'peer', 'other', vi.fn(), 'codex')
+      const request = vi.fn().mockRejectedValueOnce(archiveError()).mockResolvedValue({})
+      const connection = { agent: { request } } as unknown as ClientConnection
+      const deps = dependencies(registry, connection, { delete: true, close: true })
+      const deleting = new AcpSessionDeletionWorkflow(deps).delete('app')
+      await vi.advanceTimersByTimeAsync(249)
+      expect(request).toHaveBeenCalledOnce()
+      expect(registry.lookup('app')?.deleting).toBe(true)
+      expect(dispose).not.toHaveBeenCalled()
+      expect(registry.lookup('app')?.attachment?.providerSessionId).toBe('thread')
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(deleting).resolves.toMatchObject({ sessionIds: ['peer'] })
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(request.mock.calls[1]).toEqual(request.mock.calls[0])
+      expect(dispose).toHaveBeenCalledOnce()
+      expect(deps.capabilities.revokeSession).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    'other provider',
+    'other thread',
+    'close',
+    'generation',
+    'connection',
+    'detached',
+    'failure',
+    'deadline'
+  ])('limits archive retries and revokes only the failed Codex binding on %s', async (scenario) => {
+    vi.useFakeTimers()
+    try {
+      const registry = new AcpSessionRegistry()
+      const dispose = vi.fn()
+      publishSession(
+        registry,
+        'app',
+        'thread',
+        dispose,
+        scenario === 'other provider' ? 'claude-code' : 'codex'
+      )
+      const error = archiveError(scenario === 'other thread' ? 'another' : 'thread')
+      const request = vi.fn().mockRejectedValue(error)
+      if (scenario === 'deadline') {
+        request.mockRejectedValueOnce(error).mockImplementation(() => new Promise(() => {}))
+      }
+      let generation = 1
+      let connection = { agent: { request } } as unknown as ClientConnection
+      const deps = dependencies(registry, connection, { delete: scenario !== 'close', close: true })
+      const forgetSetupSession = vi.fn(async () => undefined)
+      const workflow = new AcpSessionDeletionWorkflow({
+        ...deps,
+        capabilities: { ...deps.capabilities, forgetSetupSession },
+        currentGeneration: () => generation,
+        currentConnection: () => connection
+      })
+      const result = workflow.delete('app').catch((err: unknown) => err)
+      await vi.advanceTimersByTimeAsync(100)
+      if (scenario === 'generation') generation++
+      if (scenario === 'connection')
+        connection = { agent: { request } } as unknown as ClientConnection
+      if (scenario === 'detached')
+        registry.detach(registry.lookup('app')!.attachment!, 'connection')
+      await vi.advanceTimersByTimeAsync(4900)
+      if (scenario === 'deadline') {
+        expect(await result).toMatchObject({ name: 'AcpProviderSessionDeletionTimeoutError' })
+      } else {
+        expect(await result).toBe(error)
+      }
+      expect(request).toHaveBeenCalledTimes(['failure', 'deadline'].includes(scenario) ? 2 : 1)
+      const revoked = scenario !== 'other provider' && scenario !== 'detached'
+      expect(dispose).toHaveBeenCalledTimes(revoked ? 1 : 0)
+      expect(registry.lookup('app')?.attachment?.providerSessionId).toBe(
+        scenario === 'other provider' ? 'thread' : undefined
+      )
+      if (revoked) expect(registry.entries(true)).toHaveLength(0)
+      if (scenario === 'generation' || scenario === 'connection') {
+        expect(registry.lookup('app')?.pendingDeletion).toBeUndefined()
+        await workflow.delete('app')
+        expect(request).toHaveBeenCalledOnce()
+        expect(registry.lookup('app')).toBeUndefined()
+      } else if (revoked) {
+        expect(registry.lookup('app')?.pendingDeletion?.providerSessionId).toBe('thread')
+      }
+      if (scenario === 'deadline') {
+        publishSession(registry, 'replacement', 'thread', vi.fn(), 'codex')
+        await expect(workflow.delete('app')).rejects.toThrow('already in use')
+        expect(request).toHaveBeenCalledTimes(2)
+        expect(registry.lookup('replacement')?.attachment?.providerSessionId).toBe('thread')
+      }
+      if (scenario === 'failure') {
+        request.mockResolvedValueOnce({})
+        forgetSetupSession.mockRejectedValueOnce(new Error('Setup cleanup failed'))
+        await expect(workflow.delete('app')).rejects.toThrow('Setup cleanup failed')
+        expect(registry.lookup('app')?.pendingDeletion).toBeUndefined()
+        await workflow.delete('app')
+        expect(forgetSetupSession).toHaveBeenCalledTimes(2)
+        expect(request).toHaveBeenCalledTimes(3)
+        expect(request.mock.calls[2][1]).toEqual({ sessionId: 'thread' })
+        expect(registry.lookup('app')).toBeUndefined()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('forgets durable WSL setup authority after successful owned Session deletion', async () => {
     const registry = new AcpSessionRegistry()
     publishSession(registry, 'setup-session', 'provider-setup')
@@ -104,6 +224,7 @@ describe('AcpSessionDeletionWorkflow', () => {
         return work()
       },
       currentConnection: () => connection,
+      currentGeneration: () => 1,
       supportsSessionDelete: () => true,
       supportsSessionClose: () => true,
       permission: {
@@ -428,7 +549,7 @@ describe('AcpSessionDeletionWorkflow', () => {
     expect(deps.emitState).not.toHaveBeenCalled()
   })
 
-  it('does not announce success or clear local owners when provider Session disposal fails', async () => {
+  it('revokes a confirmed deletion even if local disposal fails and never deletes the thread twice', async () => {
     const registry = new AcpSessionRegistry()
     const disposeFailure = new Error('provider Session disposal failed')
     publishSession(registry, 'app-session', 'provider-session', () => {
@@ -444,26 +565,48 @@ describe('AcpSessionDeletionWorkflow', () => {
     await expect(workflow.delete('app-session')).rejects.toBe(disposeFailure)
 
     expect(request).toHaveBeenCalledOnce()
-    expect(registry.lookup('app-session')?.attachment?.providerSessionId).toBe('provider-session')
+    expect(registry.lookup('app-session')?.attachment).toBeUndefined()
     expect(deps.permission.cancelForSession).toHaveBeenCalledWith('app-session')
-    expect(deps.permission.clearSession).not.toHaveBeenCalled()
-    expect(deps.capabilities.revokeSession).not.toHaveBeenCalled()
-    expect(deps.interactions.supersedeCurrent).not.toHaveBeenCalled()
-    expect(deps.promptContent.resetSession).not.toHaveBeenCalled()
-    expect(deps.releasePromptResourcesForSession).not.toHaveBeenCalled()
-    expect(deps.handoff.clearSession).not.toHaveBeenCalled()
-    expect(deps.contextUsage.deleteSession).not.toHaveBeenCalled()
-    expect(deps.projector.clearSession).not.toHaveBeenCalled()
+    expect(deps.capabilities.revokeSession).toHaveBeenCalledWith('app-session')
     expect(deps.pushEvent).not.toHaveBeenCalled()
-    expect(deps.emitState).not.toHaveBeenCalled()
+    expect(deps.emitState).toHaveBeenCalledOnce()
 
-    const retry = registry.reserve({
-      sessionIds: ['app-session'],
-      publishedAppSessionId: 'app-session'
-    })
-    expect(retry.collision).toBeUndefined()
-    retry.reservation?.release()
+    await workflow.delete('app-session')
+    expect(request).toHaveBeenCalledOnce()
+    expect(registry.lookup('app-session')).toBeUndefined()
   })
+})
+
+describe('Session deletion connection ownership', () => {
+  it.each(['interaction cancellation', 'provider close'] as const)(
+    'preserves local ownership when the connection is superseded during %s',
+    async (phase) => {
+      const registry = new AcpSessionRegistry()
+      const dispose = vi.fn()
+      publishSession(registry, 'app-session', 'provider-session', dispose)
+      let generation = 1
+      const request = vi.fn(async () => {
+        generation += 1
+        return {}
+      })
+      const connection = { agent: { request, notify: vi.fn() } } as unknown as ClientConnection
+      const deps = dependencies(registry, connection, { delete: false, close: true })
+      const workflow = new AcpSessionDeletionWorkflow({
+        ...deps,
+        currentGeneration: () => generation,
+        elicitation: {
+          cancelForSession: () => {
+            if (phase === 'interaction cancellation') generation += 1
+          }
+        }
+      })
+      await expect(workflow.delete('app-session')).rejects.toThrow('connection was superseded')
+      expect(dispose).not.toHaveBeenCalled()
+      expect(registry.lookup('app-session')?.attachment?.providerSessionId).toBe('provider-session')
+      expect(deps.capabilities.revokeSession).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(phase === 'provider close' ? 1 : 0)
+    }
+  )
 })
 
 describe('captured resume cleanup', () => {

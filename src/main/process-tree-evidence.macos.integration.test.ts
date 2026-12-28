@@ -18,7 +18,7 @@ type ProbeResult = {
 }
 
 const probe = (
-  scenario: 'older-parent' | 'foreign' | 'owned' | 'owned-clear' | 'snapshot-gap'
+  scenario: 'older-parent' | 'foreign' | 'peer' | 'owned' | 'owned-clear' | 'snapshot-gap'
 ): ProbeResult => {
   const filename = join(__dirname, 'process-tree.ts')
   const script = `
@@ -130,6 +130,11 @@ const probe = (
           remember(ambiguousPid)
           await exit(tracked)
         } else {
+          if (scenario === 'peer') {
+            const peer = tree.createPosixProcessTreeOwnership(process.env)
+            parent = start("process.stdin.once('data',()=>{" + forkHelper + ";process.exit(0)})", peer.env)
+            tree.trackOwnedPosixProcessTree(parent, peer.token)
+          }
           if (parent) parent.stdin.end('launch')
           else parent = start(forkHelper)
           ambiguousPid = await readPid(parent)
@@ -153,6 +158,10 @@ const probe = (
         const second = await tree.terminateProcessTree(tracked)
         if (scenario === 'owned' && second.reaped) await waitGone(ambiguousPid)
         const aliveAfterSecond = Boolean(ambiguousPid && native.getDarwinProcess(ambiguousPid))
+        if (scenario === 'peer') {
+          if (!(await tree.terminateProcessTree(parent)).reaped) throw Error('Peer cleanup failed')
+          await waitGone(ambiguousPid)
+        }
         process.stdout.write(JSON.stringify({
           first, second, aliveAfterFirst, aliveAfterSecond, environmentReads,
           execPreservedBirthIdentity, markerAbsentAfterExec
@@ -179,6 +188,12 @@ const probe = (
 }
 
 describeMacOS('Darwin ownership evidence with real processes', () => {
+  it('leaves a concurrent request’s orphan alive until that request reaps it', () => {
+    const result = probe('peer')
+    expect(result.first).toEqual({ reaped: true })
+    expect(result.aliveAfterFirst).toBe(true)
+    expect(result.aliveAfterSecond).toBe(true)
+  }, 20_000)
   it('does not infer nonownership from an older parent when the unrelated orphan environment is unreadable', () => {
     const result = probe('older-parent')
     expect(result.first.reaped).toBe(false)

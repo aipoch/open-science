@@ -3,20 +3,18 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeStackedUncertainty, recoverNativeFusedStackedScalarOwners } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-stacked-uncertainty.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-stacked-uncertainty.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeWhitespaceGaps } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -593,3 +591,46 @@ it.each([
   ).toBeUndefined()
   expect(JSON.stringify(f)).toBe(before)
 })
+
+it.each(['closed unit', 'detached unit', 'divider', 'wrong symbol'] as const)(
+  'keeps signed uncertainty rows separate before a solar unit (%s)',
+  (variant) => {
+    const token = (
+      text: string,
+      x: number,
+      y: number,
+      width: number,
+      height: number
+    ): { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean } => ({
+      text,
+      rect: [x, y - height, x + width, y],
+      baseline: y,
+      height,
+      horizontal: true
+    })
+    const unitX = variant === 'detached unit' ? 75 : 60
+    const items = [
+      token('0.174', 10, 40, 23, 12),
+      token('+0.011', 33, 35, 22, 9),
+      token('−0.015', 33, 44, 22, 9),
+      token('R', unitX, 40, 7, 12),
+      token(variant === 'wrong symbol' ? 'x' : '⊙', unitX + 7, 42, 5, 9)
+    ]
+    const proof = recoverNativeStackedUncertainty(
+      items,
+      variant === 'divider' ? [[58, 25, 58, 50]] : []
+    )
+    if (variant !== 'closed unit') {
+      expect(proof).toBeUndefined()
+      return
+    }
+    expect(proof?.runs).toEqual([
+      { text: '0.174', position: 'normal' },
+      { text: '+0.011', position: 'superscript' },
+      { text: '−0.015', position: 'subscript' },
+      { text: ' R', position: 'normal' },
+      { text: '⊙', position: 'subscript' }
+    ])
+    expect(proof?.ownedTokens).toEqual(new Set(items))
+  }
+)

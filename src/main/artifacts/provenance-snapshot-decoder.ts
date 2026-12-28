@@ -1,4 +1,5 @@
 import type { ArtifactMessageSnapshotFile } from '../../shared/artifact-provenance'
+import { isPersistedToolActivityDisposition } from '../../shared/session-message-contract'
 import type { ReviewScopeSnapshotBlock } from '../../shared/reviewer'
 import {
   decodeVersionedJson,
@@ -212,8 +213,7 @@ const activityValue = (value: unknown): boolean => {
     optionalString(activity.providerToolName) &&
     optionalString(activity.toolKind) &&
     (activity.toolDisposition === undefined ||
-      activity.toolDisposition === 'declined' ||
-      activity.toolDisposition === 'permission-closed') &&
+      isPersistedToolActivityDisposition(activity.toolDisposition)) &&
     (activity.toolContent === undefined || Array.isArray(activity.toolContent)) &&
     locationsAreValid &&
     optionalString(activity.terminalOutput) &&

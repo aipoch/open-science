@@ -1,5 +1,9 @@
 import type { ToolActivity } from '@/stores/session-store-contract'
-import { createPlanDocumentV1, type PlanDocumentV1 } from '../../../../shared/session-plan/contract'
+import {
+  createPlanDocumentV1,
+  resolvePlanToolDecision,
+  type PlanDocumentV1
+} from '../../../../shared/session-plan/contract'
 
 type PlanTranscriptStep = Readonly<{
   number: number
@@ -47,12 +51,7 @@ const contentHeading = (activity: ToolActivity, hasDurablePlanAuthority: boolean
     : 'Created execution Plan'
 
 const buildPlanDocument = (input: unknown): PlanDocumentV1 | undefined => {
-  if (isRecord(input)) {
-    const hasPlanContent = PLAN_CONTENT_FIELDS.some((field) => input[field] !== undefined)
-    const hasDecisionInput = input.decision !== undefined || 'approve' in input
-    const hasDecisionAndLegacyApproval = input.decision !== undefined && 'approve' in input
-    if ((hasDecisionInput && hasPlanContent) || hasDecisionAndLegacyApproval) return undefined
-  }
+  if (isRecord(input) && (input.decision !== undefined || 'approve' in input)) return undefined
 
   try {
     return createPlanDocumentV1(input)
@@ -101,14 +100,17 @@ const projectGeneratePlanActivity = (
   if (isRecord(input)) {
     const hasPlanContent = PLAN_CONTENT_FIELDS.some((field) => input[field] !== undefined)
     const hasDecisionInput = input.decision !== undefined || 'approve' in input
-    const hasDecisionAndLegacyApproval = input.decision !== undefined && 'approve' in input
-    if ((hasDecisionInput && hasPlanContent) || hasDecisionAndLegacyApproval) {
+    if (hasDecisionInput && (planErrorCode || activity.status === 'failed')) {
+      return { kind: 'failed', heading: 'Failed to create execution Plan' }
+    }
+    if (hasDecisionInput && hasPlanContent) {
       return { kind: 'unavailable', heading: contentHeading(activity, hasDurablePlanAuthority) }
     }
-    if (input.decision === 'approved' || input.approve === true) {
+    const decision = resolvePlanToolDecision(input.decision, input.approve)
+    if (decision === 'approved') {
       return { kind: 'approved', heading: 'Approved execution Plan' }
     }
-    if (input.decision === 'rejected') {
+    if (decision === 'rejected') {
       return { kind: 'rejected', heading: 'Dismissed execution Plan' }
     }
   }

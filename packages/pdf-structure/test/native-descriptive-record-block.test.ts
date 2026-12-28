@@ -7,12 +7,8 @@ const {
   recoverDescriptiveRecordBlock,
   groupDescriptiveRecordBlocks,
   provePairedStatisticGutters
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-descriptive-record-block.mjs')).href
-)
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/grids/descriptive-record-block.mjs')).href)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it.each([
   'native',

@@ -27,7 +27,11 @@ export function AnnotationTransferSource({
   ...source
 }: PropsWithChildren<Omit<SourceContext, 'select'>>): React.JSX.Element {
   const { t } = useTranslation()
-  const targets = useSideChatTransfers()
+  const targets = useSideChatTransfers(
+    source.parentSessionId && source.projectId
+      ? { sessionId: source.parentSessionId, projectId: source.projectId }
+      : undefined
+  )
   const availableTargets = targets.views.filter(
     (view) => view.parentSessionId === source.parentSessionId && view.projectId === source.projectId
   )

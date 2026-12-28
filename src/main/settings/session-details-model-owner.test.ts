@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { PersistedChatSession } from '../../shared/session-persistence'
+import type { SessionDetailsModelConfiguration } from '../../shared/settings'
 import {
   CODEX_SUBSCRIPTION_PROVIDER_ID,
-  CODEX_SHARED_PROVIDER_ID,
-  type SessionDetailsModelConfiguration
-} from '../../shared/settings'
+  CODEX_SHARED_PROVIDER_ID
+} from '../../shared/settings-runtime'
 import { SessionDetailsModelOwner } from './session-details-model-owner'
 import type { SettingsRepository } from './repository'
 import type { ProviderAccountsModule } from './provider-accounts'
@@ -105,6 +105,36 @@ describe('SessionDetailsModelOwner', () => {
         }
       })
       expect(providers.resolveRuntimeTarget).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['codex-isolated', 'codex-shared'] as const)(
+    'admits the built-in Agent inherited %s through runtime compatibility checks',
+    async (type) => {
+      const { owner, providers } = createOwner(
+        { mode: 'inherit', reasoningEffort: 'low' },
+        { id: CODEX_SUBSCRIPTION_PROVIDER_ID, type }
+      )
+      await expect(
+        owner.admit(
+          session({
+            agentFrameworkId: 'open-science-agent',
+            agentModel: 'model-a',
+            agentConfiguration: {
+              providerId: CODEX_SUBSCRIPTION_PROVIDER_ID,
+              reasoningEffort: 'high'
+            }
+          })
+        )
+      ).resolves.toMatchObject({
+        mode: 'target',
+        target: {
+          frameworkId: 'open-science-agent',
+          reasoningEffort: 'low',
+          model: { kind: 'required', id: 'model-a' }
+        }
+      })
+      expect(providers.resolveRuntimeTarget).toHaveBeenCalledOnce()
     }
   )
 

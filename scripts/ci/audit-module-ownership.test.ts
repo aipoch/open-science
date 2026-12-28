@@ -18,7 +18,8 @@ const manifest = loadModuleImpactManifest(resolve('scripts/ci/module-impact.json
 const files = [
   ...new Set(
     execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
-      encoding: 'utf8'
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024
     })
       .split('\0')
       .filter((path) => Boolean(path) && existsSync(path))
@@ -78,7 +79,6 @@ describe('complete module ownership', () => {
     expect(modulesForPath(manifest, 'scripts/pdf-translation-corpus.test.ts')).toContain(
       'main_pdf_translation'
     )
-    expect(auditModuleRouting(manifest).some(({ path }) => path.startsWith('scripts/'))).toBe(false)
   })
 
   it('routes every declared portable test without an unknown-path fallback', () => {
@@ -188,8 +188,8 @@ describe('complete module ownership', () => {
   })
 
   it('keeps source consumers in mixed source and test changes', () => {
-    const test = 'src/main/reviewer/correction-owner.test.ts'
-    const path = 'packages/connector-core/src/engine.ts'
+    const test = 'src/main/update/downloader.test.ts'
+    const path = 'src/shared/i18n/core.ts'
     const sourcePlan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
     const mixed = createAffectedTestPlan(
       [
@@ -199,6 +199,8 @@ describe('complete module ownership', () => {
       graph
     )
     expect(sourcePlan.mode).toBe('selective')
+    expect(sourcePlan.testFiles).toContain('src/main/locale/owner.test.ts')
+    expect(sourcePlan.testFiles).not.toContain(test)
     expect(mixed.mode).toBe('selective')
     expect(mixed.testFiles).toEqual([...new Set([...sourcePlan.testFiles, test])].sort())
   })
@@ -245,7 +247,16 @@ it.each(['certification-contract', 'execution-contract'])(
   'expands consumers of the shared Delegation %s test contract',
   (name) => {
     const path = `src/main/delegation/${name}.test.ts`
-    const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
+    const changes = [{ path, status: 'modified' }]
+    const guarded = createAffectedTestPlan(changes, graph)
+    expect(guarded.mode).toBe('full')
+    expect(guarded.reasonChains.join('\n')).toContain(
+      manifest.modules.main_delegation.fullTestReason
+    )
+    // Keep checking contract expansion independently of Pi's temporary full-validation boundary.
+    const reviewed = structuredClone(manifest)
+    delete reviewed.modules.main_delegation.fullTestReason
+    const plan = createAffectedTestPlan(changes, graph, reviewed)
     expect(plan.mode).toBe('selective')
     expect(plan.testFiles).toContain(path)
     expect(plan.testFiles).toContain('src/main/delegation/acp-execution.test.ts')

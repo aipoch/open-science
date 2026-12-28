@@ -1,8 +1,9 @@
 import { z } from 'zod'
 
+import { isReasoningEffort, type ReasoningEffort } from './model-preference-contract'
 import { PERMISSION_PROFILE_IDS } from './permission-profiles'
 
-const reasoningEffortSchema = z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max'])
+const reasoningEffortSchema = z.custom<ReasoningEffort>(isReasoningEffort)
 const delegationPolicySchema = z.enum(['allow', 'deny'])
 const nonEmptyStringSchema = z.string().trim().min(1)
 const permissionProfileIdSchema = z.enum(PERMISSION_PROFILE_IDS)
@@ -39,6 +40,7 @@ export const projectSessionDefaultsSchema = z
     permissionProfile: permissionProfileIdSchema.optional(),
     autoReviewEnabled: z.boolean().optional(),
     memoryEnabled: z.boolean().optional(),
+    agentTracingEnabled: z.boolean().optional(),
     delegationPolicy: delegationPolicySchema.optional(),
     specialistId: nonEmptyStringSchema.optional(),
     computeHosts: sessionComputeHostsSchema.optional()
@@ -65,7 +67,10 @@ export const sessionConfigurationPatchSchema = z
   .strict()
 
 export const updateSessionConfigurationRequestSchema = sessionConfigurationPatchSchema
-  .extend({ expectedRevision: z.number().int().nonnegative() })
+  .extend({
+    expectedRevision: z.number().int().nonnegative(),
+    projectId: nonEmptyStringSchema.optional()
+  })
   .strict()
 
 export const projectSessionDefaultsPatchSchema = z

@@ -15,7 +15,7 @@ const native = createRequire(import.meta.url)(
   '@aipoch/process-tree-native'
 ) as typeof import('@aipoch/process-tree-native')
 
-it.skipIf(process.platform !== 'darwin').each(['running', 'exited'] as const)(
+it.skipIf(process.platform !== 'darwin').each(['running', 'exited', 'coalition-lost'] as const)(
   'does not let a %s external launchd service permanently block an owned tree teardown',
   async (serviceState) => {
     const directory = await mkdtemp(join(tmpdir(), 'foreign-service-cleanup-'))
@@ -27,10 +27,18 @@ it.skipIf(process.platform !== 'darwin').each(['running', 'exited'] as const)(
     let submitted = false
     let unreadable = true
     let exitedAfterSnapshot = false
+    let sawCoalition = false
     const list = native.listDarwinProcesses.bind(native)
     const snapshotObservation = vi.spyOn(native, 'listDarwinProcesses').mockImplementation(() => {
       const snapshot = list()
       const observedService = service
+      if (serviceState === 'coalition-lost' && observedService && snapshot) {
+        const entry = snapshot.processes.find((p) => p.uniqueId === observedService.uniqueId)
+        if (entry?.coalitionId) {
+          if (sawCoalition) delete entry.coalitionId
+          else sawCoalition = true
+        }
+      }
       if (
         serviceState === 'exited' &&
         !exitedAfterSnapshot &&
@@ -95,6 +103,7 @@ it.skipIf(process.platform !== 'darwin').each(['running', 'exited'] as const)(
       expect(service.sid).toBe(service.pid)
       expect(read(service.pid, 'OPEN_SCIENCE_PROCESS_TREE_ID')).toBe(false)
       const leader = native.getDarwinProcess(child.pid!)!
+      if (serviceState === 'coalition-lost') await vi.waitFor(() => expect(sawCoalition).toBe(true))
       const first = await terminateProcessTree(child)
       unreadable = false
       const retry = await terminateProcessTree(child)

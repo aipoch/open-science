@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { setTimeout as delay } from 'node:timers/promises'
+import { parseArxivRecord } from './arxiv.js'
 import {
   discoveryRecordSchema,
   type DiscoveryRecord,
@@ -6,7 +8,7 @@ import {
 } from './contracts.js'
 import type { LiteratureFailure } from './failure.js'
 import { normalizeIdentifier } from './identifiers.js'
-import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
+import { LiteratureCitationFormatter, hasTitlelessPubmedRecord } from '@aipoch/literature-citations'
 import {
   metadataProposalSchema,
   mergeMetadata,
@@ -14,13 +16,66 @@ import {
   parseCrossrefResponse,
   crossrefAbstract
 } from './metadata-merge.js'
-import { LiteratureProviderError, literatureFailure } from './provider-error.js'
+import {
+  LiteratureProviderError,
+  LiteratureMetadataResponseError,
+  LiteratureRecordError,
+  preferredLookupFailure,
+  batchLookupFailure,
+  literatureLookupFailure,
+  type LiteratureLookupFailure
+} from './provider-error.js'
 
 const CROSSREF_BASE = 'https://api.crossref.org/works/'
 const PUBMED_BASE = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi'
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const PUBMED_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 15_000
+// Quotas belong to the loaded process, not a resolver instance or transport wrapper.
+const arxivAdmission = { queue: Promise.resolve(), nextStart: 0, intervalMs: 3_000 }
+const pubmedAdmission = { queue: Promise.resolve(), nextStart: 0, intervalMs: 334 }
+
+/** Admit bounded provider reads; keep independent service quotas and release failures. */
+function admittedRead(
+  admission: typeof arxivAdmission,
+  read: () => Promise<string>,
+  signal?: AbortSignal
+): Promise<string> {
+  const pending = admission.queue.then(async () => {
+    while (admission.nextStart > performance.now()) {
+      await delay(Math.ceil(admission.nextStart - performance.now()), undefined, { signal })
+    }
+    signal?.throwIfAborted()
+    const response = read()
+    admission.nextStart = performance.now() + admission.intervalMs
+    return response
+  })
+  // Hold admission through body consumption; a failure must not poison later requests.
+  admission.queue = pending.then(
+    () => undefined,
+    () => undefined
+  )
+  if (!signal) return pending
+  return new Promise((resolve, reject) => {
+    const abort = (): void => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    const cleanup = (): void => signal.removeEventListener('abort', abort)
+    pending.then(
+      (result) => {
+        cleanup()
+        resolve(result)
+      },
+      (error) => {
+        cleanup()
+        reject(error)
+      }
+    )
+    if (signal.aborted) {
+      cleanup()
+      abort()
+    }
+  })
+}
 
 type FetchFn = typeof fetch
 type LiteratureReferenceDiscovery = Readonly<{
@@ -34,7 +89,7 @@ type MetadataLookup = LiteratureReferenceDiscovery & {
 
 type ReferenceKey = Readonly<{
   key: string
-  scheme: 'doi' | 'pmid'
+  scheme: 'doi' | 'pmid' | 'pmcid' | 'arxiv'
   value: string
 }>
 
@@ -42,15 +97,23 @@ const parseReference = (input: string): ReferenceKey => {
   const separator = input.indexOf(':')
   const scheme = separator >= 0 ? input.slice(0, separator).trim().toLowerCase() : ''
   const rawValue = separator >= 0 ? input.slice(separator + 1) : ''
-  if (scheme !== 'doi' && scheme !== 'pmid') {
-    throw new Error(`UNSUPPORTED_REFERENCE: Use pmid:<id> or doi:<id>; received "${input}".`)
+  if (scheme !== 'doi' && scheme !== 'pmid' && scheme !== 'pmcid' && scheme !== 'arxiv') {
+    throw new Error(
+      `UNSUPPORTED_REFERENCE: Use pmid:<id>, pmcid:PMC<id>, doi:<id>, or arxiv:<id>; received "${input}".`
+    )
   }
   const value = normalizeIdentifier(scheme, rawValue)
   if (scheme === 'pmid' && !/^\d+$/u.test(value)) {
     throw new Error(`INVALID_PMID: "${input}" does not contain a valid PMID.`)
   }
+  if (scheme === 'pmcid' && !/^PMC[1-9]\d{0,8}$/u.test(value)) {
+    throw new Error('INVALID_PMCID: Invalid PMCID.')
+  }
   if (scheme === 'doi' && !/^10\.\d{4,9}\/\S+$/u.test(value)) {
     throw new Error(`INVALID_DOI: "${input}" does not contain a valid DOI.`)
+  }
+  if (scheme === 'arxiv' && !/^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})$/iu.test(value)) {
+    throw new Error('INVALID_ARXIV: Invalid arXiv identifier.')
   }
   return { key: `${scheme}:${value}`, scheme, value }
 }
@@ -92,7 +155,7 @@ const europeRecordSchema = z
     source: z.string(),
     doi: z.string().optional(),
     pmcid: z.string().optional(),
-    title: z.string(),
+    title: z.string().default(''),
     abstractText: z.string().optional(),
     firstPublicationDate: z.string().optional(),
     pubYear: z.string().optional(),
@@ -119,7 +182,10 @@ const europeRecordSchema = z
     pageInfo: z.string().optional()
   })
   .passthrough()
-const europeSchema = z.object({ resultList: z.object({ result: z.array(europeRecordSchema) }) })
+const europeDoiSchema = europeRecordSchema.pick({ doi: true })
+const europePmcidSchema = europeRecordSchema.pick({ pmcid: true })
+const europePmidSchema = europeRecordSchema.pick({ source: true, id: true })
+const europeSchema = z.object({ resultList: z.object({ result: z.array(z.unknown()) }) })
 const dataciteSchema = z.object({
   data: z.object({
     attributes: z
@@ -134,8 +200,8 @@ const dataciteSchema = z.object({
             z.object({
               name: z.string(),
               nameType: z.string().optional(),
-              givenName: z.string().optional(),
-              familyName: z.string().optional()
+              givenName: z.string().nullish(),
+              familyName: z.string().nullish()
             })
           )
           .optional(),
@@ -204,7 +270,7 @@ class LiteratureReferenceResolver {
       await response.body?.cancel()
       throw new LiteratureProviderError(response.status)
     }
-    if (!response.body) throw new Error('Metadata response is empty.')
+    if (!response.body) throw new LiteratureMetadataResponseError('Metadata response is empty.')
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []
     let length = 0
@@ -213,7 +279,8 @@ class LiteratureReferenceResolver {
         const { done, value } = await reader.read()
         if (done) break
         length += value.byteLength
-        if (length > maxBytes) throw new Error('Metadata response is too large.')
+        if (length > maxBytes)
+          throw new LiteratureMetadataResponseError('Metadata response is too large.')
         chunks.push(value)
       }
     } finally {
@@ -235,10 +302,18 @@ class LiteratureReferenceResolver {
       retmode: 'text',
       tool: 'OpenScience'
     })
-    const parsed = await this.formatter.parseReferences(
-      await this.read(`${PUBMED_BASE}?${params}`, 'text/plain', signal, PUBMED_MAX_RESPONSE_BYTES)
+    const medline = await admittedRead(
+      pubmedAdmission,
+      () => this.read(`${PUBMED_BASE}?${params}`, 'text/plain', signal, PUBMED_MAX_RESPONSE_BYTES),
+      signal
     )
-    return parsed.items.flatMap((item) => {
+    // EFetch can return HTTP 200 with an empty body when no PMID matches.
+    const body = medline.trimStart()
+    if (!body) return []
+    if (!/^PMID[ \t]*-[ \t]*\d+[ \t]*(?:\r?\n|$)/u.test(body))
+      throw new LiteratureMetadataResponseError('PubMed returned an invalid MEDLINE response.')
+    const parsed = await this.formatter.parseReferences(body)
+    const matches = parsed.items.flatMap((item) => {
       const pmid = item.identifiers.find(({ scheme }) => scheme === 'pmid')?.value
       if (!pmid || !pmids.includes(pmid)) return []
       return [
@@ -253,13 +328,27 @@ class LiteratureReferenceResolver {
         }
       ]
     })
+    if (!matches.length && pmids.length === 1 && hasTitlelessPubmedRecord(parsed, pmids[0]!))
+      throw new LiteratureRecordError('no-title')
+    return matches
+  }
+
+  private async arxiv(id: string, signal?: AbortSignal): Promise<LiteratureReferenceDiscovery> {
+    const sourceUrl = `https://export.arxiv.org/api/query?${new URLSearchParams({ id_list: id, max_results: '1' })}`
+    const xml = await admittedRead(
+      arxivAdmission,
+      () => this.read(sourceUrl, 'application/atom+xml', signal),
+      signal
+    )
+    const { item, rawMetadata } = parseArxivRecord(xml, id)
+    return { item, source: { provider: 'arxiv', externalId: id, sourceUrl, rawMetadata } }
   }
 
   private async crossref(doi: string, signal?: AbortSignal): Promise<LiteratureReferenceDiscovery> {
     const sourceUrl = `${CROSSREF_BASE}${encodeURIComponent(doi)}`
     const message = parseCrossrefResponse(await this.read(sourceUrl, 'application/json', signal))
-    if (normalizeIdentifier('doi', message.DOI ?? doi) !== doi)
-      throw new Error('Crossref returned metadata for a different DOI.')
+    if (normalizeIdentifier('doi', message.DOI ?? '') !== doi)
+      throw new LiteratureMetadataResponseError('Crossref returned metadata for a different DOI.')
     const seed = metadataProposalSchema.parse({
       itemType: crossrefItemType(message.type),
       identifiers: [{ scheme: 'doi', value: doi, isPrimary: true }]
@@ -271,24 +360,34 @@ class LiteratureReferenceResolver {
   }
 
   private async europe(
-    reference: ReferenceKey,
+    reference: ReferenceKey & { scheme: 'doi' | 'pmid' | 'pmcid' },
     signal?: AbortSignal
   ): Promise<LiteratureReferenceDiscovery> {
     // Quoting and escaping keep a DOI suffix from changing the provider's query semantics.
     const escaped = reference.value.replace(/[\\"]/gu, '\\$&')
     const query =
-      reference.scheme === 'doi' ? `DOI:"${escaped}"` : `EXT_ID:${reference.value} AND SRC:MED`
+      reference.scheme === 'doi'
+        ? `DOI:"${escaped}"`
+        : reference.scheme === 'pmcid'
+          ? `PMCID:${reference.value}`
+          : `EXT_ID:${reference.value} AND SRC:MED`
     const sourceUrl = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?${new URLSearchParams({ query, resultType: 'core', format: 'json', pageSize: '5' })}`
     const records = europeSchema.parse(
       JSON.parse(await this.read(sourceUrl, 'application/json', signal))
     ).resultList.result
-    const matches = records.filter((record) =>
-      reference.scheme === 'doi'
-        ? normalizeIdentifier('doi', record.doi ?? '') === reference.value
-        : record.source === 'MED' && record.id === reference.value
-    )
-    if (matches.length !== 1) throw new LiteratureProviderError(404)
-    const record = matches[0]
+    const matches = records.filter((record) => {
+      if (reference.scheme === 'doi') {
+        const { doi } = europeDoiSchema.parse(record)
+        return normalizeIdentifier('doi', doi ?? '') === reference.value
+      }
+      if (reference.scheme === 'pmcid')
+        return europePmcidSchema.parse(record).pmcid === reference.value
+      const { source, id } = europePmidSchema.parse(record)
+      return source === 'MED' && id === reference.value
+    })
+    if (matches.length === 0) throw new LiteratureRecordError('not-found')
+    if (matches.length !== 1) throw new LiteratureRecordError('invalid-response')
+    const record = europeRecordSchema.parse(matches[0])
     const identifiers: DiscoveryRecord['identifiers'] = [
       { scheme: reference.scheme, value: reference.value, isPrimary: true }
     ]
@@ -296,7 +395,8 @@ class LiteratureReferenceResolver {
       identifiers.push({ scheme: 'doi', value: record.doi, isPrimary: false })
     if (record.source === 'MED' && reference.scheme !== 'pmid')
       identifiers.push({ scheme: 'pmid', value: record.id, isPrimary: false })
-    if (record.pmcid) identifiers.push({ scheme: 'pmcid', value: record.pmcid, isPrimary: false })
+    if (record.pmcid && reference.scheme !== 'pmcid')
+      identifiers.push({ scheme: 'pmcid', value: record.pmcid, isPrimary: false })
     const year = Number(record.pubYear ?? record.firstPublicationDate?.slice(0, 4))
     const item = metadataProposalSchema.parse({
       itemType: 'journalArticle',
@@ -310,7 +410,9 @@ class LiteratureReferenceResolver {
       url:
         reference.scheme === 'doi'
           ? `https://doi.org/${reference.value}`
-          : `https://pubmed.ncbi.nlm.nih.gov/${reference.value}/`,
+          : reference.scheme === 'pmcid'
+            ? `https://pmc.ncbi.nlm.nih.gov/articles/${reference.value}/`
+            : `https://pubmed.ncbi.nlm.nih.gov/${reference.value}/`,
       typeFields: Object.fromEntries(
         Object.entries({
           volume: record.journalInfo?.volume,
@@ -352,7 +454,7 @@ class LiteratureReferenceResolver {
       JSON.parse(await this.read(sourceUrl, 'application/json', signal))
     ).data.attributes
     if (normalizeIdentifier('doi', record.doi) !== doi)
-      throw new Error('DataCite returned metadata for a different DOI.')
+      throw new LiteratureMetadataResponseError('DataCite returned metadata for a different DOI.')
     const type = record.types?.resourceTypeGeneral
     const item = metadataProposalSchema.parse({
       itemType:
@@ -399,16 +501,53 @@ class LiteratureReferenceResolver {
     }
   }
 
-  async lookup(input: string, signal?: AbortSignal): Promise<MetadataLookup> {
+  async lookup(
+    input: string,
+    signal?: AbortSignal,
+    onFailure?: (failure: LiteratureLookupFailure) => void
+  ): Promise<MetadataLookup> {
     const reference = parseReference(input)
     signal?.throwIfAborted()
+    if (reference.scheme === 'arxiv') {
+      try {
+        const result = await this.arxiv(reference.value, signal)
+        return { ...result, sources: [result.source], failures: [] }
+      } catch (error) {
+        signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'arxiv'))
+        throw error
+      }
+    }
+    if (reference.scheme === 'pmcid') {
+      try {
+        const result = await this.europe({ ...reference, scheme: 'pmcid' }, signal)
+        if (!result.item.title.trim()) onFailure?.({ source: 'europe-pmc', reason: 'no-title' })
+        return { ...result, sources: [result.source], failures: [] }
+      } catch (error) {
+        signal?.throwIfAborted()
+        onFailure?.(literatureLookupFailure(error, 'europe-pmc'))
+        throw error
+      }
+    }
     let primary: LiteratureReferenceDiscovery | undefined
-    let primaryError: unknown
-    const failures: LiteratureFailure[] = []
+    const errors: (LiteratureLookupFailure & { error: unknown })[] = []
+    const report = (error: unknown, source: LiteratureLookupFailure['source']): void => {
+      signal?.throwIfAborted()
+      const failure = literatureLookupFailure(error, source)
+      errors.push({ ...failure, error })
+      onFailure?.(failure)
+    }
     const sources: LiteratureSourceInput[] = []
     const accept = (result: LiteratureReferenceDiscovery): void => {
       if (primary && !identitiesAgree(primary.item, result.item))
-        throw new Error('Metadata sources returned conflicting identifiers.')
+        throw new LiteratureMetadataResponseError(
+          'Metadata sources returned conflicting identifiers.'
+        )
+      if (!result.item.title.trim())
+        onFailure?.({
+          source: result.source.provider as LiteratureLookupFailure['source'],
+          reason: 'no-title'
+        })
       primary = primary
         ? { ...primary, item: mergeMetadata(primary.item, result.item).item }
         : result
@@ -419,47 +558,33 @@ class LiteratureReferenceResolver {
         reference.scheme === 'doi'
           ? await this.crossref(reference.value, signal)
           : (await this.pubmed([reference.value], signal))[0]
-      if (!result) throw new LiteratureProviderError(404)
+      if (!result) throw new LiteratureRecordError('not-found')
       accept(result)
     } catch (error) {
-      signal?.throwIfAborted()
-      primaryError = error
-      failures.push(
-        literatureFailure(error, 'search', reference.scheme === 'doi' ? 'crossref' : 'pubmed')
-      )
+      report(error, reference.scheme === 'doi' ? 'crossref' : 'pubmed')
     }
     // DataCite is a different registration agency, not a mirror for transient Crossref failures.
-    if (
-      !primary &&
-      reference.scheme === 'doi' &&
-      primaryError instanceof LiteratureProviderError &&
-      primaryError.status === 404
-    ) {
+    if (!primary && reference.scheme === 'doi' && errors[0]?.reason === 'not-found') {
       try {
         accept(await this.datacite(reference.value, signal))
       } catch (error) {
-        signal?.throwIfAborted()
-        failures.push(literatureFailure(error, 'search', 'datacite'))
-        if (['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code))
-          primaryError = error
+        report(error, 'datacite')
       }
     }
     if (!primary?.item.abstract || !primary.item.title.trim()) {
       try {
-        accept(await this.europe(reference, signal))
+        accept(await this.europe({ ...reference, scheme: reference.scheme }, signal))
       } catch (error) {
-        signal?.throwIfAborted()
-        failures.push(literatureFailure(error, 'search', 'europe-pmc'))
-        if (
-          primaryError instanceof LiteratureProviderError &&
-          primaryError.status === 404 &&
-          ['network', 'timeout', 'rate-limit'].includes(literatureFailure(error, 'search').code)
-        )
-          primaryError = error
+        report(error, 'europe-pmc')
       }
     }
     signal?.throwIfAborted()
-    if (!primary) throw primaryError ?? new LiteratureProviderError(404)
+    if (!primary) {
+      const selected = preferredLookupFailure(errors)
+      if (selected) throw selected.error
+      throw new LiteratureRecordError('not-found')
+    }
+    const failures = errors.map((failure) => batchLookupFailure(failure))
     return { ...primary, sources, failures: failures.filter(({ code }) => code !== 'no-result') }
   }
 
@@ -509,7 +634,10 @@ class LiteratureReferenceResolver {
         } catch (error) {
           signal?.throwIfAborted()
           if (!discoveries.has(ref.key)) {
-            if (error instanceof LiteratureProviderError && error.status === 404)
+            if (
+              error instanceof LiteratureRecordError ||
+              (error instanceof LiteratureProviderError && error.status === 404)
+            )
               throw new Error(`REFERENCE_NOT_FOUND: No metadata was found for ${ref.key}.`)
             throw error
           }

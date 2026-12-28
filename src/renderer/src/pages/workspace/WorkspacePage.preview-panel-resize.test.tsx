@@ -151,6 +151,7 @@ vi.mock('@/lib/preview-persistence/preview-persistence', () => ({
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   useWorkspaceAgentRuntime: () => ({
+    sessionCleanups: {},
     actionError: null,
     pendingPermissions: [],
     sendMessage: vi.fn(),
@@ -266,7 +267,11 @@ vi.mock('./PreviewPanel', () => ({
       workspacePageHarness.previewPanelRef.current = workspacePageHarness.previewPanelHandle
     }
 
-    return <div data-testid="preview-panel">{children}</div>
+    return (
+      <div id="right-panel" data-testid="preview-panel">
+        {children}
+      </div>
+    )
   }
 }))
 
@@ -544,6 +549,26 @@ describe('WorkspacePage preview panel resize sync', () => {
   })
 
   // Right preview edge keeps its resting border; pointer geometry is covered in Electron E2E.
+  it('releases the measured Notebook width if a preview drag is cancelled', async () => {
+    await renderPage()
+    await act(async () => usePreviewWorkbenchStore.setState({ panelState: 'open' }))
+    const handle = container.querySelector<HTMLElement>('[aria-label="Resize right panel"]')!
+    const panel = container.querySelector<HTMLElement>('#right-panel')!
+    const details = document.createElement('details')
+    details.open = true
+    const output = document.createElement('div')
+    output.className = 'notebook-large-text-output'
+    vi.spyOn(output, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 420 }))
+    details.append(output)
+    panel.append(details)
+    handle.dataset.separator = 'active'
+    await vi.waitFor(() =>
+      expect(output.style.getPropertyValue('--notebook-output-drag-width')).toBe('420px')
+    )
+    window.dispatchEvent(new Event('pointercancel'))
+    expect(output.style.getPropertyValue('--notebook-output-drag-width')).toBe('')
+  })
+
   it('keeps the always-on border divider on the right preview resize handle', async () => {
     await renderPage()
 
@@ -902,6 +927,37 @@ describe('WorkspacePage preview panel resize sync', () => {
     expect(motionHarness.animate).not.toHaveBeenCalled()
   })
 
+  it('does not publish an initial zero measurement as a change before restore', async () => {
+    await renderPage(false)
+    const changed = vi.fn()
+    const unsubscribe = usePreviewWorkbenchStore.subscribe(changed)
+    try {
+      await act(async () => {
+        workspacePageHarness.previewOnResize?.({ asPercentage: 0, inPixels: 0 }, undefined)
+      })
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('corrects a late split measurement that leaves a collapsed preview taking space', async () => {
+    await renderPage(false)
+    workspacePageHarness.previewSize = 40
+    await act(async () => {
+      workspacePageHarness.previewOnResize?.({ asPercentage: 40, inPixels: 400 }, undefined)
+    })
+    expect(workspacePageHarness.previewSize).toBe(0)
+    expect(usePreviewWorkbenchStore.getState().panelState).toBe('collapsed')
+  })
+
+  it('applies a restored preview split without playing a user-open animation', async () => {
+    await renderPage()
+    await act(async () => usePreviewWorkbenchStore.setState({ panelState: 'open' }))
+    expect(workspacePageHarness.previewSize).toBe(40)
+    expect(motionHarness.animate).not.toHaveBeenCalled()
+  })
+
   it('retries once when the desktop panel layout is still registering', async () => {
     workspacePageHarness.previewSize = 40
     workspacePageHarness.previewPanelHandle.getSize = vi
@@ -1015,7 +1071,7 @@ describe('WorkspacePage preview panel resize sync', () => {
     expect(container.querySelector('aside')?.getAttribute('data-mobile-open')).toBe('false')
   })
 
-  it('keeps an explicit open request when expand animation emits a near-zero resize', async () => {
+  it('keeps an explicit open request through near-zero resizes until a drag closes it', async () => {
     await renderPage()
 
     const toggleButton = getPreviewToggle()
@@ -1034,6 +1090,9 @@ describe('WorkspacePage preview panel resize sync', () => {
 
     expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 
+    container
+      .querySelector('[aria-label="Resize right panel"]')
+      ?.setAttribute('data-separator', 'active')
     await act(async () => {
       workspacePageHarness.previewOnResize?.(
         { asPercentage: 0, inPixels: 0 },
@@ -1048,8 +1107,10 @@ describe('WorkspacePage preview panel resize sync', () => {
     usePreviewWorkbenchStore.getState().activateProject('project-a')
     await renderPage()
     const itemId = 'file:session-1:/workspace/project/report.md'
-    usePreviewWorkbenchStore.getState().activateItem(itemId)
-    usePreviewWorkbenchStore.setState({ panelState: 'open' })
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().activateItem(itemId)
+      usePreviewWorkbenchStore.setState({ panelState: 'open' })
+    })
     workspacePageHarness.previewSize = 35
     await act(async () => {
       workspacePageHarness.previewOnResize?.(
@@ -1291,6 +1352,9 @@ describe('WorkspacePage preview panel resize sync', () => {
     })
     expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
     expect(workspacePageHarness.sidebarOnResize).toBeTypeOf('function')
+    container
+      .querySelector('[aria-label="Resize left panel"]')
+      ?.setAttribute('data-separator', 'active')
     await act(async () => {
       workspacePageHarness.sidebarOnResize?.({ asPercentage: 10, inPixels: 100 }, 'left-panel', {
         asPercentage: 9,
@@ -1299,6 +1363,22 @@ describe('WorkspacePage preview panel resize sync', () => {
     })
 
     expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps closing the sidebar when a layout measurement reports a larger percentage', async () => {
+    await renderPage()
+    await act(async () => {
+      getSidebarToggle().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    await act(async () => {
+      workspacePageHarness.sidebarOnResize?.({ asPercentage: 2.005, inPixels: 29 }, 'left-panel', {
+        asPercentage: 2.004,
+        inPixels: 29
+      })
+    })
+
+    expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('does not resize a detached sidebar panel during an in-flight animation', async () => {

@@ -1,3 +1,31 @@
+import { useContext as useTabContext } from 'react'
+import { TabPresentationContext } from './workspace-tab-presentation'
+import {
+  sessionTab,
+  draftTab,
+  tabPane,
+  useWorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
+import { useImageComposerHost } from './image-edit/image-composer-bridge'
+import { imageEditorScope } from './image-edit/image-editor-state'
+import { usePromptOptimization } from './composer/use-prompt-optimization'
+
+import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
+import { ResearchVideoButton } from '../../components/research-video-button'
+import type { TFunction } from 'i18next'
+import { ComposerNoticeSlot } from '@/components/notices/ComposerNoticeSlot'
+import { NotebookStopNotice } from './NotebookStopNotice'
+import { resolveProjectId } from '../../../../shared/project-scope'
+import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
+import { useComposerNotices } from '@/lib/composer-notice/use-composer-notices'
+import {
+  formatNoticeDiagnostics,
+  noticePresentation,
+  type NoticeActionHandlers
+} from '@/components/notices/composer-notice-catalog'
 import {
   SplitButton,
   SplitButtonGroup,
@@ -6,36 +34,38 @@ import {
   SplitButtonContent
 } from '@/components/ui/split-button'
 import type { AgentAuthenticationRecovery } from './use-agent-authentication-recovery'
-import { isAgentAuthenticationRequired } from './agent-authentication-error'
-import { pendingWorkspaceElicitations } from '@/lib/acp/useWorkspaceElicitation'
+import { useWorkspaceElicitationFailures } from '@/lib/acp/useWorkspaceElicitation'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
+import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
 } from '@/components/SessionPackageOperation'
-import { forkSession, sessionForkAvailable } from '@/lib/session-fork'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionPendingInteractions } from '@/hooks/useSessionPendingInteractions'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { replayAnnotationTarget } from '../../../../shared/replay-reference'
 import { composerContextRowClassName } from './SessionDiscussionBar'
-import { SessionDiscussionButton } from './SessionDiscussionButton'
+import { discussionDraftAnnotations } from './discussion-send-context'
 import { SessionDiscussionSource } from './SessionDiscussionSource'
 import { SessionHeaderMenu } from './SessionHeaderMenu'
 import { SessionInfoPopover } from './SessionInfoPopover'
+import { isImportedSession } from './session-action-menu'
 import { AnnotationTransferSource } from './annotations/AnnotationTransferSource'
 import { useAnnotationDrop } from './annotations/use-annotation-drop'
 import { mentionProjectFile } from './project-file-mention'
 import { UnavailablePlanNotice } from './session-plan/UnavailablePlanNotice'
 import { sideChatBlock, sideChatBlockMessage } from './side-chat-availability'
 import { useProjectFileMentionDrop } from './use-project-file-mention-drop'
-import { createSessionReplayItem } from './workspace-session-actions'
+import { ImportedSessionControls } from './ImportedSessionActions'
+import { DISCUSSION_DRAFT_CONFLICT } from './workspace-session-actions'
 
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 import { NotificationBell } from '@/components/NotificationBell'
-import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
-import { DiagnosticDetails } from '@/components/diagnostic-details'
-import { ErrorNotice } from '@/components/error-notice'
+import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
+import { ConversationFileDropZone } from '@/components/ProjectPackageDropZone'
+import { SpecialistUnavailableNotice } from './SpecialistUnavailableNotice'
 import { useNoticeCountdown } from '@/components/use-notice-countdown'
 import { Button } from '@/components/ui/button'
 import {
@@ -46,8 +76,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { ResizablePanel } from '@/components/ui/resizable'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { cn } from '@/lib/utils'
@@ -56,16 +85,16 @@ import {
   createSessionPlanPreviewItem,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
-import { projectSessionActionability } from '@/stores/session-actionability'
+import {
+  projectSessionActionability,
+  resolveWorkspaceElicitation
+} from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
-import { Popover as PopoverPrimitive } from 'radix-ui'
-import type { TFunction } from 'i18next'
 import {
-  AlertTriangle,
   ArrowUp,
   BookMarked,
   BookOpen,
@@ -74,7 +103,6 @@ import {
   ChevronRight,
   CircleHelp,
   FileText,
-  Flag,
   GitBranch,
   ListChecks,
   Loader2,
@@ -82,15 +110,24 @@ import {
   Menu,
   MessageCircleMore,
   PanelRight,
-  Play,
   Plus,
   RotateCcw,
   ScanEye,
   Square,
   Stethoscope,
+  Undo2,
+  WandSparkles,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   DelegatedWorkUnavailableReason,
@@ -108,23 +145,12 @@ import type { AcpContextUsage } from '../../../../shared/acp-usage-contract'
 import type { TextAnnotation } from '../../../../shared/annotation-contract'
 import { validateAnnotations, type AnnotationValidationError } from '../../../../shared/annotations'
 import type { LinkedFolderFileReference } from '../../../../shared/artifacts'
-import { isClaudeCliCompatibilityError } from '../../../../shared/claude-runtime'
-import {
-  isCodexCliCompatibilityError,
-  isUnsupportedCodexAcpVersionError
-} from '../../../../shared/codex-runtime'
 import type { JobSummary } from '../../../../shared/compute'
 import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type {
   PermissionProfileId,
   SessionPermissionProfileState
 } from '../../../../shared/permission-profiles'
-import {
-  VISION_MODEL_NOT_CONFIGURED_MESSAGE,
-  isReportableRunFailure,
-  isSpecialistCapabilityReadFailure,
-  visionRunFailureMessage
-} from '../../../../shared/run-error-classification'
 import {
   MAX_SESSION_PDF_CONTEXTS,
   latestOutcomePrompt,
@@ -152,31 +178,36 @@ import { ReadingContextPicker } from './ReadingContextPicker'
 import { ReportErrorDialog } from './ReportErrorDialog'
 import { ResizableBottomPanel } from './ResizableBottomPanel'
 import { SessionBackgroundActivity } from './SessionBackgroundActivity'
-import { SessionInterruptedBanner } from './SessionInterruptedBanner'
 import { SessionSwitchSkeleton } from './SessionSwitchSkeleton'
 import { SubagentAvailabilityNotice, SubagentsBar } from './SubagentReleaseSurfaces'
-import { TurnOutcomeNotice, type TurnOutcomeActions } from './TurnOutcomeNotice'
+import { type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceDelegatedQuestionCard } from './WorkspaceDelegatedQuestionCard'
 import { WorkspaceElicitationCard, WorkspaceElicitationRecovery } from './WorkspaceElicitationCard'
 import { WorkspaceMessageScroller } from './WorkspaceMessageScroller'
 import { AnnotationDraftCards } from './annotations/AnnotationCards'
 import { requestAnnotationReveal } from './annotations/annotation-reveal'
 import { annotationValidationMessage } from './annotations/annotation-validation-message'
-import { localizeImageAnnotationSourceError } from './annotations/image-annotation-source-validation'
 import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { supportsBrowserDictation } from './dictation/capture'
+import { ComposerDictation } from './dictation/ComposerDictation'
+import type { DictationTarget } from './dictation/draft-delivery'
+import { isComposerDraftDeleted } from './composer-draft-storage'
 import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle, DictationInsertion } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
-  docFromText,
+  docFromTemplate,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
   pastedTextPreviewName,
+  plainTextFromTemplate,
   type ComposerPastedTextNode
 } from './composer/composer-doc'
-import { normalizeRunFailureError, type SessionReportSubject } from './error-report'
+import { type SessionReportSubject } from './error-report'
 import { FileTypeIcon } from './file-type-icon'
 import { workspaceHandoffLifecycleClient } from './handoff-lifecycle-source'
 import { PlanProgressChip, WorkspacePlanCard } from './session-plan/SessionPlanSurfaces'
@@ -197,39 +228,7 @@ import { WorkspaceMessageEditStateProvider } from './workspace-message-edit-stat
 import type { WorkspaceSessionController } from './workspace-session-controller'
 import { resolveSessionRecoveryPresentation } from './workspace-session-recovery'
 
-const localizeVisionRunFailure = (
-  error: string | null | undefined,
-  t: TFunction
-): string | undefined => {
-  switch (visionRunFailureMessage(error)) {
-    case VISION_MODEL_NOT_CONFIGURED_MESSAGE:
-      return t(
-        "The selected model doesn't support images. Configure a Vision model in Settings > Model to enable image support."
-      )
-    case 'The attached image is too large to prepare for the Vision model.':
-      return t('The attached image is too large to prepare for the Vision model.')
-    case 'The attached image is invalid.':
-      return t('The attached image is invalid.')
-    case 'The current images exceed the Vision evidence request budget.':
-      return t('The current images exceed the Vision evidence request budget.')
-    case 'The current Vision evidence exceeds the request budget.':
-      return t('The current Vision evidence exceeds the request budget.')
-    case 'The Vision model returned invalid image evidence.':
-      return t('The Vision model returned invalid image evidence.')
-    default:
-      return undefined
-  }
-}
-
 const composerInteractiveTransitionClassName = 'transition-colors duration-200 ease-out'
-
-const localizeSpecialistReadFailure = (
-  error: string | null | undefined,
-  t: TFunction
-): string | undefined =>
-  isSpecialistCapabilityReadFailure(error)
-    ? t('The Specialist Skills or Connectors could not be loaded. Try sending again.')
-    : undefined
 
 const composerIconButtonClassName = cn(
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-100 focus-visible:keyboard-focus disabled:cursor-not-allowed disabled:opacity-50',
@@ -250,6 +249,29 @@ const composerCancelButtonClassName = cn(
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-bg-200 text-text-000 hover:bg-bg-300 focus-visible:keyboard-focus',
   composerInteractiveTransitionClassName
 )
+const ComposerDock = ({
+  pending,
+  isNewConversation,
+  children
+}: {
+  pending: boolean
+  isNewConversation: boolean
+  children: React.ReactNode
+}): React.JSX.Element => (
+  <div
+    data-testid="conversation-composer-dock"
+    data-placement={isNewConversation ? 'start' : 'bottom'}
+    aria-hidden={pending || undefined}
+    className={cn(
+      'relative shrink-0',
+      pending && 'h-24 md:h-20',
+      isNewConversation && 'min-h-0 flex-1 overflow-y-auto'
+    )}
+  >
+    {pending ? null : children}
+  </div>
+)
+
 const composerContentClassName = 'mx-auto w-full max-w-4xl'
 const attachmentChipClassName =
   'flex h-9 min-w-0 max-w-[220px] items-center gap-2 rounded-lg border border-border-200 bg-bg-200 px-2 text-text-000'
@@ -275,8 +297,9 @@ const attachmentLimitsText = (t: TFunction): string =>
 
 const ResizableElicitationComposer = ({
   children,
-  choice
-}: React.PropsWithChildren<{ choice: boolean }>): React.JSX.Element => {
+  choice,
+  collapsed
+}: React.PropsWithChildren<{ choice: boolean; collapsed: boolean }>): React.JSX.Element => {
   const { t } = useTranslation()
   return (
     <ResizableBottomPanel
@@ -287,6 +310,7 @@ const ResizableElicitationComposer = ({
       minimumContentSelector='[data-elicitation-option-row="true"]'
       minimumContentIndex={1}
       contentScrollSelector={choice ? '[data-testid="elicitation-options"]' : undefined}
+      collapsed={collapsed}
     >
       {children}
     </ResizableBottomPanel>
@@ -361,14 +385,20 @@ const formatAttachmentSize = (size: number): string => {
 
 type ConversationPanelView = {
   activeSession: ChatSession | undefined
+  sessionLoadError?: string
+  onRetrySessionLoad?: () => void
   authenticationRecovery?: AgentAuthenticationRecovery
+  onComposerFocus?: () => void
   composerFocusKey?: string
   canEditDraft: boolean
   canEditLocalDraft?: boolean
+  sendPreparing?: boolean
   persistenceBlocked?: boolean
+  persistenceIssue?: SessionWriteIssue
+  actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
-  sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
+  sessionImport?: { projectId: string; canImport: boolean }
 }
 
 type ConversationPanelSpecialist = {
@@ -469,6 +499,10 @@ type ConversationPanelWorkflows = {
 type ConversationPanelSessionTools = {
   menuBindings?: React.ComponentProps<typeof SessionHeaderMenu>['bindings']
   exportDiagnostics?: (session: ChatSession) => void
+  newConversation?: (targetPane?: WorkspacePane) => void
+  retryPersistence?: (target: string) => void
+  newConversationAfterSizeLimit?: () => void
+  discardPersistence?: () => void
   togglePin?: (session: ChatSession) => void
   editSession?: (session: ChatSession) => void
   notebookReference: NotebookSessionReference | undefined
@@ -500,45 +534,6 @@ type ConversationPanelProps = {
   submissions: ConversationSubmissions
 }
 
-const renderConversationError = (
-  children: React.ReactNode,
-  onDismiss: () => void,
-  dismissLabel: string,
-  retryable = false
-): React.JSX.Element =>
-  retryable ? (
-    <ErrorNotice
-      className="mb-2"
-      tone="amber"
-      icon={AlertTriangle}
-      content={children}
-      dismissButton={{ label: dismissLabel, onClick: onDismiss }}
-    />
-  ) : (
-    <div className="relative mb-2 flex flex-col gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12px] leading-5 text-red-700 dark:border-red-800/50 dark:bg-red-950/20 dark:text-red-300">
-      <button
-        type="button"
-        onClick={onDismiss}
-        aria-label={dismissLabel}
-        className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded hover:bg-red-100 focus-visible:keyboard-focus dark:hover:bg-red-900/40"
-      >
-        <X className="size-3.5" strokeWidth={2.2} aria-hidden="true" />
-      </button>
-      {children}
-    </div>
-  )
-
-const DismissibleConversationError = ({
-  children
-}: {
-  children: (onDismiss: () => void) => React.ReactNode
-}): React.JSX.Element | null => {
-  const [dismissed, setDismissed] = useState(false)
-  if (dismissed) return null
-  const onDismiss = (): void => setDismissed(true)
-  return <>{children(onDismiss)}</>
-}
-
 // Middle chat surface owns the visible conversation and local message composer UI.
 const ConversationPanel = ({
   view,
@@ -556,15 +551,20 @@ const ConversationPanel = ({
   subagents,
   submissions
 }: ConversationPanelProps): React.JSX.Element => {
+  const tabPresentation = useTabContext(TabPresentationContext)
   const { t } = useTranslation()
   const { total: bookmarkCount, loadError: bookmarkLoadError } = useBookmarks()
   const {
     activeSession,
+    sessionLoadError,
+    onRetrySessionLoad,
     composerFocusKey,
     canEditDraft,
     canEditLocalDraft = canEditDraft,
     persistenceBlocked,
+    persistenceIssue,
     actionError,
+    actionErrorCode,
     sideChatDisabledReason,
     sessionImport
   } = view
@@ -572,6 +572,28 @@ const ConversationPanel = ({
     state.sessions.find((session) => session.id === activeSession?.branchSource?.sessionId)
   )
   const sourceSessionNumber = sourceSession?.number
+  const sourceSessionId = activeSession?.branchSource?.sessionId
+  const openSourceSession = sessionTools.openSession
+  const forkSourceContent = useMemo(
+    () =>
+      sourceSessionId && openSourceSession ? (
+        <div className="mb-2 flex items-center gap-2 text-xs">
+          <span className="h-px flex-1 bg-border" aria-hidden="true" />
+          <GitBranch className="size-3 text-muted-foreground" aria-hidden="true" />
+          <button
+            type="button"
+            className="text-primary hover:underline"
+            onClick={() => openSourceSession(sourceSessionId)}
+          >
+            {sourceSessionNumber !== undefined
+              ? t('Continued from chat #{{number}}', { number: sourceSessionNumber })
+              : t('Continued from chat')}
+          </button>
+          <span className="h-px flex-1 bg-border" aria-hidden="true" />
+        </div>
+      ) : null,
+    [openSourceSession, sourceSessionId, sourceSessionNumber, t]
+  )
   const hasBookmarkEntry = Boolean(activeSession && (bookmarkCount > 0 || bookmarkLoadError))
   const {
     view: {
@@ -580,7 +602,9 @@ const ConversationPanel = ({
       attachments,
       transfers: attachmentTransfers,
       error: composerError,
+      errorFailure: composerFailure,
       errorDetail: composerErrorDetail,
+      attachmentNotice,
       historyStatus,
       isHistoryBrowsing,
       isUploading: isUploadingAttachments,
@@ -610,6 +634,9 @@ const ConversationPanel = ({
       dismissAutomaticReading
     }
   } = composer
+  const discussionAnnotations = discussionDraftAnnotations(activeSession, annotations).filter(
+    (item) => replayAnnotationTarget(item)
+  )
   // Stable identities across re-renders: the transcript memo compares these callbacks, so an
   // inline closure would re-render every message on each composer state change.
   const annotationSourceId = `main:${activeSession?.projectId}:${activeSession?.id}:${composerFocusKey ?? 'composer'}`
@@ -664,8 +691,11 @@ const ConversationPanel = ({
   )
   const onValidatedDraftDocChange = (
     nextDoc: Parameters<typeof onDraftDocChange>[0],
-    caret?: Parameters<typeof onDraftDocChange>[1]
+    caret?: Parameters<typeof onDraftDocChange>[1],
+    userEdit = true
   ): void => {
+    if (userEdit && JSON.stringify(nextDoc) !== JSON.stringify(draftDoc))
+      promptOptimization.edited()
     if (caret) onDraftDocChange(nextDoc, caret)
     else onDraftDocChange(nextDoc)
     const validation = validateAnnotations(annotations, docToText(nextDoc))
@@ -687,10 +717,12 @@ const ConversationPanel = ({
       sideChat: { start: onStartSideChat },
       reportSessionSizeLimit: onSessionSizeLimit,
       resume: onResumeSession,
+      recoverCodexSession: onRecoverCodexSession,
       cancel: onCancelRun
     },
     queue: messageQueue,
-    optimisticMessage
+    optimisticMessage,
+    messageSendRecoveries
   } = conversation
   const { retryHydration: onRetrySideChatHydration } = sideChatController
 
@@ -772,15 +804,18 @@ const ConversationPanel = ({
   const onSpecialistChange = specialist.actions.selectSpecialist
   const onReconfigureChooseOther = specialist.actions.chooseOtherSpecialist
   const onReconfigureUseNone = specialist.actions.useMainAgent
-  const onSendMessage = (forcedSkillIds: string[]): void => submitDraft({ forcedSkillIds })
+  const submitOptimizedDraft: typeof submitDraft = (options) => {
+    submitDraft({ ...options, onAccepted: promptOptimization.sent })
+  }
+  const onSendMessage = (forcedSkillIds: string[]): void => submitOptimizedDraft({ forcedSkillIds })
   const onPlanFirst = (forcedSkillIds: string[]): void =>
-    submitDraft({ forcedSkillIds, mode: 'plan-first' })
+    submitOptimizedDraft({ forcedSkillIds, mode: 'plan-first' })
   const onBranchInNewSession = activeSession
-    ? (forcedSkillIds: string[]): void => submitDraft({ forcedSkillIds, mode: 'branch' })
+    ? (forcedSkillIds: string[]): void => submitOptimizedDraft({ forcedSkillIds, mode: 'branch' })
     : undefined
   const onReconfigureRetry = (): void => {
     if (specialist.actions.retrySpecialistSelection()) return
-    submitDraft({ forcedSkillIds: docToSkillIds(draftDoc), mode: 'retry-reconfigure' })
+    submitOptimizedDraft({ forcedSkillIds: docToSkillIds(draftDoc), mode: 'retry-reconfigure' })
   }
 
   const specialistItems = useSpecialistStore((state) => state.items)
@@ -835,14 +870,11 @@ const ConversationPanel = ({
     )
     return () => animation?.cancel()
   }, [isNewConversation])
+  const [hoveredResearchPrompt, setHoveredResearchPrompt] = useState<string | null>(null)
   const insertResearchPrompt = (prompt: string): void => {
-    const hasContent = draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-    onValidatedDraftDocChange(
-      hasContent
-        ? { ...draftDoc, nodes: [...draftDoc.nodes, { type: 'text', text: `\n\n${prompt}` }] }
-        : docFromText(prompt)
-    )
-    window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
+    setHoveredResearchPrompt(null)
+    onValidatedDraftDocChange(docFromTemplate(prompt))
+    setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const sendButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -860,6 +892,7 @@ const ConversationPanel = ({
   const [isContextWindowOpen, setIsContextWindowOpen] = useState(false)
   const [reportDialogEpoch, setReportDialogEpoch] = useState(0)
   const [composerRestoreFocusRequest, setComposerRestoreFocusRequest] = useState<number>()
+  const composerEditorHandleRef = useRef<ComposerEditorHandle>(null)
   const [agentControlsOpenRequest, setAgentControlsOpenRequest] = useState(0)
   const [specialistNoticeTarget, setSpecialistNoticeTarget] = useState<{
     sessionId: string
@@ -879,11 +912,16 @@ const ConversationPanel = ({
   // Preview surfaces (PDF "Read with agent" entries) ask the composer to take focus through a
   // window event; route it into the editor's existing restore-focus counter.
   useEffect(() => {
-    const focusComposer = (): void =>
-      setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
+    const focusComposer = (event: Event): void => {
+      const key =
+        (event as CustomEvent<string | undefined>).detail ??
+        usePreviewWorkbenchStore.getState().previewComposerKey
+      if (!key || !composerFocusKey || key === composerFocusKey)
+        setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
+    }
     window.addEventListener(FOCUS_COMPOSER_EVENT, focusComposer)
     return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, focusComposer)
-  }, [])
+  }, [composerFocusKey])
 
   const openReportDialog = (errorOverride?: string): void => {
     setReportSnapshot({
@@ -902,12 +940,6 @@ const ConversationPanel = ({
     ? submissions.stopBySessionId.get(activeSession.id)
     : undefined
   const isStopping = activeStopSubmission?.pending === true
-  const stopError = activeStopSubmission?.error
-
-  const handleStop = (): void => submissions.submitStop(activeSession?.id, onCancelRun)
-
-  const handleStopSubagents = (): void => submissions.submitStop(activeSession?.id, onStopSubagents)
-
   // Unconditional hook: one shared data source for the background-task strip chip and
   // the expandable ledger. Compute Jobs stay observable before the Notebook exists.
   const backgroundTasks = useSessionBackgroundTasks(
@@ -919,7 +951,12 @@ const ConversationPanel = ({
     activeSession !== undefined &&
     (backgroundTasks.summary.activeCount > 0 || backgroundTasks.summary.totalTasks > 0)
   const [backgroundTasksExpanded, setBackgroundTasksExpanded] = useState(false)
-  const isImported = Boolean(activeSession?.packageOrigin)
+  const isImported = !!activeSession && isImportedSession(activeSession)
+  const historyLoading = activeSession?.contentLoaded === false && !activeSession.historyPage
+  // Commit navigation before mounting a ready (including cached) imported transcript.
+  const readyImportId = isImported && !historyLoading ? activeSession.id : null
+  const deferredImportId = useDeferredValue(readyImportId, null)
+  const importPending = isImported && (historyLoading || readyImportId !== deferredImportId)
   const pendingInteractionFactsBySession = useSessionPendingInteractions()
   const pendingInteractionFacts =
     activeSession && !isImported
@@ -929,16 +966,67 @@ const ConversationPanel = ({
   const subagentSummary = projectSessionSubagents(activeSession, pendingPermissions)
   const hasSubagents = subagentSummary.children.length > 0
   const hasRunningSubagents = subagentSummary.runningCount > 0
+  const graph = activeSession?.conversationGraph
+  const rootBranchId = graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
+  const run = activeSession?.activeRun
+  const childTargets = subagentSummary.children.flatMap((child) =>
+    child.status === 'running' || child.status === 'awaiting_user'
+      ? [child.attemptId ?? child.frameId]
+      : []
+  )
+  // Main cancels only attempts admitted by this prompt. Detached work from older turns
+  // can outlive a confirmed root cancellation on the very same branch.
+  const runTargets = (activeSession?.runtimeContext?.delegatedWork?.records ?? []).flatMap(
+    (record) => {
+      const attempt = record.attempts.at(-1)
+      return run &&
+        attempt?.status === 'running' &&
+        attempt.initiatingTurnMessageId === run.promptMessageId
+        ? [attempt.id]
+        : []
+    }
+  )
+  const promptId =
+    run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
+  const retryingSend = promptId && messageSendRecoveries?.get(promptId)?.status === 'retrying'
+  const preparingMessageId = view.sendPreparing
+    ? (optimisticMessage?.id ?? (retryingSend ? promptId : undefined))
+    : undefined
+  if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
+  else if (preparingMessageId) runTargets.push(preparingMessageId)
+  else if (
+    conversation.runtimeInteractionInFlight ||
+    activeSession?.status === 'running' ||
+    activeSession?.status.startsWith('waiting-')
+  )
+    runTargets.push(JSON.stringify(['pending', promptId]))
+  if (activeSession?.fixLoopActive) runTargets.push(JSON.stringify(['review', promptId]))
+  if (activeSession?.compacting) runTargets.push(JSON.stringify(['compaction', promptId]))
+  const remainingTargets = new Set([...runTargets, ...childTargets])
+  const stopScope = activeStopSubmission?.scope
+  const stopError =
+    stopScope &&
+    stopScope.branchId === rootBranchId &&
+    stopScope.targets.some((id) => remainingTargets.has(id))
+      ? activeStopSubmission?.error
+      : undefined
+  const handleStop = (): void =>
+    submissions.submitStop(activeSession?.id, onCancelRun, {
+      branchId: rootBranchId,
+      targets: runTargets
+    })
+  const handleStopSubagents = (): void =>
+    submissions.submitStop(activeSession?.id, onStopSubagents, {
+      branchId: rootBranchId,
+      subagentsOnly: true,
+      targets: childTargets
+    })
   const isSaveAsSkillDisabled = isSaveAsSkillDisabledFromParent || hasRunningSubagents
   const saveAsSkillDisabledReason = hasRunningSubagents
     ? t('Wait for all subagents to finish.')
     : saveAsSkillDisabledReasonFromParent
-  const effectiveCanSend =
-    canSendMessage &&
-    !specialistSwitchInFlight &&
-    !pendingInteractionFacts?.rootPermissionPending &&
-    !isStopping &&
-    !isResuming
+  const dictationEditor = useRef<DictationInsertion>(null)
+  const [dictating, setDictating] = useState(false)
   const activePendingPlan = activeBranchPlan?.approval === 'pending' ? activeBranchPlan : undefined
   // Keep the mounted editor stable across receipts and run completion. Only a
   // different Plan or an explicit review request owns a fresh draft/collapse state.
@@ -982,30 +1070,8 @@ const ConversationPanel = ({
       ? activePendingPlan
       : undefined
   const resolveRunError = useCallback(
-    (error: string | undefined): string => {
-      switch (error) {
-        case 'This turn was interrupted. Resume to continue.':
-          return t('This turn was interrupted. Resume to continue.')
-        case 'ACP connection closed':
-        case 'Connection lost — Resume to reconnect and continue.':
-          return t('Connection lost — Resume to reconnect and continue.')
-        case 'Session was interrupted before the app closed.':
-          return t('Session was interrupted before the app closed.')
-        default:
-          return (
-            (isClaudeCliCompatibilityError(error ?? '')
-              ? t(
-                  'The installed Claude Code CLI is incompatible or its version could not be verified. Update Claude Code to 2.1.118 or later, then re-detect it in Settings.'
-                )
-              : undefined) ??
-            localizeImageAnnotationSourceError(error, t) ??
-            localizeVisionRunFailure(error, t) ??
-            (error?.trim()
-              ? normalizeRunFailureError(error)
-              : t('The run failed with no error message.'))
-          )
-      }
-    },
+    (error: string | undefined): string =>
+      error?.trim() || t('The run failed with no error message.'),
     [t]
   )
   const latestTurnAnchor = activeSession ? latestOutcomePrompt(activeSession) : undefined
@@ -1025,103 +1091,337 @@ const ConversationPanel = ({
     !preparationNoticeBaseline.promptMessageId
       ? preparationNoticeBaseline.state
       : activeSession
-  const sessionRecovery = resolveSessionRecoveryPresentation(activeSession)
+  const sessionRecovery = resolveSessionRecoveryPresentation(
+    activeSession,
+    persistenceIssue?.terminalScopes
+  )
   const showSessionRecovery = Boolean(sessionRecovery || isResuming)
-  let recoveryMessage: string
-  if (sessionRecovery?.error) {
-    recoveryMessage = resolveRunError(sessionRecovery.error)
-  } else if (sessionRecovery?.cause === 'cancelled') {
-    recoveryMessage = t('This turn was interrupted. Resume to continue.')
-  } else if (sessionRecovery?.cause === 'connection-lost') {
-    recoveryMessage = t('Connection lost — Resume to reconnect and continue.')
-  } else if (sessionRecovery?.cause === 'app-restart') {
-    recoveryMessage = t('Session was interrupted before the app closed.')
-  } else {
-    recoveryMessage = t('This session was interrupted.')
-  }
   const resolvedRunError = resolveRunError(legacyDisplayState?.error)
   // Anchorless legacy diagnostics remain readable. A hidden or historical turn is still an anchor,
   // so neither its failure nor the live terminal-write exception returns to the composer. A newly
   // saved preparation is not an anchor yet and cannot displace anchorless attachment recovery.
-  const showLegacyRunError = legacyDisplayState?.status === 'error' && !hasCurrentTurnAnchor
+  const showLegacyRunError =
+    !isImported && legacyDisplayState?.status === 'error' && !hasCurrentTurnAnchor
   const contextResetNotice = useWorkspaceOperationErrors((state) =>
     activeSession ? state.contextResets?.[activeSession.id] : false
   )
+  useNoticeCountdown(
+    contextResetNotice ? 6000 : undefined,
+    false,
+    () => {
+      if (!activeSession) return
+      useWorkspaceOperationErrors.setState(({ contextResets }) => {
+        const next = { ...contextResets }
+        delete next[activeSession.id]
+        return { contextResets: next }
+      })
+    },
+    contextResetNotice ? activeSession?.id : undefined
+  )
+  const persistenceSizeLimit = !persistenceIssue || persistenceIssue.kind === 'size-limit'
+  const persistenceChecking = persistenceIssue?.state === 'checking'
   const operationDiagnostic = useWorkspaceOperationErrors((state) =>
     activeSession ? state.diagnostics[activeSession.id] : undefined
   )
-  const resumeDiagnostic =
-    operationDiagnostic?.message === actionError ? operationDiagnostic : undefined
-  const authenticationRequired =
-    view.authenticationRecovery?.required ??
-    [
-      actionError,
-      composerError,
-      currentTurnOutcome?.outcome.kind === 'failed' ? currentTurnOutcome.outcome.error : undefined,
-      showLegacyRunError ? legacyDisplayState?.error : undefined
-    ].some(isAgentAuthenticationRequired)
-  const resolvedActionError = isAgentAuthenticationRequired(actionError)
-    ? undefined
-    : ((isClaudeCliCompatibilityError(actionError ?? '')
-        ? t(
-            'The installed Claude Code CLI is incompatible or its version could not be verified. Update Claude Code to 2.1.118 or later, then re-detect it in Settings.'
-          )
-        : undefined) ??
-      localizeImageAnnotationSourceError(actionError, t) ??
-      localizeVisionRunFailure(actionError, t) ??
-      localizeSpecialistReadFailure(actionError, t) ??
-      actionError)
-  let resumeErrorDescription = resolvedActionError
-  if (resumeDiagnostic && resolvedActionError) {
-    if (resumeDiagnostic.detail.includes('Previous agent cleanup is unconfirmed.')) {
-      resumeErrorDescription = t(
-        'Previous agent cleanup could not be confirmed. Your conversation is preserved. You can start a new conversation or retry Resume.'
-      )
-    } else if (/timed out/i.test(resumeDiagnostic.detail)) {
-      resumeErrorDescription = t(
-        'The agent did not respond in time. Your conversation is preserved. Try Resume again.'
-      )
-    } else if (
-      /Runtime Segment does not match the adopted Agent context/i.test(resumeDiagnostic.detail)
-    ) {
-      resumeErrorDescription = t(
-        'The selected agent could not be attached to this conversation. Try Resume again.'
-      )
-    } else if (isReportableRunFailure(actionError)) {
-      resumeErrorDescription = t('Your conversation is preserved. Try Resume again.')
+  const operationFailure = useWorkspaceOperationErrors((state) =>
+    activeSession && state.errors[activeSession.id] === actionError
+      ? state.failures?.[activeSession.id]
+      : undefined
+  )
+  const terminalStopFailure =
+    currentTurnOutcome?.outcome.kind === 'failed' &&
+    currentTurnOutcome.outcome.failure?.reason === 'environment/notebook-stop'
+      ? currentTurnOutcome.outcome.failure
+      : undefined
+  const operationStopFailure =
+    operationFailure?.reason === 'environment/notebook-stop' ? operationFailure : undefined
+  const notebookStopFailure = terminalStopFailure ?? operationStopFailure
+  const notebookStopKey =
+    notebookStopFailure && activeSession
+      ? JSON.stringify([
+          activeSession.id,
+          currentTurnOutcome?.promptMessageId,
+          notebookStopFailure.diagnostics.requestId,
+          notebookStopFailure.diagnostics.notebookCleanupId,
+          notebookStopFailure.diagnostics.code
+        ])
+      : undefined
+  const [recoveredNotebookStop, setRecoveredNotebookStop] = useState<string>()
+  const notebookStopVisible = Boolean(notebookStopKey && notebookStopKey !== recoveredNotebookStop)
+  const notebookStopBlocked =
+    notebookStopVisible &&
+    Boolean(
+      notebookStopFailure?.diagnostics.requestId ||
+      notebookStopFailure?.diagnostics.notebookCleanupId
+    ) &&
+    !isRemoteWebSurface()
+  const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
+    activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
+  )
+  // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
+  const confirmedDestination = activeSession?.isPending
+    ? operationFailure?.acceptedSessionId
+    : undefined
+  const openedDestination = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!confirmedDestination || !openSourceSession) {
+      openedDestination.current = undefined
+      return
     }
-  }
-  const errorKey = JSON.stringify([
-    activeSession?.id,
-    legacyDisplayState?.status === 'error' ? legacyDisplayState.error : null,
-    actionError,
-    // An explicit recovery attempt must reveal its failure even when the provider
-    // returns the same diagnostic that the user previously dismissed.
-    isResuming
+    if (openedDestination.current === confirmedDestination) return
+    openedDestination.current = confirmedDestination
+    openSourceSession(confirmedDestination)
+  }, [confirmedDestination, openSourceSession])
+  const sendCheck = operationFailure?.sendCheck
+  const displaySessionId = activeSession?.id
+  const runtimePhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
+  const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
+  const [finishedCheck, setFinishedCheck] = useState<{
+    check: typeof sendCheck
+    epoch: number
+  }>()
+  useEffect(() => {
+    if (!sendCheck || !displaySessionId || runtimePhase !== 'connected') return
+    let current = true
+    void checkWorkspaceSendStatus(displaySessionId, sendCheck)
+      .catch(() => {
+        // A failed read leaves the send unconfirmed and the read-only action available.
+      })
+      .finally(() => {
+        if (current) setFinishedCheck({ check: sendCheck, epoch: runtimeEpoch })
+      })
+    return () => {
+      current = false
+    }
+  }, [displaySessionId, sendCheck, runtimePhase, runtimeEpoch])
+  const checkingSend =
+    sendCheck &&
+    (runtimePhase === 'reconnecting' ||
+      runtimePhase === 'reconciling' ||
+      runtimePhase === 'disconnected' ||
+      (runtimePhase === 'connected' &&
+        (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
+  const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
+  const dictationSessionId = activeSession?.id
+  const dictationDraftKey = composerFocusKey ?? dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationTab = dictationDraftKey.startsWith('new:')
+    ? draftTab(dictationDraftKey.slice('new:'.length))
+    : sessionTab(dictationDraftKey)
+  const dictationPane = tabPresentation && tabPane(tabPresentation.layout, dictationTab)
+  const dictationBranch = activeSession?.conversationGraph?.frames.find(
+    (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
+  )?.activeBranchId
+  const dictationScope = JSON.stringify([
+    optimizationProjectId,
+    dictationDraftKey,
+    dictationSessionId,
+    dictationBranch,
+    composer.view.queuedEdit?.revisionMessageId,
+    composer.view.queuedEdit?.messageBranchId
   ])
-  const showVisionModelSettings =
-    visionRunFailureMessage(actionError) === VISION_MODEL_NOT_CONFIGURED_MESSAGE ||
-    (showLegacyRunError &&
-      visionRunFailureMessage(legacyDisplayState?.error) === VISION_MODEL_NOT_CONFIGURED_MESSAGE)
-  const hasUnsupportedCodexRunError =
-    isUnsupportedCodexAcpVersionError(legacyDisplayState?.error) ||
-    isCodexCliCompatibilityError(legacyDisplayState?.error)
-  const showLegacyRunErrorRow =
-    !isAgentAuthenticationRequired(legacyDisplayState?.error) &&
-    showLegacyRunError &&
-    (!showSessionRecovery || hasUnsupportedCodexRunError)
-  const showCodexSettings =
-    isUnsupportedCodexAcpVersionError(actionError) ||
-    isCodexCliCompatibilityError(actionError) ||
-    (showLegacyRunError && hasUnsupportedCodexRunError)
-  // Only unknown/opaque ACP-layer failures offer the "Report error → GitHub issue" affordance. The
-  // reportability is resolved at failure time and persisted on the Turn Outcome (errorReportable):
-  // a model-provider error is tagged non-reportable at the ACP layer, and an app-crafted reminder is
-  // recognized by its own text. The Session-level flag is only read for legacy display; fall back to
-  // classifying the raw error for sessions persisted before the flag existed (undefined).
-  const isRunErrorReportable =
-    !hasUnsupportedCodexRunError &&
-    (legacyDisplayState?.errorReportable ?? isReportableRunFailure(legacyDisplayState?.error))
+  const findDictationSession = (): ChatSession | undefined =>
+    useSessionStore
+      .getState()
+      .sessions.find(
+        (session) =>
+          session.id === dictationSessionId && session.projectId === optimizationProjectId
+      )
+  const dictationTarget: DictationTarget | undefined = optimizationProjectId
+    ? {
+        scope: dictationScope,
+        projectId: optimizationProjectId,
+        draftKey: dictationDraftKey,
+        hasLeft: () =>
+          useNavigationStore.getState().activeProjectId !== optimizationProjectId ||
+          (dictationPane
+            ? useWorkspaceTabs.getState().projects[optimizationProjectId]?.[dictationPane]
+                .active !== dictationTab
+            : useSessionStore.getState().selectedSessionId !== dictationSessionId),
+        exists: () => !isComposerDraftDeleted(optimizationProjectId, dictationDraftKey),
+        matchesParked: (draft) => {
+          const session = findDictationSession()
+          if (dictationSessionId && !session) return false
+          const graph = session?.conversationGraph
+          return (
+            graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId ===
+              dictationBranch && draft.queuedEdit === composer.view.queuedEdit
+          )
+        },
+        changeDoc: onValidatedDraftDocChange
+      }
+    : undefined
+  const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
+  const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
+  const providers = useSettingsStore((state) => state.providers)
+  const teamSignInExpired =
+    teamStateExpired &&
+    Boolean(
+      modelConfiguration?.providerId &&
+      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type ===
+        TEAM_PROVIDER_TYPE
+    )
+  const optimizationModelConfiguration =
+    promptOptimizationModel.mode === 'fixed'
+      ? {
+          providerId: promptOptimizationModel.providerId,
+          model: promptOptimizationModel.model,
+          reasoningEffort: promptOptimizationModel.reasoningEffort
+        }
+      : modelConfiguration
+  const promptOptimization = usePromptOptimization({
+    projectId: activeSession?.projectId ?? optimizationProjectId ?? undefined,
+    // WorkspacePage keys this panel by composer identity, preserving its own Session binding.
+    sessionKey: 'composer',
+    modelConfiguration:
+      promptOptimizationModel.mode === 'fixed'
+        ? optimizationModelConfiguration
+        : modelUnavailable
+          ? undefined
+          : optimizationModelConfiguration,
+    attachmentIds: attachments.map(({ id }) => id),
+    transferIds: attachmentTransfers.map(({ transferId }) => transferId),
+    doc: draftDoc,
+    onChange: (doc) => onValidatedDraftDocChange(doc, undefined, false)
+  })
+
+  const annotationDropError = annotationDrop.error
+    ? t('Could not move this annotation. It may have changed or the target is full.')
+    : undefined
+  const fileDropError = fileMentionDrop.error ? t('Could not resolve file version.') : undefined
+  const composerNotices = useComposerNotices({
+    sessionId: activeSession?.id,
+    authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
+    compacting: activeSession?.compacting,
+    turn: isImported || terminalStopFailure ? undefined : currentTurnOutcome,
+    recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
+    legacy:
+      showLegacyRunError && !showSessionRecovery
+        ? { ...legacyDisplayState, error: resolvedRunError, updatedAt: activeSession?.updatedAt }
+        : undefined,
+    operations: [
+      {
+        id: 'prompt-optimization',
+        message: promptOptimization.tooLong
+          ? t('Shorten your question to optimize it (maximum 16,000 characters).')
+          : promptOptimization.notice === 'failed'
+            ? t('Could not optimize your question. Your draft was kept. Please try again.')
+            : promptOptimization.notice === 'changed'
+              ? t('Your input changed while optimizing. Please try again.')
+              : undefined,
+        failure: {
+          category:
+            promptOptimization.tooLong || promptOptimization.notice !== 'failed'
+              ? 'input'
+              : 'service',
+          reason: promptOptimization.tooLong
+            ? 'input/prompt-optimization-too-long'
+            : promptOptimization.notice === 'failed'
+              ? 'service/prompt-optimization'
+              : 'input/prompt-optimization-changed',
+          diagnostics:
+            !promptOptimization.tooLong && promptOptimization.notice === 'failed'
+              ? (promptOptimization.diagnostics ?? {})
+              : {}
+        }
+      },
+      {
+        id: 'action',
+        code: actionErrorCode,
+        message:
+          checkingSend ||
+          operationStopFailure ||
+          operationFailure?.acceptedSessionId ||
+          (attachmentNotice && actionError === composerError)
+            ? undefined
+            : actionError,
+        failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
+        detail:
+          operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
+        occurredAt: operationDiagnostic?.occurredAt
+      },
+      {
+        id: attachmentNotice ? 'attachment' : 'composer',
+        summary: attachmentNotice,
+        message:
+          (attachmentNotice || composerError !== actionError) &&
+          composerError !== DISCUSSION_DRAFT_CONFLICT
+            ? composerError
+            : undefined,
+        failure: attachmentNotice ? { category: 'internal', diagnostics: {} } : composerFailure,
+        detail: composerErrorDetail
+      },
+      {
+        id: 'annotation-drop',
+        message: annotationDropError,
+        summary: annotationDropError ? { title: annotationDropError } : undefined,
+        failure: { category: 'input', diagnostics: {} }
+      },
+      {
+        id: 'file-drop',
+        message: fileDropError,
+        summary: fileDropError ? { title: fileDropError } : undefined,
+        failure: { category: 'input', diagnostics: {} }
+      },
+      {
+        id: 'stop',
+        message: stopError,
+        summary: stopError
+          ? {
+              title: stopScope?.subagentsOnly
+                ? t('Could not confirm that all subagents stopped.')
+                : t('Could not confirm that the run stopped.')
+            }
+          : undefined,
+        failure: { category: 'internal', diagnostics: {} }
+      },
+      {
+        id: 'authentication',
+        message: view.authenticationRecovery?.required ? 'Authentication required' : undefined,
+        blocksSend: true
+      },
+      {
+        id: 'team-auth-expired',
+        message: teamSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
+        blocksSend: true,
+        ...(teamSignInExpired
+          ? {
+              summary: {
+                title: t('Model provider error'),
+                description: t('team sign-in expired. Sign in again.')
+              },
+              failure: {
+                category: 'configuration' as const,
+                reason: 'configuration/auth-failed' as const,
+                diagnostics: {},
+                responseMessage: t('team sign-in expired. Sign in again.')
+              }
+            }
+          : {})
+      },
+      {
+        id: 'reconfigure',
+        code: 'specialist-reconfigure-failed',
+        message:
+          !specialistSwitchInFlight && reconfigureError
+            ? reconfigureError.message ||
+              reconfigureError.reason ||
+              'The agent session could not be reconfigured.'
+            : undefined
+      }
+    ]
+  })
+  const authenticationRequired =
+    teamSignInExpired ||
+    (view.authenticationRecovery?.required ?? composerNotices.authenticationRequired)
+  const effectiveCanSend =
+    !dictating &&
+    canSendMessage &&
+    !authenticationRequired &&
+    !specialistSwitchInFlight &&
+    !pendingInteractionFacts?.rootPermissionPending &&
+    !notebookStopBlocked &&
+    !isStopping &&
+    !isResuming
   const activeSpecialist = specialistId
     ? specialistItems.find((item) => item.kind === 'custom' && item.id === specialistId)
     : undefined
@@ -1150,31 +1450,37 @@ const ConversationPanel = ({
         : undefined
 
   const sessionActivities = isImported ? [] : (activeSession?.activities ?? [])
-  const sessionPendingElicitations =
-    activeSession && !isImported
-      ? pendingElicitations.filter((request) => request.sessionId === activeSession.id)
-      : []
   const pendingCredentialRequest = isImported ? undefined : permissions.credentialRequests[0]
-  // Runtime requests and activity events can reach the renderer in either order. Whichever arrives
-  // first must reserve the single bottom interaction lane so the ordinary composer never competes
-  // with a question that is waiting for an answer. A projection without a live request is
-  // actionable only when its durable context can reconstruct that request.
-  const livePendingElicitationRequest = sessionPendingElicitations.find((request) => {
-    const state = sessionActivities.find((activity) => activity.id === request.toolCallId)
-      ?.elicitation?.state
-    return state === undefined || state === 'pending'
-  })
-  const pendingElicitationRequest: PendingElicitationRequest | undefined =
-    livePendingElicitationRequest ?? pendingWorkspaceElicitations(activeSession)[0]
+  const { sessionPendingElicitations, pendingElicitationRequest, elicitationPending } =
+    resolveWorkspaceElicitation(activeSession, pendingElicitations)
   const pendingElicitationActivity = pendingElicitationRequest
     ? sessionActivities.find((activity) => activity.id === pendingElicitationRequest.toolCallId)
     : undefined
+  const continuationFailure = useWorkspaceElicitationFailures((state) =>
+    activeSession ? state.failures[activeSession.id] : undefined
+  )
+  const failedContinuation =
+    pendingElicitationActivity?.elicitation?.continuationPending &&
+    continuationFailure?.requestId === pendingElicitationRequest?.requestId
+      ? continuationFailure
+      : undefined
   const pendingElicitation: ElicitationProjection | undefined =
     pendingElicitationActivity?.elicitation &&
     (pendingElicitationActivity.elicitation.state === 'pending' ||
+      pendingElicitationActivity.elicitation.continuationPending ||
       pendingElicitationActivity.elicitation.continuationRecovery)
-      ? pendingElicitationActivity.elicitation
-      : !pendingElicitationActivity && pendingElicitationRequest
+      ? {
+          ...pendingElicitationActivity.elicitation,
+          ...(failedContinuation
+            ? {
+                continuationRecovery: {
+                  ...pendingElicitationActivity.elicitation.continuationRecovery,
+                  error: failedContinuation.error
+                }
+              }
+            : {})
+        }
+      : pendingElicitationRequest
         ? {
             message: pendingElicitationRequest.message,
             fields: pendingElicitationRequest.fields,
@@ -1197,7 +1503,7 @@ const ConversationPanel = ({
           : pendingCredentialRequest
             ? 'waiting-for-user'
             : undefined,
-        elicitationPending: pendingElicitation ? true : undefined,
+        elicitationPending,
         planPending:
           pendingPlan !== undefined
             ? true
@@ -1225,13 +1531,42 @@ const ConversationPanel = ({
   const blockingInteraction = permissionInApplicationDialog
     ? visibleBlockingInteraction
     : (actionability?.blockingInteraction ?? visibleBlockingInteraction)
-  const hasPendingPermission = blockingInteraction === 'permission'
-  const hasPendingCredential = blockingInteraction === 'credential'
+  const hasPendingPermission = visibleBlockingInteraction === 'permission'
+  const hasPendingCredential = visibleBlockingInteraction === 'credential'
   const delegatedQuestion = projectDelegatedQuestionQueue(activeSession)[0]
   const packageOperation = usePackageOperationStore((state) => state.operation)
   const packageLocked = sessionExportLocked(packageOperation, activeSession)
+  const { active: imageComposerActive, attachHost: attachImageComposerHost } = useImageComposerHost(
+    imageEditorScope(activeSession),
+    !blockingInteraction && !packageLocked && !authenticationRequired && !isImported
+  )
   const ordinaryComposerBlocked = Boolean(
-    blockingInteraction || packageLocked || authenticationRequired
+    blockingInteraction || packageLocked || imageComposerActive
+  )
+  // Session wait state and request data arrive separately. Keep the draft in view and inert
+  // until an actual card can take its place.
+  const ordinaryComposerCovered = Boolean(
+    visibleBlockingInteraction || packageLocked || imageComposerActive
+  )
+  const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
+    pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
+  )
+  const elicitationPresentationKey = pendingElicitationRequest
+    ? `${activeSession?.id}:${pendingElicitationRequest.requestId}`
+    : undefined
+  const [elicitationPresentation, setElicitationPresentation] = useState<{
+    key: string | undefined
+    collapsed: boolean
+    focusRequestId: number
+  }>({ key: undefined, collapsed: false, focusRequestId: 0 })
+  const elicitationCollapsed =
+    elicitationPresentation.key === elicitationPresentationKey && elicitationPresentation.collapsed
+  const canRevealElicitation = Boolean(
+    pendingChoiceQuestions &&
+    visibleBlockingInteraction === 'elicitation' &&
+    !pendingElicitation?.continuationRecovery &&
+    !authenticationRequired &&
+    !packageLocked
   )
 
   useEffect(() => {
@@ -1286,58 +1621,208 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
+    preparingMessageId ||
+    conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
-    actionability?.activity === 'running' ||
+    (actionability?.activity === 'running' && !conversation.hasRetainedSendPreparation) ||
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
+  const recoveryDisabled =
+    !canResumeSession || authenticationRequired || isResuming || isStopping || rootTurnBusy
 
   // Re-attaches the interrupted session; on success the banner unmounts, so guard the state update.
   const handleResume = async (): Promise<void> => {
     const sessionId = activeSession?.id
-    if (!canResumeSession || !sessionId || isResuming || isStopping || rootTurnBusy) return
+    if (!sessionId || recoveryDisabled) return
 
     await submissions.submitResume(sessionId, onResumeSession)
   }
   // The scroller memo compares this object by identity, so keep it stable across draft edits:
   // callbacks read the latest render's handlers through a ref instead of being recreated.
-  const turnOutcomeHandlers = {
+  const transcriptHandlers = {
+    insertResearchPrompt,
     retryArtifact: (promptMessageId: string): void => {
       if (activeSession) workflows.artifactFinalization.request(activeSession.id, promptMessageId)
     },
-    reportError: openReportDialog
+    reportError: openReportDialog,
+    retrySend: conversation.actions.retrySend
   }
-  const turnOutcomeHandlersRef = useRef(turnOutcomeHandlers)
+  const transcriptHandlersRef = useRef(transcriptHandlers)
   useLayoutEffect(() => {
-    turnOutcomeHandlersRef.current = turnOutcomeHandlers
+    transcriptHandlersRef.current = transcriptHandlers
   })
+  const startResearchFromTranscript = useCallback(
+    (prompt: string) => transcriptHandlersRef.current.insertResearchPrompt(prompt),
+    []
+  )
   const artifactRetryingPromptMessageId = workflows.artifactFinalization.retryingPromptMessageId
   const artifactRetryDisabled = isImported || workflows.artifactFinalization.running
-  const settingsAction = useCallback(
-    (error: string | undefined): { label: string; onClick: () => void } | undefined => {
-      const vision = visionRunFailureMessage(error) === VISION_MODEL_NOT_CONFIGURED_MESSAGE
-      const codex = isUnsupportedCodexAcpVersionError(error) || isCodexCliCompatibilityError(error)
-      return vision || codex
-        ? {
-            label: vision ? t('Model settings') : t('Agent settings'),
-            onClick: () => openSettingsToPanel(vision ? 'model' : 'agent')
-          }
-        : undefined
-    },
-    [openSettingsToPanel, t]
-  )
   const turnOutcomeActions = useMemo<TurnOutcomeActions>(
     () => ({
       artifactRetryingPromptMessageId,
       artifactRetryDisabled,
       onRetryArtifact: (promptMessageId) =>
-        turnOutcomeHandlersRef.current.retryArtifact(promptMessageId),
+        transcriptHandlersRef.current.retryArtifact(promptMessageId),
       resolveError: resolveRunError,
-      onReportError: (error) => turnOutcomeHandlersRef.current.reportError(error),
-      settingsAction
+      onReportError: (error) => transcriptHandlersRef.current.reportError(error)
     }),
-    [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError, settingsAction]
+    [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
+
+  const sendRetryAvailable = conversation.availability.retrySend
+  const messageSendActions = useMemo(
+    () => ({
+      retryDisabled: !sendRetryAvailable || isStopping || authenticationRequired,
+      onRetry: (messageId: string) => transcriptHandlersRef.current.retrySend?.(messageId),
+      onReportError: (error: string) => transcriptHandlersRef.current.reportError(error)
+    }),
+    [authenticationRequired, isStopping, sendRetryAvailable]
+  )
+
+  const codexRecoveryBlocked =
+    !canResumeSession || isResuming || isStopping || rootTurnBusy || isImported
+  const handleCodexRecovery = async (
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ): Promise<void> => {
+    if (codexRecoveryBlocked || !activeSession) return
+    await submissions.submitResume(activeSession.id, () => onRecoverCodexSession(action))
+  }
+
+  const deliveryOwnsStorageNotice =
+    persistenceBlocked &&
+    Boolean(sendCheck) &&
+    persistenceIssue?.sessionId === sendCheck?.sessionId &&
+    (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
+    (checkingSend ||
+      (composerNotices.notices[0]?.operation === 'action' &&
+        Boolean(sessionTools.retryPersistence)))
+  const noticeHandlers: NoticeActionHandlers = {
+    'restore-codex-transport': {
+      available: () => !isRemoteWebSurface(),
+      run: () => handleCodexRecovery('restore-transport'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'continue-with-current-setup': {
+      run: () => handleCodexRecovery('continue-with-current-setup'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'review-storage': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        !checkingSend &&
+        Boolean(
+          deliveryOwnsStorageNotice ||
+          (activeSession?.isPending && sendCheck && sessionTools.retryPersistence)
+        ),
+      run: () => sendCheck && sessionTools.retryPersistence?.(`session:${sendCheck.sessionId}`)
+    },
+    'check-send': {
+      available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
+      disabled: () => Boolean(checkingSend) || runtimePhase !== 'connected',
+      run: () =>
+        displaySessionId && sendCheck
+          ? checkWorkspaceSendStatus(displaySessionId, sendCheck)
+          : undefined
+    },
+    'send-again': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        (notice.failure.reason === 'internal/payload-prompt-not-sent' ||
+          notice.failure.reason === 'session/send-storage-timeout'),
+      disabled: (notice) =>
+        notice.failure.reason === 'session/send-storage-timeout'
+          ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
+          : !canEditDraft ||
+            !effectiveCanSend ||
+            authenticationRequired ||
+            ordinaryComposerBlocked ||
+            persistenceBlocked ||
+            submitMode === 'queue',
+      run: () => handleSubmit()
+    },
+    resume: {
+      run: () => handleResume(),
+      busy: isResuming,
+      disabled: () => recoveryDisabled
+    },
+    retry: {
+      available: (notice) =>
+        notice.operation === 'reconfigure' ||
+        notice.recovery === 'retry-artifact-publication' ||
+        Boolean(notice.promptMessageId && conversation.actions.retry && !isImported) ||
+        (notice.operation === 'action' && operationDiagnostic?.operation === 'resume'),
+      run: async (notice) => {
+        if (notice.operation === 'reconfigure') return onReconfigureRetry()
+        if (notice.recovery === 'retry-artifact-publication' && notice.promptMessageId)
+          return transcriptHandlers.retryArtifact(notice.promptMessageId)
+        if (notice.promptMessageId) {
+          if (!conversation.actions.retry)
+            throw new Error(t('The action could not be completed. See details and try again.'))
+          await conversation.actions.retry(notice.promptMessageId)
+          return
+        }
+        return handleResume()
+      },
+      disabled: (notice) =>
+        notice.operation === 'reconfigure'
+          ? specialistSwitchInFlight
+          : notice.recovery === 'retry-artifact-publication'
+            ? artifactRetryDisabled
+            : recoveryDisabled
+    },
+    'open-provider-settings': {
+      run: (notice) => {
+        if (teamSignInExpired) {
+          openSettingsToPanel('team')
+          return
+        }
+        if (notice.failure.reason === 'configuration/auth-failed' && view.authenticationRecovery)
+          view.authenticationRecovery.openSettings()
+        else {
+          const failedProvider = useSettingsStore
+            .getState()
+            .providers.find((provider) => provider.id === modelConfiguration?.providerId)
+          openSettingsToPanel(
+            failedProvider?.type === TEAM_PROVIDER_TYPE
+              ? 'team'
+              : notice.failure.reason === 'configuration/claude-cli' ||
+                  notice.failure.reason === 'configuration/codex-cli' ||
+                  notice.failure.reason === 'configuration/codex-adapter'
+                ? 'agent'
+                : 'model'
+          )
+        }
+      }
+    },
+    'open-environment': {
+      run: () => openSettingsToPanel('runtimes')
+    },
+    compact: { run: () => onCompactContext(), disabled: () => !canCompactContext },
+    'remove-attachments': {
+      run: () => {
+        attachments.forEach(onRemoveAttachment)
+      },
+      disabled: () => !canEditDraft || attachments.length === 0
+    },
+    ...(sessionTools.newConversation
+      ? { 'new-session': { run: () => sessionTools.newConversation?.() } }
+      : {}),
+    ...(activeSession && sessionTools.exportDiagnostics
+      ? { 'export-diagnostics': { run: () => sessionTools.exportDiagnostics?.(activeSession) } }
+      : {}),
+    'open-agent-settings': { run: () => openSettingsToPanel('agent') },
+    'choose-specialist': { run: () => onReconfigureChooseOther() },
+    'use-main-agent': { run: () => onReconfigureUseNone() },
+    report: {
+      run: (notice) => {
+        const copy = noticePresentation(notice.failure)
+        openReportDialog(
+          formatNoticeDiagnostics(notice, t(copy.titleKey), t(copy.descriptionKey)).fullText
+        )
+      }
+    }
+  }
 
   // Submits the current doc, passing the ids of any skills picked as inline chips.
   const handleWslSetupCommand = async (): Promise<void> => {
@@ -1387,17 +1872,20 @@ const ConversationPanel = ({
   )
 
   const handleSubmit = (): void => {
+    if (ordinaryComposerBlocked) return
     if (canExplainUnavailableSpecialist && activeSession) {
       setSpecialistNoticeVisible(!specialistNoticeTarget)
       setSpecialistNoticeTarget({ sessionId: activeSession.id, specialistId })
       return
     }
-    if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
-    if (docToText(draftDoc).trim() === '/setup-wsl') {
+    if (!canEditDraft || !effectiveCanSend) return
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    onSendMessage(docToSkillIds(draftDoc))
+    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
+    else onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
@@ -1409,7 +1897,8 @@ const ConversationPanel = ({
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
-    onBranchInNewSession(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const respondToPendingPlan = async (
@@ -1486,7 +1975,8 @@ const ConversationPanel = ({
 
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
-    onPlanFirst(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -1497,8 +1987,10 @@ const ConversationPanel = ({
       : t('Opens an empty Side chat; keeps your draft.'))
   const handleSideChat = (): void => {
     if (!canOpenSideChat) return
-    if (sendsSideChatDraft) onStartSideChat()
-    else sideChatController.createDraft?.()
+    if (sendsSideChatDraft) {
+      composerEditorHandleRef.current?.flush()
+      onStartSideChat(promptOptimization.sent)
+    } else sideChatController.createDraft?.()
   }
   const sideChatMenuItems = (
     <>
@@ -1527,6 +2019,12 @@ const ConversationPanel = ({
     </>
   )
 
+  const handleStageAttachmentFiles = (files: File[]): void => {
+    if (files.length === 0) return
+    promptOptimization.edited()
+    onStageAttachmentFiles(files)
+  }
+
   // Converts the hidden file input selection into the shared staging callback.
   const handleAttachmentInputChange = (event: React.ChangeEvent<HTMLInputElement>): void => {
     const files = Array.from(event.target.files ?? [])
@@ -1535,7 +2033,7 @@ const ConversationPanel = ({
     event.target.value = ''
 
     if (files.length > 0) {
-      onStageAttachmentFiles(files)
+      handleStageAttachmentFiles(files)
     }
   }
 
@@ -1548,10 +2046,11 @@ const ConversationPanel = ({
     if (files.length === 0) return
 
     event.preventDefault()
-    onStageAttachmentFiles(files)
+    handleStageAttachmentFiles(files)
   }
 
   const handleRemoveAttachment = (attachment: (typeof attachments)[number]): void => {
+    promptOptimization.edited()
     onRemoveAttachment(attachment)
     if (pastedTextByAttachmentId.has(attachment.id)) {
       setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
@@ -1559,6 +2058,7 @@ const ConversationPanel = ({
   }
 
   const handleCancelAttachmentTransfer = (transfer: (typeof attachmentTransfers)[number]): void => {
+    promptOptimization.edited()
     onCancelAttachmentTransfer(transfer)
     if (transfer.pastedTextId) {
       setComposerRestoreFocusRequest((request) => (request ?? 0) + 1)
@@ -1589,14 +2089,70 @@ const ConversationPanel = ({
     )
   }
 
+  const renderTranscript = (): React.JSX.Element => (
+    <ScheduleCardsProvider
+      projectId={activeSession?.projectId}
+      sessionId={activeSession?.id}
+      messages={activeSession?.messages}
+      activities={sessionActivities}
+    >
+      <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
+        <WorkspaceMessageScroller
+          activeSession={activeSession}
+          sessionImport={sessionImport}
+          onStartResearch={
+            canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+              ? startResearchFromTranscript
+              : undefined
+          }
+          onOpenLibraryMention={layout.onOpenLibraryMention}
+          forkSourceContent={forkSourceContent}
+          credentialPending={pendingCredentialRequest !== undefined}
+          visiblePermissionPending={!isImported && pendingPermissions.length > 0}
+          optimisticMessage={optimisticMessage}
+          messageSendRecoveries={messageSendRecoveries}
+          hasRetainedSendPreparation={conversation.hasRetainedSendPreparation}
+          messageSendActions={messageSendActions}
+          isResumingSession={isResuming}
+          sendPreparing={view.sendPreparing}
+          notebookReference={notebookReference}
+          onSendEditedMessage={onSendEditedMessage}
+          canBranchInNewSession={canBranchInNewSession}
+          onBranchInNewSession={onBranchFromAgentMessage}
+          pendingElicitations={sessionPendingElicitations}
+          pendingElicitationControl={
+            canRevealElicitation && pendingElicitationRequest
+              ? {
+                  activityId: pendingElicitationRequest.toolCallId,
+                  onReveal: () =>
+                    setElicitationPresentation((current) => ({
+                      key: elicitationPresentationKey,
+                      collapsed: false,
+                      focusRequestId: current.focusRequestId + 1
+                    }))
+                }
+              : undefined
+          }
+          handoffLifecycleSource={workspaceHandoffLifecycleClient}
+          onRetryHandoff={window.api?.specialist?.retryHandoff}
+          onCancelHandoff={window.api?.specialist?.cancelHandoff}
+          reportPresentationRevealing
+          turnOutcomeActions={turnOutcomeActions}
+          annotations={annotations}
+          onAddAnnotation={handleAddTranscriptAnnotation}
+          onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onAnnotationError={handleTranscriptAnnotationError}
+        />
+      </WorkspaceMessageEditStateProvider>
+    </ScheduleCardsProvider>
+  )
+
   return (
-    <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
-      <ProjectPackageDropZone
-        projectId={sessionImport?.projectId ?? ''}
-        projectName={sessionImport?.projectName ?? t('Project')}
-        canImport={sessionImport?.canImport ?? false}
+    <>
+      <ConversationFileDropZone
         canAttach={canEditDraft && !isUploadingAttachments && !ordinaryComposerBlocked}
-        onFiles={onStageAttachmentFiles}
+        onFiles={handleStageAttachmentFiles}
         data-testid="workspace-file-drop-zone"
         className="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg-10 p-[6px] pl-4 max-md:p-0"
         data-session-id={activeSession?.id ?? ''}
@@ -1616,7 +2172,19 @@ const ConversationPanel = ({
           >
             <Menu className="size-5" strokeWidth={2} aria-hidden="true" />
           </button>
-          <h1 className="min-w-0 flex-1 text-[13px] font-semibold text-text-000">
+          <h1
+            draggable={!!tabPresentation}
+            onDragStart={(e) =>
+              tabPresentation?.start(
+                activeSession
+                  ? sessionTab(activeSession.id)
+                  : draftTab((view.composerFocusKey ?? '').replace(/^new:/, '')),
+                e
+              )
+            }
+            onDragEnd={tabPresentation?.end}
+            className="min-w-0 flex-1 text-[13px] font-semibold text-text-000"
+          >
             {activeSession ? (
               <SessionInfoPopover
                 key={activeSession.id}
@@ -1624,6 +2192,7 @@ const ConversationPanel = ({
                 sourceSession={sourceSession}
                 onOpenSession={sessionTools.openSession}
                 onEdit={sessionTools.editSession}
+                canTogglePin={!isImportedSession(activeSession)}
                 onTogglePin={sessionTools.togglePin}
               />
             ) : (
@@ -1664,17 +2233,43 @@ const ConversationPanel = ({
               </Tooltip>
             </TooltipProvider>
           )}
-          {activeSession && (
-            <SessionHeaderMenu
-              key={activeSession.id}
-              session={activeSession}
-              bindings={sessionTools.menuBindings}
-              createSideChat={sideChatController.createDraft}
-              credentialPending={pendingCredentialRequest !== undefined}
-              rootPermissionPending={presentedRootPermissionPending}
-              disabledReason={openSideChatReason}
-            />
-          )}
+          {activeSession &&
+            !activeSession.firstPromptDraft &&
+            !activeSession.isPending &&
+            (isImported ? (
+              <SessionHeaderMenu
+                session={activeSession}
+                bindings={sessionTools.menuBindings}
+                createSideChat={sideChatController.createDraft}
+                credentialPending={pendingCredentialRequest !== undefined}
+                rootPermissionPending={presentedRootPermissionPending}
+                disabledReason={openSideChatReason}
+                key={activeSession.id}
+              />
+            ) : (
+              <ResearchVideoButton
+                key={`${activeSession.id}:${activeSession.conversationGraph?.frames.find((frame) => frame.id === activeSession.conversationGraph?.rootFrameId)?.activeBranchId ?? ''}`}
+                projectId={activeSession.projectId}
+                sessionId={activeSession.id}
+                branchId={
+                  activeSession.conversationGraph?.frames.find(
+                    (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
+                  )?.activeBranchId
+                }
+                renderTrigger={(openResearchExplanation, researchVideoTriggerState) => (
+                  <SessionHeaderMenu
+                    session={activeSession}
+                    bindings={sessionTools.menuBindings}
+                    createSideChat={sideChatController.createDraft}
+                    credentialPending={pendingCredentialRequest !== undefined}
+                    rootPermissionPending={presentedRootPermissionPending}
+                    disabledReason={openSideChatReason}
+                    openResearchExplanation={openResearchExplanation}
+                    researchVideoTriggerState={researchVideoTriggerState}
+                  />
+                )}
+              />
+            ))}
           <PackageExportProgressButton />
           <PackageOperationIndicator />
           <NotificationBell className="md:hidden" />
@@ -1694,69 +2289,29 @@ const ConversationPanel = ({
           </button>
         </header>
 
-        {isNewConversation ? null : activeSession?.contentLoaded === false ? (
-          <SessionSwitchSkeleton />
+        {isNewConversation ? null : historyLoading || importPending ? (
+          sessionLoadError ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+              <SessionPersistenceAlert
+                title={t('Saved conversations could not be loaded')}
+                message={sessionLoadError}
+                inline
+                className="max-w-md"
+                onRetry={onRetrySessionLoad}
+              />
+            </div>
+          ) : !importPending && optimisticMessage ? (
+            renderTranscript()
+          ) : (
+            <SessionSwitchSkeleton />
+          )
         ) : (
-          <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
-            <WorkspaceMessageScroller
-              activeSession={activeSession}
-              sessionImport={sessionImport}
-              onStartResearch={
-                canEditDraft &&
-                !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-                  ? (prompt) => {
-                      onValidatedDraftDocChange(docFromText(prompt))
-                      window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
-                    }
-                  : undefined
-              }
-              onOpenLibraryMention={layout.onOpenLibraryMention}
-              forkSourceContent={
-                activeSession?.branchSource && sessionTools.openSession ? (
-                  <div className="mb-2 flex items-center gap-2 text-xs">
-                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
-                    <GitBranch className="size-3 text-muted-foreground" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className="text-primary hover:underline"
-                      onClick={() =>
-                        sessionTools.openSession?.(activeSession.branchSource!.sessionId)
-                      }
-                    >
-                      {sourceSessionNumber !== undefined
-                        ? t('Continued from chat #{{number}}', { number: sourceSessionNumber })
-                        : t('Continued from chat')}
-                    </button>
-                    <span className="h-px flex-1 bg-border" aria-hidden="true" />
-                  </div>
-                ) : null
-              }
-              credentialPending={pendingCredentialRequest !== undefined}
-              visiblePermissionPending={!isImported && pendingPermissions.length > 0}
-              optimisticMessage={optimisticMessage}
-              isResumingSession={isResuming}
-              notebookReference={notebookReference}
-              onSendEditedMessage={onSendEditedMessage}
-              canBranchInNewSession={canBranchInNewSession}
-              onBranchInNewSession={onBranchFromAgentMessage}
-              pendingElicitations={sessionPendingElicitations}
-              handoffLifecycleSource={workspaceHandoffLifecycleClient}
-              onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
-              reportPresentationRevealing
-              turnOutcomeActions={turnOutcomeActions}
-              annotations={annotations}
-              onAddAnnotation={handleAddTranscriptAnnotation}
-              onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
-              onRemoveAnnotation={onRemoveAnnotation}
-              onAnnotationError={handleTranscriptAnnotationError}
-            />
-          </WorkspaceMessageEditStateProvider>
+          renderTranscript()
         )}
 
-        <div
-          data-testid="conversation-composer-dock"
-          data-placement={isNewConversation ? 'start' : 'bottom'}
-          className={cn('relative shrink-0', isNewConversation && 'min-h-0 flex-1 overflow-y-auto')}
+        <ComposerDock
+          pending={importPending || (isImported && !activeSession?.packageOrigin)}
+          isNewConversation={isNewConversation}
         >
           <div
             aria-hidden="true"
@@ -1770,7 +2325,8 @@ const ConversationPanel = ({
 
           <div
             className={cn(
-              'px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:px-4 md:pb-[6px]',
+              'pb-[max(env(safe-area-inset-bottom),0.5rem)] md:pb-[6px]',
+              !isImported && 'px-2 md:px-4',
               isNewConversation && 'pt-[max(24px,calc((100dvh-360px)/2))]'
             )}
           >
@@ -1779,181 +2335,130 @@ const ConversationPanel = ({
               {isNewConversation && (
                 <NewConversationStart
                   onStartResearch={canEditDraft ? insertResearchPrompt : undefined}
+                  onPreviewResearch={canEditDraft ? setHoveredResearchPrompt : undefined}
                 />
               )}
-              <div className="px-1 md:px-3">
-                {persistenceBlocked ? (
-                  <ErrorNotice
-                    inline
-                    role="alert"
-                    title={t('Conversation storage limit reached')}
-                    description={t(
-                      'This conversation exceeded the 256 MiB storage limit. Its current run was stopped. Start a new conversation to keep working. Changes after the last successful save are not durable.'
-                    )}
+              <div className={isImported ? 'px-4' : 'px-1 md:px-3'}>
+                {!isImported && isStopping && (
+                  <div role="status" className="py-2 text-sm text-muted-foreground">
+                    {t('Stopping…')}
+                  </div>
+                )}
+                {!isImported && activeSession && notebookStopFailure && notebookStopVisible && (
+                  <NotebookStopNotice
+                    key={notebookStopKey}
+                    sessionId={activeSession.id}
+                    projectId={resolveProjectId(activeSession)}
+                    failure={notebookStopFailure}
+                    onRecovered={() => setRecoveredNotebookStop(notebookStopKey)}
+                    onNewConversation={sessionTools.newConversation}
                   />
-                ) : null}
-                {currentTurnOutcome &&
-                !(
-                  currentTurnOutcome.outcome.kind === 'failed' &&
-                  isAgentAuthenticationRequired(currentTurnOutcome.outcome.error)
-                ) ? (
-                  <TurnOutcomeNotice
-                    promptMessageId={currentTurnOutcome.promptMessageId}
-                    outcome={currentTurnOutcome.outcome}
-                    actions={turnOutcomeActions}
-                  />
-                ) : null}
+                )}
+                {recoveredNotebookStop && recoveredNotebookStop === notebookStopKey && (
+                  <div role="status" className="py-2 text-sm text-muted-foreground">
+                    {t('Stopped')}
+                  </div>
+                )}
+                <ComposerNoticeSlot
+                  draftConflict={
+                    composerError === DISCUSSION_DRAFT_CONFLICT
+                      ? {
+                          description: t(
+                            'Send or clear your current draft before starting a discussion.'
+                          ),
+                          dismissLabel: t('Dismiss'),
+                          onDismiss: () => onSetComposerError(null)
+                        }
+                      : undefined
+                  }
+                  notices={composerNotices.notices}
+                  handlers={noticeHandlers}
+                  onDismiss={composerNotices.dismiss}
+                  persistence={
+                    (persistenceBlocked || persistenceIssue) && !deliveryOwnsStorageNotice
+                      ? {
+                          role: persistenceChecking ? 'status' : 'alert',
+                          level: persistenceChecking ? 'info' : 'error',
+                          title: persistenceSizeLimit
+                            ? t('Conversation storage limit reached')
+                            : persistenceChecking
+                              ? t('Checking conversation storage…')
+                              : t('Conversation storage needs attention'),
+                          description: persistenceSizeLimit
+                            ? t(
+                                'This conversation exceeded the 256 MiB storage limit. Its current run was stopped. Start a new conversation to keep working. Changes after the last successful save are not durable.'
+                              )
+                            : persistenceChecking
+                              ? t(
+                                  'The connection changed while saving. Checking which conversation changes were saved.'
+                                )
+                              : persistenceIssue.kind === 'conflict'
+                                ? t(
+                                    'This conversation changed in another window. Local changes are retained. Review the conversation, then retry or discard the retained changes.'
+                                  )
+                                : persistenceIssue.kind === 'connection'
+                                  ? t(
+                                      'Some conversation changes could not be confirmed as saved. Review the affected conversations and retry before closing the app.'
+                                    )
+                                  : t(
+                                      'Changes to this conversation could not be saved. Check free disk space and write access to the data folder, then retry.'
+                                    ),
+                          actions: {
+                            primary:
+                              persistenceSizeLimit && sessionTools.newConversationAfterSizeLimit
+                                ? {
+                                    label: t('New conversation'),
+                                    onClick: sessionTools.newConversationAfterSizeLimit
+                                  }
+                                : persistenceIssue &&
+                                    !persistenceChecking &&
+                                    sessionTools.retryPersistence
+                                  ? {
+                                      label: t('Retry'),
+                                      loading: persistenceIssue.retrying,
+                                      onClick: () =>
+                                        sessionTools.retryPersistence?.(persistenceIssue.target)
+                                    }
+                                  : undefined,
+                            secondary:
+                              !persistenceChecking && sessionTools.discardPersistence
+                                ? {
+                                    label: t('Discard retained changes…'),
+                                    ariaLabel: t('Discard retained changes for {{title}}', {
+                                      title:
+                                        persistenceIssue?.title ||
+                                        activeSession?.title ||
+                                        persistenceIssue?.sessionId
+                                    }),
+                                    onClick: sessionTools.discardPersistence,
+                                    disabled: persistenceIssue?.retrying
+                                  }
+                                : undefined
+                          }
+                        }
+                      : undefined
+                  }
+                />
+                {conversation.sendStorageSlow && !persistenceBlocked && (
+                  <p role="status" className="mb-2 text-sm text-muted-foreground">
+                    {t('Checking conversation storage…')}
+                  </p>
+                )}
                 {conversation.planProjectionRecoveryError && activeSession ? (
                   <UnavailablePlanNotice
                     key={`${activeSession.id}:${String(activeSession.runtimeContext?.revision)}`}
                     session={activeSession}
                   />
                 ) : null}
-                {composerError &&
-                !isAgentAuthenticationRequired(composerError) &&
-                composerError !== actionError ? (
-                  <div role="alert" className="mb-2">
-                    <ErrorNotice
-                      inline
-                      icon={AlertTriangle}
-                      tone={isSpecialistCapabilityReadFailure(composerError) ? 'amber' : 'red'}
-                      title={localizeSpecialistReadFailure(composerError, t) ?? composerError}
-                    />
-                  </div>
-                ) : null}
-                {composerError && composerErrorDetail ? (
-                  <DiagnosticDetails detail={composerErrorDetail} />
-                ) : null}
-                {showSessionRecovery && !authenticationRequired ? (
-                  <SessionInterruptedBanner
-                    message={
-                      hasUnsupportedCodexRunError
-                        ? t('This session was interrupted.')
-                        : recoveryMessage
-                    }
-                    isDisabled={!canResumeSession || isStopping || rootTurnBusy}
-                    isResuming={isResuming}
-                    onResume={() => void handleResume()}
-                  />
-                ) : null}
                 {contextResetNotice ? (
-                  <ErrorNotice
-                    inline
-                    level="info"
-                    className="mb-2"
-                    description={t(
-                      'Continuing in a new context using your saved conversation history.'
-                    )}
-                    dismissButton={{
-                      label: t('Dismiss'),
-                      onClick: () =>
-                        useWorkspaceOperationErrors.setState((state) => ({
-                          contextResets: { ...state.contextResets, [activeSession!.id]: false }
-                        }))
-                    }}
-                  />
+                  <p role="status" className="mb-2 text-sm text-muted-foreground">
+                    {t('Continuing in a new context using your saved conversation history.')}
+                  </p>
                 ) : null}
                 {activeSession?.compacting ? (
-                  // Auto-recovery after a request-size overflow: a neutral note, not the red error box,
-                  // while the agent context is reset and the conversation is replayed as text.
-                  <div className="mb-2 flex items-center gap-2 rounded-lg border border-border-200 bg-bg-200 px-3 py-2 text-[12px] leading-5 text-text-300">
-                    <Loader2 className="size-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+                  <p role="status" className="mb-2 text-sm text-muted-foreground">
                     {t('Compacting conversation to fit the context limit…')}
-                  </div>
-                ) : resolvedActionError || showLegacyRunErrorRow ? (
-                  <DismissibleConversationError key={errorKey}>
-                    {(onDismiss) => (
-                      <>
-                        {resolvedActionError && resumeDiagnostic ? (
-                          <ErrorNotice
-                            dismissButton={{ label: t('Dismiss error'), onClick: onDismiss }}
-                            data-testid="resume-operation-error"
-                            className="mb-2"
-                            title={t('Could not resume this conversation')}
-                            description={resumeErrorDescription ?? undefined}
-                            secondaryButton={
-                              activeSession && sessionTools.exportDiagnostics
-                                ? {
-                                    label: t('Export diagnostics…'),
-                                    onClick: () => sessionTools.exportDiagnostics?.(activeSession)
-                                  }
-                                : undefined
-                            }
-                          >
-                            <DiagnosticDetails
-                              key={resumeDiagnostic.detail}
-                              detail={resumeDiagnostic.detail}
-                              copyable
-                            />
-                          </ErrorNotice>
-                        ) : null}
-                        {(resolvedActionError && !resumeDiagnostic) ||
-                        showLegacyRunErrorRow ||
-                        showVisionModelSettings ||
-                        showCodexSettings
-                          ? renderConversationError(
-                              <>
-                                {/* Keep a coexisting run failure and its report affordance visible. */}
-                                {resolvedActionError && !resumeDiagnostic ? (
-                                  <span className="min-w-0 break-words pr-6">
-                                    {resolvedActionError}
-                                  </span>
-                                ) : null}
-                                {showLegacyRunErrorRow ? (
-                                  <div className="flex flex-col items-stretch gap-2">
-                                    <span className="min-w-0 break-words pr-6">
-                                      {resolvedRunError}
-                                    </span>
-                                    {/* Actions stay with the run's own error, so the shown and reported text are
-                            always the same error. Shown only for an unknown failure — a recognized one
-                            (app guidance or a known provider error) keeps its message but is not a bug
-                            worth a GitHub issue. */}
-                                    {isRunErrorReportable ? (
-                                      <div className="flex flex-wrap items-center justify-end gap-1 self-end">
-                                        <button
-                                          type="button"
-                                          onClick={() => openReportDialog()}
-                                          className="inline-flex h-6 items-center gap-1 rounded-md border border-red-200 bg-red-100/60 px-2 font-medium text-red-700 hover:bg-red-100 dark:border-red-800/50 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/40"
-                                          aria-label={t('Report this error')}
-                                        >
-                                          <Flag
-                                            className="size-3"
-                                            strokeWidth={2.2}
-                                            aria-hidden="true"
-                                          />
-                                          {t('Report error')}
-                                        </button>
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                ) : null}
-                                {showVisionModelSettings || showCodexSettings ? (
-                                  <div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        openSettingsToPanel(
-                                          showVisionModelSettings ? 'model' : 'agent'
-                                        )
-                                      }
-                                      className="inline-flex h-6 items-center rounded-md border border-red-200 bg-red-100/60 px-2 font-medium text-red-700 hover:bg-red-100 dark:border-red-800/50 dark:bg-red-900/30 dark:text-red-300 dark:hover:bg-red-900/40"
-                                    >
-                                      {showVisionModelSettings
-                                        ? t('Model settings')
-                                        : t('Agent settings')}
-                                    </button>
-                                  </div>
-                                ) : null}
-                              </>,
-                              onDismiss,
-                              t('Dismiss error'),
-                              isSpecialistCapabilityReadFailure(actionError) &&
-                                !showLegacyRunErrorRow
-                            )
-                          : null}
-                      </>
-                    )}
-                  </DismissibleConversationError>
+                  </p>
                 ) : null}
 
                 {settingsLoaded ? (
@@ -1966,7 +2471,14 @@ const ConversationPanel = ({
 
                 {activeSession && delegatedQuestion ? (
                   <WorkspaceDelegatedQuestionCard
-                    key={delegatedQuestion.requestId}
+                    key={JSON.stringify([
+                      activeSession.projectId,
+                      activeSession.id,
+                      delegatedQuestion.requestId,
+                      delegatedQuestion.sourceFrameId,
+                      delegatedQuestion.sourceMessageBranchId,
+                      delegatedQuestion.rootBranchId
+                    ])}
                     projectId={activeSession.projectId}
                     sessionId={activeSession.id}
                     request={delegatedQuestion}
@@ -1981,6 +2493,7 @@ const ConversationPanel = ({
                     requests={pendingPermissions.filter((request) => request.delegated)}
                     onRespond={onRespondToPermission}
                     disabled={isStopping}
+                    imageSourceSession={activeSession}
                     notebookLookup={
                       activeSession
                         ? {
@@ -2030,11 +2543,11 @@ const ConversationPanel = ({
                           : 'jobs'
                     }
                     className={cn(
-                      'flex px-2',
+                      'relative flex min-w-0 px-2',
                       notebookReference || messageQueue.items.length > 0 || hasBookmarkEntry
                         ? 'relative -mb-8 min-h-[68px] items-start rounded-2xl bg-bg-200 pt-1 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
                         : 'mb-2 min-h-9 items-center rounded-lg border border-border-200 bg-bg-000 shadow-card',
-                      ordinaryComposerBlocked && 'invisible pointer-events-none'
+                      ordinaryComposerCovered && 'invisible pointer-events-none'
                     )}
                   >
                     {activeSession &&
@@ -2092,7 +2605,7 @@ const ConversationPanel = ({
                     data-testid="composer-card-backdrop"
                     className={cn(
                       'relative -mb-8 rounded-2xl bg-bg-200 pb-8',
-                      (authenticationRequired ||
+                      (imageComposerActive ||
                         packageLocked ||
                         hasPendingPermission ||
                         pendingElicitation ||
@@ -2102,64 +2615,8 @@ const ConversationPanel = ({
                     )}
                   />
 
-                  {!specialistSwitchInFlight && reconfigureError ? (
-                    <div className="relative z-10 mb-2" data-testid="reconfigure-error-banner">
-                      <ErrorNotice
-                        role="alert"
-                        className="rounded-xl"
-                        title={
-                          reconfigureError.committed &&
-                          !reconfigureError.reason &&
-                          !reconfigureError.message
-                            ? t('Specialist switch is pending for {{name}}', {
-                                name: reconfigureError.specialistName
-                              })
-                            : t('Could not switch to {{name}}', {
-                                name: reconfigureError.specialistName
-                              })
-                        }
-                        content={
-                          <>
-                            <p>
-                              {reconfigureError.reason === 'runtime-application-failed'
-                                ? t('The Agent runtime could not apply the selected Specialist.')
-                                : reconfigureError.reason === 'pending-state-clear-failed'
-                                  ? t(
-                                      'The Specialist was applied, but its completion state could not be saved.'
-                                    )
-                                  : reconfigureError.committed && !reconfigureError.message
-                                    ? t(
-                                        'The selection is saved, but the Agent runtime has not applied it yet. Your draft and queued messages are preserved.'
-                                      )
-                                    : reconfigureError.message ||
-                                      t(
-                                        'The agent session could not be reconfigured. Your draft has been preserved.'
-                                      )}
-                            </p>
-                            {reconfigureError.reason || reconfigureError.message ? (
-                              <p className="text-xs">
-                                {t('Your draft and queued messages are preserved.')}
-                              </p>
-                            ) : null}
-                          </>
-                        }
-                      >
-                        <div className="flex flex-wrap gap-2">
-                          <Button size="sm" onClick={onReconfigureRetry}>
-                            {t('Retry')}
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={onReconfigureChooseOther}>
-                            {t('Choose another specialist')}
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={onReconfigureUseNone}>
-                            {t('Use None (Main Agent)')}
-                          </Button>
-                        </div>
-                      </ErrorNotice>
-                    </div>
-                  ) : null}
-
-                  {ordinaryComposerBlocked &&
+                  {visibleBlockingInteraction &&
+                  !imageComposerActive &&
                   (!authenticationRequired || pendingElicitation?.continuationRecovery) ? (
                     <div
                       data-testid="blocking-composer-overlay"
@@ -2171,6 +2628,7 @@ const ConversationPanel = ({
                             requests={rootPermissionRequests}
                             onRespond={onRespondToPermission}
                             embedded
+                            imageSourceSession={activeSession}
                             notebookLookup={
                               activeSession
                                 ? {
@@ -2192,23 +2650,15 @@ const ConversationPanel = ({
                       ) : pendingElicitation?.continuationRecovery ? (
                         <WorkspaceElicitationRecovery
                           key={pendingElicitationRequest?.requestId}
-                          elicitation={{
-                            ...pendingElicitation,
-                            continuationRecovery: {
-                              ...pendingElicitation.continuationRecovery,
-                              error: actionError ?? pendingElicitation.continuationRecovery.error
-                            }
-                          }}
+                          elicitation={pendingElicitation}
                           request={pendingElicitationRequest}
                           onRespond={onRespondToElicitation}
+                          hasModelConfiguration={modelConfiguration !== undefined}
                         />
                       ) : pendingElicitation ? (
                         <ResizableElicitationComposer
-                          choice={Boolean(
-                            resolveAgentUserChoiceQuestions(
-                              pendingElicitationRequest?.fields ?? pendingElicitation.fields
-                            )
-                          )}
+                          choice={Boolean(pendingChoiceQuestions)}
+                          collapsed={elicitationCollapsed}
                           key={
                             pendingElicitationRequest?.requestId ?? pendingElicitationActivity?.id
                           }
@@ -2217,24 +2667,39 @@ const ConversationPanel = ({
                             elicitation={pendingElicitation}
                             request={pendingElicitationRequest}
                             embedded
+                            collapsed={elicitationCollapsed}
+                            onCollapsedChange={
+                              pendingChoiceQuestions
+                                ? (collapsed) =>
+                                    setElicitationPresentation((current) => ({
+                                      ...current,
+                                      key: elicitationPresentationKey,
+                                      collapsed
+                                    }))
+                                : undefined
+                            }
+                            focusRequestId={
+                              elicitationPresentation.key === elicitationPresentationKey
+                                ? elicitationPresentation.focusRequestId
+                                : 0
+                            }
                             onRespond={onRespondToElicitation}
                             editDraft={
-                              pendingElicitationActivity
+                              pendingElicitationRequest
                                 ? activeSession?.elicitationEditDrafts?.[
-                                    pendingElicitationActivity.id
+                                    pendingElicitationRequest.toolCallId
                                   ]
                                 : undefined
                             }
                             onEditDraftChange={
-                              activeSession &&
-                              pendingElicitationActivity &&
-                              pendingElicitationRequest
+                              activeSession && pendingElicitationRequest
                                 ? (draft) =>
                                     setElicitationEditDraft(
                                       activeSession.id,
-                                      pendingElicitationActivity.id,
+                                      pendingElicitationRequest.toolCallId,
                                       pendingElicitationRequest.requestId,
-                                      draft
+                                      draft,
+                                      pendingElicitationRequest
                                     )
                                 : undefined
                             }
@@ -2267,8 +2732,14 @@ const ConversationPanel = ({
                     </div>
                   ) : null}
 
-                  {/* The ordinary composer keeps this lane's geometry while a blocking interaction
-                      overlays it, so panel entry/resize/exit never resizes the transcript viewport. */}
+                  <div
+                    ref={attachImageComposerHost}
+                    hidden={!imageComposerActive}
+                    data-testid="conversation-image-composer"
+                    className="absolute inset-x-0 bottom-0 z-30"
+                  />
+                  {/* The ordinary composer keeps this lane's geometry under the image editor or a
+                      blocking interaction, so panel entry/resize/exit never resizes the transcript viewport. */}
                   <TooltipProvider>
                     {packageLocked ? (
                       <section
@@ -2284,49 +2755,10 @@ const ConversationPanel = ({
                       </section>
                     ) : activeSession?.packageOrigin ? (
                       <section
-                        className="relative z-10 rounded-2xl bg-bg-200 p-2"
+                        className="relative z-10 flex flex-col items-center py-2"
                         aria-label={t('Imported research history')}
                       >
-                        <div className="flex flex-wrap items-center gap-2">
-                          {sessionForkAvailable() ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="px-2 text-xs"
-                              onClick={() => {
-                                void forkSession(activeSession)
-                              }}
-                            >
-                              <GitBranch className="size-4" aria-hidden="true" />
-                              {t('Fork to continue')}
-                            </Button>
-                          ) : null}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="px-2 text-xs"
-                            aria-controls="right-panel"
-                            onClick={() => {
-                              usePreviewWorkbenchStore
-                                .getState()
-                                .upsertAndActivateItem(
-                                  createSessionReplayItem(
-                                    activeSession.projectId,
-                                    activeSession.id,
-                                    activeSession.title
-                                  )
-                                )
-                            }}
-                          >
-                            <Play className="size-4" aria-hidden="true" />
-                            {t('View replay')}
-                          </Button>
-                          <SessionDiscussionButton
-                            key={activeSession.id}
-                            projectId={activeSession.projectId}
-                            sessionId={activeSession.id}
-                          />
-                        </div>
+                        <ImportedSessionControls key={activeSession.id} session={activeSession} />
                         {activeSession.packageOrigin.excludedFiles?.length ? (
                           <details className="group/exclusions mt-1 text-xs text-muted-foreground">
                             <Button
@@ -2357,38 +2789,16 @@ const ConversationPanel = ({
                           </details>
                         ) : null}
                       </section>
-                    ) : authenticationRequired ? (
-                      <ErrorNotice
-                        icon={LockKeyhole}
-                        tone="amber"
-                        title={
-                          view.authenticationRecovery?.provider &&
-                          ['custom', 'official'].includes(view.authenticationRecovery.provider.type)
-                            ? t('Update credential')
-                            : t('Sign in to continue this conversation')
-                        }
-                        description={t(
-                          'Your account could not be verified. Restore access to continue. Your conversation and draft are preserved.'
-                        )}
-                        primaryButton={{
-                          label: view.authenticationRecovery?.provider
-                            ? t('Open account settings')
-                            : t('Model settings'),
-                          onClick: () =>
-                            view.authenticationRecovery
-                              ? view.authenticationRecovery.openSettings()
-                              : openSettingsToPanel('model')
-                        }}
-                      />
                     ) : (
                       <form
+                        onFocusCapture={view.onComposerFocus}
                         ref={composerFormRef}
                         aria-hidden={ordinaryComposerBlocked || undefined}
                         data-testid="ordinary-composer-form"
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
-                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
-                          ordinaryComposerBlocked && 'invisible pointer-events-none'
+                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2 has-[>[data-dictation-mask]]:[&>:not([data-dictation-mask])]:[interactivity:inert]',
+                          ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
                         onSubmit={(event) => event.preventDefault()}
@@ -2413,23 +2823,13 @@ const ConversationPanel = ({
                             {t('Add to main conversation')}
                           </div>
                         ) : null}
-                        {annotationDrop.error ? (
-                          <p role="alert" className="text-xs text-danger-000">
-                            {t(
-                              'Could not move this annotation. It may have changed or the target is full.'
-                            )}
-                          </p>
-                        ) : null}
+
                         {fileMentionDrop.over ? (
                           <div className="rounded-md border border-primary px-2 py-1 text-xs text-text-200">
                             {t('Drop to mention in chat')}
                           </div>
                         ) : null}
-                        {fileMentionDrop.error ? (
-                          <p role="alert" className="text-xs text-danger-000">
-                            {t('Could not resolve file version.')}
-                          </p>
-                        ) : null}
+
                         {specialistComposerColor && selectedSpecialist ? (
                           <span
                             key={selectedSpecialist.id}
@@ -2438,7 +2838,7 @@ const ConversationPanel = ({
                             aria-hidden="true"
                           />
                         ) : null}
-                        {annotations.some((annotation) => replayAnnotationTarget(annotation)) ||
+                        {discussionAnnotations.length > 0 ||
                         activeSession?.runtimeContext?.sessionContext?.bindings.length ||
                         pdfContext.bindings.length > 0 ||
                         pdfContext.automaticAttachmentCount > 0 ? (
@@ -2447,9 +2847,8 @@ const ConversationPanel = ({
                             data-testid="composer-context-header"
                           >
                             <AnnotationDraftCards
-                              annotations={annotations.filter((annotation) =>
-                                replayAnnotationTarget(annotation)
-                              )}
+                              annotations={discussionAnnotations}
+                              fixedParent={Boolean(activeSession?.parentSessionId)}
                               disabled={!canEditDraft || pdfContext.isPending}
                               onReveal={requestAnnotationReveal}
                               onUpdateNote={onUpdateAnnotationNote}
@@ -2461,17 +2860,19 @@ const ConversationPanel = ({
                             ) ? (
                               <SessionDiscussionSource
                                 key={activeSession.id}
+                                parentSessionId={activeSession.parentSessionId}
                                 projectId={activeSession.projectId}
                                 sessionId={activeSession.id}
                                 context={activeSession.runtimeContext}
                               />
                             ) : null}
-                            {pdfContext.bindings.length > 0 ? (
+                            {pdfContext.bindings.length > 0 ||
+                            pdfContext.automaticAttachmentCount > 0 ? (
                               <div
                                 data-testid="pdf-context-bar"
                                 className={composerContextRowClassName}
                               >
-                                {activeSession ? (
+                                {activeSession && pdfContext.bindings.length > 0 ? (
                                   <ReadingContextPicker
                                     projectId={activeSession.projectId}
                                     linkedSources={pdfContext.bindings.flatMap((binding) =>
@@ -2530,7 +2931,7 @@ const ConversationPanel = ({
                                       return (
                                         <span
                                           key={binding.bindingId}
-                                          className="flex min-w-0 max-w-56 shrink items-center rounded-lg bg-bg-200 text-text-100"
+                                          className="flex min-w-0 max-w-56 shrink-0 items-center rounded-lg bg-bg-200 text-text-100"
                                         >
                                           <Tooltip>
                                             <TooltipTrigger asChild>
@@ -2604,98 +3005,85 @@ const ConversationPanel = ({
                                         </span>
                                       )
                                     })}
+                                    {pdfContext.automaticAttachmentCount > 0 ? (
+                                      <div
+                                        data-testid="automatic-reading-suggestion"
+                                        className="flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/40 bg-primary/5 px-1 text-text-100"
+                                      >
+                                        {pdfContext.automaticAttachments.map((attachment) => (
+                                          <Tooltip key={attachment.id}>
+                                            <TooltipTrigger asChild>
+                                              <span
+                                                tabIndex={0}
+                                                className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-1 py-1 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                                              >
+                                                <FileTypeIcon
+                                                  name={attachment.name}
+                                                  mimeType="application/pdf"
+                                                  className="size-4 rounded-none border-0 bg-transparent p-0"
+                                                />
+                                                <ExtensionPreservingFileName
+                                                  name={attachment.name}
+                                                  className="min-w-0 text-[12px] font-medium leading-4"
+                                                />
+                                              </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top">
+                                              {attachment.name}
+                                              <p>
+                                                {pdfContext.isPending
+                                                  ? t('Linking PDFs…')
+                                                  : t('{{count}} PDFs will be linked when sent', {
+                                                      count: pdfContext.automaticAttachmentCount,
+                                                      defaultValue_one:
+                                                        '{{count}} PDF will be linked when sent'
+                                                    })}
+                                              </p>
+                                            </TooltipContent>
+                                          </Tooltip>
+                                        ))}
+                                        <span
+                                          role="status"
+                                          className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
+                                        >
+                                          {pdfContext.isPending ? (
+                                            <Loader2
+                                              className="size-3 animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          {pdfContext.isPending
+                                            ? t('Linking PDFs…')
+                                            : t('Link on send')}
+                                        </span>
+
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={t('Keep as attachments')}
+                                              disabled={pdfContext.isPending}
+                                              onClick={dismissAutomaticReading}
+                                              className={cn(
+                                                'flex size-6 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
+                                                composerInteractiveTransitionClassName
+                                              )}
+                                            >
+                                              <X
+                                                className="size-3.5"
+                                                strokeWidth={2.2}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            {t('Keep as attachments')}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    ) : null}
                                   </TooltipProvider>
                                 </div>
-                              </div>
-                            ) : null}
-                            {pdfContext.automaticAttachmentCount > 0 ? (
-                              <div
-                                data-testid="automatic-reading-suggestion"
-                                className={composerContextRowClassName}
-                              >
-                                <div className="flex h-7 shrink-0 items-center gap-1 px-1.5">
-                                  <BookOpen
-                                    className="size-4 shrink-0 text-primary"
-                                    strokeWidth={2}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[12px] font-medium leading-4 text-text-000">
-                                    {t('Reading')}
-                                  </span>
-                                </div>
-                                <TooltipProvider>
-                                  <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-                                    {pdfContext.automaticAttachments.map((attachment) => (
-                                      <Tooltip key={attachment.id}>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-lg bg-bg-200 px-2 py-1 text-text-300 focus-visible:keyboard-focus"
-                                          >
-                                            <FileTypeIcon
-                                              name={attachment.name}
-                                              mimeType="application/pdf"
-                                              className="size-4 rounded-none border-0 bg-transparent p-0"
-                                            />
-                                            <ExtensionPreservingFileName
-                                              name={attachment.name}
-                                              className="min-w-0 text-[12px] font-medium leading-4"
-                                            />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">
-                                          {attachment.name}
-                                          <p>
-                                            {pdfContext.isPending
-                                              ? t('Linking PDFs…')
-                                              : t('{{count}} PDFs will be linked when sent', {
-                                                  count: pdfContext.automaticAttachmentCount,
-                                                  defaultValue_one:
-                                                    '{{count}} PDF will be linked when sent'
-                                                })}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
-                                    ))}
-                                  </div>
-                                </TooltipProvider>
-                                <span
-                                  role="status"
-                                  className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
-                                >
-                                  {pdfContext.isPending ? (
-                                    <Loader2
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  {pdfContext.isPending ? t('Linking PDFs…') : t('Link on send')}
-                                </span>
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        aria-label={t('Keep as attachments')}
-                                        disabled={pdfContext.isPending}
-                                        onClick={dismissAutomaticReading}
-                                        className={cn(
-                                          'relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-300 before:absolute before:-inset-2 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
-                                          composerInteractiveTransitionClassName
-                                        )}
-                                      >
-                                        <X
-                                          className="size-3.5"
-                                          strokeWidth={2.2}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {t('Keep as attachments')}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
                               </div>
                             ) : null}
                           </div>
@@ -2818,7 +3206,10 @@ const ConversationPanel = ({
                                         type="button"
                                         className={pastedTextRestoreButtonClassName}
                                         disabled={!canEditDraft}
-                                        onClick={() => onRestorePastedText(pastedText.id)}
+                                        onClick={() => {
+                                          promptOptimization.edited()
+                                          onRestorePastedText(pastedText.id)
+                                        }}
                                       >
                                         <span className="w-full truncate whitespace-nowrap text-[12px] leading-4">
                                           {pastedTextPreviewName(pastedText.text)}
@@ -2919,7 +3310,9 @@ const ConversationPanel = ({
                                             ? 'text-red-600'
                                             : 'text-text-300'
                                         }`}
-                                        title={transfer.errorDetail ?? statusLabel}
+                                        title={[statusLabel, transfer.errorDetail]
+                                          .filter(Boolean)
+                                          .join('\n')}
                                       >
                                         {statusLabel}
                                       </div>
@@ -2981,15 +3374,28 @@ const ConversationPanel = ({
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
+                              editorHandleRef={composerEditorHandleRef}
+                              dictationRef={dictationEditor}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}
                               onSubmit={handleSubmit}
                               onPaste={handleMessageDraftPaste}
-                              onLongTextPaste={onStagePastedText}
+                              onLongTextPaste={(...args) => {
+                                promptOptimization.edited()
+                                onStagePastedText(...args)
+                              }}
                               onLocatePastedText={handleLocatePastedText}
-                              onUndo={onUndo}
-                              onRedo={onRedo}
+                              onUndo={(...args) => {
+                                const changed = onUndo(...args)
+                                if (changed) promptOptimization.edited()
+                                return changed
+                              }}
+                              onRedo={(...args) => {
+                                const changed = onRedo(...args)
+                                if (changed) promptOptimization.edited()
+                                return changed
+                              }}
                               disabled={!canEditLocalDraft}
                               placeholder={t(
                                 'Ask anything — / skills · @ files · # sessions · {{shortcut}} search · ↑↓ history',
@@ -2997,12 +3403,21 @@ const ConversationPanel = ({
                                   shortcut: globalSearchShortcut
                                 }
                               )}
+                              previewText={
+                                isNewConversation && canEditDraft && hoveredResearchPrompt
+                                  ? plainTextFromTemplate(hoveredResearchPrompt)
+                                  : undefined
+                              }
                               ariaLabel={t('Ask anything')}
                               allowedSkillIds={allowedSkillIds}
                               onSelectWslSetup={() => void handleWslSetupCommand()}
                               isHistoryBrowsing={isHistoryBrowsing}
                               historyStatus={historyStatus}
-                              onNavigateHistory={onNavigateHistory}
+                              onNavigateHistory={(...args) => {
+                                const changed = onNavigateHistory(...args)
+                                if (changed) promptOptimization.edited()
+                                return changed
+                              }}
                               mentionPreviewContext={
                                 activeSession
                                   ? {
@@ -3017,7 +3432,10 @@ const ConversationPanel = ({
                             />
                           </div>
 
-                          <div className="@container/composer flex items-center gap-1">
+                          <div
+                            data-composer-toolbar=""
+                            className="relative flex flex-wrap items-center gap-1 has-[>[data-dictation-bar]]:[&>:not([data-dictation-bar])]:invisible"
+                          >
                             {/* The + button opens a dropdown for attachments and session actions. */}
                             <DropdownMenu>
                               <>
@@ -3295,6 +3713,64 @@ const ConversationPanel = ({
                               computeOpenRequest={computeControlsOpenRequest}
                             />
 
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className={cn(composerIconButtonClassName, 'group/optimize')}
+                                  aria-label={
+                                    promptOptimization.pending
+                                      ? t('Cancel optimization')
+                                      : promptOptimization.canUndo
+                                        ? t('Undo optimization')
+                                        : t('Optimize question')
+                                  }
+                                  disabled={
+                                    !promptOptimization.pending &&
+                                    (!canEditLocalDraft ||
+                                      (!promptOptimization.canUndo &&
+                                        !promptOptimization.canOptimize))
+                                  }
+                                  onClick={() => {
+                                    if (promptOptimization.pending) promptOptimization.cancel()
+                                    else if (promptOptimization.canUndo) promptOptimization.undo()
+                                    else void promptOptimization.optimize()
+                                  }}
+                                >
+                                  {promptOptimization.pending ? (
+                                    <>
+                                      <Loader2
+                                        className="size-4 animate-spin motion-reduce:animate-none group-hover/optimize:hidden group-focus-visible/optimize:hidden"
+                                        strokeWidth={2}
+                                        aria-hidden="true"
+                                      />
+                                      <Square
+                                        className="hidden size-3 fill-current group-hover/optimize:block group-focus-visible/optimize:block"
+                                        aria-hidden="true"
+                                      />
+                                    </>
+                                  ) : promptOptimization.canUndo ? (
+                                    <Undo2 className="size-4" strokeWidth={2} aria-hidden="true" />
+                                  ) : (
+                                    <WandSparkles
+                                      className="size-4"
+                                      strokeWidth={2}
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top" className="text-[11px]">
+                                {promptOptimization.pending
+                                  ? t('Cancel optimization')
+                                  : promptOptimization.canUndo
+                                    ? t('Undo optimization')
+                                    : t('Optimize question')}
+                              </TooltipContent>
+                            </Tooltip>
+
                             <ComposerSpecialistPicker
                               selectedId={specialistId}
                               loadingLabel={
@@ -3328,7 +3804,7 @@ const ConversationPanel = ({
                             row and never wait for another user message. */}
                             {specialistHasPendingSwitch ? (
                               <span
-                                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[11px] italic text-blue-400"
+                                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-blue-500/25 bg-blue-500/10 px-2 py-0.5 text-[11px] italic text-status-info-foreground dark:text-status-info-dark-foreground"
                                 data-testid="specialist-pending-switch-chip"
                                 aria-label={t('Specialist switch pending')}
                               >
@@ -3336,7 +3812,7 @@ const ConversationPanel = ({
                               </span>
                             ) : null}
 
-                            <div className="flex-1" />
+                            <div className="ms-auto" />
 
                             {/* Context-window usage for the active session (renders nothing when the
                             framework doesn't report usage). Sits with the model it pertains to. */}
@@ -3348,14 +3824,27 @@ const ConversationPanel = ({
                               onCompact={onCompactContext}
                             />
 
-                            {/* Model/provider switcher; hides itself unless more than one is configured.
-                            Grouped on the right with Send, mirroring the reference composer layout. */}
-                            <ComposerModelPicker
-                              configuration={modelConfiguration}
-                              unavailable={modelUnavailable}
-                              includeAllClaudeSubscriptions={activeSession !== undefined}
-                              onChange={changeModelConfiguration}
-                            />
+                            {/* Reserve the icon width when wrapping; grow only as wide as the picker. */}
+                            <div className="flex min-w-0 max-w-max flex-[1_1_2rem] justify-end empty:hidden">
+                              <ComposerModelPicker
+                                configuration={modelConfiguration}
+                                unavailable={modelUnavailable}
+                                includeAllClaudeSubscriptions={activeSession !== undefined}
+                                onChange={changeModelConfiguration}
+                              />
+                            </div>
+
+                            {canEditLocalDraft &&
+                              (isDesktopRenderer() || supportsBrowserDictation()) &&
+                              window.api.localModels?.transcribe && (
+                                <ComposerDictation
+                                  key={dictationScope}
+                                  target={dictationTarget}
+                                  editor={dictationEditor}
+                                  doc={draftDoc}
+                                  onBusyChange={setDictating}
+                                />
+                              )}
 
                             <Popover
                               open={specialistUnavailableOpen}
@@ -3423,11 +3912,6 @@ const ConversationPanel = ({
                                         )}
                                       </SplitButtonPrimary>
                                     </PopoverAnchor>
-                                    {stopError ? (
-                                      <span className="sr-only" role="alert">
-                                        {stopError}
-                                      </span>
-                                    ) : null}
 
                                     <>
                                       <Tooltip>
@@ -3612,13 +4096,26 @@ const ConversationPanel = ({
                                   </SplitButton>
                                 </>
                               )}
-                              <PopoverContent
+                              <PopoverPanel
                                 side="top"
                                 align="end"
-                                sideOffset={12}
+                                sideOffset={18}
                                 collisionPadding={16}
-                                className="w-80 max-w-[calc(100vw-2rem)] p-4"
+                                className="w-80 max-w-[calc(100vw-2rem)]"
                                 aria-label={t('This Specialist is no longer available')}
+                                footer={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    className="h-auto min-h-6 max-w-full whitespace-normal focus-visible:transition-none"
+                                    onClick={() => {
+                                      setSpecialistNoticeTarget(undefined)
+                                      setAgentControlsOpenRequest((request) => request + 1)
+                                    }}
+                                  >
+                                    {t('Choose Specialist')}
+                                  </Button>
+                                }
                                 onOpenAutoFocus={(event) => event.preventDefault()}
                                 onCloseAutoFocus={(event) => event.preventDefault()}
                                 onInteractOutside={(event) => {
@@ -3639,31 +4136,10 @@ const ConversationPanel = ({
                                   }
                                 }}
                               >
-                                <ErrorNotice
-                                  inline
-                                  role="status"
-                                  data-testid="specialist-unavailable-notice"
-                                  title={t('This Specialist is no longer available')}
-                                  description={`${t('Choose another Specialist before sending a message.')} ${t('Your draft is preserved.')}`}
-                                  primaryButton={{
-                                    label: t('Choose Specialist'),
-                                    variant: 'default',
-                                    onClick: () => {
-                                      setSpecialistNoticeTarget(undefined)
-                                      setAgentControlsOpenRequest((request) => request + 1)
-                                    }
-                                  }}
-                                  dismissButton={{
-                                    label: t('Close'),
-                                    onClick: () => setSpecialistNoticeTarget(undefined)
-                                  }}
+                                <SpecialistUnavailableNotice
+                                  onDismiss={() => setSpecialistNoticeTarget(undefined)}
                                 />
-                                <PopoverPrimitive.Arrow
-                                  width={12}
-                                  height={6}
-                                  className="fill-popover"
-                                />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {hasRunningSubagents && !rootTurnBusy ? (
                               <>
@@ -3698,15 +4174,6 @@ const ConversationPanel = ({
                                 </Tooltip>
                               </>
                             ) : null}
-                            {stopError ? (
-                              <span
-                                className="max-w-48 whitespace-normal [overflow-wrap:anywhere] text-[11px] text-danger-000"
-                                role="alert"
-                                title={stopError}
-                              >
-                                {stopError}
-                              </span>
-                            ) : null}
                           </div>
                         </div>
                       </form>
@@ -3722,7 +4189,7 @@ const ConversationPanel = ({
               ) : null}
             </div>
           </div>
-        </div>
+        </ComposerDock>
 
         {/* Remount on each open so editable report state resets, then stay mounted for Radix's exit. */}
         <ReportErrorDialog
@@ -3747,8 +4214,8 @@ const ConversationPanel = ({
           contextUsage={contextUsage}
           onOpenChange={setIsContextWindowOpen}
         />
-      </ProjectPackageDropZone>
-    </ResizablePanel>
+      </ConversationFileDropZone>
+    </>
   )
 }
 

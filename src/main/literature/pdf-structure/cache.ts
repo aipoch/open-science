@@ -11,6 +11,15 @@ import {
   type PdfStructureResult
 } from '@aipoch/pdf-structure/result'
 
+import {
+  createPdfStagingDirectory,
+  currentPdfStagingIdentity,
+  PDF_STAGING_RECEIPT,
+  recoverPdfStaging,
+  removePdfStagingDirectory,
+  type PdfStagingIdentity
+} from './staging'
+
 const MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 const MAX_THUMBNAIL_BYTES = 4 * 1024 * 1024
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024
@@ -97,9 +106,17 @@ const readThumbnail = async (
 export class PdfStructureCache {
   private tail = Promise.resolve()
   private readonly maxBytes: number
+  private readonly staging: PdfStagingIdentity
 
-  constructor(private readonly options: { dataRoot(): string; maxBytes?: number }) {
+  constructor(
+    private readonly options: {
+      dataRoot(): string
+      maxBytes?: number
+      staging?: PdfStagingIdentity
+    }
+  ) {
     this.maxBytes = options.maxBytes ?? DEFAULT_CACHE_BYTES
+    this.staging = options.staging ?? currentPdfStagingIdentity()
     if (!Number.isSafeInteger(this.maxBytes) || this.maxBytes <= 0)
       throw new Error('Invalid PDF cache capacity.')
   }
@@ -134,7 +151,11 @@ export class PdfStructureCache {
     return path
   }
 
-  private async inspect(path: string, expected?: PdfStructureCacheKey): Promise<Entry> {
+  private async inspect(
+    path: string,
+    expected?: PdfStructureCacheKey,
+    staged = false
+  ): Promise<Entry> {
     const rootInfo = await lstat(path)
     if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink())
       throw new Error('Unsafe PDF cache entry.')
@@ -158,7 +179,14 @@ export class PdfStructureCache {
     }
     const files = [{ path: manifestPath, size: manifestInfo.size }]
     const members = await readdir(path)
-    if (members.some((name) => name !== 'structure.json' && name !== 'thumbnails')) {
+    if (
+      members.some(
+        (name) =>
+          name !== 'structure.json' &&
+          name !== 'thumbnails' &&
+          !(staged && name === PDF_STAGING_RECEIPT)
+      )
+    ) {
       throw new Error('PDF cache entry contains unrecognized files.')
     }
     let damaged = false
@@ -377,8 +405,10 @@ export class PdfStructureCache {
         throw new Error('PDF cache capacity cannot be reclaimed safely.')
       signal.throwIfAborted()
       const stagingRoot = (await this.directory(['staging'], true))!
-      const staging = join(stagingRoot, `publish-${randomUUID()}`)
-      await mkdir(staging)
+      // The ownership receipt is written before any payload so crash recovery can prove this
+      // directory's owner dead (see ./staging).
+      const owned = await createPdfStagingDirectory(stagingRoot, 'publish', this.staging)
+      const staging = owned.path
       try {
         // The main-only publisher runs after worker teardown. A valid manifest records exactly
         // which files this temporary directory owns, including partially written/missing payloads.
@@ -395,17 +425,21 @@ export class PdfStructureCache {
         }
         await defaultFileDurability.syncFile(join(staging, 'structure.json'))
         await defaultFileDurability.syncDirectory(staging)
-        const staged = await this.inspect(staging, validated)
+        const staged = await this.inspect(staging, validated, true)
         if (staged.damaged) throw new Error('Staged PDF cache result is incomplete.')
         const parent = (await this.directory(['entries', ...parts.slice(0, 2)], true))!
         signal.throwIfAborted()
+        // Entries never carry a receipt. A crash between here and the rename leaves a
+        // receipt-less directory, which recovery reports instead of removing.
+        await owned.release()
         await rename(staging, join(parent, parts[2]))
         await defaultFileDurability.syncDirectory(parent)
         return validated
       } catch (error) {
-        // Never recursively erase an incomplete/unreadable manifest or unexpected extra files.
-        const entry = await this.inspect(staging).catch(() => undefined)
-        if (entry) await this.remove(entry, { removedBytes: 0, retained: [] })
+        // This process owns the directory and no worker touches it, so remove its known
+        // inventory even when the manifest is incomplete. Unexpected files keep it in place, and a
+        // failed removal leaves the receipt for restart recovery.
+        await removePdfStagingDirectory(staging, 'publish').catch(() => undefined)
         throw error
       }
     })
@@ -417,16 +451,21 @@ export class PdfStructureCache {
       const report: PdfStructureCacheClearResult = { removedBytes: 0, retained: inventory.retained }
       for (const entry of [...inventory.entries, ...inventory.retired])
         await this.remove(entry, report)
+      // Staging is removed only when its receipt proves the host and worker dead. Directories of
+      // this process (retained cleanup), live/unproven owners, and legacy ones are reported.
       const staging = await this.directory(['staging'])
-      if (staging)
-        for (const name of await readdir(staging)) {
-          // Worker staging cannot be proven dead by a filename or a valid result. Recovery must
-          // establish worker ownership/liveness before removing it; retain it explicitly here.
-          report.retained.push({
-            entry: join(staging, name),
-            reason: 'Staging requires ownership and liveness recovery.'
-          })
-        }
+      if (staging) await recoverPdfStaging(staging, this.staging, report, { reportOwn: true })
+      return report
+    })
+  }
+
+  // Restart recovery for staging left by a crashed or killed host. Never touches this process's
+  // own directories; reports everything it keeps.
+  recoverStaging(): Promise<PdfStructureCacheClearResult> {
+    return this.operation(async () => {
+      const report: PdfStructureCacheClearResult = { removedBytes: 0, retained: [] }
+      const staging = await this.directory(['staging'])
+      if (staging) await recoverPdfStaging(staging, this.staging, report)
       return report
     })
   }

@@ -62,18 +62,9 @@ export const SourceWebview = ({
     }
     const navigate = (event: DidFrameNavigateEvent): void => {
       if (!event.isMainFrame) return
-      const base = {
-        sourceUrl,
-        currentUrl: event.url,
-        navigationId,
-        httpStatusCode: event.httpResponseCode,
-        httpStatusText: event.httpStatusText
-      }
-      publish(
-        event.httpResponseCode >= 400
-          ? { ...base, phase: 'failed', failure: 'http' }
-          : { ...base, phase: 'loaded' }
-      )
+      // A committed 4xx or 5xx document can be interactive, e.g. a verification page.
+      // Keep it visible and let did-fail-load report actual navigation failures.
+      publish({ sourceUrl, currentUrl: event.url, navigationId, phase: 'loaded' })
     }
     const inPage = (event: DidNavigateInPageEvent): void => {
       if (event.isMainFrame) publish({ ...lastState, currentUrl: event.url })
@@ -85,7 +76,7 @@ export const SourceWebview = ({
         currentUrl: event.validatedURL || lastState.currentUrl,
         navigationId,
         phase: 'failed',
-        failure: [-20, -27, -30].includes(event.errorCode)
+        failure: [-20, -22, -27, -30, -32].includes(event.errorCode)
           ? 'blocked'
           : event.errorCode <= -200 && event.errorCode > -300
             ? 'certificate'
@@ -100,7 +91,7 @@ export const SourceWebview = ({
         currentUrl: lastState.currentUrl,
         navigationId,
         phase: 'failed',
-        failure: 'network'
+        failure: 'process-gone'
       })
     guest.addEventListener('did-start-navigation', start)
     guest.addEventListener('did-frame-navigate', navigate)
@@ -119,7 +110,7 @@ export const SourceWebview = ({
         currentUrl: request.url,
         navigationId,
         phase: 'failed',
-        failure: 'blocked'
+        failure: 'navigation-blocked'
       })
     })
     if (!guest.hasAttribute('src')) {

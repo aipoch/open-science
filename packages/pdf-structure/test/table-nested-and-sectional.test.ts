@@ -2,18 +2,16 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   recoverNestedMeasureRecords,
   recoverPairedOutcomeRecords,
   recoverRuledCategoricalRecords,
   recoverRuledComparisonPanel,
   separateAdjacentNumericPanel
-} = await import(pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href)
 const { findCaptionedNumericTableRegions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const names = [
   'nested-stubs-with-wrapped-measures-and-paired-treatment-records',
@@ -223,7 +221,7 @@ it.each([
 })
 
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 it('retains an unnumbered statistical definition and its wrapped task key without absorbing body prose', () => {
   const f = readPdfFixture(

@@ -13,6 +13,8 @@ Only documented `exports` are public. Do not import `src` or `dist` paths. Publi
 
 Persistence: the existing dependency-analysis JSON sidecar, analyzer revision, checksums, file-generation manifest format and unknown/future-cache read-only behavior are preserved. The host retains its existing cache path. No new persisted state, enum value or migration is introduced. Cache data is derived evidence, never execution authority.
 
+Hosts with copy-on-write support can supply `cloneFileExclusive(source, destination, flags)`. It must create a separate, byte-identical file, reject an existing destination and reject unsupported cloning. The analyzer can then update just the suffix of a temporary clone when a large cache grows. Without this option or when cloning fails, it writes the complete JSON file. Both paths use atomic replacement.
+
 ## Test and dependency direction
 
 The package depends only on `notebook-syntax` and Zod. It does not depend on the host or `notebook-code-risk`. Its unit tests use package-owned fixtures and injected ports.

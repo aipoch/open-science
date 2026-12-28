@@ -2,7 +2,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { composerContextRowClassName, SessionDiscussionBar } from './SessionDiscussionBar'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { createSessionReplayItem } from './workspace-session-actions'
@@ -15,10 +15,12 @@ type ReadingAction = { sourceSessionId: string; contextId?: string }
 export const SessionDiscussionSource = ({
   projectId,
   sessionId,
+  parentSessionId,
   context
 }: {
   projectId: string
   sessionId: string
+  parentSessionId?: string
   context?: SessionRuntimeContext
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
@@ -26,6 +28,16 @@ export const SessionDiscussionSource = ({
   const [pending, setPending] = useState<ReadingAction>()
   const bindings = context?.sessionContext?.bindings ?? []
   const binding = bindings.at(-1)
+  const archived = useSessionStore(
+    (state) =>
+      binding &&
+      state.sessions.some(
+        (row) =>
+          row.projectId === binding.projectId &&
+          row.id === binding.sessionId &&
+          row.archivedAt !== undefined
+      )
+  )
   if (!binding) return null
   const act = async (action: ReadingAction): Promise<void> => {
     const binding = bindings.find((row) => row.sessionId === action.sourceSessionId)
@@ -69,7 +81,9 @@ export const SessionDiscussionSource = ({
       <div className={composerContextRowClassName}>
         <SessionDiscussionBar
           scope={binding.scope}
-          title={binding.title}
+          title={
+            archived ? t('Archived source: {{title}}', { title: binding.title }) : binding.title
+          }
           steps={sessionReadingPositions(binding).map((position) => ({
             id: position.contextId,
             title: position.stepTitle ?? binding.title,
@@ -79,7 +93,9 @@ export const SessionDiscussionSource = ({
           disabled={Boolean(pending)}
           pending={Boolean(pending)}
           onReveal={(contextId) => void act({ sourceSessionId: binding.sessionId, contextId })}
-          onRemove={() => void act({ sourceSessionId: binding.sessionId })}
+          onRemove={
+            parentSessionId ? undefined : () => void act({ sourceSessionId: binding.sessionId })
+          }
           removeLabel={t('Unlink Session')}
           removeHint={t('Stop future reading. Sent messages are kept.')}
         />
@@ -91,18 +107,22 @@ export const SessionDiscussionSource = ({
       ) : null}
       {error ? (
         <div className="mt-2 border-b border-border-200 pb-2">
-          <ErrorNotice
-            inline
-            tone="amber"
+          <Alert
+            level="warning"
+            variant="inline"
             description={
               error.contextId
-                ? t('Could not open this source. Retry or unlink the Session.')
+                ? parentSessionId
+                  ? t('This replay reference is unavailable on this device.')
+                  : t('Could not open this source. Retry or unlink the Session.')
                 : t('Could not unlink the Session. Please retry.')
             }
-            primaryButton={{
-              label: t('Retry'),
-              disabled: Boolean(pending),
-              onClick: () => void act(error)
+            actions={{
+              primary: {
+                label: t('Retry'),
+                disabled: Boolean(pending),
+                onClick: () => void act(error)
+              }
             }}
           />
         </div>

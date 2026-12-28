@@ -4,6 +4,7 @@ import { AcpPermissionWaitOwner } from '../acp/permission-wait-owner'
 import { continueInterruptedTurn } from '../acp/interrupted-turn-continuation'
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { ArtifactFile } from '../../shared/artifacts'
+import { synchronizeActiveConversationMessages } from '../../shared/conversation-graph'
 import { applySessionConversationCommands } from '../../shared/session-conversation-command'
 import {
   normalizeSessionFile,
@@ -17,6 +18,7 @@ import {
   TERMINAL_COMMIT_RETRY_BUDGET_MS,
   type RuntimeSessionTurnScope
 } from './runtime-session-owner'
+import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
 afterEach(() => vi.useRealTimers())
 
@@ -183,19 +185,31 @@ const artifact = (overrides: Partial<ArtifactFile> = {}): ArtifactFile => ({
   ...overrides
 })
 
+const freezeDeep = (value: unknown): void => {
+  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return
+  for (const child of Object.values(value)) freezeDeep(child)
+  Object.freeze(value)
+}
+
 // The inferred return preserves the concrete Vitest mock call signatures used by failure tests.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 const harness = (initial = [session()]) => {
   const sessions = new Map(initial.map((value) => [value.id, structuredClone(value)]))
   const scheduled: Array<() => void> = []
+  const changes: Array<ReturnType<NonNullable<RuntimeSessionMutationOptions['getChanges']>>> = []
   const mutateSession = vi.fn(
     async (
       turn: RuntimeSessionTurnScope,
-      mutate: (latest: PersistedChatSession) => PersistedChatSession
+      mutate: (latest: PersistedChatSession) => PersistedChatSession,
+      options?: RuntimeSessionMutationOptions
     ) => {
       const latest = sessions.get(turn.sessionId)
       if (!latest) throw new Error('missing')
-      const next = mutate(structuredClone(latest))
+      const input = structuredClone(latest)
+      if (options?.immutableCanonicalTranscript) freezeDeep(input)
+      const next = mutate(input)
+      if (options?.immutableCanonicalTranscript) expect(input).toEqual(latest)
+      changes.push(options?.getChanges?.({ ...next, runtimeTranscriptOwner: 'main' }))
       sessions.set(turn.sessionId, structuredClone(next))
       return next
     }
@@ -209,18 +223,69 @@ const harness = (initial = [session()]) => {
       fileUrl: 'artifact://version-1'
     })
   ])
+  const publishSessionUpdated = vi.fn()
   const owner = new RuntimeSessionOwner({
     loadSession: async (turn) => structuredClone(sessions.get(turn.sessionId)),
     mutateSession,
     finalizeArtifacts,
+    publishSessionUpdated,
     scheduleFlush: (flush) => {
       scheduled.push(flush)
       return () => undefined
     },
     now: () => 10
   })
-  return { owner, sessions, scheduled, mutateSession, finalizeArtifacts }
+  return {
+    owner,
+    sessions,
+    scheduled,
+    mutateSession,
+    finalizeArtifacts,
+    publishSessionUpdated,
+    changes
+  }
 }
+
+describe('Runtime owner business changes', () => {
+  it('binds a coalesced retry to the actual projected entities', async () => {
+    const h = harness()
+    const turn = scope()
+    await h.owner.begin(turn)
+    h.owner.accept(messageEvent(turn, 'first', 'First '))
+    h.owner.accept(messageEvent(turn, 'second', 'answer'))
+    h.mutateSession.mockRejectedValueOnce(new Error('temporary save failure'))
+    await expect(h.owner.flush(turn.sessionId, turn.promptMessageId)).rejects.toThrow(
+      'temporary save failure'
+    )
+    await h.owner.flush(turn.sessionId, turn.promptMessageId)
+    expect(h.changes.at(-1)?.messages).toHaveLength(1)
+    expect(h.changes.at(-1)?.messages[0]).toMatchObject({
+      content: 'First answer',
+      eventIds: ['first', 'second']
+    })
+    const durable = h.sessions.get(turn.sessionId)!
+    const getChanges = h.mutateSession.mock.calls.at(-1)?.[2]?.getChanges
+    expect(getChanges).toBeDefined()
+    // A later/equivalent cloned transcript cannot reuse an earlier callback's after-images.
+    expect(getChanges?.(durable)).toBeUndefined()
+  })
+
+  it('keeps terminal and replay-cleanup mutations on the complete-save path', async () => {
+    const turn = scope()
+    const initial = session(turn)
+    initial.pendingHistoryReplay = { kind: 'all' }
+    initial.branchContextResetRequired = true
+    const h = harness([initial])
+    await h.owner.begin(turn)
+    h.owner.accept(messageEvent(turn, 'answer', 'Answer'))
+    await h.owner.consumeReplay(turn.sessionId, turn.promptMessageId)
+    expect(h.changes.at(-1)).toBeUndefined()
+    expect(h.sessions.get(turn.sessionId)?.pendingHistoryReplay).toBeUndefined()
+    await h.owner.commitTerminal(stopEvent(turn, 20), vi.fn())
+    expect(h.changes.at(-1)).toBeUndefined()
+    expect(h.sessions.get(turn.sessionId)?.activeRun).toBeUndefined()
+  })
+})
 
 describe('Main terminal commit recovery', () => {
   it('does not retry durable terminal writes when an observer throws', async () => {
@@ -236,6 +301,37 @@ describe('Main terminal commit recovery', () => {
     expect(h.mutateSession).toHaveBeenCalledTimes(2)
     expect(h.sessions.get(turn.sessionId)?.activeRun).toBeUndefined()
   })
+  it('admits a retry when a provider error predates the Web run timestamp', async () => {
+    const { owner, sessions } = harness()
+    const turn = scope()
+    await owner.begin(turn)
+    const publish = vi.fn()
+    await owner.commitTerminal(
+      {
+        id: 'early-failure',
+        kind: 'error',
+        level: 'error',
+        timestamp: 0,
+        sessionId: turn.sessionId,
+        promptMessageId: turn.promptMessageId,
+        promptExecutionId: turn.executionId,
+        text: 'HTTP 400'
+      },
+      publish
+    )
+    const durable = sessions.get(turn.sessionId)!
+    expect(durable.messages[0].turnOutcome).toMatchObject({ kind: 'failed', settledAt: 1 })
+    expect(publish).toHaveBeenCalledWith(expect.objectContaining({ timestamp: 1 }))
+    const run = { promptMessageId: turn.promptMessageId, startedAt: 10 }
+    sessions.set(
+      turn.sessionId,
+      applySessionConversationCommands(durable, [
+        { id: 'retry', kind: 'resume-run', timestamp: 10, run }
+      ])
+    )
+    await owner.begin({ ...turn, executionId: 'retry' })
+  })
+
   it('drops old cleanup terminals after a new execution resumes the same prompt', async () => {
     const h = harness()
     const turn = scope()
@@ -326,7 +422,7 @@ describe('Main terminal commit recovery', () => {
           interruptionCause: 'terminal-commit-failed',
           terminalCommitFailure: failure,
           terminalCommitError: message,
-          errorReportable: false
+          failure: { category: 'session' as const, reason: 'session/interrupted', diagnostics: {} }
         })
       )
       expect(h.sessions.get(turn.sessionId)?.status).toBe('running') // live result is never written
@@ -406,6 +502,70 @@ describe('Main terminal commit recovery', () => {
     expect(durable.messages.find(({ id }) => id === turn.promptMessageId)).toBeDefined()
     expect(publish).toHaveBeenCalledOnce()
   })
+  it.each(['before', 'during'])(
+    'dispatches the new prompt with prior output committed %s admission',
+    async (when) => {
+      vi.useFakeTimers()
+      const h = harness()
+      const turn = scope()
+      await h.owner.begin(turn)
+      h.owner.accept(messageEvent(turn, 'partial', 'Delayed previous reply'))
+      h.mutateSession.mockRejectedValueOnce(new Error('temporary disk error'))
+      const publish = vi.fn()
+      await h.owner.commitTerminal(stopEvent(turn, 20), publish)
+      h.owner.retryTerminalCommits(turn.sessionId)
+
+      const next = { ...turn, promptMessageId: 'follow-up', executionId: 'follow-up-execution' }
+      const prepared = h.sessions.get(turn.sessionId)!
+      const startedAt = 21
+      prepared.messages.push({
+        id: next.promptMessageId,
+        role: 'user',
+        content: 'Next question',
+        status: 'complete',
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        eventIds: []
+      })
+      prepared.conversationGraph = synchronizeActiveConversationMessages(
+        prepared.conversationGraph!,
+        prepared.messages,
+        startedAt
+      )
+      prepared.promptPreparation = {
+        id: 'prepare-next',
+        projectId: next.projectId,
+        sessionId: next.sessionId,
+        promptMessageId: next.promptMessageId,
+        mode: 'new',
+        preparedAt: startedAt,
+        runStartedAt: startedAt,
+        previousState: { status: 'idle' },
+        expectedState: { status: 'running' }
+      }
+      prepared.activeRun = { promptMessageId: next.promptMessageId, startedAt }
+
+      if (when === 'before') {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(publish).toHaveBeenCalledOnce()
+        const durable = h.sessions.get(turn.sessionId)!
+        const head = durable.conversationGraph!.branches[0].headMessageId
+        expect(durable.conversationGraph!.messages.find(({ id }) => id === head)).toMatchObject({
+          role: 'agent',
+          responseToMessageId: turn.promptMessageId
+        })
+        expect(durable.promptPreparation?.id).toBe('prepare-next')
+        expect(durable.activeRun).toEqual({ promptMessageId: next.promptMessageId, startedAt })
+      }
+
+      const admitted = await h.owner.begin(next, {}, undefined, { assertCurrent: vi.fn() })
+      expect(
+        admitted.messages.find(({ content }) => content === 'Delayed previous reply')?.status
+      ).toBe('complete')
+      expect(admitted.conversationGraph?.branches[0].headMessageId).not.toBe(next.promptMessageId)
+      await expect(h.owner.assertSendDispatchCurrent(next)).resolves.toBeUndefined()
+    }
+  )
 })
 
 const parentMessageSession = (): PersistedChatSession => {
@@ -446,6 +606,111 @@ const parentMessageSession = (): PersistedChatSession => {
 }
 
 describe('RuntimeSessionOwner', () => {
+  it('marks only the named prompt uploads as unreadable in both transcript copies', async () => {
+    const turn = scope()
+    const initial = session(turn)
+    const broken = {
+      id: 'upload-broken',
+      sessionId: turn.sessionId,
+      name: 'p.png',
+      originalName: 'p.png',
+      mimeType: 'image/png',
+      size: 47,
+      versionId: 'version-broken',
+      versionNumber: 1,
+      sha256: 'a'.repeat(64)
+    }
+    const healthy = { ...broken, id: 'upload-healthy', name: 'q.jpg', originalName: 'q.jpg' }
+    const newVersionOfSameFile = {
+      ...broken,
+      name: 'p.png',
+      versionId: 'version-new',
+      versionNumber: 2
+    }
+    initial.messages[0]!.uploads = [broken, healthy]
+    initial.conversationGraph!.messages[0]!.uploads = [broken, healthy]
+    initial.messages.push({
+      id: 'earlier-message',
+      role: 'user',
+      content: 'Earlier',
+      status: 'complete',
+      eventIds: [],
+      createdAt: 0,
+      updatedAt: 0,
+      uploads: [newVersionOfSameFile]
+    })
+    initial.conversationGraph!.messages.push({
+      id: 'earlier-message',
+      role: 'user',
+      content: 'Earlier',
+      status: 'complete',
+      eventIds: [],
+      createdAt: 0,
+      updatedAt: 0,
+      agentFrameId: turn.agentFrameId,
+      introducedOnBranchId: turn.messageBranchId,
+      revisionRootMessageId: 'earlier-message',
+      runtimeSegmentId: turn.runtimeSegmentId,
+      uploads: [newVersionOfSameFile]
+    })
+    initial.messages.push({
+      id: 'older-message',
+      role: 'user',
+      content: 'Older',
+      status: 'complete',
+      eventIds: [],
+      createdAt: -1,
+      updatedAt: -1,
+      uploads: [broken]
+    })
+    initial.conversationGraph!.messages.push({
+      id: 'older-message',
+      role: 'user',
+      content: 'Older',
+      status: 'complete',
+      eventIds: [],
+      createdAt: -1,
+      updatedAt: -1,
+      agentFrameId: turn.agentFrameId,
+      introducedOnBranchId: turn.messageBranchId,
+      revisionRootMessageId: 'older-message',
+      runtimeSegmentId: turn.runtimeSegmentId,
+      uploads: [broken]
+    })
+    const { owner, sessions, mutateSession, publishSessionUpdated } = harness([initial])
+
+    await owner.markPromptUploadsUnreadable({
+      projectId: turn.projectId,
+      sessionId: turn.sessionId,
+      promptMessageId: turn.promptMessageId,
+      uploads: [{ id: broken.id, versionId: broken.versionId }]
+    })
+
+    const durable = sessions.get(turn.sessionId)!
+    const expected = [{ ...broken, imageUnreadable: true }, healthy]
+    expect(durable.messages[0]!.uploads).toEqual(expected)
+    expect(durable.conversationGraph!.messages[0]!.uploads).toEqual(expected)
+    // The same logical upload at a newer Version is healthy and must not inherit the marker.
+    expect(durable.messages[1]!.uploads).toEqual([newVersionOfSameFile])
+    expect(durable.conversationGraph!.messages[1]!.uploads).toEqual([newVersionOfSameFile])
+    // The same Version in another message is outside this prompt and must not be marked.
+    expect(durable.messages[2]!.uploads).toEqual([broken])
+    expect(durable.conversationGraph!.messages[2]!.uploads).toEqual([broken])
+    expect(mutateSession).toHaveBeenCalledOnce()
+    // The active renderer receives the Main-owned marker without waiting for a reload.
+    expect(publishSessionUpdated).toHaveBeenCalledOnce()
+    expect(publishSessionUpdated).toHaveBeenCalledWith(durable)
+
+    await owner.markPromptUploadsUnreadable({
+      projectId: turn.projectId,
+      sessionId: turn.sessionId,
+      promptMessageId: turn.promptMessageId,
+      uploads: []
+    })
+    expect(mutateSession).toHaveBeenCalledOnce()
+    expect(publishSessionUpdated).toHaveBeenCalledOnce()
+  })
+
   it('does not queue private thought chunks for durable runtime persistence', async () => {
     const turn = scope()
     const { owner, mutateSession } = harness()
@@ -600,6 +865,167 @@ describe('RuntimeSessionOwner', () => {
     const applicationScope = (): RuntimeSessionTurnScope => ({
       ...scope(),
       promptMessageId: 'application-prompt'
+    })
+
+    it('commits the replacement binding and segment together and consumes replay only on acceptance', async () => {
+      const { owner, sessions } = harness([idle()])
+      const turn = { ...applicationScope(), runtimeSegmentId: 'segment-next' }
+      const admission = {
+        providerSessionId: 'new-thread',
+        agentFrameworkId: 'codex' as const,
+        applicationPrompt: {
+          ...applicationPrompt,
+          reset: { previousSegmentId: scope().runtimeSegmentId, revision: 0 }
+        }
+      }
+      await expect(
+        owner.begin(turn, {
+          ...admission,
+          applicationPrompt: {
+            ...applicationPrompt,
+            reset: { ...admission.applicationPrompt.reset, revision: 1 }
+          }
+        })
+      ).rejects.toThrow('conversation path changed')
+      const saved = await owner.begin(turn, admission)
+      expect(saved.providerSessionId).toBe('new-thread')
+      expect(saved.conversationGraph?.messages.map((m) => m.runtimeSegmentId)).toEqual([
+        scope().runtimeSegmentId,
+        turn.runtimeSegmentId
+      ])
+      expect(saved.pendingHistoryReplay).toEqual({
+        kind: 'before-message',
+        messageId: turn.promptMessageId
+      })
+      await owner.consumeReplay(turn.sessionId, turn.promptMessageId)
+      expect(sessions.get(turn.sessionId)?.pendingHistoryReplay).toBeUndefined()
+    })
+
+    it('retries one saved delivery across replacements without moving its original message', async () => {
+      const first = applicationScope()
+      const seeded = await harness([idle()]).owner.begin(first, {
+        providerSessionId: 'old',
+        applicationPrompt
+      })
+      let saved: PersistedChatSession = {
+        ...seeded,
+        runtimeTranscriptOwner: 'main',
+        activeRun: undefined,
+        status: 'idle'
+      }
+      const original = saved.conversationGraph!.messages.at(-1)
+      let previousSegmentId = first.runtimeSegmentId
+      for (const id of ['next', 'again']) {
+        const { owner } = harness([saved])
+        const turn = { ...first, executionId: id, runtimeSegmentId: 'segment-' + id }
+        const admission = {
+          providerSessionId: id,
+          agentFrameworkId: 'codex' as const,
+          applicationPrompt: { ...applicationPrompt, reset: { previousSegmentId, revision: 0 } }
+        }
+        saved = await owner.begin(turn, admission)
+        expect(saved.providerSessionId).toBe(id)
+        expect(
+          saved.conversationGraph!.messages.filter((m) => m.id === first.promptMessageId)
+        ).toEqual([original])
+        expect(saved.runtimeSessionAdmissions?.at(-1)).toMatchObject({
+          promptRuntimeSegmentId: first.runtimeSegmentId,
+          runtimeSegmentId: turn.runtimeSegmentId
+        })
+        expect(saved.pendingHistoryReplay).toEqual({
+          kind: 'before-message',
+          messageId: first.promptMessageId
+        })
+        saved = normalizeSessionFile(
+          JSON.parse(JSON.stringify({ ...saved, activeRun: undefined, status: 'idle' }))
+        )!
+        previousSegmentId = turn.runtimeSegmentId
+      }
+    })
+
+    it('blocks a background retry if a completed reply arrived before admission', async () => {
+      const turn = applicationScope()
+      const { owner, sessions } = harness([idle()])
+      await owner.begin(turn, { applicationPrompt })
+      owner.accept({ ...messageEvent(turn, 'reply', 'Delivered'), timestamp: 20 })
+      owner.accept(stopEvent(turn, 21))
+      await owner.flush(turn.sessionId, turn.promptMessageId)
+      const completed = sessions.get(turn.sessionId)!
+      const retry = harness([completed])
+      await expect(
+        retry.owner.begin(
+          { ...turn, executionId: 'retry', runtimeSegmentId: 'next' },
+          {
+            providerSessionId: 'new',
+            agentFrameworkId: 'codex',
+            applicationPrompt: {
+              ...applicationPrompt,
+              reset: { previousSegmentId: turn.runtimeSegmentId, revision: 0 }
+            }
+          }
+        )
+      ).rejects.toThrow('no longer matches')
+      expect(retry.mutateSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects an unprepared Reviewer replay and preserves a newer marker on acceptance', async () => {
+      const { owner, sessions } = harness([{ ...idle(), pendingHistoryReplay: { kind: 'all' } }])
+      const turn = applicationScope()
+      const prompt = {
+        text: 'Correct',
+        attribution: {
+          kind: 'application',
+          feature: 'reviewer',
+          purpose: 'correction',
+          causeReviewId: 'review'
+        } as const
+      }
+      await expect(owner.begin(turn, { applicationPrompt: prompt })).rejects.toThrow(
+        'pending conversation history'
+      )
+      await owner.begin(turn, {
+        applicationPrompt: {
+          ...prompt,
+          reset: { previousSegmentId: turn.runtimeSegmentId, revision: 0 }
+        }
+      })
+      const newer = { kind: 'before-message', messageId: turn.promptMessageId } as const
+      sessions.get(turn.sessionId)!.pendingHistoryReplay = newer
+      await owner.consumeReplay(turn.sessionId, turn.promptMessageId)
+      expect(sessions.get(turn.sessionId)?.pendingHistoryReplay).toEqual(newer)
+    })
+
+    it('rejects a scheduled wake if permission becomes pending at the write boundary', async () => {
+      const turn = applicationScope()
+      const { owner, sessions } = harness([idle()])
+      const attribution = {
+        kind: 'application',
+        feature: 'schedule',
+        purpose: 'scheduled-wake',
+        scheduleId: 'check',
+        occurrenceId: 'slot',
+        scheduledAt: 1
+      } as const
+      const prompt = { text: 'Check progress', attribution }
+      await expect(
+        owner.begin(turn, {
+          applicationPrompt: {
+            ...prompt,
+            beforeSessionWrite: async () => {
+              sessions.get(turn.sessionId)!.status = 'waiting-permission'
+            }
+          }
+        })
+      ).rejects.toThrow('needs attention')
+      expect(
+        sessions.get(turn.sessionId)?.messages.some((m) => m.id === turn.promptMessageId)
+      ).toBe(false)
+      sessions.get(turn.sessionId)!.status = 'idle'
+      const saved = await owner.begin(turn, { applicationPrompt: prompt })
+      expect(saved.messages.find((m) => m.id === turn.promptMessageId)?.attribution).toEqual(
+        attribution
+      )
+      expect(saved.activeRun?.promptMessageId).toBe(turn.promptMessageId)
     })
 
     it.each(['background-results', 'reviewer'] as const)(
@@ -1125,19 +1551,31 @@ describe('RuntimeSessionOwner', () => {
     {
       recoverable: 'context-overflow' as const,
       text: 'request too large',
-      providerError: false,
+      failure: {
+        category: 'input' as const,
+        reason: 'input/context-overflow' as const,
+        diagnostics: {}
+      },
       contextReset: false
     },
     {
       recoverable: undefined,
       text: 'API Error: Connection closed mid-response',
-      providerError: true,
+      failure: {
+        category: 'service' as const,
+        reason: 'service/response-interrupted' as const,
+        diagnostics: {}
+      },
       contextReset: false
     },
     {
       recoverable: undefined,
       text: 'API Error: Connection closed mid-response',
-      providerError: true,
+      failure: {
+        category: 'service' as const,
+        reason: 'service/response-interrupted' as const,
+        diagnostics: {}
+      },
       contextReset: true
     }
   ])(
@@ -1161,7 +1599,7 @@ describe('RuntimeSessionOwner', () => {
       const interrupted = sessions.get(turn.sessionId)!
       expect(interrupted.activeRun).toBeUndefined()
       expect(interrupted.messages.at(-1)?.status).toBe('error')
-      if (failure.providerError) {
+      if (failure.failure.category === 'service') {
         expect(interrupted.resumeRecovery).toEqual({
           kind: 'resume-required',
           cause: 'connection-lost',
@@ -1186,7 +1624,8 @@ describe('RuntimeSessionOwner', () => {
           run: { promptMessageId: turn.promptMessageId, startedAt: 10 }
         }
       ])
-      if (failure.providerError) expect(prepared.resumeRecovery).toEqual(interrupted.resumeRecovery)
+      if (failure.failure.category === 'service')
+        expect(prepared.resumeRecovery).toEqual(interrupted.resumeRecovery)
       sessions.set(turn.sessionId, prepared)
       const admitRetry = async (): Promise<void> => {
         await owner.begin({
@@ -1195,7 +1634,7 @@ describe('RuntimeSessionOwner', () => {
           executionId: 'retry-execution'
         })
       }
-      if (failure.providerError) {
+      if (failure.failure.category === 'service') {
         await continueInterruptedTurn(
           {
             loadSession: async () => structuredClone(sessions.get(turn.sessionId)),
@@ -1753,7 +2192,7 @@ describe('RuntimeSessionOwner', () => {
               promptMessageId: turn.promptMessageId,
               timestamp: 3,
               text: 'Provider unavailable',
-              providerError: true
+              failure: { category: 'service' as const, diagnostics: {} }
             }
       )
       await owner.flush(turn.sessionId, turn.promptMessageId)
@@ -2326,6 +2765,36 @@ describe('approved Handoff turn ownership', () => {
       1
     )
     expect(h.sessions.get(scope().sessionId)).toEqual(cancelled)
+  })
+
+  it('consumes replay without mutating authority when an approved failure becomes stale', async () => {
+    const h = await cancelledTurn()
+    const turn = scope()
+    const cancelled = h.sessions.get(turn.sessionId)!
+    cancelled.pendingHistoryReplay = { kind: 'all' }
+    cancelled.branchContextResetRequired = true
+    const previousMessages = structuredClone(cancelled.conversationGraph!.messages)
+    h.mutateSession.mockRejectedValueOnce(new Error('replay write unavailable'))
+    await expect(h.owner.consumeReplay(turn.sessionId, turn.promptMessageId)).rejects.toThrow(
+      'replay write unavailable'
+    )
+    const mutate = h.mutateSession.getMockImplementation()!
+    let current = true
+    h.mutateSession.mockImplementationOnce(async (turn, update, options) => {
+      current = false
+      return mutate(turn, update, options)
+    })
+    await h.owner.commitApprovedHandoffFailure(
+      failureEvent(turn),
+      () => undefined,
+      () => current,
+      1
+    )
+    const result = h.sessions.get(turn.sessionId)!
+    expect(result.pendingHistoryReplay).toBeUndefined()
+    expect(result.branchContextResetRequired).toBeUndefined()
+    expect(result.conversationGraph!.messages).toEqual(previousMessages)
+    expect(result.messages[0].turnOutcome?.kind).toBe('cancelled')
   })
 
   it.each(['cancelled', 'failed'] as const)(

@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { associateFigures, resolveFigureCaption, associateGraphicalAbstract } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 it.each(['header', 'footer'])('keeps an isolated %s decoration outside the figure crop', (edge) => {
   const caption = { page: 1, lines: ['Figure 1. Recorded outcomes'], rect: [40, 310, 280, 325] }

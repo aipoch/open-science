@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { createCanvas } from '@napi-rs/canvas'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { anonymousIsolatedForm } from './isolated-form-figure.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export function anonymousCompositingFigure() {
   const f = anonymousIsolatedForm(),

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PermissionProfileUnavailableError,
   applyCurrentModeUpdate,
+  resolveBrokerDefaultProfile,
   resolvePermissionProfileApplication
 } from './permission-profile-controller'
 
@@ -13,6 +14,18 @@ const createModes = (
 ): SessionModeState => ({
   currentModeId,
   availableModes: ids.map((id) => ({ id, name: id }))
+})
+
+describe('broker-owned profiles', () => {
+  it.each(['ask', 'auto', 'full'] as const)('preserves %s on a default mode echo', (profile) => {
+    const application = resolveBrokerDefaultProfile(
+      profile,
+      createModes(['default', 'auto', 'bypassPermissions'])
+    )
+    expect(application.modeId).toBeUndefined()
+    expect(applyCurrentModeUpdate(application.state, 'default')).toEqual(application.state)
+    expect(application.state.effectiveProfile).toBe(profile)
+  })
 })
 
 describe('permission profile controller', () => {
@@ -182,18 +195,27 @@ describe('permission profile controller', () => {
     })
   })
 
-  it('recognizes a framework-specific full access mode update', () => {
+  it('accepts native restrictions without letting later notifications undo them', () => {
+    const full = resolvePermissionProfileApplication(
+      'full',
+      createModes(['default', 'auto', 'bypassPermissions'])
+    ).state
+    const auto = applyCurrentModeUpdate(full, 'auto')
+    expect(auto.selectedProfile).toBe('auto')
+    expect(applyCurrentModeUpdate(auto, 'bypassPermissions')).toEqual(auto)
+    const ask = applyCurrentModeUpdate(auto, 'default')
+    expect(ask.selectedProfile).toBe('ask')
+    expect(applyCurrentModeUpdate(ask, 'auto')).toEqual(ask)
+  })
+
+  it('does not let a framework-specific full access notification raise Ask', () => {
     const state = resolvePermissionProfileApplication(
       'ask',
       createModes(['default', 'fullAccess'])
     ).state
 
-    expect(
-      applyCurrentModeUpdate(state, 'fullAccess', { fullAccessModeId: 'fullAccess' })
-    ).toMatchObject({
-      selectedProfile: 'full',
-      effectiveProfile: 'full',
-      currentModeId: 'fullAccess'
-    })
+    expect(applyCurrentModeUpdate(state, 'fullAccess', { fullAccessModeId: 'fullAccess' })).toEqual(
+      state
+    )
   })
 })

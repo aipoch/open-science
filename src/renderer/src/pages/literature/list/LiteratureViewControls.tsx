@@ -1,6 +1,6 @@
 import type { LiteratureReadingStatus } from '../workflows/useLiteratureReadingStatus'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -227,15 +227,8 @@ export function LiteratureViewControls({
             ) : null}
           </Button>
         </PopoverTrigger>
-        <PopoverContent
-          align="end"
-          aria-labelledby={`${accessibilityId}-filters`}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault()
-            document.getElementById(`${accessibilityId}-filters`)?.focus()
-          }}
-          className="w-[min(46rem,calc(100vw-2rem))] space-y-4 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-menu"
-        >
+        {/* Unmounting the filter draft flushes pending journal changes on close. */}
+        {filtersOpen && (
           <LiteratureFilters
             headingId={`${accessibilityId}-filters`}
             tagId={tagId}
@@ -254,7 +247,7 @@ export function LiteratureViewControls({
             onFilterChange={clearSelection}
             onClear={clearFilters}
           />
-        </PopoverContent>
+        )}
       </Popover>
       {yearFilter.invalid && !filtersOpen ? (
         <p id="literature-year-filter-error" role="status" className="text-xs text-destructive">

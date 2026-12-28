@@ -1,8 +1,11 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 const { recoverRepeatedRecordFooterNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
+)
+const { refineTablesWithPageNotes } = await import(
+  pathToFileURL(resolve('resources/table/notes/note-refinement.mjs')).href
 )
 const line = (
   text: string,
@@ -63,4 +66,37 @@ it.each([
   if (variant === 'different font') x.page.lines[1].fontSize = 12
   if (variant === 'distant footer') x.page.lines.forEach((l: { y: number }) => (l.y += 20))
   expect(recoverRepeatedRecordFooterNotes(x.page, x.proof, x.rules)).toBeUndefined()
+})
+
+it('refines the first proven footer owner from its raw grid even when page order is reversed', () => {
+  const { page, proof, rules } = fixture()
+  const [left, right] = proof.tables as { id?: string; cropRect: number[] }[]
+  left.id = 'left'
+  right.id = 'right'
+  const tables = [right, left].map((raw) => ({
+    raw,
+    firstGrid: { ...raw, issues: [] },
+    contentRect: raw.cropRect.map((v) => v / 1.5),
+    preferredNotes: []
+  }))
+  const secondGrid = { id: 'left', issues: [] }
+  const refinePageGrid = vi.fn(() => secondGrid)
+  const { refined, notes } = refineTablesWithPageNotes(tables, {
+    pageGeometry: page,
+    rules: rules.map((rect: number[]) => rect.map((v) => v * 1.5)),
+    tokens: [],
+    measuredRuns: [],
+    repeatedRecordBlocks: proof,
+    scale: 1.5,
+    refinePageGrid
+  })
+  expect(notes[0]).toEqual([])
+  expect(notes[1][0].rect).toEqual([25, 302, 270, 323])
+  expect(refinePageGrid).toHaveBeenCalledExactlyOnceWith(
+    left,
+    [{ ...notes[1][0], rect: [37.5, 453, 405, 484.5] }],
+    'left'
+  )
+  expect(refined[0]).toBe(tables[0].firstGrid)
+  expect(refined[1]).toBe(secondGrid)
 })

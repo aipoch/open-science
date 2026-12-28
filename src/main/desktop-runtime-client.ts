@@ -1,3 +1,4 @@
+import { withSendAttempt, writeSendAttempt } from './send-attempt-diagnostics'
 import { QuitScopeChangedError } from './lifecycle-shutdown'
 import { terminateVerifiedService } from './verified-service-stop'
 import {
@@ -8,10 +9,14 @@ import {
   readServiceLifetime,
   serviceStopDeadline,
   LOCAL_SERVICE_STOP_ESCALATION_MS,
+  LOCAL_SERVICE_STOP_BUDGET_MS,
   type ServiceLifetimeSnapshot,
   type ServiceStopOptions
 } from './local-service-lifetime'
-import { DesktopRuntimeDisconnectedError } from '../shared/desktop-runtime-recovery'
+import {
+  DesktopRuntimeDisconnectedError,
+  DesktopRuntimeWriteNotSubmittedError
+} from '../shared/desktop-runtime-recovery'
 import { randomUUID } from 'node:crypto'
 import { desktopRuntimeInfoSchema, type DesktopRuntimeInfo } from './desktop-runtime-info'
 import { waitForRuntimeStopped } from './runtime-stop-confirmation'
@@ -19,12 +24,21 @@ import type { RuntimeDirectoryLease } from './runtime-ownership'
 const desktopInstanceId = randomUUID()
 import { createSessionEventHydrator } from '../shared/session-event-hydrator'
 import { createRuntimePayloadClient } from '../shared/runtime-payload-client'
-import { RUNTIME_PAYLOAD_CAPABILITY } from '../shared/runtime-payload-transfer'
+import {
+  MAX_RUNTIME_PAYLOAD_TRANSFERS,
+  RUNTIME_PAYLOAD_CAPABILITY,
+  RUNTIME_PAYLOAD_CHANNELS,
+  isRuntimePayloadDescriptor,
+  type RuntimePayloadOptions
+} from '../shared/runtime-payload-transfer'
+import { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../shared/package-attachment'
 import { desktopDatabaseStartupSchema, desktopStartupEventSchema } from './desktop-startup-contract'
 import type { DatabaseStartupState } from '../shared/database-startup'
 import type { DesktopLifecycleRequest } from './desktop-runtime-lifecycle'
 import type { UploadTransferProgress } from '../shared/uploads'
 import {
+  DESKTOP_HTML_DRAFT_UTF8_CAPABILITY,
+  desktopHtmlDraftArgs,
   desktopNativeRequestSchema,
   desktopNotificationViewSchema,
   desktopDocumentEventSchema,
@@ -52,10 +66,19 @@ import { connectToDesktopEndpoint, type DesktopEndpoint } from './desktop-connec
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 import { createLogger } from '@aipoch/diagnostics/node'
 
+function encodeHtmlDraft(value: unknown): unknown {
+  // Escaped JSON for larger strings can exceed the 16 MiB frame budget.
+  if (typeof value !== 'string' || value.length <= 2 * 1024 * 1024) return value
+  if (!value.isWellFormed() || Buffer.byteLength(value) > PACKAGE_INTRODUCTION_HTML_MAX_BYTES)
+    throw new ApplicationCommandError('invalid-command-arguments', 'Invalid HTML introduction.')
+  return new TextEncoder().encode(value)
+}
+
 const logger = createLogger('desktop-runtime-client')
 // Includes cancelled handlers from retired attachments until their real resources settle.
 const unsettledNativeHandlers = new Set<AbortController>()
 const MAX_UNSETTLED_NATIVE_HANDLERS = 64
+const MAX_SOCKET_BYTES = 16 * 1024 * 1024
 
 export type DesktopDeliveryFailure = {
   kind: 'event' | 'startup' | 'document' | 'upload'
@@ -133,7 +156,7 @@ export type DesktopRuntimeClient = Readonly<{
   processId(): number
   ownsRuntime(): boolean
   runtimeInfo(): DesktopRuntimeInfo
-  refreshControl(): Promise<DesktopRuntimeInfo>
+  refreshControl(signal?: AbortSignal): Promise<DesktopRuntimeInfo>
   waitForStopped(
     signal?: AbortSignal,
     requireCleanExit?: boolean,
@@ -145,11 +168,12 @@ export type DesktopRuntimeClient = Readonly<{
   ): Promise<RuntimeDirectoryLease>
   lifecycle(request: DesktopLifecycleRequest): Promise<unknown>
   loadSessionForEvent(request: { projectId: string; sessionId: string }): Promise<unknown>
-  invokeHost(channel: string, args?: readonly unknown[]): Promise<unknown>
+  invokeHost(channel: string, args?: readonly unknown[], signal?: AbortSignal): Promise<unknown>
   invoke(clientId: string, channel: string, args: readonly unknown[]): Promise<unknown>
   release(clientId: string): void
   notificationAction(token: string, action: 'clicked' | 'closed'): void
   notificationView(reason: 'view' | 'focus' | 'window-created', visibleSessionId?: string): void
+  resourceActivity?(state: { foreground: boolean; suspended: boolean }): void
   close(): void
   quit(options?: ServiceStopOptions): Promise<RuntimeDirectoryLease | undefined>
 }>
@@ -183,7 +207,13 @@ export async function connectDesktopRuntime(options: {
       client: ReturnType<typeof createRuntimePayloadClient>
     }
   >()
+  let activeTransfers = 0
+  const dynamicDownloads = new Map<string, string | undefined>()
   let supportsPayload = false
+  let supportsHtmlDraftUtf8 = false
+  let supportsResourceActivity = false
+  let supportsHostCancel = false
+  let lastResourceActivity: { foreground: boolean; suspended: boolean } | undefined
   let requestId = 0
   let channels: readonly string[] = []
   let cursor: { streamId: string; latestSequence: number } | undefined
@@ -252,15 +282,14 @@ export async function connectDesktopRuntime(options: {
       refreshing.reject(error)
       refreshing = undefined
     }
-    for (const request of pending.values())
-      request.reject(
-        new DesktopRuntimeDisconnectedError(
-          'Desktop connection lost. The result of a submitted operation is unknown; it will not be retried.',
-          { cause: error }
-        )
-      )
+    const disconnected = new DesktopRuntimeDisconnectedError(
+      'Desktop connection lost. The result of a submitted operation is unknown; it will not be retried.',
+      { cause: error }
+    )
+    for (const request of pending.values()) request.reject(disconnected)
     pending.clear()
-    for (const document of payloadClients.values()) document.controller.abort(error)
+    dynamicDownloads.clear()
+    for (const document of payloadClients.values()) document.controller.abort(disconnected)
     payloadClients.clear()
     for (const operation of native.values()) operation.abort()
     native.clear()
@@ -272,13 +301,19 @@ export async function connectDesktopRuntime(options: {
     5_000
   )
   timer.unref()
-  const send = (message: unknown, onSent?: () => void): void => {
+  const send = (message: unknown, onSent?: () => void, retryable = false): void => {
     if (closed || socket.readyState !== WebSocket.OPEN)
-      throw new DesktopRuntimeDisconnectedError('Desktop runtime is disconnected.', {
+      throw new DesktopRuntimeWriteNotSubmittedError('Desktop runtime is disconnected.', {
         cause: disconnectCause
       })
     const serialized = stringifyRpcJson(message)
-    if (socket.bufferedAmount + Buffer.byteLength(serialized) > 16 * 1024 * 1024) {
+    const frameBytes = Buffer.byteLength(serialized)
+    if (socket.bufferedAmount + frameBytes > MAX_SOCKET_BYTES) {
+      if (retryable && frameBytes <= MAX_SOCKET_BYTES)
+        throw new ApplicationCommandError(
+          'payload-capacity-busy',
+          'Desktop runtime send buffer is full.'
+        )
       throw new Error('Desktop runtime request exceeds the transport byte budget.')
     }
     socket.send(serialized, (error) => {
@@ -286,19 +321,148 @@ export async function connectDesktopRuntime(options: {
       else onSent?.()
     })
   }
-  const request = (frame: Record<string, unknown>): { id: number; response: Promise<unknown> } => {
-    if (pending.size >= 256) throw new Error('Too many pending desktop requests.')
+  const request = (
+    frame: Record<string, unknown>,
+    continuation = false
+  ): { id: number; response: Promise<unknown> } => {
+    // The runtime counts an abandoned request until its handler settles and closes the connection
+    // above 256, so abandoned requests keep their slot until their late response arrives.
+    const reserved = continuation
+      ? 0
+      : Math.min(activeTransfers + dynamicDownloads.size, MAX_RUNTIME_PAYLOAD_TRANSFERS)
+    if (pending.size + expiredRequests.size >= 256 - reserved)
+      throw new ApplicationCommandError(
+        'payload-capacity-busy',
+        'Too many pending desktop requests.'
+      )
     const id = ++requestId
-    const response = new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject })
-      try {
-        send({ ...frame, id })
-      } catch (error) {
-        pending.delete(id)
-        reject(error)
+    const response = Promise.withResolvers<unknown>()
+    const clientId = typeof frame.clientId === 'string' ? frame.clientId : undefined
+    const document = clientId === undefined ? undefined : payloadClients.get(clientId)
+    const mayPageDynamically =
+      frame.acceptPayload === 1 &&
+      !frame.transfer &&
+      typeof frame.channel === 'string' &&
+      !RUNTIME_PAYLOAD_CHANNELS.has(frame.channel)
+    pending.set(
+      id,
+      mayPageDynamically
+        ? {
+            reject: response.reject,
+            resolve: (value) => {
+              if (
+                (clientId === undefined ||
+                  (document && payloadClients.get(clientId) === document)) &&
+                isRuntimePayloadDescriptor(value)
+              )
+                dynamicDownloads.set(value.$payload.snapshotId, clientId)
+              response.resolve(value)
+            }
+          }
+        : response
+    )
+    try {
+      send({ ...frame, id }, undefined, continuation || frame.channel === 'sessions:save-session')
+    } catch (error) {
+      pending.delete(id)
+      throw error
+    }
+    return { id, response: response.promise }
+  }
+  const requestWithCancellation = (
+    frame: Record<string, unknown>,
+    signal?: AbortSignal,
+    continuation = false
+  ): Promise<unknown> => {
+    signal?.throwIfAborted()
+    const operation = request(frame, continuation)
+    if (!signal) return operation.response
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => signal.removeEventListener('abort', abort)
+      const settle = (callback: () => void): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        callback()
       }
+      const abort = (): void => {
+        if (settled) return
+        // A response already consumed this ID; its settlement is queued behind this listener.
+        if (!pending.delete(operation.id)) return
+        expiredRequests.add(operation.id)
+        if (supportsHostCancel)
+          try {
+            send({ kind: 'cancel', id: operation.id })
+          } catch {
+            // Disconnect handling owns transport errors and rejects the remaining requests.
+          }
+        settle(() => reject(signal.reason ?? new Error('Desktop host operation cancelled.')))
+      }
+      signal.addEventListener('abort', abort, { once: true })
+      operation.response.then(
+        (value) => settle(() => resolve(value)),
+        (error) => settle(() => reject(error))
+      )
+      if (signal.aborted) abort()
     })
-    return { id, response }
+  }
+  const payloadRequest = async (
+    frame: Record<string, unknown> & RuntimePayloadOptions,
+    signal?: AbortSignal
+  ): Promise<unknown> => {
+    const transfer = frame.transfer
+    if (!transfer || transfer.kind === 'upload') return requestWithCancellation(frame, signal)
+    const owner =
+      typeof frame.clientId === 'string'
+        ? payloadClients.get(frame.clientId)?.controller.signal
+        : signal
+    const deadline = Date.now() + 10_000
+    try {
+      for (;;) {
+        if (transfer.kind !== 'release') owner?.throwIfAborted()
+        let response: Promise<unknown>
+        try {
+          response = requestWithCancellation(
+            frame,
+            transfer.kind === 'release' ? undefined : signal,
+            true
+          )
+        } catch (error) {
+          if (
+            !(error instanceof ApplicationCommandError) ||
+            error.code !== 'payload-capacity-busy' ||
+            Date.now() >= deadline
+          )
+            throw error
+          await new Promise((resolve) => setTimeout(resolve, 25))
+          continue
+        }
+        return await response
+      }
+    } finally {
+      if (transfer.kind === 'release') dynamicDownloads.delete(transfer.snapshotId)
+    }
+  }
+  const invokePayload = async (
+    client: ReturnType<typeof createRuntimePayloadClient>,
+    channel: string,
+    args: readonly unknown[],
+    signal?: AbortSignal
+  ): Promise<unknown> => {
+    if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) return client.invoke(channel, args)
+    signal?.throwIfAborted()
+    activeTransfers++
+    const release = (): void => {
+      activeTransfers--
+    }
+    signal?.addEventListener('abort', release, { once: true })
+    try {
+      return await client.invoke(channel, args)
+    } finally {
+      signal?.removeEventListener('abort', release)
+      if (!signal?.aborted) release()
+    }
   }
   const boundedRequest = async (
     frame: Record<string, unknown>,
@@ -312,8 +476,7 @@ export async function connectDesktopRuntime(options: {
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => {
-              pending.delete(operation.id)
-              expiredRequests.add(operation.id)
+              if (pending.delete(operation.id)) expiredRequests.add(operation.id)
               reject(new Error('Desktop lifecycle acknowledgement timed out.'))
             },
             Math.max(0, deadlineAt - Date.now())
@@ -342,18 +505,18 @@ export async function connectDesktopRuntime(options: {
   const eventController = new AbortController()
   const eventPayloadClient = createRuntimePayloadClient({
     invoke: (_channel, args, payloadOptions) =>
-      request({
+      payloadRequest({
         kind: 'session-event-read',
         protocolVersion: WEB_RPC_PROTOCOL_VERSION,
         args,
         ...payloadOptions
-      }).response,
+      }),
     encode: stringifyRpcJson,
     decode: parseRpcJson,
     signal: () => eventController.signal
   })
   const eventHydrator = createSessionEventHydrator({
-    load: (request) => eventPayloadClient.invoke('sessions:load-one', [request]),
+    load: (request) => invokePayload(eventPayloadClient, 'sessions:load-one', [request]),
     deliver: (event) => deliver({ kind: 'event' }, () => options.onEvent(event)),
     onFailure: () =>
       deliver({ kind: 'event' }, () => {
@@ -404,6 +567,8 @@ export async function connectDesktopRuntime(options: {
         )
           throw new Error('The original Runtime configuration changed during control refresh.')
         runtimeInfo = next
+        if (supportsResourceActivity && lastResourceActivity)
+          send({ kind: 'resource-activity', ...lastResourceActivity })
         // Keep the existing event cursor, documents, native request IDs and pending requests.
         const completed = refreshing
         refreshing = undefined
@@ -417,6 +582,12 @@ export async function connectDesktopRuntime(options: {
         startupState = bootstrap.startup ?? { phase: 'ready' }
         runtimePid = bootstrap.pid
         supportsPayload = bootstrap.rpcCapabilities?.includes(RUNTIME_PAYLOAD_CAPABILITY) ?? false
+        supportsHtmlDraftUtf8 =
+          bootstrap.rpcCapabilities?.includes(DESKTOP_HTML_DRAFT_UTF8_CAPABILITY) ?? false
+        supportsResourceActivity =
+          bootstrap.rpcCapabilities?.includes('resource-activity-v1') ?? false
+        // Older runtimes reject unknown frames by closing the connection.
+        supportsHostCancel = bootstrap.rpcCapabilities?.includes('host-cancel-v1') ?? false
         channels = Object.freeze([...bootstrap.rpcChannels])
         cursor = bootstrap.eventStream
         runtimeInfo = desktopRuntimeInfoSchema.parse(
@@ -609,7 +780,7 @@ export async function connectDesktopRuntime(options: {
   const waitForStoppedEvidence = (
     signal?: AbortSignal,
     requireCleanExit = !runtimeInfo.lifetime,
-    timeoutMs = runtimeInfo.lifetime ? 20_000 : 15_000,
+    timeoutMs = runtimeInfo.lifetime ? LOCAL_SERVICE_STOP_BUDGET_MS : 15_000,
     deadlineAt = Date.now() + timeoutMs
   ): Promise<RuntimeDirectoryLease> => {
     return waitForRuntimeStopped({
@@ -651,7 +822,7 @@ export async function connectDesktopRuntime(options: {
   const waitForStopped = async (
     signal?: AbortSignal,
     requireCleanExit = !runtimeInfo.lifetime,
-    timeoutMs = runtimeInfo.lifetime ? 20_000 : 15_000
+    timeoutMs = runtimeInfo.lifetime ? LOCAL_SERVICE_STOP_BUDGET_MS : 15_000
   ): Promise<RuntimeDirectoryLease> => {
     if (!runtimeInfo.lifetime) return waitForStoppedEvidence(signal, requireCleanExit, timeoutMs)
     const deadlineAt = serviceStopDeadline(Date.now() + timeoutMs)
@@ -787,30 +958,51 @@ export async function connectDesktopRuntime(options: {
     }))
 
   return {
-    refreshControl: () => {
-      if (refreshing) return refreshing.promise
-      let resolve!: (value: DesktopRuntimeInfo) => void
-      let reject!: (error: Error) => void
-      const promise = new Promise<DesktopRuntimeInfo>((yes, no) => {
-        resolve = yes
-        reject = no
-      })
-      const timer = setTimeout(
-        () => fail(new Error('Desktop control refresh timed out.'), 'bootstrap-timeout'),
-        5000
-      )
-      refreshing = { promise, resolve, reject, timer }
-      try {
-        send({
-          kind: 'bootstrap',
-          desktopInstanceId: options.desktopInstanceId ?? desktopInstanceId
+    refreshControl: (signal) => {
+      if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Refresh cancelled.'))
+      let promise: Promise<DesktopRuntimeInfo>
+      if (!refreshing) {
+        let resolve!: (value: DesktopRuntimeInfo) => void
+        let reject!: (error: Error) => void
+        promise = new Promise<DesktopRuntimeInfo>((yes, no) => {
+          resolve = yes
+          reject = no
         })
-      } catch (error) {
-        clearTimeout(timer)
-        refreshing = undefined
-        reject(error as Error)
-      }
-      return promise
+        const timer = setTimeout(
+          () => fail(new Error('Desktop control refresh timed out.'), 'bootstrap-timeout'),
+          5000
+        )
+        refreshing = { promise, resolve, reject, timer }
+        try {
+          send({
+            kind: 'bootstrap',
+            desktopInstanceId: options.desktopInstanceId ?? desktopInstanceId
+          })
+        } catch (error) {
+          clearTimeout(timer)
+          refreshing = undefined
+          reject(error as Error)
+        }
+      } else promise = refreshing.promise
+      if (!signal) return promise
+      return new Promise<DesktopRuntimeInfo>((resolve, reject) => {
+        let settled = false
+        const cleanup = (): void => signal.removeEventListener('abort', abort)
+        const settle = (callback: () => void): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          callback()
+        }
+        const abort = (): void =>
+          settle(() => reject(signal.reason ?? new Error('Refresh cancelled.')))
+        signal.addEventListener('abort', abort, { once: true })
+        promise.then(
+          (value) => settle(() => resolve(value)),
+          (error) => settle(() => reject(error))
+        )
+        if (signal.aborted) abort()
+      })
     },
     commandNames: () => channels,
     startupState: () => startupState,
@@ -868,33 +1060,57 @@ export async function connectDesktopRuntime(options: {
           })
         )
     },
+    resourceActivity: (state) => {
+      lastResourceActivity = { ...state }
+      if (!closed && supportsResourceActivity) send({ kind: 'resource-activity', ...state })
+    },
     notificationAction: (token, action) => {
       if (!closed) send({ kind: 'notification-action', token, action })
     },
-    loadSessionForEvent: (request) => eventPayloadClient.invoke('sessions:load-one', [request]),
-    invokeHost: async (channel, args = []) =>
-      request({
-        kind: 'host-invoke',
-        protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-        channel,
-        args
-      }).response,
-    invoke: async (clientId, channel, args) => {
-      if (!channels.includes(channel))
-        throw new Error(`Desktop runtime command is unavailable: ${channel}`)
+    loadSessionForEvent: (request) =>
+      invokePayload(eventPayloadClient, 'sessions:load-one', [request]),
+    invokeHost: async (channel, args = [], signal) => {
       const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
         channel,
         args,
         payloadOptions
       ) =>
-        request({
+        payloadRequest(
+          {
+            kind: 'host-invoke',
+            protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+            channel,
+            args,
+            ...payloadOptions
+          },
+          signal
+        )
+      if (!supportsPayload) return invoke(channel, args)
+      const client = createRuntimePayloadClient({
+        invoke,
+        encode: stringifyRpcJson,
+        decode: parseRpcJson,
+        signal: () => signal ?? eventController.signal
+      })
+      return invokePayload(client, channel, args, signal)
+    },
+    invoke: async (clientId, channel, args) => {
+      if (!channels.includes(channel))
+        throw new Error(`Desktop runtime command is unavailable: ${channel}`)
+      if (supportsHtmlDraftUtf8) args = desktopHtmlDraftArgs(channel, args, encodeHtmlDraft)
+      const invoke: Parameters<typeof createRuntimePayloadClient>[0]['invoke'] = (
+        channel,
+        args,
+        payloadOptions
+      ) =>
+        payloadRequest({
           kind: 'invoke',
           protocolVersion: WEB_RPC_PROTOCOL_VERSION,
           clientId,
           channel,
           args,
           ...payloadOptions
-        }).response
+        })
       if (!supportsPayload) return invoke(channel, args)
       let document = payloadClients.get(clientId)
       if (!document) {
@@ -902,6 +1118,10 @@ export async function connectDesktopRuntime(options: {
         document = {
           controller,
           client: createRuntimePayloadClient({
+            onSavePayload: (identity, byteLength) =>
+              withSendAttempt(identity, identity, () =>
+                writeSendAttempt({ phase: 'save-payload', result: 'completed', byteLength })
+              ),
             invoke,
             encode: stringifyRpcJson,
             decode: parseRpcJson,
@@ -910,11 +1130,18 @@ export async function connectDesktopRuntime(options: {
         }
         payloadClients.set(clientId, document)
       }
-      return document.client.invoke(channel, args)
+      return invokePayload(document.client, channel, args)
     },
     release: (clientId) => {
-      payloadClients.get(clientId)?.controller.abort(new Error('Renderer document released.'))
+      payloadClients
+        .get(clientId)
+        ?.controller.abort(
+          new ApplicationCommandError('payload-caller-released', 'Renderer document released.')
+        )
       payloadClients.delete(clientId)
+      for (const [snapshotId, owner] of dynamicDownloads) {
+        if (owner === clientId) dynamicDownloads.delete(snapshotId)
+      }
       if (closed) return
       try {
         send({ kind: 'release', clientId })

@@ -1,7 +1,7 @@
 import { useLiteratureHost } from '../renderer-host'
 import type { LiteraturePreviewItem } from '../renderer-host'
 import { FileDropZone } from '@/components/FileDropZone'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import type { LiteratureDetailController } from '@aipoch/literature-library/client'
 import type {
@@ -32,6 +32,8 @@ export function LiteratureDetailOverview({
   smartView,
   items,
   selectedItem,
+  overviewRevision,
+  overviewBatchGenerating,
   completedReevaluation,
   collectionId,
   singleReevaluation,
@@ -63,6 +65,8 @@ export function LiteratureDetailOverview({
   smartView: SmartCollectionView | undefined
   items: LiteratureItemView[]
   selectedItem: LiteratureItemView
+  overviewRevision?: number
+  overviewBatchGenerating?: boolean
   completedReevaluation: ReturnType<typeof useLiteratureSmartReevaluation>['completedReevaluation']
   collectionId: string | undefined
   singleReevaluation: ReturnType<typeof useLiteratureSmartReevaluation>['singleReevaluation']
@@ -147,7 +151,11 @@ export function LiteratureDetailOverview({
           </p>
         </section>
       )}
-      <LiteratureBibliographicDetails selectedItem={selectedItem} />
+      <LiteratureBibliographicDetails
+        selectedItem={selectedItem}
+        overviewRevision={overviewRevision}
+        overviewBatchGenerating={overviewBatchGenerating}
+      />
       <section className="flex flex-wrap items-center justify-between gap-3 py-4">
         <h3 className="font-medium">{t('Citation discovery')}</h3>
         <div className="ml-auto flex shrink-0 gap-2">
@@ -234,7 +242,7 @@ export function LiteratureDetailOverview({
             </p>
           ) : null}
           {pdfError ? (
-            <ErrorNotice inline role="alert" tone="amber" description={pdfError} />
+            <Alert level="warning" variant="inline" role="alert" description={pdfError} />
           ) : null}
           <LiteratureAttachments
             readItem={detailController.read}

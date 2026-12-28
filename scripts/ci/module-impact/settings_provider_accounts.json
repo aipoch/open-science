@@ -12,6 +12,7 @@
     "src/main/settings/claude-shared-auth.test.ts",
     "src/main/settings/claude-shared-auth.ts",
     "src/main/settings/list-models.test.ts",
+    "src/main/settings/magpie-metadata-sync.test.ts",
     "src/main/settings/provider-accounts.test.ts",
     "src/main/settings/provider-auth-lifecycle.architecture.test.ts",
     "src/main/settings/provider-auth-lifecycle.test.ts",
@@ -47,7 +48,8 @@
       "src/main/settings/claude-isolated-auth.test.ts",
       "src/main/settings/claude-shared-auth.test.ts",
       "src/main/settings/validate.test.ts",
-      "src/main/settings/list-models.test.ts"
+      "src/main/settings/list-models.test.ts",
+      "src/main/settings/magpie-metadata-sync.test.ts"
     ],
     "contract": [
       "src/main/settings/service.providers.test.ts",

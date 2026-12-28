@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { proveNativeAnchoredLeafHeader, proveNativePeerScalarLeafHeader } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const token = (

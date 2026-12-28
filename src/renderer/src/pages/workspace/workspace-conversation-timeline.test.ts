@@ -59,6 +59,79 @@ const timelineIds = (
 ): string[] => createWorkspaceConversationTimeline(input, handoffEvents).map(({ id }) => id)
 
 describe('workspace conversation timeline', () => {
+  it.each(['completed', 'cancelled'] as const)(
+    'shows one denial notice for a %s turn without a final reply, even after a later turn',
+    (kind) => {
+      const input = session({
+        messages: [
+          message({
+            turnOutcome:
+              kind === 'completed'
+                ? { kind, settledAt: 400 }
+                : { kind, settledAt: 400, recovery: 'resume' }
+          }),
+          message({
+            id: 'preamble',
+            role: 'agent',
+            content: 'I will try to save this.',
+            responseToMessageId: 'prompt-1',
+            createdAt: 200
+          }),
+          message({ id: 'prompt-2', content: 'Hello', createdAt: 500 }),
+          message({ id: 'reply-2', role: 'agent', responseToMessageId: 'prompt-2', createdAt: 600 })
+        ],
+        activities: [
+          activity({ toolDisposition: 'declined' }),
+          activity({ id: 'tool-2', toolDisposition: 'declined', createdAt: 310 })
+        ]
+      })
+
+      expect(timelineIds(input)).toEqual([
+        'prompt-1',
+        'preamble',
+        'activity-group-tool-1',
+        'permission-denial-prompt-1',
+        'prompt-2',
+        'reply-2'
+      ])
+    }
+  )
+
+  it.each([
+    { title: 'a final reply', reply: { content: 'The operation was not performed.' } },
+    { title: 'a delivered file', reply: { content: '', artifactIds: ['artifact-1'] } },
+    { title: 'a running turn', running: true },
+    { title: 'a closed approval', disposition: 'permission-closed' as const },
+    { title: 'an unscoped denial', unscoped: true }
+  ])('omits the denial notice for $title', ({ reply, running, disposition, unscoped }) => {
+    const input = session({
+      status: running ? 'running' : 'idle',
+      agentPromptInFlight: running,
+      messages: [
+        message({ turnOutcome: { kind: 'completed', settledAt: 500 } }),
+        ...(reply
+          ? [
+              message({
+                id: 'reply-1',
+                role: 'agent',
+                responseToMessageId: 'prompt-1',
+                createdAt: 400,
+                ...reply
+              })
+            ]
+          : [])
+      ],
+      activities: [
+        activity({
+          promptMessageId: unscoped ? undefined : 'prompt-1',
+          toolDisposition: disposition ?? 'declined'
+        })
+      ]
+    })
+
+    expect(timelineIds(input)).not.toContain('permission-denial-prompt-1')
+  })
+
   it('avoids a full prompt-array scan for every completed turn', () => {
     const turnCount = 250
     const messages = Array.from({ length: turnCount }, (_, index) => [
@@ -112,7 +185,7 @@ describe('workspace conversation timeline', () => {
             kind: 'failed',
             settledAt: 600,
             error: 'The agent failed.',
-            errorReportable: true
+            failure: { category: 'internal' as const, diagnostics: {} }
           }
         }),
         message({
@@ -962,6 +1035,75 @@ describe('fork turn boundary', () => {
   })
 })
 
+describe('imported turn outcomes', () => {
+  const packageOrigin = {
+    importId: 'import-operation',
+    sourceProjectId: 'source-project',
+    sourceSessionId: 'source-session',
+    importedAt: 600,
+    manifestChecksum: 'a'.repeat(64)
+  }
+
+  it('keeps declined tool activity without a denial notice in imported history', () => {
+    const input = session({
+      packageOrigin,
+      messages: [message({ turnOutcome: { kind: 'completed', settledAt: 500 } })],
+      activities: [activity({ toolDisposition: 'declined' })]
+    })
+
+    expect(timelineIds(input)).toEqual(['prompt-1', 'activity-group-tool-1'])
+  })
+
+  it.each(['legacy', 'turn'] as const)(
+    'keeps an imported %s failure as history without changing its data',
+    (surface) => {
+      const error = 'Internal error: stream disconnected before completion'
+      const input = session({
+        packageOrigin,
+        status: surface === 'legacy' ? 'error' : 'idle',
+        error,
+        messages: [
+          message({
+            turnOutcome: surface === 'turn' ? { kind: 'failed', settledAt: 500, error } : undefined
+          }),
+          message({ id: 'answer', role: 'agent', status: 'error', sortIndex: 1 })
+        ]
+      })
+      const original = structuredClone(input)
+      expect(resolveCurrentTurnOutcomeItem(input)).toBeUndefined()
+      expect(createWorkspaceConversationTimeline(input)).toContainEqual(
+        expect.objectContaining({
+          type: 'turn-outcome',
+          promptMessageId: 'prompt-1',
+          outcome: expect.objectContaining({ kind: 'failed', error })
+        })
+      )
+      expect(input).toEqual(original)
+    }
+  )
+
+  it.each(['cancelled', 'interrupted'] as const)(
+    'does not offer live recovery for an imported %s turn',
+    (kind) => {
+      const input = session({
+        packageOrigin,
+        messages: [
+          message({
+            turnOutcome:
+              kind === 'cancelled'
+                ? { kind, settledAt: 500, recovery: 'resume' }
+                : { kind, settledAt: 500, recovery: 'resume', cause: 'connection-lost' }
+          })
+        ]
+      })
+      expect(resolveCurrentTurnOutcomeItem(input)).toBeUndefined()
+      expect(
+        createWorkspaceConversationTimeline(input).some(({ type }) => type === 'turn-outcome')
+      ).toBe(false)
+    }
+  )
+})
+
 describe('fork inherited turn outcomes', () => {
   const failed = { kind: 'failed', settledAt: 150, error: 'Provider failed' } as const
   const interrupted = {
@@ -989,6 +1131,33 @@ describe('fork inherited turn outcomes', () => {
       ],
       forkHeadMessageId: 'inherited-answer'
     })
+
+  it('shows a denial notice only for the turn run in the fork', () => {
+    const input = forkOf(interrupted, [
+      message({
+        id: 'new-prompt',
+        sortIndex: 4,
+        createdAt: 400,
+        turnOutcome: { kind: 'completed', settledAt: 600 }
+      })
+    ])
+    input.activities = [
+      activity({ promptMessageId: 'inherited-prompt', toolDisposition: 'declined' }),
+      activity({
+        id: 'new-tool',
+        promptMessageId: 'new-prompt',
+        toolDisposition: 'declined',
+        sortIndex: 5,
+        createdAt: 500
+      })
+    ]
+
+    const ids = timelineIds(input)
+    expect(ids).toContain('activity-group-tool-1')
+    expect(ids.filter((id) => id.startsWith('permission-denial-'))).toEqual([
+      'permission-denial-new-prompt'
+    ])
+  })
 
   it('presents an inherited failed latest turn only as a historical marker', () => {
     const input = forkOf(failed)
@@ -1155,6 +1324,18 @@ describe('settled turn process disclosure', () => {
       message({ id: 'progress-2', role: 'agent', responseToMessageId: 'prompt-1', sortIndex: 3.5 })
     )
     expect(groups(input).get('progress')?.messageCount).toBe(2)
+  })
+
+  it('keeps a group with a declined tool visible beside a collapsed turn process', () => {
+    const input = fixture()
+    input.activities = [
+      activity({ id: 'read', sortIndex: 2 }),
+      activity({ id: 'save', sortIndex: 3, toolDisposition: 'declined' })
+    ]
+
+    const result = groups(input)
+    expect(result.get('progress')?.itemIds).toEqual(['progress'])
+    expect(result.has('activity-group-read')).toBe(false)
   })
 
   it.each(['completed', 'failed'] as const)(

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { parsePdfStructureResult, type PdfStructureResult } from '../src/result.js'
 
 const { associateAdjacentFigure, associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 function inlineRasterParagraph(): ReturnType<typeof JSON.parse> {
   return {

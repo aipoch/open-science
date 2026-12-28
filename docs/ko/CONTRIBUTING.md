@@ -253,6 +253,6 @@ ci(review): unify automated AI reviews
 
 - `packages/`에는 독립 도메인 패키지와 네이티브 도우미가 있습니다. 격리 검증은 선언된 tarball을 깨끗한 소비자 환경에 설치합니다. 온라인 설치가 기본이며 `--offline`에는 완전한 캐시가 필요합니다. 안정 릴리스는 다섯 종류의 독립 CLI 압축 파일을 게시하며 npm 자동 게시도 아직 보류 중입니다.
 
-- de, es, fr, zh-Hans, zh-Hant, ja, ko, ru의 여덟 번역이 모두 필요합니다. 용어와 context 규칙은 [AGENTS.md](../../AGENTS.md)와 [용어집](../i18n-glossary.md)을 참조하세요.
+- de, es, fr, zh-Hans, zh-Hant, ja, ko, ru의 여덟 번역이 모두 필요합니다. 용어와 context 규칙은 [용어집](../i18n-glossary.md)을 참조하세요.
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

@@ -13,7 +13,7 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -490,6 +490,44 @@ describe('ManagedFileVersionService (SQLite + filesystem)', () => {
     }
   )
 
+  it.each([
+    { source: 'artifact' as const, ancestor: false },
+    { source: 'upload' as const, ancestor: false },
+    { source: 'artifact' as const, ancestor: true },
+    { source: 'upload' as const, ancestor: true }
+  ])(
+    'reads valid $source content through a configured root alias (ancestor: $ancestor) and rejects retargeting',
+    async ({ source, ancestor }) => {
+      const fixture = await createFixture(source)
+      outsideRoot = await mkdtemp(join(tmpdir(), 'managed-version-root-alias-'))
+      const alias = join(outsideRoot, 'selected')
+      const suffix = ancestor ? basename(storageRoot) : ''
+      await symlink(
+        ancestor ? dirname(storageRoot) : storageRoot,
+        alias,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      )
+      const options = { storageRoot: join(alias, suffix), getClient: () => Promise.resolve(client) }
+      const service = new ManagedFileVersionService(options)
+      const identity = { source, projectId: 'project-1', fileId: fixture.fileId }
+      const lease = await service.openLatest(identity)
+      try {
+        expect(Buffer.from(await lease.readRange(0, lease.size)).toString()).toBe('second\n')
+        await lease.verifyUnchanged()
+      } finally {
+        await lease.close()
+      }
+      expect(options.storageRoot).toBe(join(alias, suffix))
+
+      const other = join(outsideRoot, 'other')
+      await mkdir(join(other, suffix), { recursive: true })
+      await rm(alias, { recursive: true })
+      await symlink(other, alias, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(service.openLatest(identity)).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' })
+      expect(await readdir(join(other, suffix))).toEqual([])
+    }
+  )
+
   it('uses the Node version file operator when native managed-file support is unavailable', async () => {
     const fixture = await createFixture('artifact')
     const versionFileOperator = new NodeVersionFileOperator({ storageRoot })
@@ -645,6 +683,47 @@ describe('ManagedFileVersionService (SQLite + filesystem)', () => {
     ).resolves.toEqual(nextLiterature)
     await expect(provenance.getVersionLiterature(locator)).resolves.toEqual(request.literature)
 
+    const unchanged = {
+      ...request,
+      basedOnVersionId: next.version.id,
+      expectedHeadVersionId: next.version.id,
+      content: Buffer.from('reformatted citation document'),
+      literature: nextLiterature
+    }
+    // The head comparison still wins over the unchanged-content no-op.
+    await expect(
+      service.saveDerivedArtifactEdit({
+        ...unchanged,
+        expectedHeadVersionId: result.version.id,
+        operationId: 'citation-format-stale-head'
+      })
+    ).resolves.toMatchObject({ kind: 'conflict', actualHead: { id: next.version.id } })
+    await expect(
+      service.saveDerivedArtifactEdit({ ...unchanged, operationId: 'citation-format-unchanged' })
+    ).resolves.toMatchObject({
+      kind: 'noop',
+      version: { id: next.version.id },
+      headVersionId: next.version.id
+    })
+    await expect(
+      client.managedFileVersionWriteOperation.count({
+        where: {
+          operationId: { in: ['citation-format-stale-head', 'citation-format-unchanged'] }
+        }
+      })
+    ).resolves.toBe(0)
+    // Identical bytes with a different Literature manifest are still a publishable formatting edit.
+    const restyled = await service.saveDerivedArtifactEdit({
+      ...unchanged,
+      operationId: 'citation-format-restyled',
+      literature: { ...nextLiterature, locale: 'en-GB' }
+    })
+    expect(restyled).toMatchObject({ kind: 'created' })
+    if (restyled.kind !== 'created') throw new Error('Expected a restyled version.')
+    await expect(
+      provenance.getVersionLiterature({ ...locator, versionId: restyled.version.id })
+    ).resolves.toMatchObject({ locale: 'en-GB' })
+
     await client.artifactLiteratureManifest.update({
       where: { artifactVersionId: next.version.id },
       data: { checksum: '0'.repeat(64) }
@@ -652,6 +731,97 @@ describe('ManagedFileVersionService (SQLite + filesystem)', () => {
     await expect(
       provenance.getVersionLiterature({ ...locator, versionId: next.version.id })
     ).rejects.toThrow('Artifact Literature manifest is corrupt')
+  })
+
+  it.each(['artifact', 'upload'] as const)(
+    'publishes a %s binary edit with actor metadata and replays it idempotently',
+    async (source) => {
+      const fixture = await createFixture(source)
+      const service = new ManagedFileVersionService({
+        storageRoot,
+        getClient: () => Promise.resolve(client)
+      })
+      const content = Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0, 255, 128])
+      const request = {
+        source,
+        projectId: 'project-1',
+        fileId: fixture.fileId,
+        basedOnVersionId: fixture.versionIds[1],
+        expectedHeadVersionId: fixture.versionIds[1],
+        operationId: `binary-edit-${source}`,
+        content,
+        actor: 'agent' as const,
+        summary: 'setText x2',
+        opCount: 2
+      }
+      const result = await service.saveBinaryEdit(request)
+
+      if (result.kind !== 'created') throw new Error('Expected a created version.')
+      expect(result.replayed).toBe(false)
+      const operation = await client.managedFileVersionWriteOperation.findUniqueOrThrow({
+        where: { operationId: request.operationId }
+      })
+      expect(JSON.parse(operation.textFormatJson)).toEqual({
+        kind: 'binary-edit',
+        actor: 'agent',
+        summary: 'setText x2',
+        opCount: 2
+      })
+      const stored = await readFile(join(storageRoot, ...operation.contentStorageKey.split('/')))
+      expect(Uint8Array.from(stored)).toEqual(content)
+
+      await expect(service.saveBinaryEdit(request)).resolves.toMatchObject({
+        kind: 'created',
+        replayed: true,
+        version: { id: result.version.id }
+      })
+      await expect(service.saveBinaryEdit({ ...request, actor: 'user' })).rejects.toMatchObject({
+        code: 'OPERATION_REUSED'
+      })
+      const inspected = await service.inspect({
+        source,
+        projectId: 'project-1',
+        fileId: fixture.fileId
+      })
+      expect(inspected.headVersion).toMatchObject({ author: 'agent', summary: 'setText x2' })
+      expect(inspected.versions.find((version) => version.id === result.version.id)).toMatchObject({
+        author: 'agent',
+        summary: 'setText x2'
+      })
+    }
+  )
+
+  it('reports a head conflict and treats unchanged bytes as a no-op for binary edits', async () => {
+    const fixture = await createFixture('upload')
+    const service = new ManagedFileVersionService({
+      storageRoot,
+      getClient: () => Promise.resolve(client)
+    })
+    const base = {
+      source: 'upload' as const,
+      projectId: 'project-1',
+      fileId: fixture.fileId,
+      basedOnVersionId: fixture.versionIds[1],
+      actor: 'user' as const,
+      summary: 'setText x1',
+      opCount: 1
+    }
+    await expect(
+      service.saveBinaryEdit({
+        ...base,
+        expectedHeadVersionId: fixture.versionIds[0],
+        operationId: 'binary-conflict',
+        content: Uint8Array.from([1, 2, 3])
+      })
+    ).resolves.toMatchObject({ kind: 'conflict', actualHead: { id: fixture.versionIds[1] } })
+    await expect(
+      service.saveBinaryEdit({
+        ...base,
+        expectedHeadVersionId: fixture.versionIds[1],
+        operationId: 'binary-noop',
+        content: Buffer.from('second\n')
+      })
+    ).resolves.toMatchObject({ kind: 'noop', headVersionId: fixture.versionIds[1] })
   })
 
   it('creates a Node version file operator by default without a platform capability gate', async () => {

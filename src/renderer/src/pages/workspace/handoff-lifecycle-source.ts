@@ -1,17 +1,13 @@
-import type {
-  HandoffLifecycleEvent,
-  HandoffLifecycleEventSource,
-  HandoffRetryRequest,
-  HandoffTarget
+import {
+  compareHandoffEventOrder,
+  type HandoffLifecycleEvent,
+  type HandoffLifecycleEventSource,
+  type HandoffTarget
 } from '../../../../shared/handoff-lifecycle'
-import type {
-  CompletionHandoffLifecycleEvent,
-  CompletionHandoffCommand
-} from '../../../../shared/specialist'
+import type { CompletionHandoffLifecycleEvent } from '../../../../shared/specialist'
 
 type HandoffLifecycleApi = {
   getHandoffEvents(sessionId: string): Promise<readonly CompletionHandoffLifecycleEvent[]>
-  retryHandoff(request: CompletionHandoffCommand): Promise<unknown>
   onHandoffLifecycleEvent(listener: (event: CompletionHandoffLifecycleEvent) => void): () => void
 }
 
@@ -35,8 +31,10 @@ const toHandoffEvent = (event: CompletionHandoffLifecycleEvent): HandoffLifecycl
   id: event.id,
   sessionId: event.sessionId,
   sequence: event.sequence,
+  ...(event.commitOrder !== undefined ? { commitOrder: event.commitOrder } : {}),
   observedAt: event.observedAt,
   phase: event.phase,
+  ...(event.cancelled ? { cancelled: true } : {}),
   target: event.target === null ? { kind: 'main' } : { kind: 'specialist', name: event.target },
   provenance: {
     originatingTurnId: event.provenance.originatingTurnId,
@@ -67,13 +65,14 @@ const sameEvents = (
     (event, index) =>
       event.id === right[index]?.id &&
       event.sequence === right[index]?.sequence &&
+      event.commitOrder === right[index]?.commitOrder &&
       event.phase === right[index]?.phase
   )
 
 // Retained IPC snapshots close the gap before subscription; changed events keep the transcript live.
-// The only renderer command is a retry intent. Main remains responsible for validating it.
 class IpcHandoffLifecycleClient implements HandoffLifecycleEventSource {
   private readonly eventsBySession = new Map<string, readonly HandoffLifecycleEvent[]>()
+  private readonly loading = new Map<string, Map<string, CompletionHandoffLifecycleEvent>>()
   private readonly listeners = new Set<() => void>()
   private stopChangedListener: (() => void) | undefined
 
@@ -100,19 +99,21 @@ class IpcHandoffLifecycleClient implements HandoffLifecycleEventSource {
     const api = this.getApi()
     if (!api || typeof api.getHandoffEvents !== 'function') return
 
-    const retained = await api.getHandoffEvents(sessionId)
-    this.merge(sessionId, retained.map(toHandoffEvent))
-  }
-
-  async retry(request: HandoffRetryRequest): Promise<void> {
-    const api = this.getApi()
-    if (!api || typeof api.retryHandoff !== 'function')
-      throw new Error('Handoff lifecycle API is unavailable')
-    const event = [...this.getEvents(request.sessionId)]
-      .reverse()
-      .find((candidate) => candidate.provenance.originatingTurnId === request.originatingTurnId)
-    if (!event) throw new Error('The handoff is no longer available.')
-    await api.retryHandoff({ id: event.id, sessionId: request.sessionId })
+    const duringLoad = new Map<string, CompletionHandoffLifecycleEvent>()
+    this.loading.set(sessionId, duringLoad)
+    try {
+      const retained = await api.getHandoffEvents(sessionId)
+      if (this.loading.get(sessionId) !== duringLoad) return
+      const snapshot = new Map(retained.map((event) => [event.id, toHandoffEvent(event)]))
+      for (const event of duringLoad.values()) {
+        if (event.removed) snapshot.delete(event.id)
+        else if ((snapshot.get(event.id)?.sequence ?? -1) <= event.sequence)
+          snapshot.set(event.id, toHandoffEvent(event))
+      }
+      this.publish(sessionId, snapshot)
+    } finally {
+      if (this.loading.get(sessionId) === duringLoad) this.loading.delete(sessionId)
+    }
   }
 
   private ensureChangedListener(): void {
@@ -120,29 +121,20 @@ class IpcHandoffLifecycleClient implements HandoffLifecycleEventSource {
     const api = this.getApi()
     if (!api || typeof api.onHandoffLifecycleEvent !== 'function') return
     this.stopChangedListener = api.onHandoffLifecycleEvent((event) => {
-      if (event.removed) {
-        this.remove(event.sessionId, event.id)
-        return
-      }
-      this.merge(event.sessionId, [toHandoffEvent(event)])
+      const byId = new Map(this.getEvents(event.sessionId).map((entry) => [entry.id, entry]))
+      if ((byId.get(event.id)?.sequence ?? -1) > event.sequence) return
+      this.loading.get(event.sessionId)?.set(event.id, event)
+      if (event.removed) byId.delete(event.id)
+      else byId.set(event.id, toHandoffEvent(event))
+      this.publish(event.sessionId, byId)
     })
   }
 
-  private merge(sessionId: string, incoming: readonly HandoffLifecycleEvent[]): void {
+  private publish(sessionId: string, byId: Map<string, HandoffLifecycleEvent>): void {
     const current = this.getEvents(sessionId)
-    const byId = new Map(current.map((event) => [event.id, event]))
-    for (const event of incoming) byId.set(event.id, event)
-    const next = Array.from(byId.values()).sort((left, right) => left.sequence - right.sequence)
+    const next = Array.from(byId.values()).sort(compareHandoffEventOrder)
     if (sameEvents(current, next)) return
 
-    this.eventsBySession.set(sessionId, next)
-    for (const listener of this.listeners) listener()
-  }
-
-  private remove(sessionId: string, id: string): void {
-    const current = this.getEvents(sessionId)
-    const next = current.filter((event) => event.id !== id)
-    if (sameEvents(current, next)) return
     this.eventsBySession.set(sessionId, next)
     for (const listener of this.listeners) listener()
   }

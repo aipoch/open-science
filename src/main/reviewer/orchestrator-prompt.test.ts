@@ -16,16 +16,32 @@ const scope: TurnScope = {
 }
 
 describe('buildReviewerPrompt — isolated evidence access', () => {
-  it('advertises only MCP evidence tools and carries no Bash/Python bootstrap or bearer secret', () => {
+  it('uses the session tool list and asks for a structured submission', () => {
     const prompt = buildReviewerPrompt(scope, 'initial')
 
-    expect(prompt).toContain('read_turn')
-    expect(prompt).toContain('query_execution_log')
-    expect(prompt).toContain('read_artifact')
+    expect(prompt).toContain('If needed, use the session-local tool')
+    expect(prompt).toContain(
+      'Read the audited turn, apply the review rubric, and submit your checks through submit_findings.'
+    )
+    expect(prompt).not.toContain('call submit_findings once')
     expect(prompt).not.toContain('http://')
     expect(prompt).not.toContain('Bearer')
     expect(prompt).not.toContain('```python')
     expect(prompt).toContain('Do not use Bash')
+  })
+
+  it('lists work product versions separately from source documents', () => {
+    const sourceDocumentVersionIds = ['source-1']
+    const withProducts = buildReviewerPrompt(
+      { ...scope, artifactVersionIds: ['work-1'], sourceDocumentVersionIds },
+      'initial'
+    )
+    const withoutProducts = buildReviewerPrompt({ ...scope, sourceDocumentVersionIds }, 'initial')
+
+    expect(withProducts).toContain('Work product version IDs: work-1')
+    expect(withoutProducts).toContain('No work products in this turn.')
+    expect(withProducts).not.toContain('source-1')
+    expect(withoutProducts).not.toContain('source-1')
   })
 
   it('requires every fix-loop finding to be dispositioned by stable id', () => {

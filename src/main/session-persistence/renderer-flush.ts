@@ -19,7 +19,8 @@ export * from './flush-protocol'
 
 export const createElectronSessionPersistenceFlush = (
   getWindow: () => BrowserWindow | undefined,
-  timeoutMs = DEFAULT_RENDERER_FLUSH_TIMEOUT_MS
+  timeoutMs = DEFAULT_RENDERER_FLUSH_TIMEOUT_MS,
+  recoveryReopen?: () => boolean
 ): ((timeoutOverrideMs?: number) => Promise<RendererSessionPersistenceFlushOutcome>) => {
   return (timeoutOverrideMs) => {
     const window = getWindow()
@@ -29,6 +30,7 @@ export const createElectronSessionPersistenceFlush = (
         Boolean(window && !window.isDestroyed() && webContents && !webContents.isDestroyed()),
       sendRequest: (requestId) => {
         const request: SessionPersistenceFlushRequest = { requestId }
+        if (recoveryReopen?.()) request.recoveryReopen = true
         webContents?.send(SESSION_PERSISTENCE_FLUSH_REQUEST_CHANNEL, request)
       },
       onResponse: (listener) => {

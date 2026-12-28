@@ -5,7 +5,10 @@ import type { AgentFramework } from '../agent-framework/types'
 import { assertMainAgentSessionResumeAllowed } from './main-agent-process-ownership'
 import { AcpProviderSessionAdopter } from './provider-session-adopter'
 import { AcpProviderSessionCreator } from './provider-session-creator'
-import { AcpProviderSessionResumer } from './provider-session-resumer'
+import {
+  AcpProviderSessionResumer,
+  type AcpNotebookConnectionVerifier
+} from './provider-session-resumer'
 import type { AcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeOptions } from './runtime-contract'
 import type { AcpRuntimeLifecycleOwners } from './runtime-lifecycle-composition'
@@ -25,6 +28,7 @@ const composeAcpRuntimeProviderSessionOwners = (
   session: AcpRuntimeSessionOwners,
   lifecycle: AcpRuntimeLifecycleOwners,
   runtime: Readonly<{
+    verifyNotebookConnection?: AcpNotebookConnectionVerifier
     clearUserChoiceProvenanceForSession: (sessionId: string) => void
     releasePromptResourcesForSession: (sessionId: string) => void
   }>
@@ -64,11 +68,6 @@ const composeAcpRuntimeProviderSessionOwners = (
   const defaultProjectId = options.artifacts?.projectId || DEFAULT_UPLOAD_PROJECT_ID
   const updateCwd = (cwd: string): void => base.snapshotOwner.updateCwd(cwd)
   const emitState = (): void => session.publication.emitState()
-  const withOperation = <Result>(work: () => Promise<Result>): Promise<Result> => {
-    const barrier = lifecycle.modelChanges.barrier ?? base.connectionTransitions.barrier
-    if (barrier) return barrier.then(() => withOperation(work))
-    return base.generationActivity.withOperation(work)
-  }
   const capabilityPolicy =
     options.sessionCapabilityPolicy ?? CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
 
@@ -80,6 +79,7 @@ const composeAcpRuntimeProviderSessionOwners = (
     assertCurrentConnection,
     currentBackend: () => base.backendGeneration.current,
     registry: session.sessionRegistry,
+    ...(options.delegateSessions ? { delegateSessions: options.delegateSessions } : {}),
     reserveIdentity: (sessionId, startupGeneration) =>
       reserveIdentity(undefined, [sessionId], undefined, startupGeneration),
     capabilities: base.sessionCapabilities,
@@ -137,8 +137,9 @@ const composeAcpRuntimeProviderSessionOwners = (
   })
   const sessionDeletion = new AcpSessionDeletionWorkflow({
     registry: session.sessionRegistry,
-    withOperation,
+    withOperation: (work) => lifecycle.sessionCleanup.run(work),
     currentConnection,
+    currentGeneration: () => base.connectionResources.epoch,
     supportsSessionDelete: () => base.connectionResources.capabilities.delete,
     supportsSessionClose: () => base.connectionResources.capabilities.close,
     permission: session.permissionContext,
@@ -157,6 +158,7 @@ const composeAcpRuntimeProviderSessionOwners = (
     getSnapshot: () => session.publication.getSnapshot()
   })
   const providerSessionResumer = new AcpProviderSessionResumer({
+    verifyNotebookConnection: runtime.verifyNotebookConnection,
     defaultCwd: options.defaultCwd,
     defaultProjectId,
     currentCwd: () => base.snapshotOwner.cwd,
@@ -164,6 +166,8 @@ const composeAcpRuntimeProviderSessionOwners = (
     ensureConnected,
     assertCurrentConnection,
     assertResumeAllowed: options.spawnAgent ? undefined : assertMainAgentSessionResumeAllowed,
+    hasBridgeReasoningCheckpoint: (connection, providerSessionId, owner) =>
+      base.connectionResources.hasBridgeReasoningCheckpoint(connection, providerSessionId, owner),
     disconnectTimedOutConnection: async () => {
       if (session.sessionRegistry.entries(true).length === 0) {
         await lifecycle.connectionClose.disconnect(false)

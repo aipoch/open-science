@@ -1,3 +1,8 @@
+import {
+  checkResearchVideoHtml,
+  renderResearchVideoMp4,
+  readResearchVideoExportProgress
+} from './research-video/export-electron'
 import { configureOfficePreviewHost } from './office-preview/application-commands'
 import {
   createOfficePreviewFrameProcessResolver,
@@ -12,6 +17,7 @@ import { configureDesktopReviewer } from './reviewer/paged-preview-host'
 import { createReviewerElectronPagedContentResolver } from './reviewer/paged-preview-electron'
 import { app, BrowserWindow, dialog, shell, webContents, Notification } from 'electron'
 import { configureDesktopInteraction } from './desktop-interaction'
+import { canUseMacTaskNotifications } from './notifications/electron-wiring'
 
 export function installElectronInteraction(): void {
   configureOfficePreviewHost({
@@ -36,9 +42,15 @@ export function installElectronInteraction(): void {
     }),
     installPackageQuitGuard: (active, blocked) =>
       installSessionPackageQuitGuard(app, active, blocked),
-    notificationCtor: Notification,
+    notificationCtor:
+      process.platform !== 'darwin' || canUseMacTaskNotifications(app.isPackaged, process.execPath)
+        ? Notification
+        : undefined,
     hasFocusedWindow: () => BrowserWindow.getAllWindows().some((window) => window.isFocused()),
     hasWindow: () => BrowserWindow.getAllWindows().length > 0,
+    renderResearchVideo: renderResearchVideoMp4,
+    checkResearchVideoHtml,
+    researchVideoProgress: async (request) => readResearchVideoExportProgress(request),
     printConversationPdf,
     chooseFiles: dialog.showOpenDialog.bind(dialog),
     chooseSavePath: dialog.showSaveDialog.bind(dialog),

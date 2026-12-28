@@ -486,6 +486,27 @@ describe('Linux OS credentials through production bootstrap and access', () => {
     ).toBe('linux-secret-service')
   })
 
+  it.each([true, false])(
+    'rechecks the key after a missing default alias (key still present: %s)',
+    async (present) => {
+      respond(present)
+      native.run
+        .mockReturnValueOnce({
+          status: 0,
+          stdout: JSON.stringify({
+            type: 'aoao',
+            data: [['/org/freedesktop/secrets/item/key'], []]
+          })
+        })
+        .mockReturnValueOnce({ status: 0, stdout: JSON.stringify({ type: 'o', data: ['/'] }) })
+      const { selectStartupCredentialIdentity } = await import('./bootstrap')
+      const select = (): CredentialIdentity =>
+        selectStartupCredentialIdentity({ platform: 'linux', packaged: true })
+      if (present) expect(select()).toMatchObject({ backend: 'linux-secret-service', exists: true })
+      else expect(select).toThrow(/recovery/i)
+    }
+  )
+
   it.each(['missing', 'locked'])(
     'rejects an existing key with a %s default collection',
     async (state) => {
@@ -503,6 +524,7 @@ describe('Linux OS credentials through production bootstrap and access', () => {
       expect(() => selectStartupCredentialIdentity({ platform: 'linux', packaged: true })).toThrow(
         /recovery/i
       )
+      expect(native.run).toHaveBeenCalledTimes(state === 'missing' ? 4 : 3)
     }
   )
 

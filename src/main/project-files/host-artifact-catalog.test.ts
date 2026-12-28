@@ -12,6 +12,8 @@ import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { HostArtifactsService } from '../notebook/host-artifacts-service'
 import { UploadRepository } from '../uploads/repository'
 import { ManagedFileIndexRepository } from './repository'
+import { uploadProjectFile } from '../web-service/project-file-upload'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 
 const checksum = (value: string): string => createHash('sha256').update(value).digest('hex')
 
@@ -45,6 +47,127 @@ describe('ManagedFileIndexRepository host Artifact catalog', () => {
   afterEach(async () => {
     await client.$disconnect()
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('keeps a CLI upload available to Notebook after saving a Session without attachment messages', async () => {
+    await client.project.create({ data: { id: 'project-a', name: 'Project A' } })
+    const sourcePath = join(root, 'input.csv')
+    await writeFile(sourcePath, 'treatment,growth_cm\ncontrol,12\n')
+    const receipt = await uploadProjectFile(
+      { projectId: 'project-a', sessionId: 'session-a', sourcePath, requestId: 'upload-native-1' },
+      {
+        repository: new UploadRepository(root, { getClient: () => Promise.resolve(client) }),
+        withSessionMutation: async (_projectId, _sessionId, mutation) => mutation()
+      }
+    )
+    const session: PersistedChatSession = {
+      projectId: 'project-a',
+      id: 'session-a',
+      title: 'CLI upload',
+      cwd: root,
+      status: 'idle',
+      createdAt: 1,
+      updatedAt: 2,
+      filesRevision: 1,
+      messages: []
+    }
+    await repository.syncSession(session)
+    await repository.syncSession({ ...session, filesRevision: 2, updatedAt: 3 })
+    const service = new HostArtifactsService(
+      repository,
+      new ImmutableInputAuthority({
+        storageRoot: root,
+        managedFileVersions: new ManagedFileVersionService({
+          storageRoot: root,
+          getClient: () => Promise.resolve(client)
+        })
+      })
+    )
+    const path = await service.resolvePath(receipt.sourceVersionId, {
+      projectId: 'project-a',
+      sessionId: 'session-a'
+    })
+    await expect(readFile(path, 'utf8')).resolves.toBe('treatment,growth_cm\ncontrol,12\n')
+    await expect(
+      client.managedFileSessionSync.findUniqueOrThrow({
+        where: { projectId_sessionId: { projectId: 'project-a', sessionId: 'session-a' } }
+      })
+    ).resolves.toMatchObject({ uploadCount: 1 })
+
+    const token = await repository.softDeleteSession('project-a', 'session-a')
+    await repository.syncSession({ ...session, filesRevision: 3 })
+    await expect(
+      service.resolvePath(receipt.sourceVersionId, {
+        projectId: 'project-a',
+        sessionId: 'session-a'
+      })
+    ).rejects.toThrow('not found')
+    await expect(
+      client.managedFile.findFirstOrThrow({ where: { sourceFileId: receipt.sourceFileId } })
+    ).resolves.toMatchObject({ deleteOperationId: token })
+  })
+
+  it('keeps removal semantics for native uploads already owned by a conversation message', async () => {
+    await client.project.create({ data: { id: 'project-a', name: 'Project A' } })
+    const sourcePath = join(root, 'input.csv')
+    await writeFile(sourcePath, 'x\n1\n')
+    const receipt = await uploadProjectFile(
+      { projectId: 'project-a', sessionId: 'session-a', sourcePath, requestId: 'message-upload-1' },
+      {
+        repository: new UploadRepository(root, { getClient: () => Promise.resolve(client) }),
+        withSessionMutation: async (_projectId, _sessionId, mutation) => mutation()
+      }
+    )
+    const session: PersistedChatSession = {
+      projectId: 'project-a',
+      id: 'session-a',
+      title: 'Message upload',
+      cwd: root,
+      status: 'idle',
+      createdAt: 1,
+      updatedAt: 2,
+      filesRevision: 1,
+      messages: [
+        {
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Analyze this',
+          status: 'complete',
+          createdAt: 1,
+          updatedAt: 2,
+          eventIds: [],
+          uploads: [
+            {
+              id: receipt.sourceFileId,
+              versionId: receipt.sourceVersionId,
+              sessionId: 'session-a',
+              name: receipt.name,
+              originalName: receipt.name,
+              size: receipt.sizeBytes,
+              sha256: receipt.checksum
+            }
+          ]
+        }
+      ]
+    }
+    await repository.syncSession(session)
+    await expect(
+      client.managedFile.findFirstOrThrow({ where: { sourceFileId: receipt.sourceFileId } })
+    ).resolves.toMatchObject({ messageId: 'prompt-1' })
+    await repository.syncSession({ ...session, filesRevision: 2, messages: [] })
+    expect(
+      await repository.readHostArtifactCatalog({
+        projectId: 'project-a',
+        versionId: receipt.sourceVersionId
+      })
+    ).toEqual([])
+    await repository.syncSession({ ...session, filesRevision: 3, messages: [] })
+    expect(
+      await repository.readHostArtifactCatalog({
+        projectId: 'project-a',
+        versionId: receipt.sourceVersionId
+      })
+    ).toEqual([])
   })
 
   const createArtifactVersion = async (

@@ -52,7 +52,7 @@ it('renders a native JPX image instead of silently leaving its background', asyn
     await writeFile(input, pdf)
     const result = spawnSync(
       process.execPath,
-      [resolve('resources/literature-pdf-structure.mjs'), input, output, '1'],
+      [resolve('resources/runtime/structure.mjs'), input, output, '1'],
       { encoding: 'utf8', timeout: 15000 }
     )
     expect(result.status, result.stderr).toBe(0)

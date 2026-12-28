@@ -45,6 +45,7 @@ const reference = {
 window.api = {
   platform: 'win32',
   literature: {
+    overviewBatch: async () => null,
     onChanged: () => () => {},
     search: async ({ scope }: { scope: string }) => ({
       entries:
@@ -69,6 +70,10 @@ window.api = {
               ]
             : []
     }),
+    studySnapshot: async (request: { expectedSourceKey: string }) => ({
+      sourceKey: request.expectedSourceKey,
+      issue: 'not-generated' as const
+    }),
     get: async () => reference,
     sources: async () => [],
     jobs: async () => ({ jobs: [], summaries: [] }),
@@ -80,6 +85,7 @@ window.api = {
   }
 } as unknown as typeof window.api
 if (mode === 'folder-grant') {
+  let attempts = 0
   window.api = {
     platform: 'darwin',
     localFs: {
@@ -98,7 +104,7 @@ if (mode === 'folder-grant') {
       }),
       grantRoot: async () => {
         throw new Error(
-          'Notebook cleanup is incomplete; folder access changes are unavailable until cleanup is verified.\n'.repeat(
+          `Folder permissions could not be saved. Attempt ${++attempts}\n`.repeat(
             new URLSearchParams(location.search).has('longError') ? 30 : 1
           )
         )

@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import type { JournalDatabase, JournalStore } from '../src/index.js'
 import {
+  journalBundleSchema,
+  journalDatasetLabel,
+  journalDatasetSchema,
   journalIdentityFromItem,
   journalColumnKey,
   journalResultSchema,
@@ -1432,3 +1435,23 @@ it.each(['entries', 'resolve'] as const)(
     read.mockRestore()
   }
 )
+
+it('accepts scoped datasets while portable journal bundles retain their original shape', () => {
+  const local = { ...definition, id: 'dataset', revision: 1, count: 1, importedAt: 0 }
+  expect(journalDatasetSchema.parse(local)).toEqual(local)
+  const team = journalDatasetSchema.parse({
+    ...local,
+    source: 'team:aaaaaaaa:' + local.source,
+    displaySource: local.source,
+    scope: 'team'
+  })
+  expect(journalDatasetLabel(team)).toBe(journalDatasetLabel(local))
+  expect(
+    journalBundleSchema.safeParse({
+      format: 'open-science-journals',
+      version: 1,
+      dataset: { ...definition, scope: 'team' },
+      rows: [row()]
+    }).success
+  ).toBe(false)
+})

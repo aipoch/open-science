@@ -2,13 +2,13 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { nativeCrossPageProse } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-cross-page-prose.mjs')).href
+  pathToFileURL(resolve('resources/figure/cross-page-prose.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const line = (

@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { load as loadYaml } from 'js-yaml'
 
 import {
@@ -30,6 +30,27 @@ import { SKILL_IMPORT_LIMITS } from './import-limits'
 import type { FetchLike } from './github-import'
 
 const makeStorage = async (): Promise<string> => mkdtemp(join(tmpdir(), 'user-skills-'))
+
+// Exercise serialization and ZIP handling without parsing multi-megabyte YAML in every case.
+const smallDocumentLimits = {
+  ...SKILL_IMPORT_LIMITS,
+  maxFileBytes: 64 * 1024,
+  maxPreviewContentBytes: 4 * 1024
+}
+
+async function createRepoWithSmallDocumentLimits(): Promise<UserSkillRepository> {
+  vi.resetModules()
+  vi.doMock('./skill-import-limits', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('./skill-import-limits')>()),
+    SKILL_IMPORT_LIMITS: smallDocumentLimits
+  }))
+  onTestFinished(() => {
+    vi.doUnmock('./skill-import-limits')
+    vi.resetModules()
+  })
+  const { UserSkillRepository } = await import('./user-skill-repository')
+  return new UserSkillRepository(await makeStorage())
+}
 
 // Fake GitHub fetch returning one skill dir (SKILL.md + run.py) with controllable contents.
 const fakeFetch =
@@ -386,9 +407,8 @@ describe('UserSkillRepository', () => {
   })
 
   it('enforces the canonical SKILL.md body and persisted metadata budget', async () => {
-    const storage = await makeStorage()
-    const repo = new UserSkillRepository(storage)
-    const oversizedText = 'x'.repeat(SKILL_IMPORT_LIMITS.maxFileBytes)
+    const repo = await createRepoWithSmallDocumentLimits()
+    const oversizedText = 'x'.repeat(smallDocumentLimits.maxFileBytes)
 
     await expect(
       repo.createPersonal({
@@ -915,13 +935,14 @@ describe('UserSkillRepository', () => {
 
   it('previews a bundle without writing it, and flags an identical already-imported bundle', async () => {
     const repo = new UserSkillRepository(await makeStorage())
-    const zip = buildZip([
+    const entries = [
       {
-        path: 'my-bundle/SKILL.md',
+        path: 'SKILL.md',
         content: Buffer.from('---\nname: Bundled\ndescription: A test bundle.\n---\nbody')
       },
-      { path: 'my-bundle/scripts/run.py', content: Buffer.from('print(1)') }
-    ])
+      { path: 'scripts/run.py', content: Buffer.from('print(1)') }
+    ]
+    const zip = buildZip(entries.map((entry) => ({ ...entry, path: `my-bundle/${entry.path}` })))
 
     const preview = await repo.previewZip(zip)
     expect(preview).toEqual({
@@ -937,8 +958,12 @@ describe('UserSkillRepository', () => {
           subPath: 'my-bundle'
         }
       ],
-      skipped: []
+      skipped: [],
+      contentSha256: expect.stringMatching(/^[a-f0-9]{64}$/)
     })
+    const repacked = buildZip(entries)
+    expect(repacked).not.toEqual(zip)
+    expect((await repo.previewZip(repacked)).contentSha256).toBe(preview.contentSha256)
     // Preview writes nothing.
     expect(await repo.list()).toHaveLength(0)
 
@@ -974,8 +999,9 @@ describe('UserSkillRepository', () => {
   })
 
   it('bounds cumulative preview content without making later bundle skills unimportable', async () => {
-    const repo = new UserSkillRepository(await makeStorage())
-    const largeBody = Buffer.alloc(3 * 1024 * 1024, 0x61)
+    const repo = await createRepoWithSmallDocumentLimits()
+    const { maxPreviewContentBytes } = smallDocumentLimits
+    const largeBody = Buffer.alloc((maxPreviewContentBytes * 3) / 4, 0x61)
     const skillMd = (name: string): Buffer =>
       Buffer.concat([
         Buffer.from(`---\nname: ${name}\ndescription: Large preview\n---\n`),
@@ -1008,8 +1034,8 @@ describe('UserSkillRepository', () => {
   })
 
   it('omits oversized frontmatter fields from a still-importable bundle preview', async () => {
-    const repo = new UserSkillRepository(await makeStorage())
-    const oversizedDescription = 'x'.repeat(SKILL_IMPORT_LIMITS.maxPreviewContentBytes)
+    const repo = await createRepoWithSmallDocumentLimits()
+    const oversizedDescription = 'x'.repeat(smallDocumentLimits.maxPreviewContentBytes)
     const zip = buildZip([
       {
         path: 'large-frontmatter/SKILL.md',
@@ -1648,21 +1674,8 @@ describe('UserSkillRepository', () => {
     expect(await repo.list()).toEqual([])
   })
 
-  it('rejects a filesystem-equivalent path collision on case-insensitive volumes', async () => {
-    const storage = await makeStorage()
-
-    // Only meaningful where the filesystem folds case (macOS/Windows default). On a case-sensitive
-    // volume SKILL.md and skill.md are distinct files and coexist, so there is nothing to reject.
-    const probe = join(storage, 'CaseProbe')
-    await writeFile(probe, 'x')
-    const caseInsensitive = await stat(join(storage, 'caseprobe')).then(
-      () => true,
-      () => false
-    )
-    await rm(probe, { force: true })
-    if (!caseInsensitive) return
-
-    const repo = new UserSkillRepository(storage)
+  it('rejects case-equivalent file paths before importing', async () => {
+    const repo = new UserSkillRepository(await makeStorage())
     const collide: FetchLike = async (url: string) => {
       if (url.includes('/contents/')) {
         return {
@@ -1696,7 +1709,7 @@ describe('UserSkillRepository', () => {
     }
 
     await expect(repo.importFromGitHub(SKILL_URL, collide)).rejects.toThrow(
-      /[Cc]ollision|Conflicting/
+      'Duplicate file path in skill import: skill.md'
     )
     expect(await repo.list()).toEqual([])
   })

@@ -1,13 +1,17 @@
 import { patchCodexAcpAuthenticationStatusSource } from './codex-authentication-status'
 import { nodeRuntimeEnvironment } from '../node-process-host'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createReadStream, type Dirent } from 'node:fs'
 import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
   open,
   readFile,
   readdir,
@@ -21,7 +25,6 @@ import { arch as osArch } from 'node:os'
 import { dirname, join, posix, resolve, sep } from 'node:path'
 import { Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
 import { createGunzip } from 'node:zlib'
 
 import type { ClaudeInstallEvent, ClaudeInstallResult } from '../../shared/settings'
@@ -40,6 +43,7 @@ import {
   DEFAULT_REGISTRIES,
   defaultFetchJson,
   defaultFetchTarball,
+  describeManagedInstallError,
   downloadAndVerify,
   extractFileFromTgz,
   type FetchJson,
@@ -47,33 +51,42 @@ import {
 } from './managed-claude'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { stripCodexCredentialEnv } from './process-tree'
-import { onProcessTreeReaped, terminateProcessTree } from '../process-tree'
+import {
+  onProcessTreeReaped,
+  createPosixProcessTreeOwnership,
+  trackOwnedPosixProcessTree,
+  terminateProcessTree
+} from '../process-tree'
 import { toErrorMessage } from '../error-message'
-
-const execFileAsync = promisify(execFile)
+import {
+  runVerificationProcess,
+  VerificationProcessExitError
+} from '../update/verification-process'
 
 export const CODEX_ACP_VERSION = MINIMUM_CODEX_ACP_VERSION
 export const CODEX_VERSION = MANAGED_CODEX_VERSION
 
 const log = createLogger('managed-codex')
 const MAX_INITIALIZE_DIAGNOSTIC_CHARS = 4 * 1024
+// Match the existing Pi readiness budget; initialization contains metadata, not turn content.
+export const MAX_ACP_INITIALIZE_RESPONSE_CHARS = 256 * 1024
 
 export const CODEX_ACP_INTEGRITY =
-  'sha512-2eF1mbs1gTqkZJSLYOun/pFDx37sYa7W63HOPezC37b/R8AYms5O1nfQu8lrqFSGDrwDZkASVORymLcqjCNqyA=='
+  'sha512-/PBsd0H6URy4bhXhAeXqwb7RqctbXfNceRihAh6nDmn5HJ873uzoHvHxF45YmeWfgOKKRrNRLZjYsket2a7EsQ=='
 
 export const CODEX_INTEGRITIES: Readonly<Record<string, string>> = {
   'darwin-arm64':
-    'sha512-62/e4TZ34z93KK3FYIHmo/K88aH0JRPA8x7SAVBdK4iG9f9HPO2tsDrJcmOj9z6DrFpMvPEVymomCbYpqN+ylQ==',
+    'sha512-5fWH6qqUInACcRADIewjlnRxDb4QLe0uriwehiZz0+viuAAB8I+WWefqw4xwHvyKaxeiGX4uK56+vrgfvFk3FQ==',
   'darwin-x64':
-    'sha512-PscZvqKD4zlaSw1nM5Sh4lU1M+01sr4b3qzGx8pf+4OLyULg1z1yAyTR1c35C3t62H8DXy/14y7oazTR3JMMKA==',
+    'sha512-Vj5wXJPizKmrzNtnRNQf9PP6FJkG3iJU/UO3NE4WvkENZGoQfmImdwf4MVRI5NgwjSuC6LT0HbBRHPVVnwGHuw==',
   'linux-arm64':
-    'sha512-nEaBZT3ldrtqUNaBlvI+Y+fg+LbNCTsQjbUnl7Q45rl9vSSqHU2vRj1l6iJDwupZkrpeIJ/ClHIwxgMKv1SKHg==',
+    'sha512-w0ScAsBr9aZKtIFrh6HN6KU2yjKKeSCzYfbb7DB0Ccj4BYPzeZtUeQprbycLCwuX3AFQdbdjapmLho2iot74jQ==',
   'linux-x64':
-    'sha512-Eac8XlC0nCXSeUjDU9l8yLJ6P9evv1mO+AnvILoNwlegBC7B3AVXqJ05QcMhQX7RcJ3Lk2618ykCb2X2ui8VAQ==',
+    'sha512-CxDm3+D1cpbGJeHrdzINoG+3wn9BVncP4qpZaaNYkxe8iPtRJOYyCJnnPoVjWRIBvI9vPKbRoifsMSA5xDaUpw==',
   'win32-arm64':
-    'sha512-tFkxdrSXPUDQXXp3JwTxNOgI17RQcexyuaZTiNmL1A/UaVtVmVBNe+8cBk3r8b7dLpaoWFbjPwL7p5SBCrkLQg==',
+    'sha512-LWO1cyGlxbKgeUM7QJ1a6QMSsJi++3PqgIi6BmIUBoj/kzZqRIR69UDMQgeU/9izzJFYMSbwt++lHnUFyjQXlA==',
   'win32-x64':
-    'sha512-vgqs/VRXNwhLYMsZDgYfnRSXpRh5Nm782L8lacGskw86kOxbMaquvQKxkuZHUBrJA2XGcksB7rMUHy1XaCJgrA=='
+    'sha512-NS8Ps5oG5r19pCrMCUXwUqOui6odnUIoBlQkrjCJ+h1k6KiwCzC/+mI9d3nSZCqFoVONPBTmqyq8NYq3YaFGyA=='
 }
 
 export type ManagedCodexPlatform = {
@@ -854,29 +867,29 @@ const patchCodexAcpReviewerMcpSource = (source: string): string => {
 
 const CODEX_ACP_PROMPT_FAILURE_SOURCE =
   '    return createAgentTextMessageChunk(`${params.error.message}\n\n`);'
-const CODEX_ACP_PROMPT_FAILURE_REPLACEMENT = [
+const CODEX_ACP_PROMPT_FAILURE_GUARD = [
   '    if (!this.failure) {',
   '      this.failure = RequestError.internalError(',
   '        this.createTurnErrorData(params.error), params.error.message',
   '      );',
-  '    }',
-  CODEX_ACP_PROMPT_FAILURE_SOURCE
+  '    }'
 ].join('\n')
 
-// 1.6.2 records only auth/quota failures for clients without the AIR extension. Other terminal
-// errors become assistant prose followed by end_turn. Preserve the existing RequestError boundary
-// after the upstream current-turn/retry guards, without interpreting assistant text in the app.
+// Keep the failure on the rejected prompt. Retry and unrelated-turn notifications
+// have already been routed before this point in the pinned 1.6.2 handler.
 export const patchCodexAcpPromptFailureSource = (source: string): string => {
-  if (source.includes(CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)) return source
-  const matches = source.split(CODEX_ACP_PROMPT_FAILURE_SOURCE).length - 1
-  if (matches === 1) {
-    return source.replace(CODEX_ACP_PROMPT_FAILURE_SOURCE, CODEX_ACP_PROMPT_FAILURE_REPLACEMENT)
-  }
-  if (matches > 1 || source.includes('createErrorEvent(params)')) {
+  if (!source.includes('createErrorEvent(params)')) return source
+  const replacement = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n    return null;'
+  const previous = CODEX_ACP_PROMPT_FAILURE_GUARD + '\n' + CODEX_ACP_PROMPT_FAILURE_SOURCE
+  try {
+    return replaceAdapterFragment(
+      source,
+      source.includes(previous) ? previous : CODEX_ACP_PROMPT_FAILURE_SOURCE,
+      replacement
+    )
+  } catch {
     throw new Error('Pinned Codex ACP prompt-failure patch no longer matches the adapter bundle')
   }
-  // Small installation fixtures omit the error handler, like the usage-patch fixtures above.
-  return source
 }
 
 // The pinned adapter waits only for a successful compaction item. Capture the native turn as
@@ -954,21 +967,245 @@ export const patchCodexAcpCompactionSource = (source: string): string => {
   return source
 }
 
+// Match the release bundle exactly. A partially applied or ambiguous patch must never be installed.
+const replaceAdapterFragment = (source: string, before: string, after: string): string => {
+  const withoutApplied = source.replace(after, '')
+  if (
+    withoutApplied !== source &&
+    !withoutApplied.includes(after) &&
+    !withoutApplied.includes(before)
+  )
+    return source
+  if (withoutApplied === source && source.split(before).length === 2)
+    return source.replace(before, () => after)
+  throw new Error(`Codex ACP bundle changed near: ${before.trim().split('\n')[0]}`)
+}
+
+// 2.6 manages provider restarts and correlates compaction with its native turn. Preserve those
+// upstream paths. The app still needs startup catalogs, required Reviewer MCP, and per-call usage.
+const patchCodexAcp2 = (source: string): string => {
+  const startup = '  const hookConfig = prepareCodexHookConfig(config2);'
+  const spawn =
+    'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {'
+  const spawnEnd = '  attachLogs(codex);'
+  const spawnBody = `${spawn}
+  const spawnEnv = env ?? process.env;
+  let codex;
+  if (codexPath) {
+    codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, appServerStartupArgs, { env: spawnEnv }) : spawn(codexPath, appServerStartupArgs, { env: spawnEnv });
+  } else {
+    const bundledCodexPath = require2.resolve("@openai/codex/bin/codex.js");
+    codex = spawn(process.execPath, [bundledCodexPath, ...appServerStartupArgs], { env: spawnEnv });
+  }
+${spawnEnd}`
+  const initializeUsage = '    this.startTotal = startTotal;'
+  const acceptedUsage =
+    '    this.summedLast = this.summedLast === null ? { ...last } : combine(this.summedLast, last, (x, y) => x + y);'
+  const quota = '      quota: {\n        token_count: promptTokenUsage,'
+  const authEvent = `    if (this.isAuthenticationRequiredError(error62)) {
+      if (!params.willRetry && params.turnId === this.sessionState.currentTurnId) {
+        this.failure = RequestError.authRequired();
+      }
+      return null;
+    }
+    if (params.turnId !== this.sessionState.currentTurnId) {`
+  const turnFailure = `    if (turn.status === "failed" && this.isAuthenticationRequiredError(turn.error?.codexErrorInfo ?? null)) {
+      this.failure = RequestError.authRequired();
+      return;
+    }`
+  const errorFactory = `  openScienceTurnFailure(error) {
+    const data = this.createTurnErrorData(error);
+    return this.isAuthenticationRequiredError(error.codexErrorInfo) && (this.supportsTypedSessionFailures || !this.sessionState.authConfigured)
+      ? RequestError.authRequired(data, error.message)
+      : RequestError.internalError(data, error.message);
+  }`
+  // Codex may put the HTTP status in its message instead of codexErrorInfo.
+  // Normalize at the native boundary, before the adapter can emit that message as chat text.
+  const normalize401 = `  openScienceProvider401(error) {
+    if (!error) return error;
+    const status = this.getHttpStatusCode(error.codexErrorInfo);
+    let formatted401 = typeof error.message === "string" &&
+      error.message.startsWith("unexpected status 401 Unauthorized:") &&
+      error.message.endsWith("auth error code: invalid_api_key");
+    if (status == null && typeof error.message === "string" && error.message.startsWith("{")) {
+      try {
+        const body = JSON.parse(error.message);
+        formatted401 = body?.status === 401 && body.error?.code === "invalid_api_key";
+      } catch {
+        return error;
+      }
+    }
+    if (status !== 401 && !(status == null && formatted401)) return error;
+    return { ...error, message: "Authentication required", additionalDetails: null,
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } };
+  }`
+  // The active non-AIR error path used to echo its diagnostic, including in
+  // previously normalized installations. Match the complete pinned tail for each revision.
+  const quotaFailure = `    if (error62 === "usageLimitExceeded") {
+      this.failure = RequestError.internalError(
+        this.createTurnErrorData(params.error)
+      );
+    }`
+  const previous401 = `    if (this.getHttpStatusCode(error62) === 401) {
+      this.failure = this.openScienceTurnFailure(params.error);
+      return null;
+    }
+`
+  const recordFailure = '    this.failure ??= this.openScienceTurnFailure(params.error);'
+  const previousMark =
+    '    if (this.failure !== null) {\n      failuresShownAsMessages.add(this.failure);\n    }'
+  const previousEcho =
+    '    return createAgentTextMessageChunk(`${readableServiceErrorMessage(params.error.message)}\n\n`);'
+  const oldTail = [
+    (source.includes(previous401) ? previous401 : '') + quotaFailure,
+    ...(source.includes(recordFailure + '\n' + previousMark) ? [recordFailure] : []),
+    previousMark,
+    source.includes(previousMark + '\n    return null;') ? '    return null;' : previousEcho
+  ].join('\n')
+  const fragments = [
+    [
+      '  async createErrorEvent(params) {',
+      `${normalize401}
+  async createErrorEvent(params) {
+    params = { ...params, error: this.openScienceProvider401(params.error) };`
+    ],
+    [
+      '  async handleFailedTurn(turn) {',
+      '  async handleFailedTurn(turn) {\n    if (turn.error) turn = { ...turn, error: this.openScienceProvider401(turn.error) };'
+    ],
+    [
+      startup,
+      `${startup}
+  if (typeof config2?.model_catalog_json === "string") {
+    hookConfig.appServerStartupArgs.push(...configOverride("model_catalog_json", config2.model_catalog_json));
+  }`
+    ],
+    // Open-Science owns session titles. A second model call after a user's first turn
+    // can bill the provider and send the prompt through an unrelated helper thread.
+    [
+      '      sessionState.titleGen?.onTurnCompleted(promptText);',
+      '      // Session titles are managed by Open-Science.'
+    ],
+    [
+      'return { type: "chat-gpt", email: account?.type === "chatgpt" ? account.email ?? "" : "" };',
+      'if (account?.type === "chatgpt") return { type: "chat-gpt", email: account.email ?? "" };\n        throw error62;'
+    ],
+    [
+      '    const releaseRoutingCapture = this.captureTurnRoutings(params.threadId, (turnId, notification) => {\n      if (compactTurnId !== null) return;',
+      `    const releaseLegacyCompletion = this.captureCompactionCompletions(params.threadId, (event) => {
+      if (event.method === "thread/compacted" && (!event.params.turnId || event.params.turnId === compactTurnId)) resolveCompleted();
+    });
+    const releaseRoutingCapture = this.captureTurnRoutings(params.threadId, (turnId, notification) => {
+      if (compactTurnId !== null && turnId === compactTurnId && notification.method === "error" && notification.params.willRetry === false) {
+        rejectCompleted(RequestError.internalError(notification.params.error, notification.params.error.message));
+      }
+      if (compactTurnId !== null) return;`
+    ],
+    [
+      '      releaseRoutingCapture();\n      closed?.dispose();',
+      '      releaseRoutingCapture();\n      releaseLegacyCompletion();\n      closed?.dispose();'
+    ],
+    // The v1 standard renderer drops the structured compaction marker that's still
+    // present in its tool facts. Preserve it for live updates and history replay.
+    [
+      '      ...terminalInfo(facts4),\n      ...output2 === void 0 ? {} : this.outputChunk',
+      '      ...(facts4.contextCompaction ? { contextCompaction: facts4.contextCompaction } : {}),\n      ...terminalInfo(facts4),\n      ...output2 === void 0 ? {} : this.outputChunk'
+    ],
+    [spawnBody, spawnBody.replaceAll('{ env: spawnEnv }', '{ env: spawnEnv, windowsHide: true }')],
+    [
+      '[mcp.name, toCodexMcpServerConfig(mcp.server)]',
+      '[mcp.name, { ...toCodexMcpServerConfig(mcp.server), ...(mcp.name === "open-science-reviewer" ? { required: true } : {}) }]'
+    ],
+    // Native inputTokens already includes both cache categories. usage_update reports context
+    // consumption; PromptResponse.usage remains the latest request in mutually exclusive categories.
+    [
+      'used = this.sessionState.lastTokenUsage?.totalTokens;\n      size = this.sessionState.modelContextWindow;',
+      'used = params.tokenUsage.last.inputTokens;\n      size = this.sessionState.modelContextWindow;'
+    ],
+    [
+      'used = params.tokenUsage.last.totalTokens;\n      size = params.tokenUsage.modelContextWindow;',
+      'used = params.tokenUsage.last.inputTokens;\n      size = params.tokenUsage.modelContextWindow;'
+    ],
+    [
+      'function toTokenCount(usage) {\n  return {',
+      'function toTokenCount(usage) {\n  usage = { ...usage, cachedInputTokens: usage.cachedInputTokens ?? 0, cacheWriteInputTokens: usage.cacheWriteInputTokens ?? 0 };\n  return {'
+    ],
+    [initializeUsage, `${initializeUsage}\n    this.openScienceModelCalls = [];`],
+    [
+      acceptedUsage,
+      `    const delta = previous === null ? last : combine(total, previous, (x, y) => x - y);
+    const valid = (count) => TOKEN_COUNT_FIELDS.every((field) => Number.isSafeInteger(count[field]) && count[field] >= 0);
+    const increment = valid(delta) ? delta : last;
+    if (valid(increment) && TOKEN_COUNT_FIELDS.some((field) => increment[field] > 0)) {
+      this.openScienceModelCalls.push(increment);
+    }
+${acceptedUsage}`
+    ],
+    [
+      quota,
+      `      ...(promptTokenUsage !== null ? {
+        "${ACP_TURN_TOKEN_USAGE_META_KEY}": toPromptUsage(sessionState.promptTokenUsage.openScienceModelCalls.reduce((sum, call) => combine(sum, call, (a, b) => a + b), ZERO_TOKEN_COUNT)),
+        "${ACP_MODEL_TURN_COUNT_META_KEY}": sessionState.promptTokenUsage.openScienceModelCalls.length,
+        "${ACP_MODEL_CALL_USAGE_META_KEY}": sessionState.promptTokenUsage.openScienceModelCalls.map(toPromptUsage)
+      } : {}),
+${quota}`
+    ],
+    [
+      '    return usage === null ? null : toPromptUsage(usage);',
+      '    return usage === null || !sessionState.lastTokenUsage ? null : toPromptUsage(sessionState.lastTokenUsage);'
+    ],
+    // AIR clients receive typed session failures. Other v1 clients must receive a rejected prompt
+    // with the upstream diagnostics, including when the only failure arrives in turn/completed.
+    [
+      authEvent,
+      authEvent
+        .replace(
+          'if (this.isAuthenticationRequiredError(error62))',
+          'if (this.supportsTypedSessionFailures && this.isAuthenticationRequiredError(error62))'
+        )
+        .replace('RequestError.authRequired()', 'this.openScienceTurnFailure(params.error)')
+    ],
+    [
+      turnFailure,
+      `    if (turn.status === "failed") {
+      const error = turn.error ?? (this.terminalTurnError?.turnId === turn.id ? this.terminalTurnError.error : null);
+      if (!this.supportsTypedSessionFailures || this.isAuthenticationRequiredError(error?.codexErrorInfo ?? null)) {
+        this.failure ??= error ? this.openScienceTurnFailure(error) : RequestError.internalError(null, "Codex turn failed.");
+        return;
+      }
+    }`
+    ],
+    [oldTail, [quotaFailure, recordFailure, '    return null;'].join('\n')],
+    // All native turn failures leave this handler here, including completion-only
+    // and AIR authentication failures. v2 already reports them in its idle state.
+    [
+      '  getFailure() {\n    return this.failure;',
+      '  getFailure() {\n    if (this.failure) failuresShownAsMessages.add(this.failure);\n    return this.failure;'
+    ],
+    ['  createTurnErrorData(error62) {', `${errorFactory}\n  createTurnErrorData(error62) {`]
+  ] as const
+  let patched = patchCodexAcpSkillInputSource(patchCodexAcpAuthenticationStatusSource(source))
+  for (const [before, after] of fragments) patched = replaceAdapterFragment(patched, before, after)
+  return patched
+}
+
 export const ensureManagedCodexContextUsage = async (adapterPath: string): Promise<void> => {
   const source = await readFile(adapterPath, 'utf8')
-  const patched = patchCodexAcpReviewerMcpSource(
-    patchCodexAcpModelCatalogStartupSource(
-      patchCodexAcpSkillInputSource(
-        patchCodexAcpTurnUsageSource(
-          patchCodexAcpContextUsageSource(
-            patchCodexAcpPromptFailureSource(
-              patchCodexAcpCompactionSource(patchCodexAcpAuthenticationStatusSource(source))
+  const patched = source.includes('function prepareCodexHookConfig(config2) {')
+    ? patchCodexAcp2(source)
+    : patchCodexAcpReviewerMcpSource(
+        patchCodexAcpModelCatalogStartupSource(
+          patchCodexAcpSkillInputSource(
+            patchCodexAcpTurnUsageSource(
+              patchCodexAcpContextUsageSource(
+                patchCodexAcpPromptFailureSource(
+                  patchCodexAcpCompactionSource(patchCodexAcpAuthenticationStatusSource(source))
+                )
+              )
             )
           )
         )
       )
-    )
-  )
 
   if (patched === source) return
 
@@ -1054,6 +1291,7 @@ class TarSubtreeExtractor extends Writable {
   private remaining = 0
   private padding = 0
   private currentFile: FileHandle | undefined
+  private pendingWrite: Promise<void> | undefined
   private currentPath: string | undefined
   private currentMode = 0o644
   private entries = 0
@@ -1076,7 +1314,8 @@ class TarSubtreeExtractor extends Writable {
   ): Promise<void> {
     try {
       this.leftover = Buffer.concat([this.leftover, chunk])
-      await this.consume()
+      this.pendingWrite = this.consume()
+      await this.pendingWrite
       callback()
     } catch (error) {
       callback(error as Error)
@@ -1084,12 +1323,13 @@ class TarSubtreeExtractor extends Writable {
   }
 
   _destroy(error: Error | null, callback: (error?: Error | null) => void): void {
-    if (!this.currentFile) {
-      callback(error)
-      return
-    }
-
-    this.currentFile.close().then(() => callback(error), callback)
+    // Cancellation can arrive while mkdir/open/write is pending. Settle that work before closing
+    // so a late open cannot escape cleanup or keep the installation staging tree in use.
+    void (async () => {
+      await this.pendingWrite?.catch(() => undefined)
+      await this.currentFile?.close()
+      this.currentFile = undefined
+    })().then(() => callback(error), callback)
   }
 
   private outputPath(entryName: string): string | undefined {
@@ -1235,7 +1475,7 @@ export type InstallManagedCodexOptions = {
   // When Codex CLI is user-owned, update only the app-controlled adapter and verify it against this
   // existing binary. The caller keeps the user's persisted CLI path/version instead of replacing it.
   existingCodexPath?: string
-  registries?: string[]
+  registries?: readonly string[]
   platform?: ManagedCodexPlatform
   fetchJson?: FetchJson
   fetchTarball?: FetchTarball
@@ -1264,13 +1504,18 @@ export type ManagedCodexVersionSpawn = (
 
 const spawnManagedCodexVersion: ManagedCodexVersionSpawn = async (executable, args, options) => {
   try {
-    const { stdout } = await execFileAsync(executable, args, options)
+    const { stdout } = await runVerificationProcess(executable, [...args], {
+      signal: options.signal,
+      timeoutMs: options.timeout,
+      maxBytes: 1024 * 1024,
+      env: options.env,
+      shell: options.shell
+    })
     return { status: 0, stdout }
   } catch (error) {
-    const failure = error as { code?: string | number; stdout?: string }
     return {
-      status: typeof failure.code === 'number' ? failure.code : null,
-      stdout: typeof failure.stdout === 'string' ? failure.stdout : ''
+      status: error instanceof VerificationProcessExitError ? error.exitCode : null,
+      stdout: ''
     }
   }
 }
@@ -1357,23 +1602,28 @@ export const verifyManagedCodexPair: PairVerifier = async (
       clientInfo: { name: 'open-science-installer', version: '0.0.0' }
     }
   })
+  const ownership = createPosixProcessTreeOwnership({
+    ...stripCodexCredentialEnv(process.env),
+    ...nodeRuntimeEnvironment(),
+    CODEX_HOME: codexHome,
+    CODEX_PATH: codexPath,
+    NO_BROWSER: '1'
+  })
   const child = spawn(process.execPath, [adapterPath], {
     windowsHide: true,
+    detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: {
-      ...stripCodexCredentialEnv(process.env),
-      ...nodeRuntimeEnvironment(),
-      CODEX_HOME: codexHome,
-      CODEX_PATH: codexPath,
-      NO_BROWSER: '1'
-    }
+    env: ownership.env
   })
+  // Retain group ownership even if the adapter exits before the first ACP response.
+  if (process.platform !== 'win32') trackOwnedPosixProcessTree(child, ownership.token)
 
   let initialized = false
   let stdoutLineCount = 0
   let stdoutBuffer = ''
   let stderrOutput = ''
   let spawnError: Error | undefined
+  let initializeWriteError: Error | undefined
 
   // Reap the adapter AND its Codex app-server grandchild exactly once. Both the initialize handler (which
   // reaps early, while the parent is still alive so the descendant walk — taskkill /T on Windows, a ps
@@ -1415,6 +1665,16 @@ export const verifyManagedCodexPair: PairVerifier = async (
 
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (chunk: string) => {
+    if (spawnError || initialized) return
+    if (stdoutBuffer.length + chunk.length > MAX_ACP_INITIALIZE_RESPONSE_CHARS) {
+      stdoutBuffer = ''
+      spawnError = new Error('ACP initialize response exceeded its limit')
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
+      void reapTree()
+      return
+    }
     stdoutBuffer += chunk
     for (;;) {
       const newline = stdoutBuffer.indexOf('\n')
@@ -1469,12 +1729,15 @@ export const verifyManagedCodexPair: PairVerifier = async (
         spawnError = error
         finish(child.exitCode, child.signalCode)
       })
-      child.once('exit', finish)
-      child.stdin.write(`${initialize}\n`, (error) => {
-        if (!error) return
-        spawnError = error
-        finish(child.exitCode, child.signalCode)
-      })
+      // Reap promptly on exit, but wait for the pipes to close before judging the response.
+      child.once('exit', () => void reapTree())
+      child.once('close', finish)
+      // The adapter can close its input after answering. Drain stdout even when the write fails.
+      const recordWriteError = (error: Error | null | undefined): void => {
+        if (error) initializeWriteError ??= error
+      }
+      child.stdin.once('error', recordWriteError)
+      child.stdin.write(`${initialize}\n`, recordWriteError)
     }
   )
 
@@ -1482,9 +1745,8 @@ export const verifyManagedCodexPair: PairVerifier = async (
   // child's exit status/signal now reflect the kill, not a failure. spawnError also covers the timeout.
   if (spawnError || !initialized) {
     const stderr = sanitizeManagedCodexDiagnostic(stderrOutput)
-    const safeSpawnError = spawnError
-      ? sanitizeManagedCodexDiagnostic(spawnError.message)
-      : undefined
+    const failure = spawnError ?? initializeWriteError
+    const safeSpawnError = failure ? sanitizeManagedCodexDiagnostic(failure.message) : undefined
     log.error('ACP initialize check failed', {
       status: result.status,
       signal: result.signal,
@@ -1494,8 +1756,8 @@ export const verifyManagedCodexPair: PairVerifier = async (
       stderrTruncated: stderr.truncated,
       spawnError: safeSpawnError
         ? {
-            name: spawnError?.name,
-            code: errorCode(spawnError),
+            name: failure?.name,
+            code: errorCode(failure),
             message: safeSpawnError.text,
             truncated: safeSpawnError.truncated
           }
@@ -1619,7 +1881,7 @@ const installManagedCodexFiles = async (
   let lastError = 'no registries configured'
 
   for (const registry of registries) {
-    const scratch = await mkdtemp(join(dataRoot, '.codex-install-'))
+    const scratch = await createOwnedTemporaryDirectory(dataRoot, MANAGED_CODEX_INSTALL_PREFIX)
     const stagedRoot = join(scratch, 'runtime')
     const adapterTgz = join(scratch, 'adapter.tgz')
     const codexTgz = join(scratch, 'codex.tgz')
@@ -1746,10 +2008,11 @@ const installManagedCodexFiles = async (
         codexVersion
       }
     } catch (error) {
-      lastError = toErrorMessage(error)
+      lastError = describeManagedInstallError(error)
       if (signal?.aborted) return { result: { installId, ok: false, error: lastError } }
       if (reachedLocalInstall) {
         // Local install failure — do not attribute it to the registry or try the next one.
+        log.warn('managed Codex local install failed', { installId, error: lastError })
         onEvent({
           kind: 'log',
           installId,
@@ -1758,6 +2021,11 @@ const installManagedCodexFiles = async (
         })
         return { result: { installId, ok: false, error: lastError } }
       }
+      log.warn('managed Codex registry attempt failed', {
+        installId,
+        registry,
+        error: lastError
+      })
       onEvent({
         kind: 'log',
         installId,
@@ -1771,6 +2039,18 @@ const installManagedCodexFiles = async (
 
   return { result: { installId, ok: false, error: lastError } }
 }
+
+const MANAGED_CODEX_INSTALL_PREFIX = '.codex-install-'
+
+// Install scratch is `<dataRoot>/.codex-install-<pid>-XXXXXX`; its runtime is renamed out before
+// use, so nothing outside the installing process ever reads it. Startup reaps scratch whose owner
+// is gone; the current process and any live owner keep theirs. `codex-managed.backup-*` is NOT
+// swept: a crash between the two renames in replaceDirectory leaves it as the only copy of the
+// previous install, and failed restores retain it for manual recovery (uninstall removes it).
+export const sweepAbandonedManagedCodexInstalls = (dataRoot: string): Promise<string[]> =>
+  sweepOwnedTemporaryDirectories(dataRoot, [MANAGED_CODEX_INSTALL_PREFIX], {
+    legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+  })
 
 // Backups are always directories named `codex-managed.backup-<uuid>` (see replaceDirectory) —
 // match that exact shape so uninstall never deletes look-alike entries sharing the prefix.

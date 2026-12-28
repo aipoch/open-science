@@ -372,6 +372,10 @@ const referenceIds = (value: unknown): string[] => {
     : []
 }
 
+export const PACKAGE_RO_CRATE_MISMATCH = 'RO-Crate metadata does not match the Session package.'
+
+const diagnosticMembers = new Set(['README.md', 'session.json', 'records.json'])
+
 export const validatePackageRoCrateMetadata = async (
   directory: string,
   manifest: SessionPackageManifest,
@@ -384,7 +388,7 @@ export const validatePackageRoCrateMetadata = async (
     await readPackageJson(join(directory, PACKAGE_RO_CRATE_METADATA))
   )
   const invalid = (): never => {
-    throw new Error('RO-Crate metadata does not match the Session package.')
+    throw new Error(PACKAGE_RO_CRATE_MISMATCH)
   }
   if (!parsed.success) return invalid()
   const graph = new Map(parsed.data['@graph'].map((entity) => [entity['@id'], entity]))
@@ -434,6 +438,26 @@ export const validatePackageRoCrateMetadata = async (
   }
   for (const [id, file] of files) {
     const entity = graph.get(id)
+    if (diagnosticMembers.has(id)) {
+      if (!entity)
+        throw new Error(
+          `${PACKAGE_RO_CRATE_MISMATCH} File: ${id}; field: @id; expected: ${id}; actual: <missing>.`
+        )
+      for (const [field, expected, allowed] of [
+        ['sha256', file.checksum, /^[a-f0-9]{64}$/],
+        ['contentSize', file.sizeBytes, /^\d{1,20}$/]
+      ] as const) {
+        const actual = entity[field]
+        if (actual === expected) continue
+        const printable =
+          (typeof actual === 'string' || typeof actual === 'number') && allowed.test(String(actual))
+            ? String(actual)
+            : '<redacted or missing>'
+        throw new Error(
+          `${PACKAGE_RO_CRATE_MISMATCH} File: ${id}; field: ${field}; expected: ${expected}; actual: ${printable}.`
+        )
+      }
+    }
     if (
       !hasType(id, 'File') ||
       !reachable.has(id) ||

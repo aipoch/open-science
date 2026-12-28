@@ -1,6 +1,9 @@
+import { packageAttachmentReferenceSchema } from '../../../../shared/package-attachment'
 import { useState, type DragEventHandler } from 'react'
 import {
+  addPackageAttachmentToChat,
   FILE_MENTION_DRAG_TYPE,
+  PACKAGE_ATTACHMENT_DRAG,
   projectFileMentionTransfers,
   type ProjectFileMentionTransfer
 } from './project-file-mention-transfer'
@@ -29,6 +32,14 @@ export function useProjectFileMentionDrop({
     props: {
       onDragOverCapture: (event) => {
         if (disabled) return
+        if (event.dataTransfer.types.includes(PACKAGE_ATTACHMENT_DRAG)) {
+          event.preventDefault()
+          event.stopPropagation()
+          event.dataTransfer.dropEffect = 'copy'
+          setOver(true)
+          setError(false)
+          return
+        }
         if (!event.dataTransfer.types.includes(FILE_MENTION_DRAG_TYPE)) return
         event.preventDefault()
         event.stopPropagation()
@@ -46,6 +57,23 @@ export function useProjectFileMentionDrop({
       },
       onDropCapture: (event) => {
         if (disabled) return
+        if (event.dataTransfer.types.includes(PACKAGE_ATTACHMENT_DRAG)) {
+          event.preventDefault()
+          event.stopPropagation()
+          setOver(false)
+          try {
+            const ref = packageAttachmentReferenceSchema.parse(
+              JSON.parse(event.dataTransfer.getData(PACKAGE_ATTACHMENT_DRAG))
+            )
+            void addPackageAttachmentToChat(ref).then(
+              (ok) => setError(!ok),
+              () => setError(true)
+            )
+          } catch {
+            setError(true)
+          }
+          return
+        }
         if (!event.dataTransfer.types.includes(FILE_MENTION_DRAG_TYPE)) return
         event.preventDefault()
         event.stopPropagation()

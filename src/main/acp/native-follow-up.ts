@@ -2,6 +2,7 @@ import type { ContentBlock } from '@agentclientprotocol/sdk'
 
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { AcpConnectionCapabilities } from './connection-resource-owner'
+import { STEERING_IDLE_BEHAVIOR } from '../harness-acp/config'
 
 // Host compatibility layer for mid-turn Send now.
 //
@@ -21,9 +22,8 @@ import type { AcpConnectionCapabilities } from './connection-resource-owner'
 // without reconnecting. Idle `startedNewTurn` consumed the prompt, so the host treats
 // it as injected rather than resending.
 
-export const ACP_STEERING_METHOD = '_session/steering'
+export { ACP_STEERING_METHOD, STEERING_IDLE_BEHAVIOR } from '../harness-acp/config'
 export const CODEBUDDY_STEER_METHOD = 'session/steer'
-export const STEERING_IDLE_BEHAVIOR = 'promptRequired' as const
 export const OPENCODE_HTTP_FOLLOW_UP_NO_REPLY = true as const
 export const OPENCODE_HTTP_STEER_TIMEOUT_MS = 8_000
 export const ACP_STEERING_TIMEOUT_MS = 8_000
@@ -133,8 +133,9 @@ export const hasNativeFollowUpPayload = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): boolean =>
-  Boolean(input.text.trim()) || Boolean(input.hasAttachments) || Boolean(input.hasForcedSkills)
+  Boolean(input.text.trim() || input.hasAttachments || input.hasForcedSkills || input.hasReferences)
 
 export const resolveNativeFollowUpRoute = (input: {
   advertisedSteering: boolean
@@ -144,6 +145,7 @@ export const resolveNativeFollowUpRoute = (input: {
   text: string
   hasAttachments?: boolean
   hasForcedSkills?: boolean
+  hasReferences?: boolean
 }): NativeFollowUpRoute => {
   if (!hasNativeFollowUpPayload(input)) {
     return Object.freeze({ transport: 'unsupported', reason: 'empty-text' })
@@ -184,8 +186,10 @@ export const buildCodeBuddySteerParams = (
 ): CodeBuddySteerParams =>
   Object.freeze({ sessionId, contentBlocks: Object.freeze([...contentBlocks]) })
 
-export const parseCodeBuddySteer = (result: unknown): boolean =>
-  recordValue(result)?.steered === true
+export const parseCodeBuddySteer = (result: unknown): boolean | undefined => {
+  const steered = recordValue(result)?.steered
+  return typeof steered === 'boolean' ? steered : undefined
+}
 
 const dataUrl = (mimeType: string, data: string): string => `data:${mimeType};base64,${data}`
 

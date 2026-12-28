@@ -8,20 +8,18 @@ const { anonymousGroupedAxis } = await import(
   pathToFileURL(resolve('test/fixtures/grouped-symbol-axis.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeGroupedSymbolAxisCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-symbol-axis.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/symbol-axis.mjs')).href
 )
 const {
   nativePageTextPacketInventory,
   nativeTypedPlotPacketInventory,
   nativeGroupedAxisPacketInventory
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   nativeGroupedSymbolAxisCrop(f.args[0], f.figure, f.args[1], f.args[2], f.args[5], f.args[6])

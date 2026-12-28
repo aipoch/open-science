@@ -47,7 +47,10 @@ it('provides directional sorting, hiding and a cancellable anchored column edito
   fireEvent.change(await screen.findByRole('textbox', { name: 'Attribute name' }), {
     target: { value: 'Unsaved' }
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  const cancel = screen.getByRole('button', { name: 'Cancel' })
+  const footer = cancel.closest('[data-slot="popover-panel-footer"]')
+  expect(footer?.contains(screen.getByRole('button', { name: 'Save' }))).toBe(true)
+  fireEvent.click(cancel)
   expect(onSave).not.toHaveBeenCalled()
   await menu('Edit column')
   expect(

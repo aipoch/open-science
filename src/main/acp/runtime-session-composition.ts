@@ -1,5 +1,11 @@
 import { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
+import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { createLogger } from '@aipoch/diagnostics/node'
+import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
+import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
+import { opencodeStorageDir } from '../agent-framework/opencode'
+import { getAppClaudeConfigDir } from '../settings/provider-env'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
 import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../session-plan/guidance'
 import { SESSION_PLAN_FILE_SYSTEM_PROMPT_APPEND } from '../session-plan/plan-context-guidance'
@@ -9,6 +15,7 @@ import { AcpContextUsagePolicy } from './context-usage-policy'
 import { AcpDurableContinuationContextOwner } from './durable-continuation-context-owner'
 import { AcpElicitationOwner } from './elicitation-owner'
 import { AcpPermissionContext } from './permission-context'
+import type { PiPermissionContext, PiPermissionState } from './pi-permission-correlation'
 import { AcpPermissionWaitOwner } from './permission-wait-owner'
 import { ReviewerSessionOwner } from './reviewer-session-owner'
 import type { AcpRuntimeBaseOwners } from './runtime-base-composition'
@@ -23,6 +30,22 @@ import {
 } from './session-update-projector'
 
 const log = createLogger('acp')
+
+// ACP filesystem requests and native OpenCode reads must protect the same materialized
+// skills, provider credentials and runtime-specific directories, even for a broad cwd.
+export function runtimeProtectedReadRoots(options: AcpRuntimeOptions): readonly string[] {
+  const additional = options.additionalProtectedReadRoots ?? []
+  if (!options.artifacts) return additional
+  const root = options.artifacts.configRoot
+  return [
+    ...additional,
+    getAppClaudeConfigDir(root),
+    opencodeStorageDir(root),
+    codexStorageDir(root),
+    codexSubscriptionStorageDir(root),
+    codeBuddyStorageDir(root)
+  ]
+}
 
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRuntimeBaseOwners) => {
@@ -110,7 +133,17 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     }
   })
   const sessionRegistry: AcpSessionRegistry = new AcpSessionRegistry({
-    onAttachmentChanged: ({ appSessionId, attachment, aggregate }) => {
+    onAttachmentChanged: ({ appSessionId, attachment, aggregate, generation }) => {
+      recordResourceEvent(attachment ? 'session-attached' : 'session-detached', {
+        runtimeId: base.resourceRuntimeId,
+        // Teardown may already have superseded the connection. The retained attachment generation
+        // joins detach to its original attach without attributing it to the replacement epoch.
+        epoch: attachment ? base.connectionResources.epoch : undefined,
+        sessionId: appSessionId,
+        providerSessionId: attachment?.providerSessionId,
+        generation,
+        projectId: aggregate.snapshot().projectId
+      })
       const profile = aggregate.snapshot().permissionProfile
       if (attachment && profile) {
         permissionContext.setLivePermissionProfile(
@@ -126,7 +159,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         reviewerSessions.hasPendingSessionId(sessionId)
       )
       if (pendingReviewerCollision) {
-        return new Error(
+        return new ApplicationCommandError(
+          'session-in-use',
           `Primary session id collision with pending reviewer: ${pendingReviewerCollision}`
         )
       }
@@ -134,7 +168,10 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         reviewerSessions.hasActiveSessionId(sessionId)
       )
       return activeReviewerCollision
-        ? new Error(`Primary session id collision with reviewer: ${activeReviewerCollision}`)
+        ? new ApplicationCommandError(
+            'session-in-use',
+            `Primary session id collision with reviewer: ${activeReviewerCollision}`
+          )
         : undefined
     },
     removeStartupBlocker: (token) => base.generationActivity.releaseStartup(token)
@@ -168,14 +205,35 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
   })
   const durableContinuationContext = new AcpDurableContinuationContextOwner(
     options.permissionWait?.sessions,
-    options.permissionWait?.onContinuationSessionUpdated
+    options.permissionWait?.onContinuationSessionUpdated,
+    {
+      providerSessionId: (sessionId) =>
+        sessionRegistry.lookup(sessionId)?.attachment?.providerSessionId,
+      descriptor: () => {
+        const backend = base.backendGeneration.current
+        const target =
+          backend.framework.id === 'codex'
+            ? backend.modelRoute === 'codex-bridge'
+              ? 'codex-bridge'
+              : 'codex-response'
+            : backend.framework.id
+        return {
+          target,
+          ...(backend.context.window ? { contextWindow: backend.context.window } : {})
+        }
+      },
+      supportsImageInput: async () =>
+        base.backendGeneration.current.context.supportsImageInput ||
+        (await options.imageInputCompatibility?.isAvailable()) === true
+    }
   )
   const sandboxNetworkApprovalOwner =
     options.permissionWait?.networkApprovalOwner ??
     new SandboxNetworkApprovalOwner(
       options.permissionWait?.sessions,
       options.permissionWait?.onSessionUpdated,
-      options.permissionWait?.allowNetworkDomain
+      options.permissionWait?.allowNetworkDomain,
+      options.permissionWait?.allowNetworkDestination
     )
   const permissionWaitOwner = new AcpPermissionWaitOwner(
     options.permissionWait?.sessions,
@@ -188,9 +246,63 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
           )
       : undefined
   )
+  // This experimental path is reachable only for a registered Pi session. Every identity and
+  // capability comes from Main's live owners; an ACP message cannot supply this context.
+  const piPermissionContextFor = (
+    appSessionId: string,
+    expectedProviderSessionId?: string
+  ): PiPermissionContext | undefined => {
+    const attachment = sessionRegistry.lookup(appSessionId)?.attachment
+    if (
+      !attachment ||
+      (expectedProviderSessionId && attachment.providerSessionId !== expectedProviderSessionId)
+    ) {
+      return undefined
+    }
+    const providerSessionId = attachment.providerSessionId
+    const generation = attachment.generation
+    const readCurrent = (): PiPermissionState | undefined => {
+      const entry = sessionRegistry.lookup(appSessionId)
+      const currentAttachment = entry?.attachment
+      const scope = base.sessionInteractions.current(appSessionId)
+      const capability = base.sessionCapabilities.piPermissionCapabilitiesFor(appSessionId)
+      // Side chat turns are not Main messages and carry no prompt message id; their interaction
+      // sequence identifies the turn instead.
+      const promptMessageId =
+        scope?.kind !== 'prompt'
+          ? undefined
+          : (scope.promptMessageId ??
+            (capability?.role === 'side-chat' ? `side-chat-turn-${scope.sequence}` : undefined))
+      if (
+        !entry ||
+        !currentAttachment ||
+        currentAttachment.providerSessionId !== providerSessionId ||
+        currentAttachment.generation !== generation ||
+        String(entry.aggregate.snapshot().frameworkId) !== 'pi' ||
+        scope?.kind !== 'prompt' ||
+        !promptMessageId ||
+        !capability
+      )
+        return undefined
+      return {
+        appSessionId,
+        providerSessionId,
+        promptMessageId,
+        interactionSequence: scope.sequence,
+        capabilityRevision: capability.revision,
+        mcpServerNames: capability.mcpServerNames,
+        allowedToolIdentities: capability.allowedToolIdentities,
+        cancelled: base.sessionInteractions.isCancellationAccepted(scope)
+      }
+    }
+    const current = readCurrent()
+    return current ? { ...current, readCurrent } : undefined
+  }
   const permissionContext = new AcpPermissionContext({
     emitPermissionRequest: (request) => publication.publishPermissionRequest(request),
     routing: {
+      openCodeReadGateway: () => options.mcpHttpHost?.openCodeReadGateway,
+      protectedReadRoots: () => runtimeProtectedReadRoots(options),
       resolveAppSessionId: (sessionId) => sessionRegistry.resolveAppSessionId(sessionId),
       sessionSnapshot: (sessionId) => {
         const snapshot = sessionRegistry.lookup(sessionId)?.aggregate.snapshot()
@@ -228,10 +340,15 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       currentInteractionSequence: (sessionId) =>
         base.sessionInteractions.current(sessionId)?.sequence,
       mcpServerNamesFor: (sessionId) => base.sessionCapabilities.mcpServerNamesFor(sessionId),
+      webToolOperationFor: (sessionId, identity) =>
+        base.sessionCapabilities.webToolOperationFor(sessionId, identity),
+      piPermissionContextFor,
       authorizeRuntimeBindingAdmission: options.notebook?.authorizeRuntimeBindingAdmission,
       canOwnRuntimeBindingDecision: options.notebook?.canOwnRuntimeBindingDecision,
       shellRuntimeBindingFor: (sessionId) =>
         base.sessionCapabilities.shellRuntimeBindingFor(sessionId),
+      piReviewerPermissionContextFor: (sessionId) =>
+        reviewerSessions.piPermissionContextFor(sessionId),
       reviewerContextFor: (sessionId) => reviewerSessions.contextFor(sessionId),
       resolveReviewerPermission: (request) => reviewerSessions.resolvePermission(request),
       currentFramework: () => base.backendGeneration.current.framework,
@@ -239,6 +356,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     },
     conversationGrants: options.permissionGrantStore,
     permissionGrantRegistry: options.permissionGrantRegistry,
+    permissionProfileCeiling: options.permissionProfileCeiling,
     permissionGrantContext: options.permissionGrantContext,
     permissionWaitHooks: {
       persist: (candidate) => permissionWaitOwner.persist(candidate),
@@ -308,6 +426,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         rawInput: authorization.executionInput
       })
       if (!executionInvocationId) return
+      options.mcpHttpHost?.openCodeNotebookRoute?.authorize(authorization, executionInvocationId)
       publication.pushEvent({
         kind: 'tool',
         level: 'info',
@@ -342,7 +461,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       permissionContext.clearCorrelationsForSession(sessionId),
     currentSessionSetup: () => ({
       framework: base.backendGeneration.current.framework,
-      sessionOptions: base.backendGeneration.current.session.options
+      sessionOptions: base.backendGeneration.current.session.options,
+      supportsSessionClose: base.connectionResources.capabilities.close
     }),
     currentStartupGeneration: () => sessionRegistry.startupGeneration,
     isPrimarySessionIdClaimed: (sessionId) => sessionRegistry.isIdentityClaimed(sessionId),
@@ -368,12 +488,19 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       promptMessageIdForSession: (sessionId) => {
         const interaction = base.sessionInteractions.current(sessionId)
         return interaction?.kind === 'prompt' ? interaction.promptMessageId : undefined
+      },
+      provenanceForSession: (sessionId) => {
+        const interaction = base.sessionInteractions.current(sessionId)
+        return interaction?.kind === 'prompt' ? interaction.provenanceContext : undefined
       }
     },
     elicitation: elicitationOwner,
     permission: permissionContext
   })
   const sessionUpdateProjector = new AcpSessionUpdateProjector({
+    webToolOperationFor: (sessionId, identity) =>
+      base.sessionCapabilities.webToolOperationFor(sessionId, identity),
+    separateProviderNotices: options.separateProviderNotices,
     registry: sessionRegistry,
     contextUsage: base.contextUsageTracker,
     contextPolicy: contextUsagePolicy,
@@ -394,7 +521,9 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         tool: effect.tool,
         toolCallId: effect.toolCallId,
         sessionId: effect.sessionId,
-        reason: effect.reason
+        reason: effect.reason,
+        httpStatus: effect.httpStatus,
+        errorCode: effect.errorCode
       })
       toolFailureObserver?.(effect)
     }

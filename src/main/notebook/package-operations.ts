@@ -1,3 +1,4 @@
+import { isChildUnconfirmedError } from '@aipoch/environment'
 import type {
   EnvironmentCaptureTarget,
   EnvironmentStateTracker,
@@ -25,6 +26,7 @@ import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import type { RuntimeEnablement, RuntimeTargetReceipt } from '../../shared/notebook-runtime'
 import type { NotebookEnvironmentOperations } from './environment-operations'
 import { boundedFailureDiagnostic } from './failure-diagnostic'
+import { notebookLaneKey } from './lane-identity'
 import { effectiveMirrorAsync, type ProbeDeps } from './mirror-probe'
 import type { NotebookPackageAdmittedTarget } from './package-admission'
 import { NotebookPackageAdmissionOwner } from './package-admission'
@@ -56,7 +58,8 @@ type NotebookPackageOperationsOptions = {
   locale: string
   mirrorProbe?: ProbeDeps
   resolvePackageMirror?: () => PackageMirror | undefined | Promise<PackageMirror | undefined>
-  ensureRecovered: () => Promise<void>
+  ensureRecovered: (laneKey?: string) => Promise<void>
+  hasUnsettledKernelCleanup: (environment: string) => boolean | Promise<boolean>
   loadSession: (request: NotebookSessionRequest) => Promise<PackageSession>
   findSession: (sessionId: string) => PackageSession | undefined
   sessions: () => Iterable<PackageSession>
@@ -104,6 +107,7 @@ type NotebookPackageOperationsOptions = {
     resolvedInterpreter: NotebookSessionResolvedInterpreter | undefined,
     runtimeRoot: string
   ) => EnvironmentCaptureTarget
+  invalidateDiscovery?: (language: NotebookLanguage) => void
 }
 
 const defaultEnvironment = (language: NotebookLanguage): string =>
@@ -156,6 +160,13 @@ class NotebookPackageOperations {
           target.environmentName,
           target.binding
         ).required,
+      recheckProcessOwnership: async (target) =>
+        (await options.hasUnsettledKernelCleanup(target.environmentName))
+          ? packageOperationFailure(
+              new Error('Notebook processes using this environment could not be stopped.'),
+              target.receipt
+            )
+          : undefined,
       runtimeRepair: options.runtimeRepair,
       blockUnconfirmedChild: ({ repairRuntimeId, journalTarget }) => {
         options.recovery.markRuntimeLiveUnconfirmed(repairRuntimeId)
@@ -165,8 +176,11 @@ class NotebookPackageOperations {
   }
 
   async inspect(request: InspectPackagesRequest): Promise<InspectPackagesResult> {
-    await this.options.ensureRecovered()
     const session = await this.options.loadSession(request)
+    // Package inspection is read-only and does not claim a persistent kernel process. Scope
+    // recovery to this Session so an unresolved receipt in another lane cannot block metadata
+    // inspection while exact kernel admission remains fenced by the executor.
+    await this.options.ensureRecovered(notebookLaneKey(session.lane))
     const binding = session.runtimeBinding(request.language)
     const environmentName =
       binding?.source === 'managed' && binding.envName
@@ -246,7 +260,11 @@ class NotebookPackageOperations {
     }
   }
 
-  async manage(request: InstallRequest, signal?: AbortSignal): Promise<InstallResult> {
+  async manage(
+    request: InstallRequest,
+    signal?: AbortSignal,
+    onUnconfirmedChild?: (error: unknown) => void
+  ): Promise<InstallResult> {
     signal?.throwIfAborted()
     const resolution = await this.admission.resolveTarget(request)
     try {
@@ -265,6 +283,7 @@ class NotebookPackageOperations {
         },
         signal
       )
+      this.options.invalidateDiscovery?.(request.language)
       if (result.needsRestart && request.language === 'r') {
         if (admission.target.binding?.source === 'external') {
           const runtimeId = admission.target.binding.runtimeId
@@ -291,6 +310,7 @@ class NotebookPackageOperations {
           : admission.target.environmentName
       return { ...result, environmentName, target: admission.target.receipt }
     } catch (error) {
+      if (isChildUnconfirmedError(error)) onUnconfirmedChild?.(error)
       return packageOperationFailure(error, resolution.receipt)
     }
   }

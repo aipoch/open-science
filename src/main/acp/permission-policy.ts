@@ -1,5 +1,6 @@
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
-import { isAbsolute, relative, resolve } from 'node:path'
+import { lstatSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 import type {
   PermissionAutoReviewStrategy,
@@ -15,6 +16,7 @@ import {
 import { extractProviderToolName } from './runtime-events'
 import {
   APP_AUTO_OPERATION_IDENTITIES,
+  IMAGE_MCP_TOOL_IDENTITIES,
   classifyAppAutoOperation,
   type AutoOperationDecision
 } from './auto-operation-policy'
@@ -25,6 +27,8 @@ import {
 } from '../agent-framework/app-mcp-names'
 
 type PermissionPolicyContext = {
+  // Classification from the authenticated OpenCode hook, never from ACP arguments.
+  openCodeLocalRead?: boolean
   // Main-only handoff to the Notebook execution owner's per-code gate. Never read from tool input.
   notebookHostAdmission?: boolean
   // Separate main-only handoff to the validated Runtime binding boundary.
@@ -37,6 +41,7 @@ type PermissionPolicyContext = {
   permissionGrantSessionId?: string
   modelRoute?: import('../agent-framework/types').AgentModelRoute
   frameworkId?: AgentFrameworkId
+  hostWebOperation?: 'search' | 'fetch'
   shellDialect?: CommandShellDialect
   notebookShellRuntime?: ShellRuntimeBinding['kind']
   notebookShellRuntimeQualifier?: string
@@ -104,6 +109,7 @@ const CODEX_MCP_TOOL_PREFIX = 'mcp.'
 const MCP_PROVIDER_LEAF_ALIASES: Record<string, Readonly<Record<string, string>>> = {
   'open-science-notebook': { execute: 'notebook_execute' },
   'open-science-artifacts': { write: 'write_artifact_file' },
+  'open-science-images': { write: 'generate_image' },
   'open-science-activity': { begin_activity_group: 'begin_activity_group' }
 }
 
@@ -169,17 +175,89 @@ const isMcpTool = (
   )
 }
 
-// Conservative cross-model fallback used only when the Agent does not advertise native auto review.
+// Native writes do not use the ACP filesystem. Recheck on every automatic decision,
+// including when a pending request is reconsidered after a profile change.
+function isPhysicalCodeBuddyTarget(path: string, cwd: string, create: boolean): boolean {
+  if (path.split(/[\\/]/).includes('..')) return false
+  try {
+    const workspace = realpathSync.native(cwd)
+    const parent = realpathSync.native(dirname(path))
+    if (!isWithinWorkspace(parent, workspace)) return false
+    const target = lstatSync(path, { throwIfNoEntry: false })
+    // lstat sees dangling links as links. Only Write may create a new leaf.
+    if (!target) return create
+    return (
+      target.isFile() &&
+      target.nlink === 1 &&
+      isWithinWorkspace(realpathSync.native(path), workspace)
+    )
+  } catch {
+    return false
+  }
+}
+
+// CodeBuddy omits ACP kind and locations for native writes. Use its exact adapter identity
+// and a single unambiguous destination only for Auto.
+const isCodeBuddyWorkspaceEdit = (
+  call: RequestPermissionRequest['toolCall'],
+  name: 'Write' | 'Edit',
+  cwd: string
+): boolean => {
+  if (call.kind != null && call.kind !== 'edit') return false
+  if (
+    call._meta?.claudeCode != null ||
+    [call._meta?.toolName, call._meta?.tool_name, 'name' in call ? call.name : undefined].some(
+      (alias) => alias != null && alias !== name
+    )
+  )
+    return false
+  const raw = call.rawInput
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const input = raw as Record<string, unknown>
+  const path = input.file_path
+  if (
+    typeof path !== 'string' ||
+    !isAbsolute(path) ||
+    path.includes('\0') ||
+    !isWithinWorkspace(path, cwd) ||
+    resolve(path) === resolve(cwd) ||
+    call.locations?.some((location) => resolve(cwd, location.path) !== resolve(path))
+  )
+    return false
+  if (name === 'Write')
+    return (
+      typeof input.content === 'string' &&
+      Object.keys(input).length === 2 &&
+      isPhysicalCodeBuddyTarget(path, cwd, true)
+    )
+  return (
+    typeof input.old_string === 'string' &&
+    typeof input.new_string === 'string' &&
+    (input.replace_all === undefined || typeof input.replace_all === 'boolean') &&
+    Object.keys(input).every((key) =>
+      ['file_path', 'old_string', 'new_string', 'replace_all'].includes(key)
+    ) &&
+    isPhysicalCodeBuddyTarget(path, cwd, false)
+  )
+}
+
+// Conservative cross-model fallback used when the host owns Auto review.
 // It never interprets model prose or shell source. Only explicitly located, workspace-contained
 // read/search/edit operations and side-effect-free thinking can pass without user review.
 const canConservativelyAutoApprove = (
   params: RequestPermissionRequest,
   cwd: string | undefined,
-  mcpServerNames: readonly string[] = []
+  mcpServerNames: readonly string[] = [],
+  frameworkId?: AgentFrameworkId
 ): boolean => {
   const { kind, locations } = params.toolCall
 
   if (isMcpTool(params, mcpServerNames)) return false
+  if (frameworkId === 'codebuddy') {
+    const tool = params.toolCall._meta?.['codebuddy.ai/toolName']
+    if (tool === 'Write' || tool === 'Edit')
+      return !!cwd && isCodeBuddyWorkspaceEdit(params.toolCall, tool, cwd)
+  }
   if (kind === 'think') return true
   if (!cwd || !locations || locations.length === 0) return false
   if (kind !== 'read' && kind !== 'search' && kind !== 'edit') return false
@@ -321,7 +399,25 @@ const LIBRARY_AUTO_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
   'open-science-library/acquire_pdf',
   'open-science-literature/read_document',
   'open-science-literature/list_pdf_elements',
-  'open-science-literature/read_pdf_element'
+  'open-science-literature/read_pdf_element',
+  'open-science-literature/list_pdf_annotations',
+  'open-science-literature/locate_pdf_annotation_target',
+  'open-science-literature/create_pdf_annotation',
+  'open-science-pptx/read_pptx_outline',
+  'open-science-pptx/propose_pptx_operations'
+])
+
+export const isSchedulePermissionTool = (identity: string | undefined): boolean =>
+  identity === 'open-science-schedule/list_schedules' ||
+  identity === 'open-science-schedule/create_schedule' ||
+  identity === 'open-science-schedule/manage_current_schedule' ||
+  identity === 'open-science-schedule/update_schedule' ||
+  identity === 'open-science-schedule/close_schedule'
+
+const LIBRARY_READ_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
+  'open-science-literature/list_pdf_annotations',
+  'open-science-literature/locate_pdf_annotation_target',
+  'open-science-pptx/read_pptx_outline'
 ])
 
 const APP_INTERACTION_TOOLS = new Set([
@@ -360,7 +456,33 @@ const resolveLegacyAutomaticPermissionReason = (
     return 'full_access'
   }
 
+  if (context?.frameworkId === 'opencode' && context.openCodeLocalRead !== undefined)
+    return context.openCodeLocalRead ? 'opencode_workspace_read' : undefined
+
+  if (context?.profile === 'auto' && context.hostWebOperation) return 'host_web_auto'
+
   const libraryIdentity = trustedMcpToolIdentity(params)
+  if (
+    isSchedulePermissionTool(libraryIdentity) &&
+    context?.mcpServerNames?.map(canonicalAppMcpServerName).includes('open-science-schedule')
+  ) {
+    if (
+      libraryIdentity === 'open-science-schedule/list_schedules' ||
+      libraryIdentity === 'open-science-schedule/manage_current_schedule'
+    )
+      return 'schedule_scoped'
+    if (context.permissionPrompts === 'none') return undefined
+    if (context.profile === 'auto' || libraryIdentity === 'open-science-schedule/update_schedule')
+      return 'schedule_scoped'
+  }
+  if (
+    libraryIdentity &&
+    LIBRARY_READ_TOOL_IDENTITIES.has(libraryIdentity) &&
+    context?.mcpServerNames?.map(canonicalAppMcpServerName).includes('open-science-literature')
+  ) {
+    return 'library_read'
+  }
+
   if (
     context?.profile === 'auto' &&
     libraryIdentity &&
@@ -400,7 +522,7 @@ const resolveLegacyAutomaticPermissionReason = (
   if (
     context?.profile !== 'auto' ||
     context.autoReviewStrategy !== 'conservative' ||
-    !canConservativelyAutoApprove(params, context.cwd, context.mcpServerNames)
+    !canConservativelyAutoApprove(params, context.cwd, context.mcpServerNames, context.frameworkId)
   ) {
     return undefined
   }
@@ -409,18 +531,29 @@ const resolveLegacyAutomaticPermissionReason = (
 }
 
 // All automatic classifications share this entry. Existing cross-profile exceptions retain their
-// original precedence and semantics; the new operation rules apply only to trusted Auto requests.
+// original precedence and semantics; operation rules require verified Auto capability identities.
 const resolveAutoOperation = (
   params: RequestPermissionRequest,
   context: PermissionPolicyContext | undefined
 ): AutoOperationDecision => {
   const autoEvidence = (params as TrustedAutoOperationRequest)[TRUSTED_AUTO_OPERATION]
-  const identity = trustedMcpToolIdentity(params) ?? autoEvidence?.identity
-  if (context?.profile === 'auto' && identity && APP_AUTO_OPERATION_IDENTITIES.has(identity)) {
-    if (!context.mcpServerNames?.map(canonicalAppMcpServerName).includes(identity.split('/')[0])) {
-      return { kind: 'legacy' }
+  if (context?.profile === 'auto') {
+    const mountedServers = context.mcpServerNames ?? []
+    let identity = trustedMcpToolIdentity(params) ?? autoEvidence?.identity
+    if (!identity) {
+      const reportedIdentity = resolveCanonicalMcpToolIdentity(
+        extractProviderToolName(params.toolCall),
+        mountedServers
+      )
+      if (reportedIdentity && IMAGE_MCP_TOOL_IDENTITIES.has(reportedIdentity))
+        identity = reportedIdentity
     }
-    return classifyAppAutoOperation(identity, params.toolCall.rawInput ?? autoEvidence?.rawInput)
+    if (identity && APP_AUTO_OPERATION_IDENTITIES.has(identity)) {
+      if (!mountedServers.map(canonicalAppMcpServerName).includes(identity.split('/')[0])) {
+        return { kind: 'legacy' }
+      }
+      return classifyAppAutoOperation(identity, params.toolCall.rawInput ?? autoEvidence?.rawInput)
+    }
   }
   const reason = resolveLegacyAutomaticPermissionReason(params, context)
   if (!reason) return { kind: 'legacy' }
@@ -446,8 +579,11 @@ const isManagedSkillPermission = (
   context: PermissionPolicyContext | undefined
 ): boolean =>
   isOpenCodeNativeSkillPermission(params, context) ||
-  ((context?.frameworkId === 'claude-code' || context?.frameworkId === 'codex') &&
-    context.mcpServerNames?.includes('skills') === true &&
+  ((context?.frameworkId === 'claude-code' ||
+    context?.frameworkId === 'codex' ||
+    context?.frameworkId === 'open-science-agent' ||
+    String(context?.frameworkId) === 'pi') &&
+    context?.mcpServerNames?.includes('skills') === true &&
     trustedMcpToolIdentity(params) === 'skills/load_skill')
 
 export {

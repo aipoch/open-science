@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: device credential editor · genre: modern-minimal · theme: existing Settings tokens · slop: pass */
@@ -588,13 +588,18 @@ export function DeviceCredentialEditor({
         {activeCredential?.kind === 'oauth' &&
         activeCredential.needsSecret &&
         encryptionAvailable ? (
-          <InlineNotice level="warning" role="status">
-            {activeCredential.needsClientSecret
-              ? t(
-                  'Replace the client secret before signing in. Your Connector bindings will be kept.'
-                )
-              : t('The saved sign-in state could not be read. Sign in again to restore it.')}
-          </InlineNotice>
+          <Alert
+            level="warning"
+            variant="inline"
+            role="status"
+            description={
+              activeCredential.needsClientSecret
+                ? t(
+                    'Replace the client secret before signing in. Your Connector bindings will be kept.'
+                  )
+                : t('The saved sign-in state could not be read. Sign in again to restore it.')
+            }
+          />
         ) : null}
 
         {kind !== 'oauth' ? (
@@ -619,20 +624,26 @@ export function DeviceCredentialEditor({
 
         {message ? (
           message.tone === 'success' ? (
-            <p className="text-sm text-status-success-foreground" role="status">
+            <p
+              className="text-sm text-status-success-foreground dark:text-status-success-dark-foreground"
+              role="status"
+            >
               {message.text}
             </p>
           ) : (
-            <InlineNotice level="error" role="alert">
-              {message.text}
-            </InlineNotice>
+            <Alert level="error" variant="inline" role="alert" description={message.text} />
           )
         ) : null}
 
         {!encryptionAvailable ? (
-          <InlineNotice level="error" role="note">
-            {t('Secure key storage is unavailable. Unlock the system keychain and try again.')}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="note"
+            description={t(
+              'Secure key storage is unavailable. Unlock the system keychain and try again.'
+            )}
+          />
         ) : null}
 
         {activeCredential?.kind === 'oauth' ? (

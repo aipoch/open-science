@@ -14,6 +14,20 @@ const deferred = <T>(): {
 }
 
 describe('settings write coordinator', () => {
+  it('waits for the last queued folder selection before acknowledging quit', async () => {
+    const writes = createSettingsWriteCoordinator(vi.fn())
+    const gate = deferred<void>()
+    const saved = vi.fn()
+    const first = writes.beginOptimistic('projectFilesFilter', undefined).run(() => gate.promise)
+    const second = writes.beginOptimistic('projectFilesFilter', undefined).run(async () => saved())
+    const flushed = writes.flushProjectFilesFilter()
+    expect(saved).not.toHaveBeenCalled()
+    gate.resolve()
+    await flushed
+    expect(saved).toHaveBeenCalledOnce()
+    await Promise.all([first, second])
+  })
+
   it('fences stale same-key writes and preserves later cross-key failures', () => {
     const errors: Array<string | undefined> = []
     const writes = createSettingsWriteCoordinator((error) => errors.push(error))

@@ -12,7 +12,7 @@ const {
   rotatedTextRect,
   restoreCaptionCoordinates,
   tableTextToken
-} = await import(pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/shared/orientation.mjs')).href)
 
 it.each([
   [0, 0],
@@ -71,9 +71,7 @@ it('preserves single-page captions and unavailable page geometry without inventi
   restoreCaptionCoordinates(unknown, pages)
   expect(unknown).toEqual(before)
 })
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('orients a short count-mean-range continuation despite upright manuscript margins', () => {
   const f = readPdfFixture(
     resolve('test/fixtures/rotated-count-mean-range-beside-manuscript-margins.jsonl')

@@ -3,16 +3,20 @@ import {
   resilientDownload,
   type ResilientDownloadOpts
 } from '@aipoch/resilient-download'
+import { createLogger } from '@aipoch/diagnostics/node'
+import dictationModelAssets from '../dictation/model-assets.json'
 import { netFetchStandard } from '../network-fetch'
 import type { LocalModelRevision } from './catalog'
-import { localModelDownloadSources } from './download-sources'
+import { dictationModelCdnUrl, localModelDownloadSources } from './download-sources'
+
+const log = createLogger('local-model-download')
 
 type Asset = LocalModelRevision['assets'][number]
-type Options = Pick<ResilientDownloadOpts, 'signal' | 'onProgress'>
+type Options = Pick<ResilientDownloadOpts, 'signal' | 'onProgress'> & { namespace?: string }
 type Dependencies = {
   fetchImpl?: typeof fetch
   download?: typeof resilientDownload
-  sources?: (asset: Asset) => readonly string[]
+  sources?: (asset: Asset, namespace?: string) => readonly string[]
   probeTimeoutMs?: number
   now?: () => number
 }
@@ -86,21 +90,44 @@ export const downloadLocalModelAsset = async (
 ): Promise<string> => {
   const fetchImpl = dependencies.fetchImpl ?? netFetchStandard
   const download = dependencies.download ?? resilientDownload
-  const sources = (dependencies.sources ?? localModelDownloadSources)(asset)
-  options.signal?.throwIfAborted()
-  const candidates = await Promise.all(
-    sources.map(async (url) => ({
-      url,
-      latency: await probe(
-        url,
-        asset.size,
-        fetchImpl,
-        options.signal,
-        dependencies.probeTimeoutMs ?? 4000,
-        dependencies.now ?? (() => performance.now())
-      )
-    }))
+  const catalog =
+    options.namespace === 'speech-recognition'
+      ? dictationModelAssets.sensevoice
+      : options.namespace === 'speech-recognition-whisper'
+        ? dictationModelAssets.whisper
+        : undefined
+  const mirror = catalog?.some(
+    (known) =>
+      known.file === asset.file &&
+      known.sha256 === asset.sha256 &&
+      known.size === asset.size &&
+      known.url === asset.url
   )
+    ? dictationModelCdnUrl(asset)
+    : undefined
+  const sources =
+    dependencies.sources?.(asset, options.namespace) ??
+    (mirror ? [mirror, asset.url] : localModelDownloadSources(asset, options.namespace))
+  options.signal?.throwIfAborted()
+  const dictationMirror =
+    catalog !== undefined && sources.length > 1 && sources[0] === dictationModelCdnUrl(asset)
+  const preferFirstSource = dictationMirror || options.namespace === 'research-narration'
+  // A published mirror takes precedence over a short probe of the upstream source.
+  const candidates = preferFirstSource
+    ? sources.map((url) => ({ url, latency: 0 }))
+    : await Promise.all(
+        sources.map(async (url) => ({
+          url,
+          latency: await probe(
+            url,
+            asset.size,
+            fetchImpl,
+            options.signal,
+            dependencies.probeTimeoutMs ?? 4000,
+            dependencies.now ?? (() => performance.now())
+          )
+        }))
+      )
   options.signal?.throwIfAborted()
   // Stable sorting retains the catalog order for ties and for unsuccessful probes. A failed probe
   // is only a ranking hint, never a reason to exclude an approved source from a real attempt.
@@ -117,17 +144,28 @@ export const downloadLocalModelAsset = async (
         bytesPerSecond: 0,
         attempt: 0
       })
+    const started = performance.now()
     try {
       return await download(url, target, {
         ...options,
         expectedSize: asset.size,
         expectedSha256: asset.sha256,
-        maxRetries: 1,
+        maxRetries: preferFirstSource && index === 0 ? 0 : 1,
         stallTimeoutMs: 30_000,
         fetchImpl
       })
     } catch (error) {
       options.signal?.throwIfAborted()
+      if (catalog) {
+        log.warn('Speech asset download failed', {
+          namespace: options.namespace,
+          file: asset.file,
+          source: dictationMirror && index === 0 ? 'cdn' : 'configured',
+          durationMs: Math.round(performance.now() - started),
+          reason: error instanceof DownloadSourceError ? error.name : 'local-error',
+          hasFallback: index + 1 < candidates.length && error instanceof DownloadSourceError
+        })
+      }
       if (!(error instanceof DownloadSourceError)) throw error
       failure = error
     }

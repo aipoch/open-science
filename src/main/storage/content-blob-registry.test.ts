@@ -6,7 +6,11 @@ import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
-import { markContentBlobAvailable, registerContentBlob } from './content-blob-registry'
+import {
+  markContentBlobAvailable,
+  publishVerifiedContentBlob,
+  registerContentBlob
+} from './content-blob-registry'
 
 describe('content blob registry', () => {
   let storageRoot: string | undefined
@@ -43,38 +47,43 @@ describe('content blob registry', () => {
     )
   })
 
-  it('rejects reuse of either identity for different immutable bytes', async () => {
-    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-content-blob-conflict-'))
-    client = createProjectDbClient(storageRoot)
-    await migrateApplicationDatabase(client)
-    const input = {
-      id: 'artifact-version:version-1',
-      storageKey: 'artifacts/project/session/version-1/content',
-      checksum: 'b'.repeat(64),
-      sizeBytes: 7n
-    }
-    await client.$transaction((transaction) => registerContentBlob(transaction, input))
-
-    await expect(
-      client.$transaction((transaction) =>
-        registerContentBlob(transaction, { ...input, checksum: 'c'.repeat(64) })
-      )
-    ).rejects.toThrow(/conflicts with immutable bytes/i)
-    await expect(
-      client.$transaction((transaction) =>
-        registerContentBlob(transaction, {
-          ...input,
-          id: 'artifact-version:version-2'
+  it.each(['register', 'publish'])(
+    'checks both identities and quarantine on %s',
+    async (operation) => {
+      storageRoot = await mkdtemp(join(tmpdir(), 'open-science-content-blob-conflict-'))
+      client = createProjectDbClient(storageRoot)
+      const db = client
+      await migrateApplicationDatabase(db)
+      const input = {
+        id: 'artifact-version:version-1',
+        storageKey: 'artifacts/project/session/version-1/content',
+        checksum: 'b'.repeat(64),
+        sizeBytes: 7n
+      }
+      await db.$transaction((tx) => registerContentBlob(tx, input))
+      const save = (data: typeof input): Promise<void> =>
+        db.$transaction(async (tx) => {
+          if (operation === 'publish') await publishVerifiedContentBlob(tx, data)
+          else await registerContentBlob(tx, data)
         })
+      await expect(save({ ...input, id: 'other' })).rejects.toThrow(
+        /conflicts with immutable bytes/
       )
-    ).rejects.toThrow(/conflicts with immutable bytes/i)
-
-    await client.contentBlob.update({
-      where: { id: input.id },
-      data: { state: 'quarantined' }
-    })
-    await expect(
-      client.$transaction((transaction) => registerContentBlob(transaction, input))
-    ).rejects.toThrow(/cannot acquire a new owner/i)
-  })
+      await expect(save({ ...input, storageKey: 'other' })).rejects.toThrow(
+        /conflicts with immutable bytes/
+      )
+      await expect(save({ ...input, checksum: 'c'.repeat(64) })).rejects.toThrow(
+        /conflicts with immutable bytes/
+      )
+      await save(input)
+      const where = { id: input.id }
+      expect(await db.contentBlob.findUniqueOrThrow({ where })).toMatchObject({
+        ...input,
+        state: operation === 'publish' ? 'available' : 'staging',
+        verifiedAt: operation === 'publish' ? expect.any(Date) : null
+      })
+      await db.contentBlob.update({ where, data: { state: 'quarantined' } })
+      await expect(save(input)).rejects.toThrow(/cannot acquire a new owner/)
+    }
+  )
 })

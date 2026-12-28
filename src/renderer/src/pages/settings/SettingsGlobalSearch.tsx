@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
+import { speechSettingsAvailable } from '@/lib/session-package-capabilities'
 import type { SettingsPanelId } from '@/lib/settings-navigation'
 import { SettingsSearchInput } from './SettingsSearchInput'
 
@@ -13,12 +14,13 @@ type SettingsSearchEntry = {
   // Extra English match terms that are never displayed.
   keywords?: string
   searchLabels?: string[]
+  available?: () => boolean
   // Entries jump to the data-settings-anchor element named by their id. skipAnchor opts out and
   // falls back to the panel's first content block, for targets unmounted at jump time.
   skipAnchor?: boolean
 }
 
-// Cross-panel search index: one to three representative entries per panel, each reusing existing
+// Cross-panel search index: representative entries for each panel, each reusing existing
 // settings copy as its label. Selection deep-links to the panel through the dialog's navigation.
 const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   {
@@ -33,6 +35,13 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     panel: 'model',
     labelKey: 'Scenario models',
     keywords: 'subagent reviewer vision session details'
+  },
+  {
+    id: 'model.text-to-speech',
+    panel: 'model',
+    labelKey: 'Text to speech',
+    keywords: 'tts text-to-speech',
+    available: speechSettingsAvailable
   },
   {
     id: 'agent.framework',
@@ -91,8 +100,8 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   {
     id: 'network.domains',
     panel: 'network',
-    labelKey: 'Notebook network access',
-    keywords: 'allowed domains allowlist private services hostname port intranet'
+    labelKey: 'Agent & Notebook network',
+    keywords: 'trusted unsafe networks http https ip ipv4 ipv6 localhost hostname port intranet'
   },
   {
     id: 'remote-control.app-access',
@@ -147,8 +156,8 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
   { id: 'usage.list', panel: 'usage', labelKey: 'Usage', keywords: 'tokens cost analytics' },
   { id: 'archived.list', panel: 'archived', labelKey: 'Archived', keywords: 'project restore' },
   {
-    id: 'general.appearance',
-    panel: 'general',
+    id: 'appearance.preferences',
+    panel: 'appearance',
     labelKey: 'Appearance',
     keywords: 'theme dark light',
     searchLabels: ['Theme', 'Dark', 'Light', 'System']
@@ -167,9 +176,15 @@ const SETTINGS_SEARCH_INDEX: ReadonlyArray<SettingsSearchEntry> = [
     keywords: 'help docs documentation guide manual tutorial support troubleshooting faq',
     searchLabels: ['Read setup guides and troubleshooting.']
   },
-  { id: 'general.language', panel: 'general', labelKey: 'Language', keywords: 'locale' },
-  { id: 'general.notifications', panel: 'general', labelKey: 'Notifications' },
-  { id: 'general.diagnostics', panel: 'general', labelKey: 'Diagnostics', keywords: 'log file' },
+  { id: 'appearance.language', panel: 'appearance', labelKey: 'Language', keywords: 'locale' },
+  { id: 'notifications.preferences', panel: 'notifications', labelKey: 'Notifications' },
+  {
+    id: 'general.diagnostics',
+    panel: 'general',
+    labelKey: 'Diagnostics',
+    keywords: 'log file export resource',
+    searchLabels: ['Export diagnostics', 'Resource usage']
+  },
   {
     id: 'general.cli',
     panel: 'general',
@@ -243,7 +258,7 @@ const highlightNavigatedPanel = (panel: SettingsPanelId, anchor?: string): (() =
       }
       // Scroll first with the highlight's scroll-margin for breathing room, then move focus
       // without scrolling again.
-      target.scrollIntoView({ block: 'nearest' })
+      target.scrollIntoView?.({ block: 'nearest' })
       target.focus({ preventScroll: true })
       // The class's own animation fades the ring out; this timer just removes it afterwards.
       timers.push(window.setTimeout(stripRing, 1600))
@@ -305,14 +320,24 @@ const SettingsGlobalSearch = ({
 
   const panelLabelKey = (panel: SettingsPanelId): string => {
     const entry = panels.find((candidate) => candidate.id === panel)
-    return entry?.labelKey ?? panel
+    return (
+      entry?.labelKey ??
+      (panel === 'skills'
+        ? 'Skills'
+        : panel === 'connectors'
+          ? 'Connectors'
+          : panel === 'specialists'
+            ? 'Specialists'
+            : panel)
+    )
   }
 
   const results = useMemo(() => {
     const normalized = query.trim().toLowerCase()
-    if (!normalized) return SETTINGS_SEARCH_INDEX
-    return SETTINGS_SEARCH_INDEX.filter((entry) =>
-      [
+    return SETTINGS_SEARCH_INDEX.filter((entry) => {
+      if (entry.available && !entry.available()) return false
+      if (!normalized) return true
+      return [
         entry.labelKey,
         t(entry.labelKey),
         panelLabelKey(entry.panel),
@@ -320,7 +345,7 @@ const SettingsGlobalSearch = ({
         entry.keywords ?? '',
         ...(entry.searchLabels ?? []).flatMap((label) => [label, t(label)])
       ].some((haystack) => haystack.toLowerCase().includes(normalized))
-    )
+    })
     // panelLabelKey closes over panels, which is covered by the deps below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, t, panels])
@@ -342,6 +367,8 @@ const SettingsGlobalSearch = ({
       setIsOpen(false)
       setActiveIndex(0)
       cancelHighlightRef.current?.()
+      cancelHighlightRef.current = null
+      if (['skills', 'connectors', 'specialists'].includes(entry.panel)) return
       cancelHighlightRef.current = highlightNavigatedPanel(
         entry.panel,
         entry.skipAnchor ? undefined : entry.id

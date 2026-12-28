@@ -4,6 +4,7 @@ import {
   PDFDict,
   PDFName,
   PDFNumber,
+  PDFBool,
   PDFString,
   PDFHexString,
   PDFNull,
@@ -14,6 +15,23 @@ import {
 
 const name = (value) => PDFName.of(value)
 const modes = ['', 'XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV']
+// Some page editors leave bookmarks to deleted pages, represented by either
+// a stale indirect reference or an explicit null in a well-formed XYZ view.
+export function orphanOutlineView(view, pages) {
+  if (!(view instanceof PDFArray) || view.size() !== 5 || view.lookup(1) !== name('XYZ'))
+    return false
+  const page = view.get(0)
+  return (
+    (page === PDFNull || (page instanceof PDFRef && !pages.has(page.toString()))) &&
+    view
+      .asArray()
+      .slice(2)
+      .every((raw) => {
+        const v = view.context.lookup(raw)
+        return v === PDFNull || (v instanceof PDFNumber && Number.isFinite(v.asNumber()))
+      })
+  )
+}
 const text = (value) => {
   if (!(value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName))
     throw Error('Invalid PDF name')
@@ -59,7 +77,7 @@ function tree(root, field, numeric) {
 
 // Copy only independent object graphs. A hidden source Page/Catalog reference must
 // never import a detached page tree into the generated document.
-function independent(source, value) {
+export function independent(source, value) {
   const pending = [value],
     seen = new Set()
   while (pending.length) {
@@ -77,6 +95,141 @@ function independent(source, value) {
         throw Error('Page-dependent PDF structure')
       for (const [, child] of object.entries()) pending.push(child)
     } else if (object instanceof PDFArray) pending.push(...object.asArray())
+  }
+}
+
+// Private editor data describes the source file, not a newly paginated copy.
+// Only admit validated identity stamps or bounded, passive producer records.
+function isPassivePieceInfo(piece) {
+  const fields = (dict, keys) =>
+    dict instanceof PDFDict &&
+    dict.keys().length === keys.length &&
+    keys.every((k) => dict.has(name(k)))
+  if (!(piece instanceof PDFDict) || piece.keys().length > 32) return false
+  const date = (s) =>
+    (s instanceof PDFString || s instanceof PDFHexString) &&
+    /^D:\d{14}(?:Z|[+-]\d{2}'\d{2}')?$/u.test(s.decodeText())
+  const scalar = (s) =>
+    s instanceof PDFBool ||
+    (s instanceof PDFNumber && Number.isFinite(s.asNumber())) ||
+    ((s instanceof PDFString || s instanceof PDFHexString) && s.asString().length <= 4096)
+  for (const k of piece.keys()) {
+    if (k === name('WPS_ICV')) continue
+    const entry = piece.lookup(k)
+    if (
+      !(fields(entry, ['LastModified']) || fields(entry, ['LastModified', 'Private'])) ||
+      !date(entry.lookup(name('LastModified')))
+    )
+      return false
+    if (entry.has(name('Private'))) {
+      const v = entry.lookup(name('Private'))
+      if (
+        !scalar(v) &&
+        !(
+          v instanceof PDFDict &&
+          v.keys().length <= 64 &&
+          v.entries().every(([, item]) => scalar(item))
+        )
+      )
+        return false
+    }
+  }
+  if (!piece.has(name('WPS_ICV'))) return true
+  const wps = piece.lookup(name('WPS_ICV'))
+  if (!fields(wps, ['DocICV', 'LastModified'])) return false
+  const record = wps.lookup(name('DocICV'))
+  // Some WPS writers include a repository ID, others only the document ID.
+  if (!fields(record, ['TYPE', 'ICV']) && !fields(record, ['TYPE', 'ICV', 'REPID'])) return false
+  const value = (dict, k) => {
+    const s = dict.lookup(name(k))
+    return s instanceof PDFString || s instanceof PDFHexString ? s.decodeText() : ''
+  }
+  return (
+    value(record, 'TYPE') === 'TEXT' &&
+    /^[0-9a-f]{32}(?:_\d+)?$/iu.test(value(record, 'ICV')) &&
+    (!record.has(name('REPID')) || /^[0-9a-f]{32}$/iu.test(value(record, 'REPID'))) &&
+    date(wps.lookup(name('LastModified')))
+  )
+}
+
+// Article beads are a circular reading itinerary over rectangles on source
+// pages. Never copy their backlinks into a newly paginated document.
+function validateArticleNavigation(source, pages) {
+  const reject = () => {
+    throw Error('Unsupported article navigation')
+  }
+  const threads = source.catalog.lookup(name('Threads')),
+    beads = new Map()
+  if (!(threads instanceof PDFArray) || threads.size() > 1024) reject()
+  for (const threadRef of threads.asArray()) {
+    const thread = source.context.lookup(threadRef)
+    if (
+      !(threadRef instanceof PDFRef) ||
+      !(thread instanceof PDFDict) ||
+      thread.keys().some((k) => !['Type', 'F', 'I'].includes(k.decodeText())) ||
+      (thread.has(name('Type')) && thread.lookup(name('Type')) !== name('Thread'))
+    )
+      reject()
+    if (thread.has(name('I'))) independent(source, thread.get(name('I')))
+    const first = thread.get(name('F'))
+    let current = first,
+      previous
+    do {
+      const bead = source.context.lookup(current)
+      if (
+        !(current instanceof PDFRef) ||
+        beads.has(current) ||
+        beads.size >= 10000 ||
+        !(bead instanceof PDFDict) ||
+        bead.keys().some((k) => !['Type', 'T', 'P', 'R', 'V', 'N'].includes(k.decodeText()))
+      )
+        reject()
+      if (
+        (bead.has(name('Type')) && bead.lookup(name('Type')) !== name('Bead')) ||
+        ((current === first || bead.has(name('T'))) && bead.get(name('T')) !== threadRef)
+      )
+        reject()
+      const page = bead.get(name('P')),
+        rect = bead.lookup(name('R'))
+      if (
+        !pages.has(page?.toString()) ||
+        !(rect instanceof PDFArray) ||
+        rect.size() !== 4 ||
+        rect.asArray().some((_, i) => !Number.isFinite(rect.lookup(i)?.asNumber?.()))
+      )
+        reject()
+      if (previous && bead.get(name('V')) !== previous) reject()
+      beads.set(current, page)
+      previous = current
+      current = bead.get(name('N'))
+    } while (current !== first)
+    if (source.context.lookup(first).get(name('V')) !== previous) reject()
+  }
+  for (const page of source.getPages())
+    if (page.node.has(name('B'))) {
+      const index = page.node.lookup(name('B'))
+      if (
+        !(index instanceof PDFArray) ||
+        index.size() > beads.size ||
+        index.asArray().some((ref) => beads.get(ref) !== page.ref)
+      )
+        reject()
+    }
+  // Thread actions can refer to an article by index or title, not only by ref.
+  // Inspect direct dictionaries as well as separately registered action objects.
+  const pending = source.context.enumerateIndirectObjects().map(([, obj]) => obj),
+    seen = new Set()
+  while (pending.length) {
+    let obj = pending.pop()
+    if (obj instanceof PDFRef || seen.has(obj)) continue
+    if (obj instanceof PDFStream) obj = obj.dict
+    if (!(obj instanceof PDFDict || obj instanceof PDFArray)) continue
+    if (seen.size >= 100000) reject()
+    seen.add(obj)
+    if (obj instanceof PDFDict) {
+      if (obj.lookup(name('S')) === name('Thread')) reject()
+      for (const [, v] of obj.entries()) pending.push(v)
+    } else for (const v of obj.asArray()) pending.push(v)
   }
 }
 
@@ -103,17 +256,24 @@ export function readReflowCatalog(source) {
       'Names',
       'Dests',
       'PageLabels',
+      // Content-first output deliberately builds a new page tree. The source
+      // structure tree is tied to the original page and content-item objects,
+      // so copying it would produce invalid accessibility ownership.
+      'StructTreeRoot',
+      'Threads',
       'AF',
       'OpenAction'
     ])
     for (const key of catalog.keys())
-      if (!allowed.has(key.decodeText())) throw Error('Unsupported catalog entry')
+      if (
+        !allowed.has(key.decodeText()) &&
+        !(key.decodeText() === 'PieceInfo' && isPassivePieceInfo(catalog.lookup(key)))
+      )
+        throw Error('Unsupported catalog entry')
     const markInfo = catalog.lookup(name('MarkInfo'))
-    if (
-      markInfo &&
-      (!(markInfo instanceof PDFDict) || markInfo.lookup(name('Marked'))?.toString() === 'true')
-    )
-      throw Error('Tagged document requires original structure')
+    if (markInfo && !(markInfo instanceof PDFDict)) throw Error('Invalid MarkInfo')
+    const taggedStructure =
+      catalog.has(name('StructTreeRoot')) || markInfo?.lookup(name('Marked'))?.toString() === 'true'
     for (const key of [
       'Metadata',
       'Lang',
@@ -126,6 +286,10 @@ export function readReflowCatalog(source) {
       'MarkInfo',
       'AF'
     ]) {
+      // A marked source document's MarkInfo describes the source structure
+      // tree. The reflowed document intentionally has no corresponding tree;
+      // copying this flag would falsely advertise tagged content.
+      if (key === 'MarkInfo' && taggedStructure) continue
       const value = catalog.get(name(key))
       if (value) {
         independent(source, value)
@@ -138,7 +302,11 @@ export function readReflowCatalog(source) {
     if (names && !(names instanceof PDFDict)) throw Error('Invalid names dictionary')
     if (names?.keys().some((key) => !['Dests', 'EmbeddedFiles'].includes(key.decodeText())))
       throw Error('Unsupported named structure')
-    const embedded = names?.get(name('EmbeddedFiles'))
+    const embeddedRoot = names?.lookup(name('EmbeddedFiles'))
+    const embedded =
+      embeddedRoot instanceof PDFDict && !embeddedRoot.keys().length
+        ? undefined
+        : names?.get(name('EmbeddedFiles'))
     if (embedded) {
       tree(source.context.lookup(embedded), 'Names', false)
       independent(source, embedded)
@@ -154,6 +322,8 @@ export function readReflowCatalog(source) {
       rawDestinations.set(key, { value: source.context.lookup(value), raw, legacy: true })
     }
     const pages = new Map(source.getPages().map((page, i) => [page.ref.toString(), i + 1]))
+    const articleThreads = catalog.has(name('Threads'))
+    if (articleThreads) validateArticleNavigation(source, pages)
     const destination = (value, seen = new Set()) => {
       if (value instanceof PDFDict) {
         if (value.keys().some((key) => key.decodeText() !== 'D'))
@@ -171,7 +341,7 @@ export function readReflowCatalog(source) {
       const pageNumber = pages.get(value.get(0)?.toString()),
         mode = modes.indexOf(value.lookup(1)?.decodeText?.())
       const counts = [0, 3, 0, 1, 1, 4, 0, 1, 1]
-      if (!pageNumber || mode < 1 || value.size() !== counts[mode] + 2)
+      if (!(value.get(0) instanceof PDFRef) || mode < 1 || value.size() !== counts[mode] + 2)
         throw Error('Invalid destination view')
       const params = value
         .asArray()
@@ -184,10 +354,15 @@ export function readReflowCatalog(source) {
           return operand.asNumber()
         })
       if (mode !== 1 && params.some((x) => x === null)) throw Error('Relative destination view')
+      // A well-formed view of a page no longer in this document is already a
+      // dead destination. Never redirect it to an unrelated translated page.
+      if (!pageNumber) return undefined
       return { pageNumber, mode, params }
     }
-    for (const entry of rawDestinations.values())
-      destinations.push({ ...entry, destination: destination(entry.value) })
+    for (const entry of rawDestinations.values()) {
+      const target = destination(entry.value)
+      if (target) destinations.push({ ...entry, destination: target })
+    }
     let openAction = catalog.lookup(name('OpenAction'))
     if (openAction instanceof PDFDict) {
       if (
@@ -197,14 +372,16 @@ export function readReflowCatalog(source) {
         throw Error('Unsupported opening action')
       openAction = openAction.lookup(name('D'))
     }
-    if (openAction) destinations.push({ openAction: true, destination: destination(openAction) })
+    if (openAction) {
+      const target = destination(openAction)
+      if (target) destinations.push({ openAction: true, destination: target })
+    }
     const labels = tree(catalog.lookup(name('PageLabels')), 'Nums', true).sort(
       (a, b) => a[0] - b[0]
     )
     if (labels.length && labels[0][0] !== 0) throw Error('Missing first page label')
-    for (const [index, label] of labels) {
+    for (const [, label] of labels) {
       if (
-        index >= pages.size ||
         !(label instanceof PDFDict) ||
         label.keys().some((key) => !['S', 'P', 'St'].includes(key.decodeText()))
       )
@@ -247,7 +424,18 @@ export function readReflowCatalog(source) {
           if (printRange[i] > printRange[i + 1]) throw Error('Reversed print range')
       }
     }
-    return { copied, info, embedded, destinations, labels, preferences, printRange }
+    return {
+      copied,
+      info,
+      embedded,
+      destinations,
+      // Stale ranges starting past the last source page can never apply.
+      labels: labels.filter(([index]) => index < pages.size),
+      preferences,
+      printRange,
+      taggedStructure,
+      articleThreads
+    }
   } catch {
     return { wholeDocument: true }
   }
@@ -262,6 +450,13 @@ export function writeReflowCatalog(
   sourcePages
 ) {
   const copier = PDFObjectCopier.for(source.context, output.context)
+  // Do not leave a stale accessibility declaration on a newly paginated PDF.
+  // The source StructTreeRoot points at the original page tree and content
+  // items, so it cannot be reused after reflow.
+  if (catalog.taggedStructure) {
+    output.catalog.delete(name('StructTreeRoot'))
+    output.catalog.delete(name('MarkInfo'))
+  }
   if (catalog.info) output.context.trailerInfo.Info = copier.copy(catalog.info)
   for (const [key, value] of catalog.copied) output.catalog.set(name(key), copier.copy(value))
   const names = output.context.obj({}),

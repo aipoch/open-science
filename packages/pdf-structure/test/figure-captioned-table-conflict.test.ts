@@ -7,7 +7,7 @@ const { captionedTableConflict: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/captioned-table-conflict.mjs')).href
 )
 const { refuseFigureBorrowingCaptionedTable: refuse } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-captioned-table-conflict.mjs')).href
+  pathToFileURL(resolve('resources/figure/captioned-table-conflict.mjs')).href
 )
 type Fixture = ReturnType<typeof fixture>
 

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import type { PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import type { PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 const paragraph =
   'The independent construction gives a complete mathematical explanation for the stated domain and its boundary. These ordinary explanatory sentences describe the geometric method and preserve each original source position without introducing any new model or external material.'

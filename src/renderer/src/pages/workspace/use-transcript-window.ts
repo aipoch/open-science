@@ -60,12 +60,14 @@ const useTranscriptWindow = (
   items: readonly WorkspaceConversationTimelineItem[],
   presentationBarrierIndex: number,
   viewportRef: RefObject<HTMLDivElement | null>,
-  followingPaused = false
+  followingPaused = false,
+  initialWindowSize = TRANSCRIPT_WINDOW_SIZE
 ): {
   entries: Array<{ item: WorkspaceConversationTimelineItem; itemIndex: number }>
   end: number
   revealMessage: (messageId: string) => void
   revealAll: () => void
+  revealEarlier: () => void
   restoreWindow: () => void
   expandAtScrollEdge: (previousScrollTop: number) => void
   followEnd: () => void
@@ -83,13 +85,16 @@ const useTranscriptWindow = (
   const previousPauseRef = useRef({ scopeId, paused: followingPaused })
   const readingAnchorRef = useRef<ReadingAnchor | undefined>(undefined)
   const findRestoreRef = useRef<FindSnapshot | undefined>(undefined)
+  const pendingFindRevealAnchorRef = useRef<
+    { scopeId: string | undefined; followEnd: boolean; anchor?: ReadingAnchor } | undefined
+  >(undefined)
   const scrollInputRef = useRef<
     | { top: number; height: number; width: number; contentHeight: number; dragging: boolean }
     | undefined
   >(undefined)
   const scrollInputTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const finding = state.scopeId === scopeId && state.finding === true
-  const initialStart = Math.max(0, items.length - TRANSCRIPT_WINDOW_SIZE)
+  const initialStart = Math.max(0, items.length - initialWindowSize)
   if (state.scopeId !== scopeId) {
     setState({
       scopeId,
@@ -103,6 +108,7 @@ const useTranscriptWindow = (
     readingAnchorRef.current = undefined
     pendingTargetRef.current = undefined
     findRestoreRef.current = undefined
+    pendingFindRevealAnchorRef.current = undefined
     scrollInputRef.current = undefined
     return () => {
       clearTimeout(scrollInputTimerRef.current)
@@ -115,7 +121,7 @@ const useTranscriptWindow = (
     stateMatchesScope &&
     state.followEnd !== false &&
     state.end === state.itemCount
-  const retainedWindowSize = Math.max(TRANSCRIPT_WINDOW_SIZE, state.end - state.start)
+  const retainedWindowSize = Math.max(initialWindowSize, state.end - state.start)
   const retainedStart =
     stateMatchesScope && state.anchorId ? items.findIndex((item) => item.id === state.anchorId) : -1
   const start = finding
@@ -134,6 +140,48 @@ const useTranscriptWindow = (
         ? items.length
         : Math.min(start + retainedWindowSize, items.length)
       : items.length
+
+  // A short tail must still let the reader scroll up after a resize or row collapse.
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (
+      !viewport ||
+      initialWindowSize === TRANSCRIPT_WINDOW_SIZE ||
+      start === 0 ||
+      end !== items.length ||
+      presentationBarrierIndex >= 0 ||
+      followingPaused ||
+      state.followEnd === false
+    )
+      return
+    const fillViewport = (): void => {
+      if (viewport.clientHeight > 0 && viewport.scrollHeight <= viewport.clientHeight) {
+        setState({
+          scopeId,
+          itemCount: items.length,
+          start: Math.max(0, start - (end - start)),
+          end,
+          followEnd: true
+        })
+      }
+    }
+    fillViewport()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(fillViewport)
+    observer.observe(viewport)
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild)
+    return () => observer.disconnect()
+  }, [
+    end,
+    followingPaused,
+    initialWindowSize,
+    items.length,
+    presentationBarrierIndex,
+    scopeId,
+    start,
+    state.followEnd,
+    viewportRef
+  ])
 
   // Preserve mounted reading rows as well as scrollTop during an explicit interaction pause.
   // Persist the release so ending the pause alone cannot jump to a newer bounded tail.
@@ -207,6 +255,9 @@ const useTranscriptWindow = (
   )
 
   const revealAll = useCallback((): void => {
+    const viewport = viewportRef.current
+    const anchor = captureReadingAnchor(scopeId, viewport)
+    const wasFollowEnd = stateMatchesScope ? state.followEnd !== false : true
     if (!findRestoreRef.current || findRestoreRef.current.window.scopeId !== scopeId) {
       findRestoreRef.current = {
         window: {
@@ -216,15 +267,23 @@ const useTranscriptWindow = (
           end,
           anchorId: stateMatchesScope ? state.anchorId : items[start]?.id,
           anchorIndexOffset: stateMatchesScope ? state.anchorIndexOffset : 0,
-          followEnd: stateMatchesScope ? state.followEnd : true
+          followEnd: wasFollowEnd
         },
-        scrollTop: viewportRef.current?.scrollTop ?? 0,
-        anchor: captureReadingAnchor(scopeId, viewportRef.current)
+        scrollTop: viewport?.scrollTop ?? 0,
+        anchor
+      }
+    }
+    if (!finding && (start > 0 || end < items.length)) {
+      pendingFindRevealAnchorRef.current = {
+        scopeId,
+        followEnd: wasFollowEnd,
+        anchor
       }
     }
     setState({ scopeId, itemCount: items.length, start: 0, end: items.length, finding: true })
   }, [
     end,
+    finding,
     items,
     scopeId,
     start,
@@ -235,7 +294,26 @@ const useTranscriptWindow = (
     viewportRef
   ])
 
+  const revealEarlier = useCallback((): void => {
+    const anchor = captureReadingAnchor(scopeId, viewportRef.current)
+    if (anchor) {
+      readingAnchorRef.current = anchor
+      pendingTargetRef.current = anchor
+    }
+    const anchorIndex = anchor ? items.findIndex((item) => item.id === anchor.messageId) : -1
+    const nextStart = Math.max(0, anchorIndex - TRANSCRIPT_WINDOW_SIZE + 1)
+    setState({
+      scopeId,
+      itemCount: items.length,
+      start: nextStart,
+      end: Math.min(items.length, nextStart + TRANSCRIPT_WINDOW_SIZE),
+      anchorId: items[nextStart]?.id,
+      followEnd: false
+    })
+  }, [items, scopeId, viewportRef])
+
   const restoreWindow = useCallback((): void => {
+    pendingFindRevealAnchorRef.current = undefined
     const snapshot = findRestoreRef.current
     findRestoreRef.current = undefined
     if (!snapshot || snapshot.window.scopeId !== scopeId) return
@@ -245,7 +323,7 @@ const useTranscriptWindow = (
       setState({
         scopeId,
         itemCount: items.length,
-        start: Math.max(0, items.length - TRANSCRIPT_WINDOW_SIZE),
+        start: initialStart,
         end: items.length,
         followEnd: true
       })
@@ -281,7 +359,7 @@ const useTranscriptWindow = (
       pendingTargetRef.current = anchor
       setState(snapshot.window)
     }
-  }, [items, scopeId, viewportRef])
+  }, [initialStart, items, scopeId, viewportRef])
 
   const finishUserScroll = (): void => {
     clearTimeout(scrollInputTimerRef.current)
@@ -455,6 +533,40 @@ const useTranscriptWindow = (
   }
 
   useLayoutEffect(() => {
+    const viewport = viewportRef.current
+    if (!finding || !viewport || start !== 0 || end !== items.length) return
+    const pending = pendingFindRevealAnchorRef.current
+    if (!pending || pending.scopeId !== scopeId) return
+    pendingFindRevealAnchorRef.current = undefined
+
+    let nextTop: number | undefined
+    if (pending.followEnd) {
+      if (viewport.scrollHeight > viewport.clientHeight) {
+        nextTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      }
+    } else if (pending.anchor) {
+      const target = findMessageTarget(viewport, pending.anchor.messageId)
+      if (target) {
+        nextTop = Math.max(
+          0,
+          viewport.scrollTop +
+            target.getBoundingClientRect().top -
+            viewport.getBoundingClientRect().top -
+            pending.anchor.offset
+        )
+      }
+    }
+    if (nextTop !== undefined && Math.abs(nextTop - viewport.scrollTop) > 0.5) {
+      if (typeof viewport.scrollTo === 'function')
+        viewport.scrollTo({ top: nextTop, behavior: 'auto' })
+      else viewport.scrollTop = nextTop
+    }
+    if (findRestoreRef.current && findRestoreRef.current.window.scopeId === scopeId) {
+      findRestoreRef.current.scrollTop = viewport.scrollTop
+    }
+  }, [end, finding, items, scopeId, start, viewportRef])
+
+  useLayoutEffect(() => {
     const anchor = pendingTargetRef.current ?? readingAnchorRef.current
     const viewport = viewportRef.current
     if (!anchor || anchor.scopeId !== scopeId || !viewport || finding) return
@@ -490,6 +602,7 @@ const useTranscriptWindow = (
     end,
     revealMessage,
     revealAll,
+    revealEarlier,
     restoreWindow,
     expandAtScrollEdge,
     followEnd,
@@ -547,18 +660,18 @@ const TranscriptEndSync = ({
 const MessageScrollerFollowIntent = ({
   active,
   onChange,
-  onPauseChange
+  onScrollStateChange
 }: {
   active: boolean
   onChange?: (following: boolean) => void
-  onPauseChange?: (paused: boolean) => void
+  onScrollStateChange?: (paused: boolean, away: boolean) => void
 }): null => {
   const { end, paused = false } = useMessageScrollerScrollable()
   useLayoutEffect(() => {
     // A collapse may clamp onto the bottom without the reader choosing to follow.
-    onPauseChange?.(paused)
+    onScrollStateChange?.(paused, end)
     if (active) onChange?.(!end && !paused)
-  }, [active, end, paused, onChange, onPauseChange])
+  }, [active, end, paused, onChange, onScrollStateChange])
   return null
 }
 

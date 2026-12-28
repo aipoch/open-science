@@ -5,8 +5,8 @@ import { useTranslation } from 'react-i18next'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { SessionPdfContextSource } from '../../../../shared/session-persistence'
-import { ErrorNotice } from '@/components/error-notice'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Alert } from '@/components/ui/alert'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { fuzzyScore } from './composer/fuzzy-match'
@@ -199,11 +199,13 @@ export const ReadingContextPicker = ({
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={t('Search PDFs')}
         side="top"
         align="start"
         sideOffset={8}
-        className="w-80 rounded-xl border border-border-200 bg-bg-000 p-1.5 text-text-100 shadow-md"
+        className="w-80"
+        bodyClassName="p-1.5"
       >
         {!atLimit ? (
           <>
@@ -242,15 +244,17 @@ export const ReadingContextPicker = ({
         ) : null}
         {isCurrentProject && result.status === 'loaded' && !!result.unavailableCount ? (
           <div role="alert" className="px-2 py-2">
-            <ErrorNotice
+            <Alert
+              level="warning"
               icon={AlertTriangle}
-              tone="amber"
               title={t('Some PDFs are unavailable. Available PDFs are listed below.')}
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => {
-                  setResult({ items: [], status: 'loading' })
-                  setLoadRevision((revision) => revision + 1)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setResult({ items: [], status: 'loading' })
+                    setLoadRevision((revision) => revision + 1)
+                  }
                 }
               }}
             />
@@ -267,19 +271,21 @@ export const ReadingContextPicker = ({
           </p>
         ) : result.status === 'error' ? (
           <div role="alert" className="px-2 py-2">
-            <ErrorNotice
+            <Alert
+              level="warning"
               icon={AlertTriangle}
-              tone="amber"
               title={
                 source === 'project'
                   ? t('Could not load project files')
                   : t('Literature could not be loaded.')
               }
-              primaryButton={{
-                label: t('Retry'),
-                onClick: () => {
-                  setResult({ items: [], status: 'loading' })
-                  setLoadRevision((revision) => revision + 1)
+              actions={{
+                primary: {
+                  label: t('Retry'),
+                  onClick: () => {
+                    setResult({ items: [], status: 'loading' })
+                    setLoadRevision((revision) => revision + 1)
+                  }
                 }
               }}
             />
@@ -328,7 +334,7 @@ export const ReadingContextPicker = ({
             })}
           </ul>
         )}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

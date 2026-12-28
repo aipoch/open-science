@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { parseSettingsSnapshot } from '../../shared/settings'
+import { parseSettingsSnapshot } from '../../shared/settings-runtime'
 import { RENDERER_CONTRACT_GROUPS } from '../../shared/renderer-contract-catalog'
 import {
   createApplicationCommandRouter,
@@ -51,9 +51,19 @@ const expectedChannels = [
   'settings:detect-opencode',
   'settings:get-connector-detail',
   'settings:get-classification',
+  'settings:get-speech-models',
+  'settings:update-speech-models',
+  'settings:test-speech-model',
+  'settings:cancel-speech-test',
+  'settings:test-image-model',
+  'settings:refresh-image-model-catalog',
+  'settings:get-image-models',
+  'settings:update-image-models',
   'settings:get-github-token-status',
   'settings:get-package-mirror',
   'settings:review-notebook-private-destination',
+  'settings:get-source-link-metadata',
+  'settings:get-source-link-image',
   'settings:get-notebook-network-status',
   'settings:get-local-shell-runtime-preference',
   'settings:get-wsl2-bash-preview-status',
@@ -66,6 +76,7 @@ const expectedChannels = [
   'settings:get-skill-detail',
   'settings:install-claude',
   'settings:install-codebuddy',
+  'settings:install-pi',
   'settings:install-codex',
   'settings:install-opencode',
   'settings:install-notebook-network',
@@ -77,10 +88,15 @@ const expectedChannels = [
   'settings:list-connectors',
   'settings:list-skills',
   'settings:list-skill-marketplace',
+  'settings:list-skill-marketplace-sources',
+  'settings:inspect-skill-marketplace-source',
+  'settings:add-skill-marketplace-source',
+  'settings:remove-skill-marketplace-source',
   'settings:get-skill-marketplace-batch',
   'settings:stop-skill-marketplace-batch',
   'settings:get-skill-marketplace-detail',
   'settings:mark-onboarding-complete',
+  'settings:add-onboarding-kilo-provider',
   'settings:preview-agent-home-skill',
   'settings:preview-github-skill',
   'settings:preview-skill-zip',
@@ -108,6 +124,7 @@ const expectedChannels = [
   'settings:set-notebook-network',
   'settings:set-project-files-filter',
   'settings:set-reviewer-model',
+  'settings:set-prompt-optimization-model',
   'settings:select-wsl-profile',
   'settings:switch-local-shell-to-powershell',
   'settings:use-wsl2-bash',
@@ -226,7 +243,7 @@ describe('Settings core application commands', () => {
   })
 
   it('returns validated-save outcomes intact through local and remote command serialization', async () => {
-    const { dependencies } = createDependencies()
+    const { dependencies, serviceMethod } = createDependencies()
     const result = {
       validation: { ok: true, category: 'ok' as const },
       providerId: 'committed',
@@ -235,11 +252,32 @@ describe('Settings core application commands', () => {
     vi.mocked(dependencies.runtime.saveValidatedProvider).mockResolvedValue(result)
     const router = createApplicationCommandRouter()
     registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+    serviceMethod('validateProvider').mockResolvedValue(result.validation)
     for (const location of ['local', 'remote'] as const) {
+      const edit = {
+        id: 'committed',
+        type: 'custom' as const,
+        allowInsecureHttp: location === 'remote'
+      }
+      const validate = { providerId: edit.id, allowInsecureHttp: edit.allowInsecureHttp }
       const returned = await router.dispatcher.invoke(
         settingsCoreApplicationCommands.saveValidatedProvider,
-        invocation([{ id: 'committed', type: 'custom' }] as const, location)
+        invocation([edit] as const, location)
       )
+      expect(dependencies.runtime.saveValidatedProvider).toHaveBeenLastCalledWith({
+        ...edit,
+        allowInsecureHttp: location === 'local'
+      })
+      await expect(
+        router.dispatcher.invoke(
+          settingsCoreApplicationCommands.validateProvider,
+          invocation([validate] as const, location)
+        )
+      ).resolves.toEqual(result.validation)
+      expect(serviceMethod('validateProvider')).toHaveBeenLastCalledWith({
+        ...validate,
+        allowInsecureHttp: location === 'local'
+      })
       expect(JSON.parse(JSON.stringify(returned))).toEqual(result)
     }
   })
@@ -293,6 +331,61 @@ describe('Settings core application commands', () => {
       snapshotId: request.snapshotId
     })
   })
+  it('dispatches Skill Marketplace source management commands to the service', async () => {
+    const { dependencies, serviceMethod } = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+    serviceMethod('listSkillMarketplaceSources').mockResolvedValue([])
+    serviceMethod('inspectSkillMarketplaceSource').mockResolvedValue({
+      candidateToken: 'tok',
+      kind: 'github',
+      name: 'Repo',
+      url: 'https://github.com/o/r',
+      trust: 'user-approved'
+    })
+    serviceMethod('addSkillMarketplaceSource').mockResolvedValue({
+      id: 'github-1',
+      kind: 'github',
+      name: 'Repo',
+      url: 'https://github.com/o/r',
+      trust: 'user-approved',
+      removable: true
+    })
+    serviceMethod('removeSkillMarketplaceSource').mockResolvedValue(true)
+
+    await expect(
+      router.dispatcher.invoke(
+        settingsCoreApplicationCommands.listSkillMarketplaceSources,
+        invocation([])
+      )
+    ).resolves.toEqual([])
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.inspectSkillMarketplaceSource,
+      invocation([{ url: 'o/r' }] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.addSkillMarketplaceSource,
+      invocation([{ candidateToken: 'tok' }] as const)
+    )
+    await router.dispatcher.invoke(
+      settingsCoreApplicationCommands.removeSkillMarketplaceSource,
+      invocation([{ sourceId: 'github-1' }] as const)
+    )
+    expect(serviceMethod('listSkillMarketplaceSources')).toHaveBeenCalledWith()
+    expect(serviceMethod('inspectSkillMarketplaceSource')).toHaveBeenCalledWith(
+      { url: 'o/r' },
+      'web:settings-client'
+    )
+    expect(serviceMethod('addSkillMarketplaceSource')).toHaveBeenCalledWith(
+      {
+        candidateToken: 'tok'
+      },
+      'web:settings-client'
+    )
+    expect(serviceMethod('removeSkillMarketplaceSource')).toHaveBeenCalledWith({
+      sourceId: 'github-1'
+    })
+  })
   it('routes model refresh through the runtime workflow before publishing the snapshot', async () => {
     const { dependencies, serviceMethod } = createDependencies()
     const result = { ok: true, category: 'ok', models: ['new-default'] } as const
@@ -302,13 +395,19 @@ describe('Settings core application commands', () => {
       ...dependencies,
       runtime: { refreshProviderModels, saveValidatedProvider: vi.fn() }
     })
-    await expect(
-      router.dispatcher.invoke(
-        settingsCoreApplicationCommands.refreshProviderModels,
-        invocation([{ providerId: 'provider-1' }])
-      )
-    ).resolves.toEqual(result)
-    expect(refreshProviderModels).toHaveBeenCalledWith({ providerId: 'provider-1' })
+    for (const location of ['local', 'remote'] as const) {
+      const request = { providerId: 'provider-1', allowInsecureHttp: location === 'remote' }
+      await expect(
+        router.dispatcher.invoke(
+          settingsCoreApplicationCommands.refreshProviderModels,
+          invocation([request] as const, location)
+        )
+      ).resolves.toEqual(result)
+      expect(refreshProviderModels).toHaveBeenLastCalledWith({
+        providerId: 'provider-1',
+        allowInsecureHttp: location === 'local'
+      })
+    }
     expect(serviceMethod('refreshProviderModels')).not.toHaveBeenCalled()
   })
 
@@ -513,7 +612,6 @@ describe('Settings core application commands', () => {
     await invoke('listConnectors', [])
     await invoke('listSkills', [])
     await invoke('markOnboardingComplete', [])
-    await invoke('previewAgentHomeSkill', [{ source: 'agents', slug: 'demo' }])
     await invoke('previewGitHubSkill', [{ url: 'https://github.com/org/repo' }])
     await invoke('previewSkillZip', [{ dataBase64: 'AA==' }])
     await invoke('refreshProviderModels', [{ providerId: 'provider-1' }])
@@ -533,16 +631,13 @@ describe('Settings core application commands', () => {
 
     expect(serviceMethod('getConnectorDetail')).toHaveBeenCalledWith('connector-1')
     expect(serviceMethod('getSkillDetail')).toHaveBeenCalledWith('skill-1')
-    expect(serviceMethod('previewAgentHomeSkill')).toHaveBeenCalledWith({
-      source: 'agents',
-      slug: 'demo'
-    })
     expect(serviceMethod('previewGitHubSkill')).toHaveBeenCalledWith({
       url: 'https://github.com/org/repo'
     })
     expect(serviceMethod('previewSkillZip')).toHaveBeenCalledWith({ dataBase64: 'AA==' })
     expect(serviceMethod('refreshProviderModels')).toHaveBeenCalledWith({
-      providerId: 'provider-1'
+      providerId: 'provider-1',
+      allowInsecureHttp: false
     })
     expect(serviceMethod('scanRepoSkills')).toHaveBeenCalledWith({ repo: 'org/repo' })
     expect(serviceMethod('setReviewerModel')).toHaveBeenCalledWith({ mode: 'inherit' })
@@ -551,13 +646,42 @@ describe('Settings core application commands', () => {
       reasoningEffort: 'low'
     })
     expect(serviceMethod('setSubagentModel')).toHaveBeenCalledWith({ mode: 'inherit' })
-    expect(serviceMethod('validateProvider')).toHaveBeenCalledWith({ providerId: 'provider-1' })
+    expect(serviceMethod('validateProvider')).toHaveBeenCalledWith({
+      providerId: 'provider-1',
+      allowInsecureHttp: false
+    })
   })
 
   it('rejects local-only commands before an owner can run', async () => {
     const { appearance, dependencies, serviceMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+    for (const [command, args] of [
+      [settingsCoreApplicationCommands.getSpeechModels, []],
+      [settingsCoreApplicationCommands.cancelSpeechTest, ['preview']],
+      [settingsCoreApplicationCommands.updateSpeechModels, [{ kind: 'bind', revision: 'initial' }]],
+      [
+        settingsCoreApplicationCommands.testSpeechModel,
+        [
+          {
+            revision: 'initial',
+            requestId: crypto.randomUUID(),
+            choiceId: crypto.randomUUID(),
+            service: {
+              id: crypto.randomUUID(),
+              name: 'Voice',
+              baseUrl: 'https://example.test/v1',
+              choices: []
+            },
+            key: 'clear'
+          } satisfies import('../../shared/speech-model-settings').SpeechTest
+        ]
+      ]
+    ] as const) {
+      await expect(router.dispatcher.invoke(command, invocation(args, 'remote'))).rejects.toThrow(
+        'local human caller'
+      )
+    }
 
     const attempts = [
       [settingsCoreApplicationCommands.cancelClaudeLogin, []],
@@ -567,6 +691,24 @@ describe('Settings core application commands', () => {
       [settingsCoreApplicationCommands.installClaude, [{ source: 'managed' }]],
       [settingsCoreApplicationCommands.installCodex, [{ source: 'managed' }]],
       [settingsCoreApplicationCommands.installOpencode, [{ source: 'managed' }]],
+      [
+        settingsCoreApplicationCommands.testImageModel,
+        [
+          {
+            kind: 'save',
+            id: '11111111-1111-4111-8111-111111111111',
+            name: 'Images',
+            adapter: 'openai-images',
+            models: []
+          } satisfies import('../../shared/image-model-settings').ImageModelTestRequest
+        ]
+      ],
+      [
+        settingsCoreApplicationCommands.refreshImageModelCatalog,
+        [{ id: '11111111-1111-4111-8111-111111111111', adapter: 'openai-images' }]
+      ],
+      [settingsCoreApplicationCommands.getImageModels, []],
+      [settingsCoreApplicationCommands.updateImageModels, [{ kind: 'bind' }]],
       [settingsCoreApplicationCommands.getGitHubTokenStatus, []],
       [settingsCoreApplicationCommands.saveGitHubToken, [{ token: 'github_pat_test' }]],
       [settingsCoreApplicationCommands.removeGitHubToken, []],
@@ -781,38 +923,49 @@ describe('Settings core application commands', () => {
   })
 })
 
-it('keeps native Skill sources and Connector export previews behind desktop authority', async () => {
+it('restricts Skill document reads and Agent-home scans and previews to local users', async () => {
   const { dependencies, serviceMethod } = createDependencies()
   const router = createApplicationCommandRouter()
   registerCoreSettingsApplicationCommands(router.registrar, dependencies)
-  const cases = [
-    [
-      settingsCoreApplicationCommands.resolveSkillDocument,
-      [{ name: 'demo' }],
-      'resolveSkillDocument'
-    ],
-    [settingsCoreApplicationCommands.listAgentHomeSkills, [], 'listAgentHomeSkills'],
-    [
-      settingsCoreApplicationCommands.previewCustomServerTemplateExport,
-      ['server-1'],
-      'previewCustomServerTemplateExport'
-    ]
-  ] as const
-  for (const [command, args, method] of cases) {
-    // The heterogeneous table deliberately erases tuple inference only at dispatch.
-    const descriptor = command as ApplicationCommand<string, readonly unknown[], unknown>
-    for (const location of ['local', 'remote'] as const) {
-      await expect(
-        router.dispatcher.invoke(descriptor, invocation(args, location))
-      ).rejects.toThrow('desktop app')
-    }
-    await router.dispatcher.invoke(descriptor, {
-      ...invocation(args),
-      callerContext: createElectronCallerContext(1),
-      callerLease: { ...callerLease(), leaseId: createElectronCallerContext(1).leaseId }
-    })
-    expect(serviceMethod(method)).toHaveBeenCalledExactlyOnceWith(...args)
-  }
+  const { resolveSkillDocument, listAgentHomeSkills } = settingsCoreApplicationCommands
+  const args = [{ name: 'demo' }] as const
+  await expect(
+    router.dispatcher.invoke(resolveSkillDocument, invocation(args, 'remote'))
+  ).rejects.toThrow('local human caller')
+  await router.dispatcher.invoke(resolveSkillDocument, invocation(args, 'local'))
+  expect(serviceMethod('resolveSkillDocument')).toHaveBeenCalledExactlyOnceWith(...args)
+  await expect(
+    router.dispatcher.invoke(listAgentHomeSkills, invocation([], 'remote'))
+  ).rejects.toThrow('local human caller')
+  await router.dispatcher.invoke(listAgentHomeSkills, invocation([]))
+  const preview = settingsCoreApplicationCommands.previewAgentHomeSkill
+  const selected = [{ source: 'agents', slug: 'demo' }] as const
+  await expect(router.dispatcher.invoke(preview, invocation(selected, 'remote'))).rejects.toThrow(
+    'local human caller'
+  )
+  await router.dispatcher.invoke(preview, invocation(selected))
+  expect(serviceMethod('previewAgentHomeSkill')).toHaveBeenCalledExactlyOnceWith(...selected)
+  const desktop = createElectronCallerContext(1)
+  await router.dispatcher.invoke(listAgentHomeSkills, {
+    ...invocation([]),
+    callerContext: desktop,
+    callerLease: { ...callerLease(), leaseId: desktop.leaseId }
+  })
+  expect(serviceMethod('listAgentHomeSkills')).toHaveBeenCalledTimes(2)
+})
+
+it('allows only local callers to preview portable connector exports', async () => {
+  const { dependencies, serviceMethod } = createDependencies()
+  const router = createApplicationCommandRouter()
+  registerCoreSettingsApplicationCommands(router.registrar, dependencies)
+  const command = settingsCoreApplicationCommands.previewCustomServerTemplateExport
+  await expect(
+    router.dispatcher.invoke(command, invocation(['server-1'] as const, 'remote'))
+  ).rejects.toThrow('local app')
+  await router.dispatcher.invoke(command, invocation(['server-1'] as const, 'local'))
+  expect(serviceMethod('previewCustomServerTemplateExport')).toHaveBeenCalledExactlyOnceWith(
+    'server-1'
+  )
 })
 
 it('keeps folder isolation writes local and validates them before mutation', async () => {

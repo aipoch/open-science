@@ -432,6 +432,7 @@ it('replays the full retained event window in order and keeps subsequent command
 })
 
 it('isolates large Notebook and JSON-escaped file results amid mixed desktop commands and events', async () => {
+  const escapedFile = '\u0000'.repeat(3 * 1024 * 1024)
   const stdout = 'x'.repeat(1.5 * 1024 * 1024)
   const runs = Array.from({ length: 3 }, (_, index) => ({
     runId: `run-${index}`,
@@ -460,9 +461,7 @@ it('isolates large Notebook and JSON-escaped file results amid mixed desktop com
       invoke: async (name, invocation) => {
         if (name === 'notebook:state') return oversized
         if (name === 'files:read')
-          return invocation.args[0] === 'oversized'
-            ? '\u0000'.repeat(3 * 1024 * 1024)
-            : 'x'.repeat(256 * 1024)
+          return invocation.args[0] === 'oversized' ? escapedFile : 'x'.repeat(256 * 1024)
         if (name === 'sessions:load-one') return { messages: ['s'.repeat(1024 * 1024)] }
         return { channel: name }
       }
@@ -475,7 +474,7 @@ it('isolates large Notebook and JSON-escaped file results amid mixed desktop com
   const client = await connectDesktopRuntime({ endpoint: server.endpoint, onEvent, onDisconnect })
   cleanups.push(client.close)
   const document = randomUUID()
-  const results = await Promise.allSettled([
+  const [notebook, file, host] = await Promise.all([
     client.invoke(document, 'notebook:state', []),
     client.invoke(document, 'files:read', ['oversized']),
     client.invokeHost('large-host'),
@@ -484,17 +483,9 @@ it('isolates large Notebook and JSON-escaped file results amid mixed desktop com
       client.invoke(document, channel, [])
     )
   ])
-  expect(results.map((result) => result.status)).toEqual([
-    'fulfilled',
-    ...Array(2).fill('rejected'),
-    ...Array(8).fill('fulfilled')
-  ])
-  expect(
-    results[0].status === 'fulfilled' &&
-      JSON.stringify(results[0].value) === JSON.stringify(oversized)
-  ).toBe(true)
-  for (const result of results.slice(1, 3))
-    if (result.status === 'rejected') expect(result.reason.message).toContain('response exceeds')
+  expect(notebook).toEqual(oversized)
+  expect(file).toBe(escapedFile)
+  expect(host).toEqual(oversized)
   events.publish('connectors:approval-settled', 'still connected')
   await vi.waitFor(() =>
     expect(onEvent).toHaveBeenCalledWith({

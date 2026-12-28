@@ -1,0 +1,15 @@
+{
+  "ownerPaths": [
+    "src/main/settings/codex-auto-fallback-migration.ts",
+    "src/main/settings/codex-auto-fallback-migration.test.ts"
+  ],
+  "interfacePaths": ["src/main/settings/codex-auto-fallback-migration.ts"],
+  "consumerModules": ["settings_provider_accounts"],
+  "testFiles": {
+    "owner": ["src/main/settings/codex-auto-fallback-migration.test.ts"],
+    "contract": [],
+    "consumer": ["src/main/settings/service.test.ts"]
+  },
+  "capabilityOverlays": ["windows_sensitive"],
+  "fallbackCapability": "main_runtime"
+}

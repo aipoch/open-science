@@ -1,7 +1,8 @@
+import { localModelErrorDescription } from '@/lib/local-model-error'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { localModelDownloadProgress } from '../../../../../../shared/local-models'
 import type { useLocalPdfTranslationModel } from './use-pdf-translation-agent'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
@@ -22,15 +23,7 @@ export function LocalPdfTranslationModel({
   const ready = snapshot?.availability === 'ready'
   const busy = running || snapshot?.inUse
   const error = snapshot?.error
-  const errorDescription = requestFailed
-    ? t('Could not access local models. Open the local app and try again.')
-    : error === 'incompatible'
-      ? t('These model files belong to an unsupported version. Update the app to manage them.')
-      : error === 'integrity'
-        ? t('Model verification failed. Retry to download a complete copy.')
-        : error === 'storage'
-          ? t('Model files could not be accessed. Check the data folder and available space.')
-          : t('Model download failed. Retry to resume when supported by the server.')
+  const errorDescription = localModelErrorDescription(t, requestFailed ? undefined : error)
   const actionReason = pending
     ? t('Please wait…')
     : busy
@@ -61,9 +54,9 @@ export function LocalPdfTranslationModel({
         </p>
       ) : null}
       {requestFailed || error ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           title={t('Local models need attention')}
           description={errorDescription}
         />

@@ -3,29 +3,34 @@ import type { DelegatedProcessOwnership } from './process-ownership'
 
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
-import type {
-  AgentFramework,
-  AgentModelConfig,
-  AgentSpawnInput,
-  SessionSetup
+import {
+  getAgentFramework,
+  type AgentFramework,
+  type AgentModelConfig,
+  type AgentSpawnInput,
+  type SessionSetup
 } from '../agent-framework'
-import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type {
   AcpDelegateExecutionCallbacks,
   AcpDelegateRuntime,
   PreparedDelegateExecution
 } from './acp-execution'
+import { createAcpDelegateExecution } from './acp-execution'
 import { createClaudeCodeDelegateExecution } from './claude-code-execution'
 import {
   createCodexDelegateExecution,
-  type CodexRuntimeIdentity,
   type PreparedCodexDelegateExecution
 } from './codex-execution'
 import {
   createCodeBuddyDelegateExecution,
   type PreparedCodeBuddyDelegateExecution
 } from './codebuddy-execution'
-import type { DelegateExecution, DelegateExecutionInput } from './execution-port'
+import type {
+  CertifyDelegateBackend,
+  DelegateExecution,
+  DelegateExecutionInput
+} from './execution-port'
+import { createPiDelegateExecution, type PreparedPiDelegateExecution } from './pi-execution'
 import {
   createOpenCodeDelegateExecution,
   type PreparedOpenCodeDelegateExecution
@@ -39,15 +44,19 @@ type PreparedProductionFrameworkScope = PreparedDelegateExecution &
     Readonly<{
       sessionSetup: SessionSetup
       modelConfig: AgentModelConfig
+      codexCapabilities: PreparedCodexDelegateExecution['codexCapabilities']
       spawn: AgentSpawnInput
+      /** Set when this Attempt shares a framework process with other Attempts. */
+      sharedRuntimeKey: string
     }>
   >
 
 type ProductionFrameworkCertification = Readonly<{
   frameworkId: AgentFrameworkId
-  codexRuntime?: CodexRuntimeIdentity
+  certifyBackend?: CertifyDelegateBackend
   codexFramework?: Pick<AgentFramework, 'spawn'>
   codebuddyFramework?: Pick<AgentFramework, 'spawn'>
+  piFramework?: Pick<AgentFramework, 'spawn'>
   assertProviderAvailable(): Promise<void> | void
   prepare(
     input: DelegateExecutionInput
@@ -74,17 +83,10 @@ type ProductionDelegatedFrameworks = Readonly<{
   ): Promise<{
     frameworkId: AgentFrameworkId
     execution: DelegateExecution
+    certifyBackend?: CertifyDelegateBackend
     assertAvailable(): Promise<void>
   }>
 }>
-
-const requireCodexRuntime = (
-  certification: ProductionFrameworkCertification
-): CodexRuntimeIdentity =>
-  certification.codexRuntime ?? {
-    nativeVersion: CODEX_VERSION,
-    adapterVersion: CODEX_ACP_VERSION
-  }
 
 const createProductionDelegatedFrameworks = (
   options: ProductionDelegatedFrameworksOptions
@@ -131,10 +133,8 @@ const createProductionDelegatedFrameworks = (
     }
 
     if (frameworkId === 'codex') {
-      const codexRuntime = requireCodexRuntime(certification)
       const codex = createCodexDelegateExecution({
         capacity: options.capacity,
-        runtime: codexRuntime,
         framework: certification.codexFramework,
         prepare: (input) => certification.prepare(input) as Promise<PreparedCodexDelegateExecution>,
         createRuntime: (scope, callbacks, agentProcess) =>
@@ -148,7 +148,12 @@ const createProductionDelegatedFrameworks = (
       return Object.freeze({
         frameworkId,
         execution: codex.execution,
-        assertAvailable: codex.assertAvailable
+        certifyBackend: certification.certifyBackend,
+        async assertAvailable() {
+          await codex.assertAvailable()
+          if (!certification.certifyBackend)
+            throw new Error('Codex delegation capability probe is unavailable.')
+        }
       })
     }
 
@@ -170,6 +175,41 @@ const createProductionDelegatedFrameworks = (
       })
     }
 
+    if (frameworkId === 'pi') {
+      const execution = createPiDelegateExecution({
+        capacity: options.capacity,
+        framework: certification.piFramework ?? getAgentFramework('pi'),
+        prepare: (input) => certification.prepare(input) as Promise<PreparedPiDelegateExecution>,
+        createRuntime: (scope, callbacks, agentProcess) =>
+          certification.createRuntime(scope, callbacks, agentProcess)
+      })
+      return Object.freeze({
+        frameworkId,
+        execution,
+        async assertAvailable() {
+          await certification.assertProviderAvailable()
+        }
+      })
+    }
+    if (frameworkId === 'open-science-agent') {
+      const execution = createAcpDelegateExecution({
+        capacity: options.capacity,
+        prepare: (input) => certification.prepare(input),
+        assertFrameworkNativeDelegationDisabled: (scope) => {
+          // The built-in ACP entry injects only host MCP tools, never package delegate_task.
+          if (scope.frameworkId !== 'open-science-agent')
+            throw new Error('Mismatched built-in delegation scope')
+        },
+        createRuntime: (scope, callbacks) => certification.createRuntime(scope, callbacks)
+      })
+      return Object.freeze({
+        frameworkId,
+        execution,
+        assertAvailable: async () => {
+          await certification.assertProviderAvailable()
+        }
+      })
+    }
     const unsupported: never = frameworkId
     throw new Error(`Unsupported delegated-work framework: ${String(unsupported)}`)
   }

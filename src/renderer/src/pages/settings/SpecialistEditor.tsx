@@ -1,5 +1,5 @@
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ChevronDown } from 'lucide-react'
@@ -30,6 +30,7 @@ import {
   type SpecialistFieldError
 } from '@aipoch/specialists'
 import { type SpecialistView } from '../../../../shared/specialist'
+import { SettingsEditorActions } from './SettingsLayout'
 import { SpecialistAvatar } from './specialist-avatar'
 import { AVATAR_COLORS, SPECIALIST_COLOR_OPTIONS } from './specialist-icons'
 import { APP_ICON_GROUPS, APP_ICONS, DEFAULT_APP_ICON } from '@/components/app-icons/registry'
@@ -254,7 +255,13 @@ const SpecialistEditor = ({
       <div className="max-w-2xl">
         {/* Save error — shown at the top so it is immediately visible */}
         {saveError ? (
-          <ErrorNotice inline role="alert" tone="amber" className="mb-4" description={saveError} />
+          <Alert
+            level="warning"
+            variant="inline"
+            role="alert"
+            className="mb-4"
+            description={saveError}
+          />
         ) : null}
 
         {/* Saved identity bar — stable reference of what's currently persisted (edit only).
@@ -635,27 +642,27 @@ const SpecialistEditor = ({
             Local edits are preserved so the user can review before reloading. */}
         {hasConflict ? (
           <section aria-label={t('Revision conflict')} className="mt-4">
-            <ErrorNotice
+            <Alert
+              level="warning"
               role="alert"
               title={t('Someone else saved a newer version')}
               description={t(
                 'Your local edits are preserved. Reload to get the latest version (your unsaved changes will be discarded), or cancel and try again.'
               )}
-              primaryButton={
-                onReload
+              actions={{
+                primary: onReload
                   ? {
                       label: isReloading ? t('Reloading…') : t('Reload'),
                       loading: isReloading,
                       onClick: () => void handleReload()
                     }
                   : undefined
-              }
+              }}
             />
           </section>
         ) : null}
 
-        {/* Footer actions */}
-        <div className="mt-6 flex justify-end gap-2">
+        <SettingsEditorActions busy={isSaving || isReloading} className="mt-6 flex justify-end">
           <Button
             type="button"
             variant="ghost"
@@ -664,14 +671,15 @@ const SpecialistEditor = ({
               clearDraft()
               onCancel()
             }}
-            disabled={isSaving}
+            disabled={isSaving || isReloading}
           >
             {editSpecialist?.setupPending ? t('Configure later') : t('Cancel')}
           </Button>
           <Button
             type="button"
             onClick={() => void handleSave()}
-            disabled={isSaving || !form.name.trim() || hasConflict}
+            disabled={isSaving || isReloading || !form.name.trim() || hasConflict}
+            aria-busy={isSaving}
           >
             {isSaving
               ? isEdit
@@ -681,7 +689,7 @@ const SpecialistEditor = ({
                 ? t('Save changes')
                 : t('Create specialist')}
           </Button>
-        </div>
+        </SettingsEditorActions>
       </div>
     </div>
   )

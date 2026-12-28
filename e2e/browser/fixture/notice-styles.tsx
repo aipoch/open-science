@@ -8,8 +8,8 @@ import { EnvProvisionOverlay } from '@/pages/workspace/EnvProvisionOverlay'
 import { NotebookNetworkProtectionBanner } from '@/pages/settings/NotebookNetworkProtectionBanner'
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { DataRootWarning } from '@/components/DataRootWarning'
-import { InlineNotice } from '@/components/ui/inline-notice'
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
+import { LiteratureAlert } from '@/pages/literature/LiteratureAlert'
 import '@/assets/main.css'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -17,7 +17,6 @@ import { useTranslation } from 'react-i18next'
 import { initI18n, prepareI18nLocale } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { ActionToast, ActionToastStack, BottomNoticeStack } from '@/components/ActionToast'
-import { ErrorNotice } from '@/components/error-notice'
 import { LinkSafetyModal } from '@/components/streamdown/LinkSafetyModal'
 import { StorageMigrationModal } from '@/pages/settings/StorageMigrationModal'
 import { PermissionUndoSnackbar } from '@/components/PermissionUndoSnackbar'
@@ -53,11 +52,24 @@ useArchiveUndoStore.setState({
   ]
 })
 
-export function Fixture(): React.JSX.Element {
+export function Fixture(): React.JSX.Element | null {
   const { t } = useTranslation()
   const [modal, setModal] = useState('')
   const [actions, setActions] = useState(0)
   const [notice, setNotice] = useState(true)
+  if (query.has('toastPosition')) {
+    const toast = notice ? (
+      <ActionToast
+        level="success"
+        title={t('Update')}
+        detail={t('Update cancelled. The service is still running and the download is kept.')}
+        dismissLabel={t('Dismiss')}
+        onDismiss={() => setNotice(false)}
+        testId="update-outcome-toast"
+      />
+    ) : null
+    return query.has('stacked') ? <ActionToastStack>{toast}</ActionToastStack> : toast
+  }
   if (query.has('about')) {
     return (
       <main className="mx-auto max-w-5xl space-y-6 p-6 text-foreground" data-testid="about-preview">
@@ -70,43 +82,73 @@ export function Fixture(): React.JSX.Element {
     return (
       <main className="mx-auto max-w-3xl space-y-6 p-6 text-foreground">
         <div className="flex flex-col border" data-testid="margin-host">
-          <InlineNotice className="m-2" role="alert" level="error" data-testid="margin-inline">
-            {'net::ERR_NAME_NOT_RESOLVED_'.repeat(8)}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            className="m-2"
+            role="alert"
+            data-testid="margin-inline"
+            description={'net::ERR_NAME_NOT_RESOLVED_'.repeat(8)}
+          />
         </div>
         <div className="w-40" data-testid="narrow-host">
-          <ErrorNotice description="net::ERR_NAME_NOT_RESOLVED" data-testid="narrow-card" />
+          <Alert
+            level="warning"
+            description={'net::ERR_NAME_NOT_RESOLVED'}
+            data-testid="narrow-card"
+          />
         </div>
-        <Notice
-          inline
+        <Alert
+          variant="inline"
           role="alert"
-          description="Could not save the language."
+          description={'Could not save the language.'}
           data-testid="inline-dismiss"
-          dismissButton={{ label: 'Dismiss', onClick: () => setActions(actions + 1) }}
+          dismissLabel={'Dismiss'}
+          onDismiss={() => setActions(actions + 1)}
         />
-        <Notice
-          inline
+        <Alert
+          variant="inline"
           role="alert"
-          description="Could not check the log file."
-          errorCode={'diagnostic/'.repeat(40)}
-          diagnosticsLabel="Details"
+          description={'Could not check the log file.'}
+          diagnostics={{ mode: 'disclosure', label: 'Details', text: 'diagnostic/'.repeat(40) }}
           data-testid="inline-retry"
-          primaryButton={{ label: 'Retry', onClick: () => setActions(actions + 1) }}
+          actions={{ primary: { label: 'Retry', onClick: () => setActions(actions + 1) } }}
         />
-        <Notice
-          inline
+        <Alert
+          variant="inline"
           role="note"
-          content={<p>Review the affected conversations before checking the saved files again.</p>}
+          description={
+            <p>Review the affected conversations before checking the saved files again.</p>
+          }
           data-testid="inline-content"
-          primaryButton={{
-            label: 'Recheck saved conversations',
-            onClick: () => setActions(actions + 1)
+          actions={{
+            primary: {
+              label: 'Recheck saved conversations',
+              onClick: () => setActions(actions + 1)
+            }
           }}
         />
-        <Notice
+        <div className="max-w-xs">
+          <LiteratureAlert
+            density="compact"
+            className="w-fit max-w-full"
+            data-testid="compact-retry"
+            description="The update could not be confirmed. Check the Inbox before trying again."
+            actions={{ primary: { label: 'Retry', onClick: () => setActions(actions + 1) } }}
+          />
+        </div>
+        <div className="h-14 overflow-y-auto" data-testid="scroll-host">
+          <LiteratureAlert
+            density="compact"
+            className="w-fit max-w-full"
+            description="Library unavailable."
+          />
+          <div className="h-40" />
+        </div>
+        <Alert
           title="Saved"
           data-testid="title-only"
-          primaryButton={{ label: 'Undo', onClick: () => setActions(actions + 1) }}
+          actions={{ primary: { label: 'Undo', onClick: () => setActions(actions + 1) } }}
         />
         <output data-testid="actions">{actions}</output>
       </main>
@@ -179,29 +221,43 @@ export function Fixture(): React.JSX.Element {
           Clear example
         </Button>
       </nav>
-      <Notice
+      <Alert
         level="info"
         role="note"
         title={t('Notebook environment ready')}
-        description={t('Network protection on')}
+        description={t('Notebook network protection is active.')}
         data-testid="info-notice-example"
       />
-      <ErrorNotice
+      <Alert level="success" role="note" title={t('Saved')} />
+      <Alert
+        variant="banner"
+        level="warning"
+        title={t('Runtime recovery blocked')}
+        detailsLabel={t('Details')}
+        bodyLayout="custom"
+      >
+        <div data-testid="banner-content">{t('Recheck')}</div>
+      </Alert>
+      <Alert
+        level="warning"
         role="alert"
         title={t('Runtime recovery blocked')}
         description={t(
           'Use Recheck to retry safe recovery. Only confirmed stopped operations can be reconciled; permissions and repair requirements remain in force.'
         )}
-        primaryButton={{ label: t('Recheck'), onClick: () => setActions(actions + 1) }}
+        actions={{ primary: { label: t('Recheck'), onClick: () => setActions(actions + 1) } }}
       />
-      <ErrorNotice
+      <Alert
+        level="error"
         role="alert"
-        tone="red"
         title={t('Provenance integrity error')}
         description={t('No Specialist changes will be saved until the data is repaired.')}
-        errorCode="E_READ: research/session.json"
-        diagnosticsLabel={t('Details')}
-        primaryButton={{ label: t('Retry'), onClick: () => setActions(actions + 1) }}
+        diagnostics={{
+          mode: 'disclosure',
+          label: t('Details'),
+          text: 'E_READ: research/session.json'
+        }}
+        actions={{ primary: { label: t('Retry'), onClick: () => setActions(actions + 1) } }}
       />
       {notice ? (
         <ActionToast
@@ -219,10 +275,17 @@ export function Fixture(): React.JSX.Element {
       ) : null}
       <section className="space-y-3" data-testid="inline-notice-examples">
         <DataRootWarning />
-        <InlineNotice>
-          {t('This point still depends on earlier Notebook state.')}
-          <p>{t('Captured file metadata is missing.')}</p>
-        </InlineNotice>
+        <Alert
+          level="warning"
+          variant="inline"
+          role="note"
+          description={
+            <>
+              {t('This point still depends on earlier Notebook state.')}
+              <p>{t('Captured file metadata is missing.')}</p>
+            </>
+          }
+        />
         <NotebookNetworkProtectionBanner
           status={{ kind: 'setupRequired', platform: 'win32', reasons: [] }}
           onOpen={() => setActions(actions + 1)}

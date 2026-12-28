@@ -60,6 +60,8 @@ beforeEach(() => {
   useSessionStore.setState(createInitialSessionState())
   useNavigationStore.setState({
     view: 'home',
+    scheduleScope: undefined,
+    marketplaceListContext: undefined,
     activeProjectId: undefined,
     userNavigationRevision: 0,
     explicitNavigationRevision: 0,
@@ -80,6 +82,130 @@ beforeEach(() => {
 })
 
 describe('navigation store', () => {
+  it('defaults Resource Center to Skills while preserving explicit Use Cases navigation', () => {
+    useNavigationStore.getState().openResourceCenter('user')
+    expect(useNavigationStore.getState().resourceCenterIntent).toEqual({ resource: 'skills' })
+    useNavigationStore.getState().openMarketplace('user')
+    expect(useNavigationStore.getState().resourceCenterIntent).toEqual({ resource: 'marketplace' })
+  })
+
+  it('returns the latest marketplace filters to the same project without changing its conversation', () => {
+    useSessionStore.getState().hydrateSessions([createSession({ id: 'selected' })])
+    useSessionStore.setState({ selectedSessionId: 'selected' })
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+    useNavigationStore.getState().openMarketplace('user', {
+      search: 'old',
+      category: 'science',
+      count: 18,
+      scrollTop: 400,
+      anchor: { slug: 'old-case', offset: 20 }
+    })
+    const list = { search: 'new', category: 'biology', count: 6, scrollTop: 0 }
+    useNavigationStore.getState().updateMarketplaceList('project-a', list)
+    useNavigationStore.getState().returnToProject('user')
+    expect(useNavigationStore.getState().marketplaceListContext).toEqual({
+      projectId: 'project-a',
+      list
+    })
+    expect(useSessionStore.getState().selectedSessionId).toBe('selected')
+    const cleared = { search: '', category: '', count: 6, scrollTop: 0 }
+    useNavigationStore.getState().updateMarketplaceList('project-a', cleared)
+    expect(useNavigationStore.getState().marketplaceListContext?.list).toEqual(cleared)
+  })
+
+  it('ignores marketplace updates from another project or after leaving the project context', () => {
+    const list = { search: 'research', category: 'science', count: 18, scrollTop: 400 }
+    const changed = { search: 'changed', category: '', count: 6, scrollTop: 0 }
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+    useNavigationStore.getState().openMarketplace('user', list)
+    useNavigationStore.getState().updateMarketplaceList('project-b', changed)
+    expect(useNavigationStore.getState().marketplaceListContext?.list).toEqual(list)
+    useNavigationStore.getState().openProject('project-b', 'user')
+    useNavigationStore.getState().updateMarketplaceList('project-a', changed)
+    expect(useNavigationStore.getState().marketplaceListContext).toBeUndefined()
+    useNavigationStore.getState().goHome('user')
+    useNavigationStore.getState().openMarketplace('user')
+    useNavigationStore.getState().updateMarketplaceList('project-b', changed)
+    expect(useNavigationStore.getState().marketplaceListContext).toBeUndefined()
+  })
+
+  it('transfers marketplace list context only after leaving the project and clears it for a fresh entry', () => {
+    const list = { search: 'research', category: 'science', count: 18, scrollTop: 400 }
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+    usePreviewWorkbenchStore.setState({ activeProjectId: 'project-a', activeItemId: 'file-1' })
+    const guard = vi.fn(() => false)
+    previewLeaveGuards.register(workbenchPreviewGuardScope('project-a', 'file-1')!, guard)
+    useNavigationStore.getState().openMarketplace('user', list)
+    expect(useNavigationStore.getState().marketplaceListContext).toBeUndefined()
+    guard.mockReturnValue(true)
+    useNavigationStore.getState().openMarketplace('user', list)
+    expect(useNavigationStore.getState().marketplaceListContext).toEqual({
+      projectId: 'project-a',
+      list
+    })
+    useNavigationStore.getState().returnToProject('user')
+    expect(useNavigationStore.getState().marketplaceListContext?.list).toEqual(list)
+    useNavigationStore.getState().goHome('user')
+    useNavigationStore.getState().openMarketplace('user')
+    expect(useNavigationStore.getState().marketplaceListContext).toBeUndefined()
+  })
+
+  it('opens the marketplace as a guarded top-level destination', () => {
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+    usePreviewWorkbenchStore.setState({ activeProjectId: 'project-a', activeItemId: 'file-1' })
+    const guard = vi.fn(() => false)
+    previewLeaveGuards.register(workbenchPreviewGuardScope('project-a', 'file-1')!, guard)
+    useNavigationStore.getState().openMarketplace('user')
+    expect(useNavigationStore.getState().view).toBe('workspace')
+    guard.mockReturnValue(true)
+    useNavigationStore.getState().openMarketplace('user')
+    expect(useNavigationStore.getState()).toMatchObject({
+      view: 'marketplace',
+      userNavigationRevision: 1
+    })
+    useNavigationStore.getState().goHome('user')
+    expect(useNavigationStore.getState().view).toBe('home')
+  })
+
+  it.each(['older', undefined])(
+    'returns from marketplace preserving the selected conversation %s',
+    (selectedSessionId) => {
+      useSessionStore
+        .getState()
+        .hydrateSessions([
+          createSession({ id: 'older', updatedAt: 1 }),
+          createSession({ id: 'newer', updatedAt: 2 })
+        ])
+      useSessionStore.setState({ selectedSessionId })
+      useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+      useNavigationStore.getState().openMarketplace('user')
+      useNavigationStore.getState().returnToProject('user')
+      expect(useNavigationStore.getState()).toMatchObject({
+        view: 'workspace',
+        activeProjectId: 'project-a'
+      })
+      expect(useSessionStore.getState().selectedSessionId).toBe(selectedSessionId)
+    }
+  )
+
+  it.each(['home', 'deleted', 'archived'])(
+    'returns home from marketplace when the origin is %s',
+    (origin) => {
+      useNavigationStore.setState({
+        view: 'marketplace',
+        activeProjectId: origin === 'home' ? undefined : 'project-a'
+      })
+      if (origin === 'deleted') useProjectStore.setState({ projects: [] })
+      if (origin === 'archived')
+        useProjectStore.setState({ projects: [{ ...createProject('project-a'), archivedAt: 2 }] })
+      useNavigationStore.getState().returnToProject('user')
+      expect(useNavigationStore.getState()).toMatchObject({
+        view: 'home',
+        activeProjectId: undefined
+      })
+    }
+  )
+
   it.each(['library', 'project', 'collection', 'item'] as const)(
     'returns from %s to the selected older conversation instead of the latest one',
     (entry) => {
@@ -152,6 +278,56 @@ describe('navigation store', () => {
     })
     expect(useSessionStore.getState().selectedSessionId).toBeUndefined()
     expect(useSessionStore.getState().sessions).toHaveLength(1)
+  })
+
+  it('selects an unloaded Session and queues details recovery atomically', () => {
+    useSessionStore.getState().hydrateSessions([createSession({})])
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        contentLoaded: false,
+        needsStartupRecovery: true
+      }))
+    }))
+    const snapshots: Array<{
+      selectedSessionId: string | undefined
+      sessionDetailsRecoveryRequest: { projectId: string; sessionId: string } | undefined
+    }> = []
+    const unsubscribe = useSessionStore.subscribe((state) => {
+      snapshots.push({
+        selectedSessionId: state.selectedSessionId,
+        sessionDetailsRecoveryRequest: state.sessionDetailsRecoveryRequest
+      })
+    })
+    try {
+      useNavigationStore.getState().openSession('project-a', 'session-1', 'user')
+    } finally {
+      unsubscribe()
+    }
+
+    expect(snapshots).toContainEqual({
+      selectedSessionId: 'session-1',
+      sessionDetailsRecoveryRequest: { projectId: 'project-a', sessionId: 'session-1' }
+    })
+  })
+
+  it('queues details recovery for an automatic deep-link to an unloaded Session', () => {
+    useSessionStore.getState().hydrateSessions([createSession({})])
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        contentLoaded: false,
+        needsStartupRecovery: true
+      }))
+    }))
+
+    useNavigationStore.getState().openSession('project-a', 'session-1', 'automatic')
+
+    expect(useSessionStore.getState().selectedSessionId).toBe('session-1')
+    expect(useSessionStore.getState().sessionDetailsRecoveryRequest).toEqual({
+      projectId: 'project-a',
+      sessionId: 'session-1'
+    })
   })
 
   it('returns Home after a Home entry even with a retained Session selection', () => {
@@ -952,4 +1128,24 @@ describe('navigation store global Artifact actions', () => {
     useNavigationStore.getState().requestArtifactMention({ ...file, projectId: 'project-b' })
     expect(useNavigationStore.getState().pendingArtifactMention).toBeUndefined()
   })
+})
+
+it('opens Schedule in the current project without changing the conversation, and clears its scope on project exit', () => {
+  useSessionStore.getState().hydrateSessions([createSession({ id: 'selected' })])
+  useSessionStore.setState({ selectedSessionId: 'selected' })
+  useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-a' })
+  const nav = useNavigationStore.getState()
+  nav.openSchedule('project-b')
+  expect(useNavigationStore.getState().scheduleScope).toBeUndefined()
+  nav.openSchedule('project-a', 'selected')
+  expect(useNavigationStore.getState().scheduleScope).toEqual({
+    projectId: 'project-a',
+    sessionId: 'selected',
+    revision: 1
+  })
+  expect(useSessionStore.getState().selectedSessionId).toBe('selected')
+  nav.openSchedule('project-a')
+  expect(useNavigationStore.getState().scheduleScope?.sessionId).toBeUndefined()
+  nav.goHome('user')
+  expect(useNavigationStore.getState().scheduleScope).toBeUndefined()
 })

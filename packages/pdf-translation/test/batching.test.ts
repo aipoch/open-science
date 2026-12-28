@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { pdfTranslationBatchSourceIndices } from '../src/batching.js'
+import { pdfTranslationBatchSourceIndices } from '../src/translation/batching.js'
 
 it('bounds batches by characters, unit count, literal cells and unavailable gaps', () => {
   expect(pdfTranslationBatchSourceIndices(Array(8).fill('ATP increased.'), 0)).toEqual([0, 1, 2, 3])

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { useNavigationStore, type NavigationView } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -7,10 +7,21 @@ import type { PreviewPanelState } from '@/stores/preview-workbench-contract'
 export type CloseActivePaneAction = 'close-active-tab' | 'collapse-pane' | 'close-window'
 export type AppShellCloseRequest = 'handled' | 'close-preview' | 'close-base'
 
-// Cmd+W / Ctrl+W walks a three-level ladder inside the workspace: close the active preview tab, then
-// collapse the (now empty) third-column panel, then fall through to closing the window. Gating on the
-// workspace view keeps a stale "open" panel state from swallowing the shortcut on the Home screen,
-// where the panel is not rendered.
+// The desktop workspace owns portaled tab surfaces and their close guards. Let
+// the shell route a base close there only while that layout is mounted.
+let closeWorkspaceTab: (() => boolean) | undefined
+
+export function useWorkspaceCloseHandler(handler: (() => boolean) | undefined): void {
+  useLayoutEffect(() => {
+    if (!handler) return
+    closeWorkspaceTab = handler
+    return () => {
+      if (closeWorkspaceTab === handler) closeWorkspaceTab = undefined
+    }
+  }, [handler])
+}
+
+// Fallback for the single-pane mobile layout and windows outside the workspace.
 export const decideCloseActivePaneAction = (input: {
   view: NavigationView
   panelState: PreviewPanelState
@@ -54,6 +65,7 @@ export const useCloseActivePaneShortcut = (
           }
         }
         if (request === 'close-preview') return
+        if (view === 'workspace' && closeWorkspaceTab?.()) return
 
         const action = decideCloseActivePaneAction({
           view,

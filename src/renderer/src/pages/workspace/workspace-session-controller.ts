@@ -1,3 +1,5 @@
+import { useDraftSetting } from './workspace-draft-settings'
+import { compareHandoffEventOrder } from '../../../../shared/handoff-lifecycle'
 import {
   useCallback,
   useEffect,
@@ -19,7 +21,11 @@ import type {
 import type { JobSummary } from '../../../../shared/compute'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useArchiveUndoStore } from '@/stores/archive-undo-store'
-import { projectSessionActionability } from '@/stores/session-actionability'
+import {
+  isSessionDeletionAllowed,
+  sessionDeletionError,
+  projectSessionActionability
+} from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
 import {
@@ -33,7 +39,6 @@ import {
   subscribeWorkspaceSpecialistBarriers
 } from './workspace-specialist-barrier'
 import {
-  compareHandoffEventOrder,
   pendingSpecialistReconfigureError,
   specialistNameFor,
   useWorkspaceSpecialistReconfiguration,
@@ -64,7 +69,7 @@ type SessionDeletionFailureReason = Extract<SessionDeletionResult, { status: 'fa
 type SessionDeleteDialogState = {
   session: ChatSession
   isDeleting: boolean
-  error: SessionDeletionFailureReason | 'unknown' | null
+  error: SessionDeletionFailureReason | 'detached' | 'unknown' | null
 }
 type SpecialistSendIntent = {
   draftSpecialistId: string | null | undefined
@@ -165,9 +170,8 @@ const useWorkspaceSessionController = ({
     (state) => state.markSpecialistSwitchResetRequired
   )
   const enqueueSessionArchive = useArchiveUndoStore((state) => state.enqueueSession)
-  const [newConversationSpecialistId, setNewConversationSpecialistId] = useState<
-    string | undefined
-  >(undefined)
+  const [newConversationSpecialistId, setNewConversationSpecialistId] =
+    useDraftSetting('specialist')
   const [pendingSpecialists, setPendingSpecialists] = useState<Record<string, string | undefined>>(
     {}
   )
@@ -289,6 +293,9 @@ const useWorkspaceSessionController = ({
       })
   }
   const openDelete = (session: ChatSession): void => {
+    const current =
+      useSessionStore.getState().sessions.find(({ id }) => id === session.id) ?? session
+    if (!isSessionDeletionAllowed(current)) return
     if (isPersistenceHydrated && canDeleteConversations && deletingIdsRef.current.size === 0) {
       setDeleteDialog({
         session,
@@ -300,7 +307,10 @@ const useWorkspaceSessionController = ({
   const confirmDelete = (): void => {
     if (!isPersistenceHydrated || !canDeleteConversations || !deleteDialog) return
     useNavigationStore.getState().recordUserNavigation()
-    const { session } = deleteDialog
+    const session =
+      useSessionStore.getState().sessions.find(({ id }) => id === deleteDialog.session.id) ??
+      deleteDialog.session
+    if (!isSessionDeletionAllowed(session)) return
     const sessionId = session.id
     if (deletingIdsRef.current.has(sessionId) || !beginSessionDeletion(sessionId)) return
     deletingIdsRef.current.add(sessionId)
@@ -324,7 +334,7 @@ const useWorkspaceSessionController = ({
             ? {
                 ...current,
                 isDeleting: false,
-                error: result.reason
+                error: sessionDeletionError(result)
               }
             : current
         )
@@ -400,7 +410,7 @@ const useWorkspaceSessionController = ({
         .sessions.find((candidate) => candidate.id === sessionId)
       if (
         !session ||
-        session.contentLoaded === false ||
+        (session.contentLoaded === false && !session.historyPage) ||
         session.specialistBindingPending === true ||
         isWorkspaceSpecialistBarrierInFlight(sessionId)
       )
@@ -415,7 +425,7 @@ const useWorkspaceSessionController = ({
       )
     }
     if (!activeSession) return !newConversationSpecialistUnavailable
-    if (activeSession.contentLoaded === false) return false
+    if (activeSession.contentLoaded === false && !activeSession.historyPage) return false
     if (activeSession.specialistBindingPending === true) return false
     if (isWorkspaceSpecialistBarrierInFlight(activeSession.id)) return false
     if (activeSession.specialistId === undefined) return specialistSendAvailable

@@ -1,7 +1,7 @@
 import { AlertTriangle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useSettingsStore } from '@/stores/settings-store'
 
 export function DeviceCredentialLoadNotice({
@@ -17,20 +17,22 @@ export function DeviceCredentialLoadNotice({
   if (error) {
     return (
       <div role="alert" className="mb-4">
-        <ErrorNotice
+        <Alert
+          level="warning"
           icon={AlertTriangle}
-          tone="amber"
           title={
             saved
               ? t('Credential saved. The list could not refresh.')
               : t('Could not load credentials.')
           }
           description={t('The credential list is unavailable. Try loading it again.')}
-          primaryButton={{
-            label: t('Retry'),
-            loading,
-            onClick: () => {
-              void load(true).catch(() => undefined)
+          actions={{
+            primary: {
+              label: t('Retry'),
+              loading,
+              onClick: () => {
+                void load(true).catch(() => undefined)
+              }
             }
           }}
         />

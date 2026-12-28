@@ -6,7 +6,7 @@ import { readPdfFixture } from './read-fixture'
 type NativeToken = { text: string; rect: number[]; baseline: number }
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-hierarchical-section-directory.jsonl'))

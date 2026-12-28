@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeCaptionOwnedInlineFragments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-script-order.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-script-order.mjs')).href
 )
 
 it('retains a raised radical and both numeric superscripts in an owned caption row', () => {

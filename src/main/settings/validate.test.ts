@@ -199,7 +199,7 @@ describe('validate: request construction', () => {
       'https://gateway.example.com/v1/messages'
     )
     // A framework that speaks OpenAI probes chat/completions for the same provider.
-    expect(buildValidationRequest(provider, false, ['messages', 'chat-completions']).url).toBe(
+    expect(buildValidationRequest(provider, false, ['chat-completions', 'messages']).url).toBe(
       'https://gateway.example.com/v1/chat/completions'
     )
   })
@@ -250,6 +250,21 @@ describe('validate: request construction', () => {
     })
 
     expect(request.url).toBe('https://api.deepseek.com/responses')
+  })
+
+  it('prefers Chat Completions for DeepSeek Flash aliases before Messages', () => {
+    const request = buildValidationRequest({
+      type: 'custom',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      chatCompletionsBaseUrl: 'https://api.deepseek.com/v1',
+      responsesBaseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-flash',
+      key: 'test-token',
+      apiEndpoints: ['messages', 'chat-completions']
+    })
+
+    expect(request.url).toBe('https://api.deepseek.com/v1/chat/completions')
+    expect(request.endpoint).toBe('chat-completions')
   })
 
   it('adds /v1 before /responses for a custom gateway root with a path prefix', () => {
@@ -436,6 +451,31 @@ describe('validate: provider dispatch', () => {
       status: 200,
       message: 'Provider validation response exceeded 1048576 bytes.'
     })
+  })
+
+  it('distinguishes a bridge connection failure from an upstream HTTP 502', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('net::ERR_CONNECTION_RESET'))
+      .mockResolvedValueOnce(
+        new Response('Bad Gateway', {
+          status: 502,
+          headers: { 'x-open-science-provider-failure': 'connection' }
+        })
+      )
+    const probe = (): ReturnType<typeof validateProvider> =>
+      validateProvider(
+        {
+          type: 'custom',
+          apiEndpoints: ['chat-completions'],
+          baseUrl: 'https://g/v1',
+          key: 'k',
+          model: 'm'
+        },
+        { fetchImpl, requireBridgeToolCall: true }
+      )
+    expect(await probe()).toMatchObject({ ok: false, category: 'network' })
+    expect(await probe()).toMatchObject({ ok: false, category: 'server-error', status: 502 })
   })
 
   it('requires an actual function call from a Chat Completions bridge provider', async () => {

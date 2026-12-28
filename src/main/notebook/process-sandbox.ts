@@ -1,4 +1,7 @@
-import type { RequestNotebookNetworkAccessResult } from '../../shared/notebook'
+import type {
+  NotebookEnvironmentStatus,
+  RequestNotebookNetworkAccessResult
+} from '../../shared/notebook'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import type { WindowsNotebookRuntime } from './windows-notebook-runtime'
 
@@ -16,6 +19,8 @@ export type NotebookSandboxTarget =
 
 export type NotebookSandboxCleanupReason = 'exit' | 'cancel' | 'timeout' | 'spawn-failed'
 
+export { NotebookFolderPermissionsChangedError } from '../../shared/local-fs'
+
 /**
  * Evidence about the child process owned by a sandbox request.
  *
@@ -32,6 +37,10 @@ export type NotebookSandboxCleanupResult = Readonly<{
   processState?: NotebookSandboxProcessState
   networkClosed: boolean
   temporaryResourcesRemoved: boolean
+  temporaryCleanupPath?: string
+  temporaryCleanupId?: string
+  /** The sandbox owner has durably taken over the remaining private file cleanup. */
+  fileCleanupDetached?: true
   admission?: 'blocked' | 'independent-command-allowed'
 }>
 
@@ -41,6 +50,8 @@ export type NotebookSandboxProcessOutcome = Readonly<{
   processState?: NotebookSandboxProcessState
   /** Retained by the command owner; rechecks the same owned tree, never a replacement PID. */
   confirmTermination?: () => Promise<boolean>
+  /** Retires the proven Shell tree's ownership receipt when the file owner takes over. */
+  releaseShellProcessOwnership?: () => void
 }>
 
 /** Attach lifecycle evidence while retaining the legacy termination projection. */
@@ -64,6 +75,8 @@ export type NotebookSandboxInvocation = Readonly<{
   sessionId: string
   projectId: string
   runtime: 'python' | 'r' | 'repl' | 'bash'
+  /** Original owner keeps persistent process cleanup and verification after launch. */
+  kernelEpochId?: string
   /** Exact public hostnames granted only to this wrapped process. */
   allowedNetworkHosts?: readonly string[]
   localRpcSocketPath?: string
@@ -79,6 +92,7 @@ export type NotebookSandboxInvocation = Readonly<{
   filesystem: Readonly<{
     readOnlyRoots: readonly string[]
     optionalReadOnlyRoots?: readonly string[]
+    optionalReadWriteRoots?: readonly string[]
     readWriteRoots: readonly string[]
     deniedReadRoots: readonly string[]
     deniedWriteRoots: readonly string[]
@@ -86,15 +100,32 @@ export type NotebookSandboxInvocation = Readonly<{
   signal?: AbortSignal
 }>
 
+export type NotebookFolderWriter = { sessionId: string; paths: string[] }
+export type PriorNotebookFolderWriter = NotebookFolderWriter & {
+  unknown?: boolean
+  receiptId: string
+  proofToken?: string
+}
+
 export type NotebookSandboxedSpawn = Readonly<{
+  folderWrites?: NotebookFolderWriter
+  memoryProbe?: import('@aipoch/notebook-network-sandbox').NotebookSandboxedProcess['memoryProbe']
   executable: string
   args: readonly string[]
   env: NodeJS.ProcessEnv
+  /** Durable proof files for a Windows supervisor Job Object, when one owns this process tree. */
+  processTreeProof?: Readonly<{
+    path: string
+    token: string
+    requestPath: string
+  }>
   // Validates launch-bound evidence that no workload remains: never started or Job Object empty.
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<NotebookSandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
+  /** A persistent Shell must check its actual launch grants before accepting another command. */
+  folderPermissionsCurrent?: () => boolean
   beginExecution?: (request?: {
     commandText: string
     executionReference?: string
@@ -112,9 +143,12 @@ export type NotebookSandboxedSpawn = Readonly<{
 }>
 
 export type NotebookNetworkAccessDecisionRequest = Readonly<{
+  recordId?: string
   sessionId: string
   projectId: string
   hostname: string
+  port?: number
+  protocol?: 'http' | 'https'
   reason: string
   runtime?: NotebookSandboxInvocation['runtime']
   command?: string
@@ -139,6 +173,14 @@ export type NotebookRuntimeAccessAdmission = Readonly<{
 }>
 
 export interface NotebookProcessSandbox {
+  trackPriorFolderWriters?(writers: PriorNotebookFolderWriter[]): void
+  recoverFolderWrites?(writers: PriorNotebookFolderWriter[]): Promise<void>
+  folderAccessForKernel?(epoch: string): NotebookEnvironmentStatus['folderAccess']
+  retryConfirmedShellFileCleanup?(request: {
+    id: string
+    projectId: string
+    sessionId: string
+  }): Promise<boolean>
   resolveWindowsRuntime?(request: {
     runtime: 'repl' | 'bash'
     binding?: ShellRuntimeBinding

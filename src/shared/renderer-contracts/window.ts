@@ -1,8 +1,12 @@
 import type {
+  MicrophoneAccess,
   CloseConfirmDismissal,
   CloseConfirmRequest,
   CloseConfirmResponse,
   WindowFindAppearance,
+  WindowFindQuery,
+  WindowFindQueryReady,
+  WindowFindRefreshPhase,
   WindowFindRequest,
   WindowFindResult,
   WindowsTitleBarAppearance,
@@ -10,7 +14,7 @@ import type {
   WindowsTitleBarMenuRequest
 } from '../window-controls'
 
-import type { InterfaceScale } from '../interface-scale'
+import type { InterfaceScale, InterfaceScaleShortcut } from '../interface-scale'
 
 import {
   callable,
@@ -25,6 +29,10 @@ import {
 } from './definition'
 
 export const contracts = {
+  'window.openConnectMobile': callable<() => Promise<void>>()('window', [
+    'window:open-connect-mobile',
+    ELECTRON
+  ]),
   'window.announceWindowFindAppearance': callable<(appearance: WindowFindAppearance) => void>()(
     'window',
     ['window:find-appearance-changed', SEND],
@@ -33,6 +41,11 @@ export const contracts = {
   'window.announceWindowFindContentReady': callable<() => void>()(
     'window',
     ['shortcut:window-find-content-ready', SEND],
+    { optionalMember: true }
+  ),
+  'window.announceWindowFindQueryReady': callable<(ready: WindowFindQueryReady) => void>()(
+    'window',
+    ['shortcut:window-find-query-ready', SEND],
     { optionalMember: true }
   ),
   'window.announceWindowFindReady': callable<() => RemoveListener>()(
@@ -44,6 +57,16 @@ export const contracts = {
     optionalMember: true
   }),
   'window.close': callable<() => Promise<void>>()('window', ['window:close', MAPPED_NATIVE]),
+  'window.microphoneAccess': callable<(request: boolean) => Promise<MicrophoneAccess>>()(
+    'window',
+    ['window:microphone-access', ELECTRON],
+    { optionalMember: true }
+  ),
+  'window.openMicrophoneSettings': callable<() => Promise<void>>()(
+    'window',
+    ['window:open-microphone-settings', ELECTRON],
+    { optionalMember: true }
+  ),
   'window.isFullScreen': callable<() => Promise<boolean>>()(
     'window',
     ['window:is-full-screen', ELECTRON],
@@ -81,6 +104,14 @@ export const contracts = {
   'window.onInterfaceScaleShortcut': callable<
     (listener: (scale: InterfaceScale) => void) => RemoveListener
   >()('window', ['shortcut:interface-scale', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onInterfaceScaleShortcutIntent': callable<
+    (listener: (shortcut: InterfaceScaleShortcut) => void) => RemoveListener
+  >()('window', ['shortcut:interface-scale-intent', ELECTRON_EVENT], { optionalMember: true }),
+  'window.announceInterfaceScaleShortcutReady': callable<() => Promise<void>>()(
+    'window',
+    ['window:interface-scale-shortcut-ready', ELECTRON],
+    { optionalMember: true }
+  ),
   'window.onCloseConfirmDismiss': callable<
     (listener: (payload: CloseConfirmDismissal) => void) => RemoveListener
   >()('window', ['window:close-confirm-dismiss', ELECTRON_EVENT], { optionalMember: true }),
@@ -106,6 +137,17 @@ export const contracts = {
   'window.onWindowFindAppearance': callable<
     (listener: AcpListener<WindowFindAppearance>) => RemoveListener
   >()('window', ['window:find-appearance', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onWindowFindQuery': callable<
+    (listener: AcpListener<WindowFindQuery>) => RemoveListener
+  >()('window', ['window:find-query', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onWindowFindRefreshDone': callable<
+    (listener: AcpListener<WindowFindRefreshPhase>) => RemoveListener
+  >()('window', ['window:find-refresh-done', ELECTRON_EVENT], { optionalMember: true }),
+  'window.refreshWindowFind': callable<(phase: WindowFindRefreshPhase) => void>()(
+    'window',
+    ['shortcut:window-find-refresh', SEND],
+    { optionalMember: true }
+  ),
   'window.sendCloseConfirmResponse': callable<(payload: CloseConfirmResponse) => void>()(
     'window',
     ['window:close-confirm-response', SEND],

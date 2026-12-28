@@ -82,6 +82,26 @@ export const shellRuntimeAgentContract = (
   }
 }
 
+export const shellCommandGuidance = (
+  state: unknown,
+  cleanupFailure: unknown
+): string | undefined => {
+  const outcome =
+    state === 'not-submitted'
+      ? 'The Shell command was not submitted.'
+      : state === 'receipt-missing'
+        ? 'The Shell command write was attempted. No complete receipt was received. Inspect output and verify side effects before retrying.'
+        : undefined
+  const cleanup =
+    cleanupFailure === 'process' ||
+    cleanupFailure === 'network' ||
+    cleanupFailure === 'files' ||
+    cleanupFailure === 'unknown'
+      ? 'Cleanup of the previous Shell resources could not be confirmed.'
+      : undefined
+  return [outcome, cleanup].filter(Boolean).join(' ') || undefined
+}
+
 export const shellRuntimeSandboxTarget = (binding: ShellRuntimeBinding): NotebookSandboxTarget =>
   binding.kind === 'wsl2-bash'
     ? Object.freeze({

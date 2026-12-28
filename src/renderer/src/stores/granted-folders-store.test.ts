@@ -33,6 +33,120 @@ describe('granted-folders-store', () => {
     expect(useGrantedFoldersStore.getState().loaded).toBe(true)
   })
 
+  it('refreshes pending write restrictions until the owner confirms the result', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = createRoot({
+        writeRestriction: { unverifiedSessionIds: ['A'], pending: true }
+      })
+      const done = createRoot({ writeRestriction: { unverifiedSessionIds: [] } })
+      const listGrantedRoots = vi.fn().mockResolvedValueOnce([pending]).mockResolvedValue([done])
+      setLocalFsApi({ listGrantedRoots })
+      await useGrantedFoldersStore.getState().refresh()
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(useGrantedFoldersStore.getState().roots).toEqual([done])
+      expect(listGrantedRoots).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('backs off after a failed poll and immediately refreshes on focus', async () => {
+    vi.useFakeTimers()
+    const pending = createRoot({ writeRestriction: { unverifiedSessionIds: ['A'], pending: true } })
+    const listGrantedRoots = vi
+      .fn()
+      .mockResolvedValueOnce([pending])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue([])
+    const target = new EventTarget()
+    vi.stubGlobal('window', Object.assign(target, { api: { localFs: { listGrantedRoots } } }))
+    try {
+      vi.resetModules()
+      const { useGrantedFoldersStore: store } = await import('./granted-folders-store')
+      await store.getState().refresh()
+      await vi.advanceTimersByTimeAsync(2999)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(3)
+      expect(store.getState().roots).toEqual([pending])
+      target.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.getState().roots).toEqual([])
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(listGrantedRoots).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('handles a revocation broadcast before the first list response arrives', async () => {
+    const first = Promise.withResolvers<GrantedLocalRoot[]>()
+    const listGrantedRoots = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue([])
+    const messages = new EventTarget()
+    vi.stubGlobal('window', {
+      api: { localFs: { listGrantedRoots } },
+      addEventListener: vi.fn(),
+      BroadcastChannel: class extends EventTarget {
+        constructor() {
+          super()
+          return messages
+        }
+      }
+    })
+    try {
+      vi.resetModules()
+      const { useGrantedFoldersStore: store } = await import('./granted-folders-store')
+      const pending = store.getState().refresh()
+      messages.dispatchEvent(new Event('message'))
+      first.resolve([createRoot()])
+      await pending
+      expect(listGrantedRoots).toHaveBeenCalledTimes(2)
+      expect(store.getState()).toMatchObject({ loaded: true, roots: [] })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('discards an older list when both the mutation reply and readback are lost', async () => {
+    const root = createRoot()
+    const first = Promise.withResolvers<GrantedLocalRoot[]>()
+    useGrantedFoldersStore.setState({ roots: [root], loaded: true })
+    setLocalFsApi({
+      listGrantedRoots: vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockRejectedValue(new Error('offline')),
+      removeGrantedRoot: vi.fn().mockRejectedValue(new Error('disconnected'))
+    })
+    const state = useGrantedFoldersStore.getState()
+    const pending = state.refresh()
+    await expect(state.remove(root.id, root)).rejects.toThrow('FOLDER_ACCESS_UNKNOWN')
+    first.resolve([createRoot({ access: 'rw' })])
+    await pending
+    expect(useGrantedFoldersStore.getState().roots).toEqual([root])
+  })
+
+  it('checks a lost response before allowing a retry and preserves a replacement grant', async () => {
+    const first = createRoot()
+    const replacement = createRoot({ id: 'new' })
+    const removeGrantedRoot = vi.fn().mockRejectedValue(new Error('disconnected'))
+    const listGrantedRoots = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([replacement])
+      .mockRejectedValueOnce(new Error('offline'))
+    setLocalFsApi({ removeGrantedRoot, listGrantedRoots })
+    const state = useGrantedFoldersStore.getState()
+    await expect(state.remove(first.id, first)).resolves.toEqual([])
+    await expect(state.remove(first.id, first)).rejects.toThrow('FOLDER_ACCESS_CHANGED')
+    expect(useGrantedFoldersStore.getState().roots).toEqual([replacement])
+    await expect(state.remove(first.id, first)).rejects.toThrow('FOLDER_ACCESS_UNKNOWN')
+    expect(removeGrantedRoot).toHaveBeenCalledTimes(3)
+  })
+
   it('grant stores the updated list returned by the API', async () => {
     const updated = [
       createRoot(),

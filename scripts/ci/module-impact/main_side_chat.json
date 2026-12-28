@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/main/side-chat/opencode-runtime-pool.ts",
     "src/main/side-chat/ipc.test.ts",
     "src/main/side-chat/ipc.ts",
     "src/main/side-chat/main-prompt-relay.test.ts",
@@ -196,5 +197,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "The shared OpenCode process pool owns session routing and process cleanup beyond the reviewed Side Chat sources. Run full validation until the expanded boundary is reviewed."
 }

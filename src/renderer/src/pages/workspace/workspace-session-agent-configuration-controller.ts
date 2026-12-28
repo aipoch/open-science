@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useDraftSetting } from './workspace-draft-settings'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import { buildConfiguredModelCatalog } from '../../../../shared/configured-model-catalog'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
@@ -15,6 +16,8 @@ import {
 } from '@/stores/settings-store'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
+import { ensureSessionContentLoaded } from '@/lib/session-persistence/session-history'
+import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
 
 const useWorkspaceSessionAgentConfiguration = (
   activeSession: ChatSession | undefined
@@ -37,7 +40,7 @@ const useWorkspaceSessionAgentConfiguration = (
   const visionRelayAvailable = useSettingsStore(selectVisionRelayAvailable)
   const setAgentConfiguration = useSessionStore((state) => state.setAgentConfiguration)
   const [newConversationAgentConfiguration, setNewConversationAgentConfiguration] =
-    useState<SessionAgentConfiguration>()
+    useDraftSetting('model')
   const includeAllClaudeSubscriptions = activeSession !== undefined
   const configuredModelCatalog = useMemo(
     () =>
@@ -128,16 +131,30 @@ const useWorkspaceSessionAgentConfiguration = (
     (configuration: SessionAgentConfiguration): void => {
       if (activeSession?.packageOrigin) return
       if (activeSession) {
-        setAgentConfiguration(activeSession.id, configuration)
+        if (activeSession.contentLoaded === false) {
+          void ensureSessionContentLoaded({
+            projectId: activeSession.projectId,
+            sessionId: activeSession.id
+          })
+            .then((loaded) => {
+              if (loaded && !loaded.packageOrigin) setAgentConfiguration(loaded.id, configuration)
+            })
+            .catch((error: unknown) =>
+              reportWorkspaceOperationError(
+                activeSession.id,
+                error instanceof Error ? error.message : String(error)
+              )
+            )
+        } else setAgentConfiguration(activeSession.id, configuration)
         return
       }
       setNewConversationAgentConfiguration(configuration)
     },
-    [activeSession, setAgentConfiguration]
+    [activeSession, setAgentConfiguration, setNewConversationAgentConfiguration]
   )
   const resetNewConversationConfiguration = useCallback((): void => {
     setNewConversationAgentConfiguration(undefined)
-  }, [])
+  }, [setNewConversationAgentConfiguration])
 
   return {
     activeAgentConfiguration,

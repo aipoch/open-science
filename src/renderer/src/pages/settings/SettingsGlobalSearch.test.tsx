@@ -13,6 +13,8 @@ import type { SettingsPanelId } from './settings-navigation'
 
 const PANELS: ReadonlyArray<{ id: SettingsPanelId; labelKey: string }> = [
   { id: 'general', labelKey: 'General' },
+  { id: 'appearance', labelKey: 'Appearance' },
+  { id: 'notifications', labelKey: 'Notifications' },
   { id: 'model', labelKey: 'Model' },
   { id: 'network', labelKey: 'Network' },
   { id: 'runtimes', labelKey: 'Runtimes' }
@@ -92,6 +94,46 @@ const mountPanelRoot = (panel: string, html: string): void => {
 }
 
 describe('SettingsGlobalSearch', () => {
+  it.each(LOCALES)(
+    'finds the localized speech control by the hidden TTS keyword in %s',
+    async (locale) => {
+      await act(async () => i18next.changeLanguage(locale))
+      try {
+        Object.assign(window, { api: { settings: { getSpeechModels: vi.fn() } } })
+        mountPanelRoot('model', '<button data-settings-anchor="model.text-to-speech"></button>')
+        renderSearch()
+        const label = i18next.t('Text to speech')
+        expect(label).not.toMatch(/TTS/i)
+        for (const query of ['TTS', 'text to speech', label]) {
+          typeQuery(query)
+          expect(options().map((option) => option.textContent)).toEqual([
+            `${label}${i18next.t('Model')}`
+          ])
+        }
+        pressKey('Enter')
+        expect(document.activeElement?.getAttribute('data-settings-anchor')).toBe(
+          'model.text-to-speech'
+        )
+      } finally {
+        await act(async () => i18next.changeLanguage('en'))
+      }
+    }
+  )
+
+  it('hides speech settings when the bridge is missing or remote', () => {
+    renderSearch()
+    typeQuery('tts')
+    expect(options()).toHaveLength(0)
+    Object.assign(window, { api: { settings: { getSpeechModels: vi.fn() } } })
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    try {
+      typeQuery('text to speech')
+      expect(options()).toHaveLength(0)
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+    }
+  })
+
   it('finds appearance and update information using Chinese labels', async () => {
     await act(async () => {
       await i18next.changeLanguage('zh-Hans')
@@ -270,7 +312,7 @@ describe('SettingsGlobalSearch', () => {
       expect(input().value).toBe('language')
       expect(input().getAttribute('aria-expanded')).toBe('true')
       pressKey('Enter')
-      expect(onNavigate).toHaveBeenCalledWith('general')
+      expect(onNavigate).toHaveBeenCalledWith('appearance')
     }
   )
 
@@ -352,9 +394,9 @@ describe('SettingsGlobalSearch', () => {
 
   it('jumps to the anchored setting instead of the first block, ringing and focusing it', () => {
     mountPanelRoot(
-      'general',
+      'notifications',
       `<section data-slot="settings-section">Appearance</section>
-       <section data-slot="settings-section" data-settings-anchor="general.notifications">Notifications</section>`
+       <section data-slot="settings-section" data-settings-anchor="notifications.preferences">Notifications</section>`
     )
     const onNavigate = vi.fn()
     renderSearch(onNavigate)
@@ -363,9 +405,9 @@ describe('SettingsGlobalSearch', () => {
     pressKey('Enter')
 
     const target = document.body.querySelector<HTMLElement>(
-      '[data-settings-anchor="general.notifications"]'
+      '[data-settings-anchor="notifications.preferences"]'
     )!
-    expect(onNavigate).toHaveBeenCalledWith('general')
+    expect(onNavigate).toHaveBeenCalledWith('notifications')
     // The ring lands on the anchored section, not the panel's first section.
     expect(target.classList.contains('settings-search-highlight')).toBe(true)
     // Non-focusable targets get a temporary tabindex and receive focus.
@@ -393,7 +435,7 @@ describe('SettingsGlobalSearch', () => {
 
   it('waits for a missing anchor before falling back to the first content block', () => {
     vi.useFakeTimers()
-    mountPanelRoot('general', `<section data-slot="settings-section">Appearance</section>`)
+    mountPanelRoot('notifications', `<section data-slot="settings-section">Notifications</section>`)
     renderSearch()
 
     typeQuery('notifications')
@@ -413,8 +455,8 @@ describe('SettingsGlobalSearch', () => {
   it('fades and removes the ring after the dwell, restoring tabindex but keeping focus', () => {
     vi.useFakeTimers()
     mountPanelRoot(
-      'general',
-      `<section data-slot="settings-section" data-settings-anchor="general.notifications">Notifications</section>`
+      'notifications',
+      `<section data-slot="settings-section" data-settings-anchor="notifications.preferences">Notifications</section>`
     )
     renderSearch()
 
@@ -422,7 +464,7 @@ describe('SettingsGlobalSearch', () => {
     pressKey('Enter')
 
     const target = document.body.querySelector<HTMLElement>(
-      '[data-settings-anchor="general.notifications"]'
+      '[data-settings-anchor="notifications.preferences"]'
     )!
     act(() => {
       vi.advanceTimersByTime(1500)
@@ -450,7 +492,10 @@ describe('SettingsGlobalSearch', () => {
       )
       .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
 
-    const anchored = SETTINGS_SEARCH_INDEX.filter((entry) => !entry.skipAnchor)
+    // Resource entries leave Settings; only local panels own Settings jump anchors.
+    const anchored = SETTINGS_SEARCH_INDEX.filter(
+      (entry) => !entry.skipAnchor && !['skills', 'connectors', 'specialists'].includes(entry.panel)
+    )
     expect(anchored.length).toBeGreaterThan(0)
     for (const entry of anchored) {
       const hits = sources.filter(

@@ -11,6 +11,9 @@ import {
   type MarketplacePackage
 } from './package'
 import { sha256 } from './protocol'
+import { subscribedInstallationKey, subscribedMarketplaceReceiptSchema } from './source-package'
+import { subscribedSourceReleasePolicy } from './source-package'
+import type { SubscribedMarketplacePackage } from './source-package'
 import { UserSkillSpecialistPackageAdapter } from '@aipoch/skills'
 
 const roots: string[] = []
@@ -63,6 +66,24 @@ function verify(bytes: Buffer, files = pkg().files): ReturnType<typeof verifyMar
 }
 
 describe('Marketplace package boundary', () => {
+  it('creates stable source-scoped installation keys while preserving the display name', () => {
+    const first = subscribedInstallationKey('source-a', 'owner/repo/example', 'example')
+    const second = subscribedInstallationKey('source-b', 'owner/repo/example', 'example')
+    expect(first).not.toBe(second)
+    expect(first).toMatch(/^example-[a-f0-9]{10}$/)
+    expect(
+      subscribedMarketplaceReceiptSchema.safeParse({
+        sourceId: 'source-a',
+        remoteId: 'owner/repo/example',
+        id: first,
+        legacyId: 'example',
+        version: '1.0.0',
+        descriptorSha256: 'a'.repeat(64),
+        contentSha256: 'b'.repeat(64),
+        installedContentSha256: 'c'.repeat(64)
+      }).success
+    ).toBe(true)
+  })
   it('accepts revision receipts and rejects obsolete Git-commit snapshot identities', () => {
     const receipt = { ...pkg().receipt, installedContentSha256: 'd'.repeat(64) }
     expect(marketplaceReceiptSchema.safeParse(receipt).success).toBe(true)
@@ -74,6 +95,59 @@ describe('Marketplace package boundary', () => {
     expect(verify(zip())).toEqual(pkg().files)
     expect(marketplaceContentDigest([...pkg().files].reverse())).toBe(pkg().receipt.contentSha256)
     expect(() => verify(zip(), pkg('1.1.0').files)).toThrow()
+  })
+  it('updates a legacy same-source installation through its new source-scoped key', async () => {
+    const { repo } = await repository()
+    const sourceId = 'github-source'
+    const remoteId = 'owner/repo/example'
+    const policy = subscribedSourceReleasePolicy(sourceId, remoteId, 'Source')
+    const files = (version: string): { relativePath: string; content: Buffer }[] => [
+      {
+        relativePath: 'SKILL.md',
+        content: Buffer.from(`---\nname: example\ndescription: Example\n---\n${version}\n`)
+      }
+    ]
+    const release = (
+      version: string,
+      id: string,
+      legacyId?: string
+    ): SubscribedMarketplacePackage => {
+      const content = files(version)
+      return {
+        files: content,
+        receipt: {
+          sourceId,
+          remoteId,
+          id,
+          ...(legacyId ? { legacyId } : {}),
+          version,
+          descriptorSha256: sha256(Buffer.from(version)),
+          contentSha256: marketplaceContentDigest(content)
+        },
+        policy
+      }
+    }
+    await repo.installMarketplace(
+      release('1.0.0', 'example'),
+      null,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      policy
+    )
+    const key = subscribedInstallationKey(sourceId, remoteId, 'example')
+    await expect(
+      repo.installMarketplace(
+        release('2.0.0', key, 'example'),
+        '1.0.0',
+        [],
+        undefined,
+        undefined,
+        undefined,
+        policy
+      )
+    ).resolves.toMatchObject({ status: 'updated', id: 'imported-example' })
   })
   it.each([
     '../outside',

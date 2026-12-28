@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', `${name}.jsonl`))
@@ -49,7 +49,7 @@ it('uses repeated rotated axis titles to retain the outer labels of stacked plot
   expect(f.rect[3]).toBeGreaterThan(470)
 })
 const { excludeRepeatedMarginContent, excludeRemovedMarginTokens } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 it('removes diagonal publisher text without removing upright cells covered by its bounding box', () => {
   const x = fixture('diagonal-publication-watermark-over-numeric-cells'),

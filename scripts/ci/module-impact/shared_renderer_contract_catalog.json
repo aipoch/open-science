@@ -5,6 +5,7 @@
     "src/shared/web-rpc-contract.ts",
     "src/shared/web-api-map.generated.ts",
     "src/shared/renderer-contracts/acp.ts",
+    "src/shared/renderer-contracts/speech.ts",
     "src/shared/renderer-contracts/artifacts.ts",
     "src/shared/renderer-contracts/compute.ts",
     "src/shared/renderer-contracts/conversation.ts",
@@ -33,7 +34,8 @@
     "src/shared/renderer-contract.test.ts",
     "src/shared/renderer-surface-inventory.test.ts",
     "src/shared/renderer-surface-matrix.test.ts",
-    "src/shared/web-rpc-contract.test.ts"
+    "src/shared/web-rpc-contract.test.ts",
+    "src/shared/renderer-contracts/settings-team.ts"
   ],
   "interfacePaths": [
     "src/shared/renderer-contract-catalog.ts",
@@ -41,6 +43,7 @@
     "src/shared/web-rpc-contract.ts",
     "src/shared/web-api-map.generated.ts",
     "src/shared/renderer-contracts/acp.ts",
+    "src/shared/renderer-contracts/speech.ts",
     "src/shared/renderer-contracts/artifacts.ts",
     "src/shared/renderer-contracts/compute.ts",
     "src/shared/renderer-contracts/conversation.ts",
@@ -64,7 +67,8 @@
     "src/shared/renderer-contracts/system.ts",
     "src/shared/renderer-contracts/update.ts",
     "src/shared/renderer-contracts/window.ts",
-    "src/shared/renderer-contracts/session-replay.ts"
+    "src/shared/renderer-contracts/session-replay.ts",
+    "src/shared/renderer-contracts/settings-team.ts"
   ],
   "consumerModules": [
     "host_command_runtime",

@@ -95,17 +95,33 @@ describe('shared Settings file workflows', () => {
     expect(await readdir(directory)).toEqual(['skill.zip'])
   })
 
-  it('rejects browser authority before reading exports or invoking native dialogs', async () => {
+  it('rejects remote exports before reading, and serves ZIP bytes only to a current local caller', async () => {
     const owner = service()
     const commands = createSettingsFileCommands(
       owner,
       createSettingsExportFiles(englishNativeTranslator)
     )
     const call = invocation([{ id: 'skill' }] as const)
-    await expect(
-      commands.exportSkill({ ...call, callerContext: createWebCallerContext('browser') })
-    ).rejects.toThrow('desktop app')
+    const browser = (location: 'local' | 'remote'): typeof call => {
+      const callerContext = createWebCallerContext('browser', { location })
+      return {
+        ...call,
+        callerContext,
+        callerLease: { ...call.callerLease, leaseId: callerContext.leaseId }
+      }
+    }
+    await expect(commands.exportSkill(browser('remote'))).rejects.toThrow('local human caller')
     expect(owner.buildSkillExport).not.toHaveBeenCalled()
+    await expect(commands.exportSkill(browser('local'))).resolves.toEqual({
+      suggestedName: 'skill.zip',
+      mimeType: 'application/zip',
+      dataBase64: 'AQI='
+    })
+    const stale = browser('local')
+    const current = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    await expect(
+      commands.exportSkill({ ...stale, callerLease: { ...stale.callerLease, isCurrent: current } })
+    ).rejects.toThrow('no longer current')
     expect(native.chooseSavePath).not.toHaveBeenCalled()
   })
 })

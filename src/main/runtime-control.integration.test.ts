@@ -50,6 +50,84 @@ async function runtime(
   return { root, ensureWeb, control, record, token }
 }
 describe('runtime ownership discovery', () => {
+  it('refuses work admitted after discovery and accepts a retry only for the same idle generation', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'runtime-guarded-stop-'))
+    cleanup.push(() => rm(root, { recursive: true, force: true }))
+    const generation = randomUUID()
+    const stop = vi.fn()
+    const lifetime = await createLocalServiceLifetime({
+      configRoot: root,
+      generation,
+      explicitStart: true,
+      stop,
+      report: vi.fn()
+    })
+    cleanup.push(async () => lifetime.close())
+    let active = false
+    let held = false
+    const control = await startRuntimeControl(
+      root,
+      'node',
+      async () => undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        lifetime,
+        entryPath: '/fixture/backend/index.cjs',
+        launch: 'cli',
+        inspectRestart: () => (active ? 'active' : 'idle'),
+        holdRestartAdmission: () => {
+          held = true
+          return () => {
+            held = false
+          }
+        }
+      }
+    )
+    cleanup.push(() => control.close())
+    const record = JSON.parse(
+      await readFile(join(root, RUNTIME_OWNER_FILE), 'utf8')
+    ) as RuntimeOwnerRecord
+    const token = (await readFile(join(root, 'web-token'), 'utf8')).trim()
+    const request = (path: string, method: string, expected = generation): Promise<Response> =>
+      fetch(`http://127.0.0.1:${record.port}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-open-science-runtime-generation': record.generation,
+          'x-open-science-service-generation': expected
+        }
+      })
+    expect(await (await request('/owner', 'GET')).json()).toMatchObject({
+      restartAdmission: 'idle'
+    })
+    active = true
+    const busy = await request('/service/stop-if-idle', 'POST')
+    expect(busy.status).toBe(409)
+    expect(await busy.json()).toMatchObject({ code: 'service_busy' })
+    expect(held).toBe(false)
+    expect(stop).not.toHaveBeenCalled()
+
+    active = false
+    const stale = await request('/service/stop-if-idle', 'POST', randomUUID())
+    expect(stale.status).toBe(409)
+    expect(await stale.json()).toMatchObject({ code: 'state_conflict' })
+    expect(held).toBe(false)
+    expect(stop).not.toHaveBeenCalled()
+
+    const staleForce = await request('/service/force-stop', 'POST', randomUUID())
+    expect(staleForce.status).toBe(409)
+    expect(await staleForce.json()).toMatchObject({ code: 'state_conflict' })
+    expect(stop).not.toHaveBeenCalled()
+
+    const accepted = await request('/service/stop-if-idle', 'POST')
+    expect(accepted.status).toBe(200)
+    expect(await accepted.json()).toMatchObject({ lifetime: { generation, stopping: true } })
+    expect(held).toBe(true)
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
   it.each(['connected', 'explicit', 'unused', 'stopping'] as const)(
     'atomically retires only unused desktop residue (%s)',
     async (state) => {
@@ -142,7 +220,11 @@ describe('runtime ownership discovery', () => {
         'x-open-science-runtime-generation': record.generation
       }
     })
-    expect(await response.json()).toEqual({ generation: record.generation, pid: record.pid })
+    expect(await response.json()).toEqual({
+      generation: record.generation,
+      pid: record.pid,
+      appVersion: desktop.version
+    })
     await control.close()
     await expect(readFile(join(root, RUNTIME_OWNER_FILE))).rejects.toMatchObject({ code: 'ENOENT' })
   })

@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 type Fixture = {
   page: {

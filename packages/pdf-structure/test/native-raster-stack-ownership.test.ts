@@ -5,10 +5,10 @@ import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { nativeCaptionedRasterFrameBands, nativeCaptionedRasterMapStack } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { associateFigures, associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
@@ -220,7 +220,7 @@ it.each([
   'duplicate-domain'
 ])('refuses overlapping packets with %s ambiguity', async (change) => {
   const { nativeCaptionedLabeledRasterStack } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = overlappingLabeledColumn(),
     o = f.context.operators
@@ -311,7 +311,7 @@ it.each([
   'missing-context'
 ])('rejects labeled column recovery with %s evidence', async (failure) => {
   const { nativeCaptionedLabeledRasterStack } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeLabeledColumn(
     3,
@@ -748,7 +748,7 @@ it.each(['closing-rule', 'prose', 'overlapping-owner'])(
 )
 
 const { nativeRepeatedRowPanelEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
 )
 const repeatedRowPanels = (dy = 0): ReturnType<typeof JSON.parse> => {
   const page = {
@@ -1121,7 +1121,7 @@ it.each([0.8, 1.4])(
 
 it('preserves differently sized photographs sharing a native bottom alignment', async () => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand([130, 140, 120])
   for (const [i, height] of [150, 120, 110].entries()) {
@@ -1144,7 +1144,7 @@ it('preserves differently sized photographs sharing a native bottom alignment', 
 
 it('resolves an unassigned raster band from its unique caption-aligned native image', async () => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand()
   const unresolved = { issue: 'ambiguous-graphic-direction' }
@@ -1171,7 +1171,7 @@ it.each([
   'accent'
 ])('refuses an unresolved raster band with %s', async (change) => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand()
   const unresolved = change === 'malformed-existing' ? { rect: [60, 100, NaN, 220] } : {}
@@ -1214,7 +1214,7 @@ it.each([
   'raw-alias'
 ])('does not widen a raster band with competing or unproved content: %s', async (change) => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand()
   const nearest = { caption: f.captions[0], rect: [60, 100, 210, 220], graphicsCount: 1 }
@@ -1312,7 +1312,7 @@ it.each([
 
 it('completes a raster band when the existing crop already owns two whole images', async () => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand([130, 140, 120])
   const nearest = { caption: f.captions[0], rect: [60, 100, 338, 220], graphicsCount: 2 }
@@ -1332,7 +1332,7 @@ it.each(['outside', 'inside', 'missing-path', 'duplicate-path'])(
   'uses an unmapped glyph only as exact paint exclusion evidence: %s',
   async (position) => {
     const { nativeCaptionedRasterBand } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+      pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
     )
     const f = nativeHorizontalBand(),
       y = position === 'inside' ? 650 : 760
@@ -1382,7 +1382,7 @@ it.each([
   'accent'
 ])('requires the complete native non-painting space contract: %s', async (change) => {
   const { nativeCaptionedRasterBand } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
   )
   const f = nativeHorizontalBand()
   f.context.operators.fnArray.push(

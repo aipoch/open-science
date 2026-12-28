@@ -382,6 +382,25 @@ describe('LocalFileBrowser Go to menu', () => {
   })
 })
 
+it('distinguishes a Science package from a folder with the same suffix and a zip file', async () => {
+  listDir.mockResolvedValue({
+    entries: [
+      { name: 'folder.science', isDirectory: true, size: 0, mtimeMs: 1 },
+      { name: 'study.SCIENCE', isDirectory: false, size: 512, mtimeMs: 1 },
+      { name: 'study.science.zip', isDirectory: false, size: 512, mtimeMs: 1 }
+    ],
+    truncated: false,
+    resolvedPath: HOME
+  })
+  await act(async () => root.render(<LocalFileBrowser />))
+  const rows = container.querySelectorAll('[aria-label="Directory contents"] li')
+  expect(rows[0].querySelector('.lucide-folder')).not.toBeNull()
+  const packageIcon = rows[1].querySelector('.lucide-science-package[aria-hidden="true"]')
+  expect(packageIcon?.querySelector('path[fill="currentColor"][stroke="none"]')).toBeTruthy()
+  expect(packageIcon?.getAttribute('stroke-width')).toBe('2')
+  expect(rows[2].querySelector('.lucide-file')).not.toBeNull()
+})
+
 it('regression: local directory children match their ARIA container role', async () => {
   listDir.mockImplementation(async (path: string): Promise<LocalDirListing> => ({
     entries: [{ name: 'data', isDirectory: true, size: 0, mtimeMs: 1704067200000 }],

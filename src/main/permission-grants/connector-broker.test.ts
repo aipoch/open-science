@@ -188,6 +188,13 @@ describe('ConnectorPermissionBroker', () => {
     expect(remember).not.toHaveBeenCalled()
   })
 
+  it('classifies a scope the prompt could not grant as unavailable', async () => {
+    const broker = new ConnectorPermissionBroker(undefined, vi.fn().mockResolvedValue('global'))
+    await expect(broker.authorize(createRequest(), 'require_approval')).rejects.toMatchObject({
+      category: 'approval_unavailable'
+    })
+  })
+
   it('fails closed when approval is denied or durable grant storage fails', async () => {
     const denied = new ConnectorPermissionBroker(
       createRegistry().registry,

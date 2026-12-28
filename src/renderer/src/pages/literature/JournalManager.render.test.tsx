@@ -3,6 +3,7 @@ import { createLiteratureTestRenderer } from '../../../../../test/renderer/liter
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { create } from 'zustand'
 import { read } from 'styled-exceljs'
 import { JournalManager } from './JournalManager'
 import { ApplicationCommandError } from '../../../../shared/application-command-contract'
@@ -11,13 +12,21 @@ import type {
   JournalRequest,
   JournalResult
 } from '@aipoch/journal-catalog/contracts'
+import type {
+  TeamLiteratureRequest,
+  TeamLiteratureSummary
+} from '../../../../shared/team-literature'
+import type { TeamView } from '../../../../shared/team'
+import { resetTeamLiteratureSyncMemory, useTeamLiterature } from './team/useTeamLiterature'
 
 const recoveryListeners = new Set<() => void>()
 const recover = (): void => recoveryListeners.forEach((listener) => listener())
+const useSettingsStore = create<{ team?: TeamView }>(() => ({}))
 const { render } = createLiteratureTestRenderer({
   get api() {
     return window.api
   },
+  useSettingsStore: useSettingsStore as never,
   onRecovered: (listener) => {
     recoveryListeners.add(listener)
     return () => {
@@ -54,6 +63,8 @@ vi.mock('./imports/LiteratureImportDialogFrame', () => ({
 }))
 afterEach(() => {
   cleanup()
+  resetTeamLiteratureSyncMemory()
+  useSettingsStore.setState({ team: undefined })
   recoveryListeners.clear()
   window.localStorage.removeItem('open-science:journal-source-years')
 })
@@ -1481,3 +1492,134 @@ it('keeps category colors in a compact popover and discards edits on cancel', as
     'true'
   )
 })
+
+it.each([
+  [false, 'org_admin'],
+  [true, 'org_admin'],
+  [true, 'member']
+] as const)(
+  'keeps team journals read-only and respects the summary role (embedded: %s, role: %s)',
+  async (embedded, role) => {
+    const teamDataset: JournalDataset = {
+      ...dataset,
+      id: 'team-dataset',
+      source: 'Team source',
+      displaySource: 'Team source',
+      scope: 'team'
+    }
+    const localDataset: JournalDataset = {
+      ...dataset,
+      id: 'local-dataset',
+      source: 'Local source',
+      name: 'Local source'
+    }
+    const journals = vi.fn(async (request: JournalRequest): Promise<JournalResult> => {
+      if (request.action === 'list') return { datasets: [teamDataset, localDataset] }
+      if (request.action === 'entries')
+        return {
+          entries: [
+            {
+              id: 'journal-1',
+              row: 1,
+              name: 'Test Journal',
+              aliases: [],
+              issns: [],
+              values: { signal: '4' }
+            }
+          ],
+          total: 1
+        }
+      return { datasets: [teamDataset, localDataset] }
+    })
+    const summary: TeamLiteratureSummary = {
+      role,
+      quota_bytes: 1024,
+      used_bytes: 0,
+      max_attachment_bytes: 1024,
+      active_item_count: 0,
+      trash_item_count: 0,
+      collections: [],
+      journal_datasets: [
+        {
+          id: 'remote-team-dataset',
+          name: null,
+          source: 'Team source',
+          year: 2031,
+          revision: 1,
+          fields: [],
+          entry_count: 0,
+          size_bytes: 0,
+          sha256: 'a'.repeat(64),
+          created_at: '2024-01-01T00:00:00.000Z',
+          updated_at: '2024-01-01T00:00:00.000Z'
+        }
+      ],
+      citation_styles: []
+    }
+    const execute = vi.fn(async (request: TeamLiteratureRequest) =>
+      request.action === 'summary' ? { ok: true, data: summary } : { ok: true, data: {} }
+    )
+    useSettingsStore.setState({
+      team: { state: 'authenticated', accountId: 'user-1', orgId: 'org-1' }
+    })
+    const props = { onOpenItem: vi.fn(), onClose: vi.fn() }
+    function EmbeddedJournalManager(): React.JSX.Element {
+      const team = useTeamLiterature()
+      return <JournalManager {...props} embedded team={team} />
+    }
+    const previousApi = window.api
+    Object.defineProperty(window, 'api', {
+      configurable: true,
+      value: { literature: { journals, team: execute } }
+    })
+    try {
+      render(embedded ? <EmbeddedJournalManager /> : <JournalManager {...props} />)
+      fireEvent.click(await screen.findByRole('combobox', { name: 'Journal dataset' }))
+      expect(await screen.findByRole('group', { name: 'Team' })).not.toBeNull()
+      expect(screen.getByRole('group', { name: 'Local' })).not.toBeNull()
+      fireEvent.click(await screen.findByRole('option', { name: 'Local source' }))
+      expect(await screen.findByRole('button', { name: 'Edit journal attributes' })).toBeTruthy()
+      if (role === 'org_admin') {
+        fireEvent.click(await screen.findByRole('button', { name: 'Publish to team' }))
+        await waitFor(() =>
+          expect(execute).toHaveBeenCalledWith(
+            expect.objectContaining({ action: 'publishJournalDataset', datasetId: 'local-dataset' })
+          )
+        )
+      } else {
+        expect(screen.queryByRole('button', { name: 'Publish to team' })).toBeNull()
+      }
+
+      fireEvent.click(screen.getByRole('combobox', { name: 'Journal dataset' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Team source 2031' }))
+      expect(await screen.findByText('Read-only')).toBeTruthy()
+      expect(await screen.findByText('Test Journal')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Edit journal attributes' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Import to local' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Column actions for Signal index' }))
+      const sort = await screen.findByRole('menuitem', { name: 'Sort descending' })
+      expect(screen.queryByRole('menuitem', { name: 'Edit column' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: 'Hide column' })).toBeNull()
+      fireEvent.click(sort)
+      if (role === 'member') {
+        expect(screen.queryByRole('button', { name: 'Delete from team' })).toBeNull()
+        return
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Delete from team' }))
+      const confirm = await screen.findByRole('alertdialog', {
+        name: 'Delete team journal dataset?'
+      })
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Delete from team' }))
+      await waitFor(() =>
+        expect(execute).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: 'deleteJournalDataset',
+            remoteDatasetId: 'remote-team-dataset'
+          })
+        )
+      )
+    } finally {
+      Object.defineProperty(window, 'api', { configurable: true, value: previousApi })
+    }
+  }
+)

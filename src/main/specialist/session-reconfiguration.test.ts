@@ -49,6 +49,27 @@ describe('SessionSpecialistReconfiguration', () => {
     vi.clearAllMocks()
   })
 
+  it('reads saved bindings after restart and falls back to the live binding only for an unsaved session', async () => {
+    const binding = bindingService()
+    binding.setBinding('saved-main', profile.id)
+    binding.setBinding('draft', profile.id)
+    const persistBinding = vi.fn()
+    const owner = new SessionSpecialistReconfiguration({
+      sessionBinding: binding,
+      loadBinding: async (id) =>
+        id === 'draft' ? undefined : id === 'saved-main' ? {} : { specialistId: profile.id },
+      persistBinding
+    })
+    await expect(owner.resolveCurrent('restored')).resolves.toMatchObject({
+      kind: 'bound',
+      profile: { id: profile.id }
+    })
+    await expect(owner.resolveCurrent('saved-main')).resolves.toEqual({ kind: 'main' })
+    await expect(owner.resolveCurrent('draft')).resolves.toMatchObject({ kind: 'bound' })
+    expect(binding.getBinding('restored')).toBeUndefined()
+    expect(persistBinding).not.toHaveBeenCalled()
+  })
+
   it('records phase timings for a Session Specialist switch', async () => {
     const owner = new SessionSpecialistReconfiguration({
       sessionBinding: bindingService(),

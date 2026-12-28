@@ -2,7 +2,7 @@ import { useContext, useEffect, useReducer, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useNavigationStore } from '@/stores/navigation-store'
 import type { LiteratureCandidateStatesResult } from '../../../../shared/literature'
 import { isCollectionOnlyChange, useLiteratureChanges } from '../literature/public/events'
@@ -61,12 +61,12 @@ const CurrentCandidateStatus = ({
   }
   if (!result.candidates) {
     return (
-      <ErrorNotice
-        inline
+      <Alert
+        level="warning"
+        variant="inline"
         icon={TriangleAlert}
-        tone="amber"
         description={t('Could not check current library status.')}
-        primaryButton={{ label: t('Retry'), onClick: refresh }}
+        actions={{ primary: { label: t('Retry'), onClick: refresh } }}
       />
     )
   }

@@ -1,4 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApplicationEventHub } from './application-events'
+import { connectDesktopRuntime } from './desktop-runtime-client'
+import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
+import type { TrayNavigationSession } from './tray-navigation'
 
 // Menu template item shape captured from Menu.buildFromTemplate.
 type MenuTemplateItem = {
@@ -145,7 +150,8 @@ vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
   })
 }))
 
-const { createAppTray, refreshAppTrayLocale, setTrayIconVariant } = await import('./tray')
+const { createAppTray, refreshAppTrayLocale, refreshAppTrayNavigation, setTrayIconVariant } =
+  await import('./tray')
 
 const originalPlatform = process.platform
 const setPlatform = (value: string): void => {
@@ -259,6 +265,64 @@ describe('createAppTray', () => {
     const runningItem = lastTemplate?.find((item) => item.label === 'Running task — Alpha')
     runningItem?.click?.()
     expect(onOpenSession).toHaveBeenCalledWith('running')
+  })
+
+  it('saves a Session during a burst of tray refreshes and displays the saved title', async () => {
+    setPlatform(originalPlatform)
+    const releaseRead = Promise.withResolvers<void>()
+    const readStarted = Promise.withResolvers<void>()
+    const session = { id: 's', title: 'Before', projectName: 'Alpha', updatedAt: 1, pinned: false }
+    let reads = 0
+    const server = await startDesktopRuntimeTransport({
+      version: 'test',
+      events: new ApplicationEventHub(),
+      commands: {
+        commandNames: () => ['sessions:save-session'],
+        invoke: async (_name, { args }) => {
+          session.title = String(args[0])
+          return session.title
+        }
+      },
+      hostCommands: {
+        commandNames: () => ['desktop:tray-sessions'],
+        invoke: async () => {
+          const snapshot = { ...session }
+          reads++
+          readStarted.resolve()
+          await releaseRead.promise
+          return [snapshot]
+        }
+      }
+    })
+    const client = await connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: vi.fn(),
+      onDisconnect: vi.fn()
+    })
+    try {
+      const tray = createAppTray({
+        iconPath: '/icons/tray.png',
+        onShow: vi.fn(),
+        onHide: vi.fn(),
+        onQuit: vi.fn(),
+        getNavigationSessions: async () =>
+          (await client.invokeHost('desktop:tray-sessions')) as TrayNavigationSession[]
+      })
+      await readStarted.promise
+      for (let i = 0; i < 300; i++) refreshAppTrayNavigation(tray)
+
+      await expect(client.invoke(randomUUID(), 'sessions:save-session', ['After'])).resolves.toBe(
+        'After'
+      )
+      expect(reads).toBe(1)
+      releaseRead.resolve()
+      await vi.waitFor(() => expect(findItem('After — Alpha')).toBeDefined())
+      expect(reads).toBe(2)
+    } finally {
+      releaseRead.resolve()
+      client.close()
+      await server.close()
+    }
   })
 
   it('keeps the native menu-bar menu on macOS and opens a selected session', async () => {

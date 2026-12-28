@@ -1,28 +1,27 @@
+import { codeBuddyProfileDir } from '../settings/codebuddy-session-profile'
+import {
+  sharedCodeBuddySiteMatches,
+  codeBuddyAccountEnvironment,
+  codeBuddyHostEnvironment
+} from '../settings/codebuddy-profile'
 import {
   spawn,
   type ChildProcessWithoutNullStreams,
   type SpawnOptionsWithoutStdio
 } from 'node:child_process'
-import { cp, mkdir } from 'node:fs/promises'
+import { copyFile, cp, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as acp from '@agentclientprotocol/sdk'
-import type { SessionModeState } from '@agentclientprotocol/sdk'
 
-import type { PermissionProfileId } from '../../shared/permission-profiles'
-import {
-  resolvePermissionProfileApplication,
-  type PermissionProfileApplication
-} from '../acp/permission-profile-controller'
+import { DEFAULT_MODE_ID, resolveBrokerDefaultProfile } from '../acp/permission-profile-controller'
 import {
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl
 } from '@aipoch/providers/protocol'
 import type { ResolvedProvider } from '../settings/provider-env'
 import { augmentedPathEnv } from '../settings/shell-path'
-import {
-  OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION,
-  narrowSkillRuntimeAcpServers
-} from '../skills/runtime-mcp-server'
+import { narrowSkillRuntimeAcpServers } from '../skills/runtime-mcp-config'
+import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { isProductionDelegatedWorkFramework } from '../delegation/production-readiness'
 import { renderAppMcpToolReferences } from './app-mcp-names'
 import type {
@@ -86,12 +85,30 @@ const CODEBUDDY_NETWORK_DENY_RULES = [
 export const codeBuddyStorageDir = (storageRoot: string): string => join(storageRoot, 'codebuddy')
 
 export const isolateCodeBuddyEnvironment = async (
-  env: Readonly<Record<string, string>>,
-  configDir: string
+  backend: ResolvedAgentBackend,
+  configDir: string,
+  allowSubscription = false
 ): Promise<Record<string, string>> => {
+  const env = backend.env
   const sourceConfigDir = env.CODEBUDDY_CONFIG_DIR
+  if (backend.modelRoute === 'codebuddy-subscription') {
+    if (!allowSubscription) throw new Error('This task does not support CodeBuddy subscriptions.')
+    if (backend.codeBuddySharedSite && !sharedCodeBuddySiteMatches(backend.codeBuddySharedSite))
+      throw new Error('Sign in to the selected site in CodeBuddy CLI.')
+    // The CLI finds credentials through HOME/platform data. Sessions, logs and caches stay local.
+    const site = env.CODEBUDDY_INTERNET_ENVIRONMENT
+    if (!sourceConfigDir || (site !== 'internal' && site !== 'external'))
+      throw new Error('CodeBuddy subscription profile is unavailable.')
+    const target = join(configDir, site)
+    await mkdir(target, { recursive: true, mode: 0o700 })
+    await copyFile(join(sourceConfigDir, 'settings.json'), join(target, 'settings.json'))
+    return { ...env, CODEBUDDY_CONFIG_DIR: target }
+  }
   if (sourceConfigDir && sourceConfigDir !== configDir) {
-    await cp(sourceConfigDir, configDir, { recursive: true })
+    await cp(sourceConfigDir, configDir, {
+      recursive: true,
+      filter: (path) => path !== join(sourceConfigDir, 'session-profiles')
+    })
   } else {
     await mkdir(configDir, { recursive: true })
   }
@@ -122,7 +139,12 @@ export const createCodeBuddyFramework = ({
       needsShell ? `"${input.executablePath}"` : input.executablePath,
       args,
       {
-        env: { ...augmentedPathEnv(sourceEnv), ...input.env },
+        env: {
+          ...(input.env.CODEBUDDY_INTERNET_ENVIRONMENT && input.env.USERPROFILE
+            ? codeBuddyHostEnvironment(sourceEnv)
+            : augmentedPathEnv(sourceEnv)),
+          ...input.env
+        },
         stdio: 'pipe',
         windowsHide: true,
         shell: needsShell
@@ -134,36 +156,87 @@ export const createCodeBuddyFramework = ({
     backend: ResolvedAgentBackend,
     runtimeHome: string
   ): Promise<AgentSpawnInput> {
+    const env = await isolateCodeBuddyEnvironment(backend, join(runtimeHome, 'codebuddy'), true)
+    const args = [...(backend.args ?? [])]
+    const promptFlag = args.indexOf('--system-prompt-file')
+    if (backend.modelRoute === 'codebuddy-subscription' && promptFlag !== -1) {
+      const target = join(env.CODEBUDDY_CONFIG_DIR!, 'system-prompt.md')
+      if (!backend.persistentSystemPrompt)
+        throw new Error('CodeBuddy system prompt is unavailable.')
+      await writeFile(target, backend.persistentSystemPrompt, { mode: 0o600 })
+      args[promptFlag + 1] = target
+    }
     return {
       executablePath: backend.executablePath,
-      args: [...(backend.args ?? [])],
-      env: await isolateCodeBuddyEnvironment(backend.env, join(runtimeHome, 'codebuddy')),
+      args,
+      env,
       proxyEnvironmentMode: backend.proxyEnvironmentMode
     }
   },
 
   async beforePromptDispatch({
+    codeBuddySharedSite,
     connection,
     providerSessionId,
     cwd,
     mcpServers,
+    sessionModel,
     skillRuntimeAllowlist
   }): Promise<void> {
+    if (codeBuddySharedSite && !sharedCodeBuddySiteMatches(codeBuddySharedSite))
+      throw new Error('Sign in to the selected site in CodeBuddy CLI.')
     await connection.agent.request(acp.methods.agent.session.resume, {
       sessionId: providerSessionId,
       cwd,
       mcpServers: narrowSkillRuntimeAcpServers(mcpServers, skillRuntimeAllowlist)
     })
+    if (sessionModel) {
+      await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+        sessionId: providerSessionId,
+        configId: 'model',
+        value: sessionModel
+      })
+    }
   },
 
-  prepareModelConfig(provider: ResolvedProvider, ctx: ModelConfigContext): AgentModelConfig {
+  prepareModelConfig(
+    provider: ResolvedProvider,
+    ctx: ModelConfigContext & { codeBuddyReviewerProfile?: string }
+  ): AgentModelConfig {
     const baseUrl = resolveChatCompletionsBaseUrl(provider)
     const chatCompletionsUrl = resolveChatCompletionsUrl(provider)
-    if (!baseUrl || !chatCompletionsUrl || !provider.key || !provider.model) {
+    const account =
+      provider.type === 'codebuddy-subscription' && provider.codeBuddySite
+        ? codeBuddyAccountEnvironment(
+            ctx.storageRoot,
+            provider.codeBuddySite,
+            provider.codeBuddyAuthMode
+          )
+        : undefined
+    if (
+      provider.codeBuddyAuthMode === 'shared' &&
+      provider.codeBuddySite &&
+      !sharedCodeBuddySiteMatches(provider.codeBuddySite)
+    ) {
+      throw new Error('Sign in to the selected site in CodeBuddy CLI.')
+    }
+    if (!account && (!baseUrl || !chatCompletionsUrl || !provider.key || !provider.model)) {
       throw new Error('CodeBuddy requires an OpenAI-compatible base URL, API key, and model.')
     }
 
-    const configDir = codeBuddyStorageDir(ctx.storageRoot)
+    // A private config directory keeps subscription authentication in the account's HOME.
+    const configDir = ctx.codeBuddySession
+      ? join(
+          codeBuddyProfileDir(
+            ctx.storageRoot,
+            ctx.codeBuddySession.projectId,
+            ctx.codeBuddySession.sessionId
+          ),
+          account?.CODEBUDDY_INTERNET_ENVIRONMENT ?? 'api'
+        )
+      : (ctx.codeBuddyReviewerProfile ??
+        account?.CODEBUDDY_CONFIG_DIR ??
+        codeBuddyStorageDir(ctx.storageRoot))
     const persistentSystemPrompt = ctx.systemPromptAppends
       ?.filter((append): append is string => Boolean(append))
       .map((append) => renderAppMcpToolReferences('codebuddy', append))
@@ -184,11 +257,17 @@ export const createCodeBuddyFramework = ({
     }
     return {
       env: {
+        ...(account ?? {
+          CODEBUDDY_API_KEY: provider.key!,
+          CODEBUDDY_BASE_URL: baseUrl!,
+          CODEBUDDY_MODEL: provider.model!,
+          OPEN_SCIENCE_CODEBUDDY_CHAT_COMPLETIONS_URL: chatCompletionsUrl!
+        }),
         CODEBUDDY_CONFIG_DIR: configDir,
-        CODEBUDDY_API_KEY: provider.key,
-        CODEBUDDY_BASE_URL: baseUrl,
-        CODEBUDDY_MODEL: provider.model,
-        OPEN_SCIENCE_CODEBUDDY_CHAT_COMPLETIONS_URL: chatCompletionsUrl,
+        // CodeBuddy can advertise a previous model from its product cache after a cold retarget.
+        ...((ctx.codeBuddySession || ctx.codeBuddyReviewerProfile) && !account
+          ? { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }
+          : {}),
         CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: '1',
         CODEBUDDY_DISABLE_HOT_RELOAD: '1',
         CODEBUDDY_DISABLE_AUTO_MEMORY: '1',
@@ -196,6 +275,10 @@ export const createCodeBuddyFramework = ({
         CODEBUDDY_DISABLE_FORK_SUBAGENT: '1',
         CODEBUDDY_DISABLE_BACKGROUND_TASKS: '1',
         CODEBUDDY_CODE_DISABLE_BACKGROUND_TASKS: '1',
+        // Desktop owns Session details. Skip CodeBuddy's terminal title and periodic
+        // session-list summary requests without disabling transcript storage or compaction.
+        CODEBUDDY_CODE_DISABLE_TERMINAL_TITLE: '1',
+        CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: '1',
         CODEBUDDY_DEFER_TOOL_LOADING: '0',
         CODEBUDDY_SKIP_GIT_BASH_CHECK: '1',
         DISABLE_AUTOUPDATER: '1',
@@ -204,15 +287,19 @@ export const createCodeBuddyFramework = ({
         NO_BROWSER: '1'
       },
       configFiles: [
-        {
-          path: join(configDir, 'models.json'),
-          mode: 0o600,
-          content: `${JSON.stringify(
-            { models: [modelConfig], availableModels: [provider.model] },
-            null,
-            2
-          )}\n`
-        },
+        ...(account
+          ? []
+          : [
+              {
+                path: join(configDir, 'models.json'),
+                mode: 0o600,
+                content: `${JSON.stringify(
+                  { models: [modelConfig], availableModels: [provider.model] },
+                  null,
+                  2
+                )}\n`
+              }
+            ]),
         {
           path: join(configDir, 'settings.json'),
           mode: 0o600,
@@ -238,9 +325,14 @@ export const createCodeBuddyFramework = ({
           : [])
       ],
       args: [
+        ...(ctx.codeBuddySession && !ctx.codeBuddySession.providerSessionId
+          ? ['--session-id', ctx.codeBuddySession.sessionId]
+          : []),
         '--strict-mcp-config',
         '--setting-sources',
         'user',
+        '--permission-mode',
+        DEFAULT_MODE_ID,
         '--tools',
         // Shell execution stays on the app-owned Notebook tool so Python/R requests follow its
         // kernel-routing contract instead of CodeBuddy's prefix-bypassable native Bash rules.
@@ -264,11 +356,11 @@ export const createCodeBuddyFramework = ({
       (ctx.skillRuntimeScope === 'all' || ctx.skillRuntimeScope.length > 0) &&
       typeof skillRuntime.root === 'string'
     const skillLoaderGuidance = skillProjectionAvailable
-      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills`, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
+      ? 'Open-Science pre-routes and loads required Skill documents into the current turn before CodeBuddy runs. Follow only that current route; do not call `mcp__skills__load_skill`, use Notebook `host.skills` for Skill routing, guess Connector names or methods, or replace a routed Connector with WebFetch, WebSearch, or direct HTTP.'
       : undefined
     const promptPrefix = [
       ...ctx.systemPromptAppends,
-      externalRetrievalGuidance,
+      ctx.toolLess ? undefined : externalRetrievalGuidance,
       skillLoaderGuidance,
       ...(ctx.turnPromptReminders ?? [])
     ]
@@ -278,15 +370,7 @@ export const createCodeBuddyFramework = ({
     return { ...(promptPrefix ? { promptPrefix } : {}) }
   },
 
-  mapPermissionProfile(
-    profile: PermissionProfileId,
-    modes: SessionModeState | null | undefined
-  ): PermissionProfileApplication {
-    return resolvePermissionProfileApplication(profile, modes, {
-      brokerEnforcesFullAccess: true,
-      fullAccessModeId: 'fullAccess'
-    })
-  }
+  mapPermissionProfile: resolveBrokerDefaultProfile
 })
 
 export const codeBuddyFramework = createCodeBuddyFramework()

@@ -1,7 +1,9 @@
+import type { TeamSkillsRequest } from '../../shared/team-skills'
+import { readSourceLinkImage, readSourceLinkMetadata } from './source-link-metadata'
 import type { AddSkillSourceRequest, RemoveSkillSourceRequest } from '../../shared/skill-sources'
-import type { SetSemanticScholarCredentialRequest } from '../../shared/settings'
+import type { TeamCheckRequest, SetTeamServerRequest } from '../../shared/team'
 import type { SettingsFileCommands } from './file-commands'
-import { callerContextForEvent } from '../caller-context'
+import { callerContextForEvent, requireDesktopCaller } from '../caller-context'
 import { callerLeaseForEvent } from '../caller-lifecycle'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import { ipcMainHandle } from '../ipc-handler-registry'
@@ -24,6 +26,7 @@ import {
   type ScanRepoRequest,
   type InstallClaudeRequest,
   type InstallCodeBuddyRequest,
+  type InstallPiRequest,
   type InstallCodexRequest,
   type InstallOpencodeRequest,
   type ClaudeInstallEvent,
@@ -58,6 +61,7 @@ import {
   type SetShowNotificationContentRequest,
   type SetProjectFilesFilterRequest,
   type SetReasoningEffortRequest,
+  type SetPromptOptimizationModelRequest,
   type SetReviewerModelRequest,
   type SetSessionDetailsModelRequest,
   type SetSubagentModelRequest,
@@ -77,6 +81,9 @@ import type {
 } from '../../shared/wsl-setup'
 import { SettingsService } from './service'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceDetailRequest,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceBatchRequest,
@@ -98,6 +105,7 @@ import {
   readShowNotificationContent,
   readProjectFilesFilter,
   readReasoningEffort,
+  readRestoreCodexSubscriptionTransport,
   readReviewerModel,
   readSessionDetailsModel,
   readSubagentModel,
@@ -134,6 +142,17 @@ const registerSettingsIpcHandlers = ({
   listAppIconPreviews,
   fileCommands
 }: SettingsIpcOptions): void => {
+  ipcMainHandle(
+    'settings:organization-skill',
+    (event, request: TeamSkillsRequest, connection: string) => {
+      requireDesktopCaller(callerContextForEvent(event))
+      return workflows.skills.executeTeamSkill(
+        request,
+        connection,
+        callerLeaseForEvent(event).signal
+      )
+    }
+  )
   ipcMainHandle('settings:get-preflight', () => service.getPreflight())
   ipcMainHandle('settings:encryption-available', () => service.isEncryptionAvailable())
   ipcMainHandle('settings:npm-available', () => service.isNpmAvailable())
@@ -157,6 +176,9 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:install-codebuddy', (_event, request: InstallCodeBuddyRequest) =>
     snapshotCommits.projectAfter(service.installCodeBuddy(request, broadcastInstallEvent))
+  )
+  ipcMainHandle('settings:install-pi', (_event, request: InstallPiRequest) =>
+    snapshotCommits.projectAfter(service.installPi(request, broadcastInstallEvent))
   )
   ipcMainHandle('settings:install-codex', (_event, request: InstallCodexRequest) =>
     snapshotCommits.projectAfter(service.installCodex(request, broadcastInstallEvent))
@@ -182,6 +204,9 @@ const registerSettingsIpcHandlers = ({
     snapshotCommits.currentSnapshotAfter(
       workflows.runtime.uninstallRuntime('uninstallCodeBuddy', 'codebuddy')
     )
+  )
+  ipcMainHandle('settings:uninstall-pi', () =>
+    snapshotCommits.currentSnapshotAfter(workflows.runtime.uninstallRuntime('uninstallPi', 'pi'))
   )
 
   ipcMainHandle('settings:uninstall-codex', () =>
@@ -226,6 +251,13 @@ const registerSettingsIpcHandlers = ({
     const configuration = readReviewerModel(request)
     return snapshotCommits.currentSnapshotAfter(service.setReviewerModel(configuration))
   })
+  ipcMainHandle(
+    'settings:set-prompt-optimization-model',
+    async (_event, request: SetPromptOptimizationModelRequest) =>
+      snapshotCommits.currentSnapshotAfter(
+        service.setPromptOptimizationModel(readSubagentModel(request))
+      )
+  )
   ipcMainHandle(
     'settings:set-session-details-model',
     async (_event, request: SetSessionDetailsModelRequest) => {
@@ -304,13 +336,19 @@ const registerSettingsIpcHandlers = ({
     }
   )
   ipcMainHandle('settings:save-validated-provider', (_event, request: UpsertProviderRequest) =>
-    snapshotCommits.projectAfter(workflows.runtime.saveValidatedProvider(request))
+    snapshotCommits.projectAfter(
+      workflows.runtime.saveValidatedProvider({ ...request, allowInsecureHttp: true })
+    )
   )
   ipcMainHandle('settings:validate-provider', (_event, request: ValidateProviderRequest) =>
-    snapshotCommits.projectAfter(service.validateProvider(request))
+    snapshotCommits.projectAfter(service.validateProvider({ ...request, allowInsecureHttp: true }))
   )
-  ipcMainHandle('settings:cancel-codex-login', () => service.cancelCodexLogin())
-  ipcMainHandle('settings:cancel-claude-login', () => service.cancelClaudeLogin())
+  ipcMainHandle('settings:cancel-codex-login', (_event, signInInstallId?: string) =>
+    service.cancelCodexLogin(signInInstallId)
+  )
+  ipcMainHandle('settings:cancel-claude-login', (_event, signInInstallId?: string) =>
+    service.cancelClaudeLogin(signInInstallId)
+  )
   ipcMainHandle('settings:login-shared-claude', () =>
     snapshotCommits.projectAfter(workflows.runtime.loginClaudeShared())
   )
@@ -331,8 +369,21 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:logout-isolated-claude', () =>
     snapshotCommits.projectAfter(workflows.runtime.logoutIsolatedClaude())
   )
+  ipcMainHandle('settings:codebuddy-account', (_event, request) => {
+    const result = workflows.runtime.codeBuddyAccount(request)
+    return request?.action !== 'status' && request?.action !== 'cancel'
+      ? snapshotCommits.projectAfter(result)
+      : result
+  })
   ipcMainHandle('settings:login-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.loginIsolatedCodex())
+  )
+  ipcMainHandle('settings:restore-codex-subscription-transport', (_event, request) =>
+    snapshotCommits.currentSnapshotAfter(
+      workflows.runtime.restoreCodexSubscriptionTransport(
+        readRestoreCodexSubscriptionTransport(request)
+      )
+    )
   )
   ipcMainHandle('settings:logout-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.logoutIsolatedCodex())
@@ -345,10 +396,76 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:logout-xai-oauth', () =>
     snapshotCommits.currentSnapshotAfter(workflows.runtime.logoutXaiOAuth())
   )
+  ipcMainHandle('settings:lab-set-server', (_event, request: SetTeamServerRequest) =>
+    snapshotCommits.projectAfter(service.setTeamServer(request))
+  )
+  ipcMainHandle('settings:lab-check', (_event, request?: TeamCheckRequest) =>
+    snapshotCommits.projectAfter(service.checkTeam(request))
+  )
+  ipcMainHandle('settings:lab-begin-login', () =>
+    snapshotCommits.projectAfter(service.beginTeamLogin())
+  )
+  ipcMainHandle('settings:lab-wait-login', () =>
+    snapshotCommits.projectAfter(service.waitTeamLogin())
+  )
+  ipcMainHandle('settings:lab-cancel-login', () =>
+    snapshotCommits.projectAfter(service.cancelTeamLogin())
+  )
+  ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
+  ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
+  ipcMainHandle('settings:team-notifications-snapshot', () =>
+    service.getTeamNotificationsSnapshot()
+  )
+  ipcMainHandle('settings:team-notifications-refresh', () => service.refreshTeamNotifications())
+  ipcMainHandle('settings:team-notifications-load-more', () => service.loadMoreTeamAnnouncements())
+  ipcMainHandle(
+    'settings:team-notifications-detail',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.getTeamAnnouncementDetail(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-mark-read',
+    (_event, id: unknown, connectionKey: unknown) => {
+      if (typeof id !== 'string' || !id.trim()) {
+        return { ok: false as const, code: 'not-found' as const }
+      }
+      return service.markTeamAnnouncementRead(
+        id,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle(
+    'settings:team-notifications-ack-skills',
+    (_event, keys: unknown, connectionKey: unknown) => {
+      const validKeys = Array.isArray(keys)
+        ? keys.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+        : []
+      return service.acknowledgeTeamSkillChanges(
+        validKeys,
+        typeof connectionKey === 'string' ? connectionKey : ''
+      )
+    }
+  )
+  ipcMainHandle('settings:team-notifications-online', () => {
+    service.notifyTeamNotificationsOnline()
+  })
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>
-      snapshotCommits.projectAfter(workflows.runtime.refreshProviderModels(request))
+      snapshotCommits.projectAfter(
+        workflows.runtime.refreshProviderModels({ ...request, allowInsecureHttp: true })
+      )
+  )
+  ipcMainHandle('settings:add-onboarding-kilo-provider', () =>
+    snapshotCommits.currentSnapshotAfter(service.addOnboardingKiloProvider())
   )
   ipcMainHandle('settings:mark-onboarding-complete', () =>
     snapshotCommits.currentSnapshotAfter(service.markOnboardingComplete())
@@ -360,6 +477,10 @@ const registerSettingsIpcHandlers = ({
     (_event, request: PrivateDestinationRequest) =>
       service.reviewNotebookPrivateDestination(request)
   )
+  ipcMainHandle('settings:get-source-link-metadata', (_event, url: string) =>
+    readSourceLinkMetadata(url)
+  )
+  ipcMainHandle('settings:get-source-link-image', (_event, url: string) => readSourceLinkImage(url))
   ipcMainHandle('settings:get-notebook-network-status', () => service.getNotebookNetworkStatus())
   ipcMainHandle('settings:get-wsl2-bash-preview-status', () => service.getWsl2BashPreviewStatus())
   ipcMainHandle('settings:get-wsl-setup-status', () => service.getWslSetupStatus())
@@ -414,6 +535,24 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle(
     'settings:list-skill-marketplace',
     (_event, request?: SkillMarketplaceCatalogRequest) => service.listSkillMarketplace(request)
+  )
+  ipcMainHandle('settings:list-skill-marketplace-sources', () =>
+    service.listSkillMarketplaceSources()
+  )
+  ipcMainHandle(
+    'settings:inspect-skill-marketplace-source',
+    (_event, request: InspectSkillMarketplaceSourceRequest) =>
+      service.inspectSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:add-skill-marketplace-source',
+    (_event, request: AddSkillMarketplaceSourceRequest) =>
+      service.addSkillMarketplaceSource(request)
+  )
+  ipcMainHandle(
+    'settings:remove-skill-marketplace-source',
+    (_event, request: RemoveSkillMarketplaceSourceRequest) =>
+      service.removeSkillMarketplaceSource(request)
   )
   ipcMainHandle('settings:get-skill-marketplace-batch', () => service.getSkillMarketplaceBatch())
   ipcMainHandle('settings:stop-skill-marketplace-batch', (_event, id: string) =>
@@ -540,6 +679,24 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:set-ncbi-credentials', (_event, request: SetNcbiCredentialsRequest) =>
     workflows.connectors.setNcbiCredentials(request)
   )
+  ipcMainHandle('settings:get-speech-models', () => service.speechModels.snapshot())
+  ipcMainHandle('settings:update-speech-models', (_event, request) =>
+    service.speechModels.mutate(request)
+  )
+  ipcMainHandle('settings:test-speech-model', (event, request) =>
+    service.speechModels.test(String(event.sender.id), request, callerLeaseForEvent(event).signal)
+  )
+  ipcMainHandle('settings:cancel-speech-test', (event, request) =>
+    service.speechModels.cancel(String(event.sender.id), request)
+  )
+  ipcMainHandle('settings:test-image-model', (_event, request) => service.imageModels.test(request))
+  ipcMainHandle('settings:refresh-image-model-catalog', (_event, request) =>
+    service.imageModels.refreshCatalog(request)
+  )
+  ipcMainHandle('settings:get-image-models', () => service.imageModels.snapshot())
+  ipcMainHandle('settings:update-image-models', (_event, request) =>
+    service.imageModels.mutate(request)
+  )
   ipcMainHandle('settings:get-classification', () => service.classification.snapshot())
   ipcMainHandle('settings:update-classification', (_event, request) =>
     service.classification.mutate(request)
@@ -579,11 +736,6 @@ const registerSettingsIpcHandlers = ({
     'settings:disconnect-device-credential',
     (_event, request: DeviceCredentialAuthenticationRequest) =>
       workflows.connectors.disconnectDeviceCredential(request)
-  )
-  ipcMainHandle(
-    'settings:set-semantic-scholar-credential',
-    (_event, request: SetSemanticScholarCredentialRequest) =>
-      workflows.connectors.setSemanticScholarCredential(request)
   )
   ipcMainHandle(
     'settings:set-openalex-credential',

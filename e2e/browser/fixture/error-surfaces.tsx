@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useTranslation } from 'react-i18next'
 import { initI18n, prepareI18nLocale } from '@/i18n'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ActionToast, ActionToastStack } from '@/components/ActionToast'
 import { SessionCatalogRecoveryAlert } from '@/components/SessionCatalogRecoveryAlert'
 import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
@@ -118,14 +118,17 @@ export function Fixture(): React.JSX.Element {
       </section>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">3 · Diagnostics stay outside the announcement</h2>
-        <ErrorNotice
+        <Alert
+          level="error"
           role="alert"
           title={t('Provenance integrity error')}
           description={t('No Specialist changes will be saved until the data is repaired.')}
-          tone="red"
-          errorCode={'E_READ: ' + 'long-diagnostic-'.repeat(20)}
-          diagnosticsLabel="Technical details"
-          primaryButton={{ label: t('Retry'), onClick: () => setRetry(retry + 1) }}
+          diagnostics={{
+            mode: 'disclosure',
+            label: 'Technical details',
+            text: 'E_READ: ' + 'long-diagnostic-'.repeat(20)
+          }}
+          actions={{ primary: { label: t('Retry'), onClick: () => setRetry(retry + 1) } }}
         />
       </section>
       <section className="space-y-2">

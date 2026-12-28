@@ -2,6 +2,7 @@ import {
   MAX_COMPOSER_ATTACHMENTS,
   PENDING_UPLOAD_SESSION_ID,
   imageAttachmentMimeType,
+  usesUploadReferences,
   type UploadedAttachment
 } from '../../../../shared/uploads'
 import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
@@ -63,7 +64,9 @@ export const filterWorkspaceHistoryAttachments = (
 ): UploadedAttachment[] =>
   supportsImageInput === false && supportsImageRelay !== true
     ? attachments.filter(
-        (attachment) => !imageAttachmentMimeType(attachment.name, attachment.mimeType)
+        // Main handles Task inputs as exact file references, including when images cannot be inlined.
+        (attachment) =>
+          attachment.taskInput || !imageAttachmentMimeType(attachment.name, attachment.mimeType)
       )
     : attachments
 
@@ -71,23 +74,30 @@ export const partitionWorkspacePromptAttachments = ({
   historyAttachments = [],
   latestAttachments,
   supportsImageInput,
-  supportsImageRelay
+  supportsImageRelay,
+  agentFrameworkId,
+  referenceOnly = false
 }: {
   historyAttachments?: UploadedAttachment[]
   latestAttachments: UploadedAttachment[]
   supportsImageInput?: boolean
   supportsImageRelay?: boolean
+  agentFrameworkId?: string
+  referenceOnly?: boolean
 }): {
   historyAttachments?: UploadedAttachment[]
   currentAttachments: UploadedAttachment[]
 } => {
-  const currentAttachments = filterWorkspaceHistoryAttachments(
-    latestAttachments,
-    supportsImageInput,
-    supportsImageRelay
-  )
+  const referencesOnly = referenceOnly || usesUploadReferences(agentFrameworkId)
+  const currentAttachments = referencesOnly
+    ? latestAttachments
+    : filterWorkspaceHistoryAttachments(latestAttachments, supportsImageInput, supportsImageRelay)
   const historyLimit = Math.max(0, MAX_COMPOSER_ATTACHMENTS - currentAttachments.length)
-  const retainedHistory = historyLimit > 0 ? historyAttachments.slice(-historyLimit) : []
+  const retainedHistory = referencesOnly
+    ? historyAttachments
+    : historyLimit > 0
+      ? historyAttachments.slice(-historyLimit)
+      : []
   return {
     ...(retainedHistory.length > 0 ? { historyAttachments: retainedHistory } : {}),
     currentAttachments

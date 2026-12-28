@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
-import { isCodexSubscriptionProviderId, type AgentFrameworkId } from '../../shared/settings'
+import type { AgentFrameworkId } from '../../shared/settings'
+import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import type { ResolvedAgentBackend } from '../agent-framework'
 import type { ExplicitAgentBackendTarget } from '../settings/backend-resolver'
 import type { SessionAuxiliaryTurnUsageRecord } from '../session-persistence/auxiliary-turn-usage'
@@ -27,6 +28,7 @@ export type ArtifactCodeReconstructionRunResult = {
 }
 
 type ArtifactCodeReconstructionRunnerOptions = {
+  restrictedInferencePool?: import('./restricted-inference-pool').RestrictedInferencePool
   appVersion: string
   configRoot: string
   captureTarget: () => Promise<ExplicitAgentBackendTarget>
@@ -71,6 +73,7 @@ export class ArtifactCodeReconstructionRunner {
       appVersion: options.appVersion,
       configRoot: options.configRoot,
       profileNamespace: 'artifact-code-reconstruction',
+      restrictedInferencePool: options.restrictedInferencePool,
       resolveTarget: (target, context) =>
         options.resolveTarget(target, {
           ...context,

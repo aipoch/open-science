@@ -189,10 +189,11 @@ export function createArtifactReproducibilityDependencies({
       ),
     describeEnvironmentLock: (request) => receiptExporter.describeEnvironmentLock(request),
     createEnvironmentFromLock: (request) => receiptExporter.createEnvironmentFromLock(request),
-    exportEnvironmentLock: (callerId, request) =>
-      receiptExporter.exportEnvironmentLock(callerId, request),
-    exportReceipt: (callerId, request) => receiptExporter.export(callerId, request),
-    importEnvironmentLock: (callerId, request) =>
-      receiptExporter.importEnvironmentLock(callerId, request)
+    exportEnvironmentLock: (callerId, request, options) =>
+      receiptExporter.exportEnvironmentLock(callerId, request, options),
+    exportReceipt: (callerId, request, options) =>
+      receiptExporter.export(callerId, request, options),
+    importEnvironmentLock: (callerId, request, options) =>
+      receiptExporter.importEnvironmentLock(callerId, request, options)
   }
 }

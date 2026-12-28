@@ -64,6 +64,20 @@ const sumModelSteps = (
 }
 
 export const codeBuddyTurnAdapter: AcpProviderTurnAdapter = {
+  getPromptError: (response) => {
+    const detail = response._meta?.['codebuddy.ai/errorMessage']
+    if (response.stopReason !== 'refusal' || typeof detail !== 'string' || !detail.trim())
+      return undefined
+    // Vendor details can include request URLs and account information. Retain only the status.
+    const match = detail.match(/(?:^|\b(?:error|status(?: code)?|http)[:=]?\s+)([45]\d{2})\b/i)
+    const message = match
+      ? `CodeBuddy request failed (HTTP ${match[1]}).`
+      : 'CodeBuddy could not complete the request.'
+    return Object.assign(new Error(message), {
+      data: { errorKind: 'provider-error' },
+      ...(match && { status: Number(match[1]) })
+    })
+  },
   begin: ({ providerSessionId }) => {
     // CodeBuddy omits PromptResponse.usage. Its per-model-call usage snapshots arrive as ACP
     // updates instead, so keep one latest snapshot per message for turn totals and context.

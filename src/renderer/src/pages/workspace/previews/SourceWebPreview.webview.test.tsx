@@ -99,7 +99,9 @@ describe('source webview lifetime', () => {
     await act(async () => {
       blocked?.({ guestId: 12, url: 'http://current.example', navigationId: 2 })
     })
-    expect(container.querySelector('[data-source-preview-error]')).not.toBeNull()
+    expect(container.querySelector('[data-source-preview-error]')?.textContent).toContain(
+      'The link leads to an address that cannot be opened in the sidebar.'
+    )
   })
   it.each(['hidden', 'inert'])(
     'does not restore menu focus into a %s source panel',
@@ -174,26 +176,49 @@ describe('source webview lifetime', () => {
     expect(container.querySelector('webview')).toBe(webview)
     expect(webview.getAttribute('src')).toBe(item.url)
   })
-  it('ignores aborted and child-frame failures and retains HTTP errors through hash changes', async () => {
+  it('replaces a terminated guest on retry', async () => {
     await render()
-    const webview = container.querySelector('[data-source-preview-frame]')!
-    expect(webview?.tagName).toBe('WEBVIEW')
-    await act(async () => {
-      fire(webview, 'did-frame-navigate', {
+    const guest = container.querySelector('webview')!
+    const currentUrl = 'https://example.com/supplement'
+    await act(async () =>
+      fire(guest, 'did-frame-navigate', {
         isMainFrame: true,
-        url: item.url,
-        httpResponseCode: 404,
-        httpStatusText: 'Not Found'
+        url: currentUrl,
+        httpResponseCode: 200
       })
-      fire(webview, 'did-navigate-in-page', { url: item.url + '#details', isMainFrame: true })
-      fire(webview, 'did-fail-load', { isMainFrame: true, errorCode: -3 })
-      fire(webview, 'did-fail-load', { isMainFrame: false, errorCode: -102 })
-    })
-    expect(container.querySelector('[data-source-preview-error]')?.textContent).toContain(
-      'HTTP 404'
     )
-    expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
-      item.url + '#details'
-    )
+    await act(async () => fire(guest, 'render-process-gone', {}))
+    expect(container.textContent).toContain('The page preview stopped unexpectedly.')
+    const retry = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Try again'
+    )!
+    await act(async () => retry.click())
+    expect(guest.isConnected).toBe(false)
+    expect(container.querySelector('webview')?.getAttribute('src')).toBe(currentUrl)
   })
+  it.each([403, 404, 503])(
+    'keeps the HTTP %i document visible through hash changes and unrelated failures',
+    async (httpResponseCode) => {
+      await render()
+      const webview = container.querySelector('[data-source-preview-frame]')!
+      expect(webview?.tagName).toBe('WEBVIEW')
+      await act(async () => {
+        fire(webview, 'did-frame-navigate', {
+          isMainFrame: true,
+          url: item.url,
+          httpResponseCode,
+          httpStatusText: 'untrusted reason phrase'
+        })
+        fire(webview, 'did-navigate-in-page', { url: item.url + '#details', isMainFrame: true })
+        fire(webview, 'did-fail-load', { isMainFrame: true, errorCode: -3 })
+        fire(webview, 'did-fail-load', { isMainFrame: false, errorCode: -102 })
+      })
+      expect(container.querySelector('[data-source-preview-error]')).toBeNull()
+      expect(container.querySelector('[data-source-preview-skeleton]')).toBeNull()
+      expect(container.textContent).not.toContain('untrusted reason phrase')
+      expect(container.querySelector('[data-source-preview-header-url]')?.textContent).toBe(
+        item.url + '#details'
+      )
+    }
+  )
 })

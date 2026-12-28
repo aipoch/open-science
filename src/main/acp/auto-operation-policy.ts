@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { createPlanDocumentV1, generatePlanContentSchema } from '../../shared/session-plan/contract'
+import {
+  createPlanDocumentV1,
+  generatePlanContentSchema,
+  resolvePlanToolDecision
+} from '../../shared/session-plan/contract'
 import { NOTEBOOK_RPC_TOOLS } from '../notebook/mcp-server'
 import { requestSkillImportToolSchema } from '../skills/mcp-server'
 import { generatePlanToolSchema } from '../session-plan/plan-mcp-server'
@@ -9,7 +13,13 @@ export type AutoOperationDecision =
   | { kind: 'inner_authorization'; reason: string }
   | { kind: 'legacy' }
 
+export const IMAGE_MCP_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
+  'open-science-images/generate_image',
+  'open-science-images/edit_image'
+])
+
 export const APP_AUTO_OPERATION_IDENTITIES: ReadonlySet<string> = new Set([
+  ...IMAGE_MCP_TOOL_IDENTITIES,
   'open-science-notebook/background_run',
   'open-science-notebook/manage_environments',
   'open-science-plan/generate_plan',
@@ -33,6 +43,10 @@ export const classifyAppAutoOperation = (
   trustedIdentity: string,
   input: unknown
 ): AutoOperationDecision => {
+  // The image MCP server validates arguments and source ownership before the provider request.
+  if (IMAGE_MCP_TOOL_IDENTITIES.has(trustedIdentity)) {
+    return { kind: 'allow_once', reason: 'image_mcp_auto' }
+  }
   switch (trustedIdentity) {
     case 'open-science-notebook/background_run': {
       const parsed = backgroundRunSchema.safeParse(input)
@@ -53,11 +67,14 @@ export const classifyAppAutoOperation = (
       // Neither this handoff nor the provider's one-call response supplies user consent.
       const decisionInput = planDecisionSchema.safeParse(input)
       if (decisionInput.success) {
-        const { decision, approve } = decisionInput.data
-        if ((decision !== undefined) !== (approve === true)) {
+        const decision = resolvePlanToolDecision(
+          decisionInput.data.decision,
+          decisionInput.data.approve
+        )
+        if (decision) {
           return {
             kind: 'inner_authorization',
-            reason: `plan_record_${decision ?? 'approved'}`
+            reason: `plan_record_${decision}`
           }
         }
         return legacy

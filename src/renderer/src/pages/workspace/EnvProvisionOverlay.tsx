@@ -1,4 +1,4 @@
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
@@ -28,20 +28,19 @@ const EnvProvisionOverlay = ({
         aria-live="assertive"
         className="absolute inset-0 z-20 flex items-center justify-center bg-bg-000/80 p-6 backdrop-blur-sm"
       >
-        <ErrorNotice
+        <Alert
+          level="warning"
           className="max-w-md [&_p]:max-h-24 [&_p]:overflow-y-auto"
           title={t('Environment setup needs attention')}
           description={ui.message}
-          dismissButton={{
-            label: t('Close'),
-            onClick: () => setDismissedErrorKey(errorKey),
-            testId: 'notebook-env-dismiss'
-          }}
-          primaryButton={
-            onRetry
+          dismissLabel={t('Close')}
+          onDismiss={() => setDismissedErrorKey(errorKey)}
+          dismissTestId={'notebook-env-dismiss'}
+          actions={{
+            primary: onRetry
               ? { label: t('Retry'), onClick: onRetry, testId: 'notebook-env-retry' }
               : undefined
-          }
+          }}
         />
       </div>
     )

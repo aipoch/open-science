@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 import type {
   PersistedChatMessage,
+  PersistedChatSession,
   SessionPlanDelivery,
   SessionPlanRuntimeContext,
   SessionPlanStepStatus,
@@ -17,10 +19,12 @@ import {
   projectPlanStepStates,
   planStepTitles,
   type ActivePlanProjection,
+  type ExternalPlanResponse,
   type GeneratePlanContent,
   type PlanDocumentV1,
   type PlanResponseCommand
 } from '../../shared/session-plan/contract'
+import type { TaskInteractionDecisionSource } from '../../shared/task-interaction'
 import { SessionPlanInteractionOwner } from './session-plan-interaction-owner'
 import { matchPlanDelivery } from './plan-delivery'
 
@@ -56,7 +60,7 @@ type PlanServiceDependencies = Readonly<{
     plan: SessionPlanRuntimeContext | undefined
     archivePlanProjection?: ActivePlanProjection
     sessionStatus: 'waiting-plan-approval' | 'running' | 'idle'
-    beforePersist?: () => void
+    beforePersist?: (session?: PersistedChatSession) => void
   }) => Promise<SessionRuntimeContext>
   isRevisionConflict: (error: unknown) => boolean
   persistUserMessage: (input: {
@@ -64,12 +68,13 @@ type PlanServiceDependencies = Readonly<{
     sessionId: string
     content: string
     interactionId: string
-    beforePersist?: () => void
+    beforePersist?: (session?: PersistedChatSession) => void
     markPlanReview?: Readonly<{
       expectedRevision: number
       plan: SessionPlanRuntimeContext
       commandId: string
       createdAt: number
+      externalResponse?: Omit<ExternalPlanResponse, 'promptMessageId'>
     }>
   }) => Promise<PersistedChatMessage>
   now?: () => number
@@ -111,10 +116,14 @@ type ActivePlanStepStatusCommand = Readonly<{
 
 type PlanDecisionCommitPrecondition = Readonly<{
   beforeDecisionCommit?: () => boolean
+  decisionSource?: TaskInteractionDecisionSource
+  beforeExternalCommit?: (session?: PersistedChatSession) => void
 }>
 
 type PlanFeedbackCommitPrecondition = Readonly<{
-  beforeFeedbackPersist?: () => void
+  beforeFeedbackPersist?: (session?: PersistedChatSession) => void
+  decisionSource?: TaskInteractionDecisionSource
+  beforeExternalCommit?: (session?: PersistedChatSession) => void
 }>
 
 type PlanDecisionResult = {
@@ -181,6 +190,7 @@ class PlanService {
     sessionId: string
     executionId: string
     interactionId: string
+    taskRunId?: string
     content: GeneratePlanContent
   }): Promise<{ projection: ActivePlanProjection; pauseInteraction: true }> {
     const document = createPlanDocumentV1(input.content)
@@ -251,25 +261,53 @@ class PlanService {
       artifactChecksum: artifact.checksum,
       document,
       originatingPromptMessageId: input.interactionId,
+      ...(input.taskRunId ? { originatingTaskRunId: input.taskRunId } : {}),
       materializedAt: this.now(),
       approval: 'pending',
       stepStatuses: {}
     }
+    let revision = current.revision
     let next: SessionRuntimeContext
-    try {
-      next = await this.dependencies.patchRuntimeContext({
-        projectId: input.projectId,
-        sessionId: input.sessionId,
-        expectedRevision: current.revision,
-        plan,
-        ...(archivePlanProjection ? { archivePlanProjection } : {}),
-        sessionStatus: 'waiting-plan-approval'
-      })
-    } catch (error) {
-      if (this.dependencies.isRevisionConflict(error)) {
+    for (;;) {
+      try {
+        next = await this.dependencies.patchRuntimeContext({
+          projectId: input.projectId,
+          sessionId: input.sessionId,
+          expectedRevision: revision,
+          plan,
+          ...(archivePlanProjection
+            ? { archivePlanProjection: { ...archivePlanProjection, revision } }
+            : {}),
+          sessionStatus: 'waiting-plan-approval'
+        })
+        break
+      } catch (error) {
+        if (!this.dependencies.isRevisionConflict(error)) throw error
+        const delivery = current.plan?.delivery
+        if (
+          revision === current.revision &&
+          delivery?.kind === 'review-feedback' &&
+          delivery.state === 'delivering' &&
+          delivery.originatingPromptMessageId === input.interactionId
+        ) {
+          // The provider can generate its revision while acceptance of the same feedback is saving.
+          const latest = await this.dependencies.readRuntimeContext(
+            input.projectId,
+            input.sessionId
+          )
+          if (
+            latest.revision === revision + 1 &&
+            isDeepStrictEqual(latest.plan, {
+              ...current.plan,
+              delivery: { ...delivery, state: 'accepted' }
+            })
+          ) {
+            revision = latest.revision
+            continue
+          }
+        }
         throw new PlanCommandError('revision-conflict', 'The Session Plan changed concurrently.')
       }
-      throw error
     }
     this.dependencies.interactions.register({
       sessionId: input.sessionId,
@@ -324,6 +362,15 @@ class PlanService {
       if (plan.approval !== 'pending') {
         throw new PlanCommandError('approval-already-decided', 'Plan approval is irreversible.')
       }
+      if (
+        input.artifactVersionId !== undefined &&
+        plan.artifactVersionId !== input.artifactVersionId
+      ) {
+        throw new PlanCommandError('stale-plan', 'A newer Plan is active.')
+      }
+      if (input.expectedRevision !== undefined && context.revision !== input.expectedRevision) {
+        throw new PlanCommandError('revision-conflict', 'The Plan revision is stale.')
+      }
       const text = input.feedback.trim()
       if (!text) throw new PlanCommandError('invalid-plan', 'Plan feedback must be non-empty.')
       const interactionId = this.dependencies.interactions.interactionIdFor(
@@ -344,12 +391,30 @@ class PlanService {
         sessionId: input.sessionId,
         content: text,
         interactionId,
-        ...(input.beforeFeedbackPersist ? { beforePersist: input.beforeFeedbackPersist } : {}),
+        ...(input.beforeFeedbackPersist || input.beforeExternalCommit
+          ? {
+              beforePersist: (session?: PersistedChatSession) => {
+                input.beforeExternalCommit?.(session)
+                input.beforeFeedbackPersist?.(session)
+              }
+            }
+          : {}),
         markPlanReview: {
           expectedRevision: context.revision,
           plan,
           commandId: deliveryCommandId,
-          createdAt: deliveryCreatedAt
+          createdAt: deliveryCreatedAt,
+          ...(input.decisionSource !== undefined && input.expectedRevision !== undefined
+            ? {
+                externalResponse: {
+                  source: input.decisionSource,
+                  reviewedRevision: input.expectedRevision,
+                  action: 'revise',
+                  feedbackChecksum: sha256(text),
+                  commandId: deliveryCommandId
+                }
+              }
+            : {})
         }
       })
       this.dependencies.interactions.release(input.sessionId, plan.artifactVersionId)
@@ -400,30 +465,44 @@ class PlanService {
     if (existingDelivery?.kind === 'review-feedback') {
       Reflect.deleteProperty(settledPlan, 'delivery')
     }
+    const deliveryCommandId = this.createCommandId()
     const updated: SessionPlanRuntimeContext = {
       ...settledPlan,
       ...(existingDelivery && existingDelivery.kind !== 'review-feedback'
         ? { delivery: existingDelivery }
         : {}),
       approval: input.decision,
+      ...(input.decisionSource === undefined
+        ? {}
+        : {
+            externalResponse: {
+              source: input.decisionSource,
+              reviewedRevision: input.expectedRevision,
+              action: input.decision,
+              commandId: deliveryCommandId,
+              promptMessageId: plan.originatingPromptMessageId
+            }
+          }),
       delivery: {
-        commandId: this.createCommandId(),
+        commandId: deliveryCommandId,
         kind: input.decision === 'approved' ? 'approved-plan' : 'rejected-plan',
         state: 'queued',
         originatingPromptMessageId: plan.originatingPromptMessageId,
         createdAt: this.now()
       }
     }
-    const beforePersist = input.beforeDecisionCommit
-      ? (): void => {
-          if (!input.beforeDecisionCommit?.()) {
-            throw new PlanCommandError(
-              'interaction-mismatch',
-              'The Session Plan decision authorization was revoked before commit.'
-            )
+    const beforePersist =
+      input.beforeDecisionCommit || input.beforeExternalCommit
+        ? (session?: PersistedChatSession): void => {
+            input.beforeExternalCommit?.(session)
+            if (input.beforeDecisionCommit && !input.beforeDecisionCommit()) {
+              throw new PlanCommandError(
+                'interaction-mismatch',
+                'The Session Plan decision authorization was revoked before commit.'
+              )
+            }
           }
-        }
-      : undefined
+        : undefined
     const next = await this.patch(
       input,
       updated,
@@ -816,7 +895,7 @@ class PlanService {
     input: PlanIdentityCommand,
     plan: SessionPlanRuntimeContext | undefined,
     sessionStatus: 'waiting-plan-approval' | 'running' | 'idle',
-    beforePersist?: () => void
+    beforePersist?: (session?: PersistedChatSession) => void
   ): Promise<SessionRuntimeContext> {
     try {
       return await this.dependencies.patchRuntimeContext({
@@ -923,6 +1002,8 @@ class PlanService {
         ? { originatingPromptMessageId: plan.originatingPromptMessageId }
         : {}),
       ...(plan.materializedAt !== undefined ? { materializedAt: plan.materializedAt } : {}),
+      ...(plan.originatingTaskRunId ? { originatingTaskRunId: plan.originatingTaskRunId } : {}),
+      ...(plan.externalResponse ? { externalResponse: plan.externalResponse } : {}),
       revision,
       approval: plan.approval,
       lifecycle,

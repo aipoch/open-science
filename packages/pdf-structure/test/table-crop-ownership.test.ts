@@ -3,11 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { trimTableNoteCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 
 it('cuts a confirmed note below final cell ink even when preliminary rows contain the note', () => {

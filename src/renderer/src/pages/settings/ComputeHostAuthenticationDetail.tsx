@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { KeyRound } from 'lucide-react'
@@ -438,9 +438,13 @@ export function ComputeHostAuthenticationDetail({
             {feedback.text}
           </p>
         ) : (
-          <InlineNotice level="error" role="alert" className="mt-3">
-            {feedback.text}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            className="mt-3"
+            description={feedback.text}
+          />
         )
       ) : null}
     </div>

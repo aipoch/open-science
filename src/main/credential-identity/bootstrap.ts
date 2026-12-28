@@ -1,8 +1,10 @@
+import { createLogger } from '@aipoch/diagnostics/node'
 import type { SecureStorageCipher } from './cipher-contract'
 import { readCredentialCiphertexts, verifyCredentialCiphertexts } from './ciphertext-inventory'
 import { selectLinuxCredentialBackend } from './linux-backend'
 import { probeLinuxKWalletIdentity } from './linux-kwallet'
 import { probeLinuxCredentialIdentity } from './linux-secret-service'
+import { createNodeSecureStorageCipher } from './node-cipher'
 import { probeCredentialIdentity } from './probe'
 import { credentialCipher, installCredentialAccess } from './runtime'
 import {
@@ -11,6 +13,8 @@ import {
   type CredentialIdentity
 } from './selection'
 import { validateWindowsProfileKey } from './windows-profile-key'
+
+const log = createLogger('credential-identity')
 
 export const selectStartupCredentialIdentity = (
   options: Omit<
@@ -31,6 +35,44 @@ export const selectStartupCredentialIdentity = (
         ? () => probeLinuxKWalletIdentity(linuxBackend)
         : probeLinuxCredentialIdentity
   })
+}
+
+// Development worktrees can share a profile even after another worktree creates the new Keychain
+// item. When both items exist, bind the existing profile to a key that decrypts its full inventory.
+export const resolveDevelopmentMacCredentialIdentity = (
+  preferred: CredentialIdentity,
+  profilePath: string,
+  ciphertexts: readonly Buffer[] | undefined
+): CredentialIdentity => {
+  if (
+    preferred.backend !== 'mac-keychain' ||
+    preferred.appName !== 'Open-Science (DEV)' ||
+    !preferred.exists ||
+    !ciphertexts?.length
+  )
+    return preferred
+
+  const legacyName = 'Open Science (DEV)'
+  if (probeCredentialIdentity(legacyName).status !== 'exists') return preferred
+  const validate = (identity: CredentialIdentity): void => {
+    const cipher = createNodeSecureStorageCipher(identity, profilePath)
+    try {
+      verifyCredentialCiphertexts(ciphertexts, (value) => cipher.decryptString(value))
+    } finally {
+      cipher.dispose()
+    }
+  }
+  try {
+    validate(preferred)
+    return preferred
+  } catch (error) {
+    if (!(error instanceof CredentialIdentityError) || error.reason !== 'decryption-failed')
+      throw error
+  }
+  const legacy = Object.freeze({ ...preferred, appName: legacyName })
+  validate(legacy)
+  log.info('development credentials matched the legacy Keychain item', { appName: legacyName })
+  return legacy
 }
 
 // The entire inventory is read before Electron can initialize a profile or create a missing key.

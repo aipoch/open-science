@@ -1,3 +1,5 @@
+import type { ClassifiedFailure } from '../../../shared/failure/contract'
+import type { TeamTurnBilling } from '../../../shared/team'
 import type { StoreApi } from 'zustand'
 import {
   projectConversationMessage,
@@ -8,11 +10,11 @@ import {
 } from '../../../shared/conversation-graph'
 
 import { resolveRuntimeToolActivityId } from '../../../shared/runtime-tool-identity'
-import type { ElicitationAnswer } from '../../../shared/acp'
+import type { ElicitationAnswer, PendingElicitationRequest } from '../../../shared/acp'
 import type { AcpModelCallUsage, AcpTurnTokenUsage } from '../../../shared/acp-usage-contract'
 import {
   MAX_ELICITATION_MESSAGE_CHARS,
-  MAX_ELICITATION_MULTI_SELECT_VALUES,
+  isValidElicitationValue,
   resolveAgentUserChoiceQuestions
 } from '../../../shared/elicitation'
 import type {
@@ -111,7 +113,8 @@ export type SessionRunProjectionActions = {
     turnUsage?: AcpTurnTokenUsage,
     promptMessageId?: string,
     contextWindowSample?: RunTerminalContextWindowSample,
-    modelCallUsage?: readonly AcpModelCallUsage[]
+    modelCallUsage?: readonly AcpModelCallUsage[],
+    teamTurnBilling?: TeamTurnBilling
   ) => void
   interruptRun: (
     sessionId: string,
@@ -120,7 +123,8 @@ export type SessionRunProjectionActions = {
     promptMessageId?: string,
     contextWindowSample?: RunTerminalContextWindowSample,
     turnUsage?: AcpTurnTokenUsage,
-    modelCallUsage?: readonly AcpModelCallUsage[]
+    modelCallUsage?: readonly AcpModelCallUsage[],
+    teamTurnBilling?: TeamTurnBilling
   ) => void
   markResumed: (
     sessionId: string,
@@ -140,9 +144,10 @@ export type SessionRunProjectionActions = {
     sessionId: string,
     error: string,
     opts?: {
-      reportable?: boolean
+      failure?: ClassifiedFailure
       promptMessageId?: string
       contextWindowSample?: RunTerminalContextWindowSample
+      teamTurnBilling?: TeamTurnBilling
     }
   ) => void
   setAgentStatus: (sessionId: string, text: string) => void
@@ -154,7 +159,8 @@ export type SessionRunProjectionActions = {
     sessionId: string,
     activityId: string,
     requestId: string,
-    draft: ElicitationEditDraft | undefined
+    draft: ElicitationEditDraft | undefined,
+    request?: PendingElicitationRequest
   ) => void
   setElicitationDraftAnswers: (
     sessionId: string,
@@ -579,49 +585,63 @@ export const createSessionRunProjectionOwner = <
       }))
     },
 
-    setElicitationEditDraft: (sessionId, activityId, requestId, draft) => {
+    setElicitationEditDraft: (sessionId, activityId, requestId, draft, request) => {
       const session = get().sessions.find((item) => item.id === sessionId)
-      const activity = session?.activities?.find((item) => item.id === activityId)
-      if (
-        !session ||
-        activity?.elicitation?.state !== 'pending' ||
-        (activity.elicitation.durable && activity.elicitation.durable.requestId !== requestId) ||
-        (draft && draft.requestId !== requestId)
-      )
-        return
-      if (!draft && session.elicitationEditDrafts?.[activityId]?.requestId !== requestId) return
+      if (!session) return
       const drafts = { ...session.elicitationEditDrafts }
       if (draft) {
-        const questions = resolveAgentUserChoiceQuestions(activity.elicitation.fields)
+        const projection = session.activities?.find((item) => item.id === activityId)?.elicitation
+        if (projection && projection.state !== 'pending') return
+        if (projection?.durable && projection.durable.requestId !== requestId) return
+        const matchesRequest =
+          request?.sessionId === sessionId &&
+          request.toolCallId === activityId &&
+          request.requestId === requestId
+        if (request && !matchesRequest) return
+        const fields = request?.fields ?? projection?.fields
+        if (!fields || draft.requestId !== requestId) return
+        const questions = resolveAgentUserChoiceQuestions(fields)
         if (
-          !questions ||
           !Number.isInteger(draft.activeQuestionIndex) ||
           draft.activeQuestionIndex < 0 ||
-          draft.activeQuestionIndex >= questions.length
+          draft.activeQuestionIndex >= (questions?.length ?? 1)
         )
           return
         drafts[activityId] = {
           ...draft,
           values: Object.fromEntries(
-            activity.elicitation.fields.map((field) => {
+            fields.map((field) => {
               const value = draft.values[field.id]
-              return [
-                field.id,
-                typeof value === 'string'
-                  ? value.slice(0, MAX_ELICITATION_MESSAGE_CHARS)
-                  : Array.isArray(value)
-                    ? value.slice(0, MAX_ELICITATION_MULTI_SELECT_VALUES)
-                    : value &&
-                        typeof value === 'object' &&
-                        value.status === 'skipped' &&
-                        questions.some((question) => question.choiceField.id === field.id)
-                      ? { status: 'skipped' as const }
-                      : undefined
-              ]
+              if (
+                value &&
+                typeof value === 'object' &&
+                !Array.isArray(value) &&
+                value.status === 'skipped' &&
+                questions?.some((question) => question.choiceField.id === field.id)
+              )
+                return [field.id, { status: 'skipped' as const }]
+              // Keep unfinished inputs editable. Submission still checks all field constraints.
+              if (field.kind === 'text' && typeof value === 'string')
+                return [field.id, value.slice(0, MAX_ELICITATION_MESSAGE_CHARS)]
+              if (field.kind === 'number' || field.kind === 'integer')
+                return [field.id, Number.isFinite(value) ? value : undefined]
+              if (field.kind === 'multi-select') {
+                const options = { ...field, minItems: undefined, maxItems: undefined }
+                return [
+                  field.id,
+                  isValidElicitationValue(options, value) && Array.isArray(value)
+                    ? [...value]
+                    : undefined
+                ]
+              }
+              return [field.id, isValidElicitationValue(field, value) ? value : undefined]
             })
           )
         }
-      } else delete drafts[activityId]
+      } else {
+        if (drafts[activityId]?.requestId !== requestId) return
+        delete drafts[activityId]
+      }
       setSessionState((state) => ({
         sessions: projectSession(state.sessions, sessionId, (current) => ({
           ...current,
@@ -666,7 +686,14 @@ export const createSessionRunProjectionOwner = <
       })
     },
 
-    finishRun: (sessionId, turnUsage, promptMessageId, contextWindowSample, modelCallUsage) => {
+    finishRun: (
+      sessionId,
+      turnUsage,
+      promptMessageId,
+      contextWindowSample,
+      modelCallUsage,
+      teamTurnBilling
+    ) => {
       setSessionState((state) =>
         projectTerminalRun(
           state,
@@ -677,7 +704,8 @@ export const createSessionRunProjectionOwner = <
               turnUsage,
               promptMessageId,
               contextWindowSample,
-              modelCallUsage
+              modelCallUsage,
+              teamTurnBilling
             ),
           promptMessageId
         )
@@ -691,7 +719,8 @@ export const createSessionRunProjectionOwner = <
       promptMessageId,
       contextWindowSample,
       turnUsage,
-      modelCallUsage
+      modelCallUsage,
+      teamTurnBilling
     ) => {
       setSessionState((state) =>
         projectTerminalRun(
@@ -705,7 +734,8 @@ export const createSessionRunProjectionOwner = <
               promptMessageId,
               contextWindowSample,
               turnUsage,
-              modelCallUsage
+              modelCallUsage,
+              teamTurnBilling
             ),
           promptMessageId
         )
@@ -741,7 +771,7 @@ export const createSessionRunProjectionOwner = <
           interrupted: undefined,
           resumeRecovery: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           pendingHistoryReplay: undefined,
           updatedAt: Date.now()
         }))
@@ -774,9 +804,10 @@ export const createSessionRunProjectionOwner = <
             projectFailedRun(
               session,
               message,
-              opts?.reportable,
+              opts?.failure,
               opts?.promptMessageId,
-              opts?.contextWindowSample
+              opts?.contextWindowSample,
+              opts?.teamTurnBilling
             ),
           opts?.promptMessageId
         )

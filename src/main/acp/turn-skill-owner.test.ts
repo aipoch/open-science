@@ -1,3 +1,19 @@
+// Keep real processes and native cleanup; pause only the parent after spawn to expose fast exits.
+const spawnProbe = vi.hoisted(() => ({ pauseAfterSpawnMs: 0 }))
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      const child = actual.spawn(...args)
+      if (spawnProbe.pauseAfterSpawnMs > 0) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, spawnProbe.pauseAfterSpawnMs)
+      }
+      return child
+    }
+  }
+})
+
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +22,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { codeBuddyFramework, codexFramework, opencodeFramework } from '../agent-framework'
 import { ClaudeCodeSkillMaterializer } from '../skills/materializer'
 import { AcpTurnSkillOwner, followUpPromptText } from './turn-skill-owner'
+import { runShellCommand } from '../notebook/shell-process'
+import * as skillRuntime from '../skills/runtime-mcp-server'
 
 const reloadTestScope = {
   kind: 'specialist' as const,
@@ -24,6 +42,50 @@ const reloadTestScope = {
 }
 
 describe('AcpTurnSkillOwner', () => {
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'does not invoke preflight Skill classification for %s',
+    async (frameworkId) => {
+      const candidate = { name: 'Research', description: 'Research', path: '/skills/SKILL.md' }
+      const catalogForCodexHome = vi.fn(async () => [candidate])
+      const catalogForCodeBuddyRoot = vi.fn(async () => [candidate])
+      const selectSkills = vi.fn(async () => [candidate])
+      const owner = new AcpTurnSkillOwner({
+        requestSkillsReload: vi.fn(),
+        skills: {
+          needForceLoad: async () => [],
+          namesForIds: async () => [],
+          catalogForCodexHome,
+          catalogForCodeBuddyRoot
+        }
+      })
+      const turn = await owner.authorize({ frameworkId })
+      const prepared = await turn.prepareProvider({
+        frameworkId,
+        selectionText: 'Name the two uploaded images.',
+        promptText: 'Name the two uploaded images.',
+        codex: { home: '/skills', bridgeSkillsAvailable: true, selectSkills },
+        codebuddy: { root: '/skills', selectorAvailable: true, selectSkills }
+      })
+
+      expect(prepared.text).toBe('Name the two uploaded images.')
+      expect(catalogForCodexHome).not.toHaveBeenCalled()
+      expect(catalogForCodeBuddyRoot).not.toHaveBeenCalled()
+      expect(selectSkills).not.toHaveBeenCalled()
+    }
+  )
+
+  it('leaves a tool-less CodeBuddy prompt free of Skill routing instructions', async () => {
+    const owner = new AcpTurnSkillOwner({ requestSkillsReload: vi.fn() })
+    const turn = await owner.authorize({ role: 'restricted-inference' })
+    expect(
+      await turn.prepareProvider({
+        frameworkId: 'codebuddy',
+        selectionText: 'Cell',
+        promptText: 'Cell'
+      })
+    ).toEqual({ text: 'Cell', codexSkillInputs: [] })
+  })
+
   it.each(['completed', 'failed', 'cancelled', 'reload-restored'] as const)(
     'clears bound-only force loading on %s without turning bindings into explicit inputs',
     async (outcome) => {
@@ -43,6 +105,8 @@ describe('AcpTurnSkillOwner', () => {
       const handle = await owner.authorize({ specialistId: 'specialist' })
       expect(needForceLoad).toHaveBeenCalledWith(['enabled', 'disabled'])
       expect(handle.reloadDecision).toEqual({ kind: 'reload' })
+      expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       const prepared = await handle.prepareProvider({
         frameworkId: 'codex',
@@ -77,6 +141,7 @@ describe('AcpTurnSkillOwner', () => {
         frameworkId: 'opencode',
         nativeSkillScope: ['mcp-genes']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toEqual({
         forcedSkillIds: [],
         skillWhitelist: ['mcp-orphadata']
@@ -139,6 +204,7 @@ describe('AcpTurnSkillOwner', () => {
       nativeSkillScope: ['mcp-genes']
     })
     expect(first.reloadDecision.kind).toBe('reload')
+    first.beginReload()
     expect(owner.backendPreparation().skillWhitelist).toEqual(['mcp-orphadata'])
     first.close('completed')
     const next = await owner.authorize({
@@ -150,6 +216,7 @@ describe('AcpTurnSkillOwner', () => {
     next.close('completed')
     const main = await owner.authorize({ ...context, nativeSkillScope: ['mcp-orphadata'] })
     expect(main.reloadDecision.kind).toBe('reload')
+    main.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: [] })
     main.close('completed')
     const mainAgain = await owner.authorize({ ...context, nativeSkillScope: ['mcp-genes'] })
@@ -166,7 +233,8 @@ describe('AcpTurnSkillOwner', () => {
       requestSkillsReload
     })
     const handle = await owner.authorize({ specialistId: 'specialist' })
-    expect(owner.backendPreparation().forcedSkillIds).toEqual(['disabled'])
+    expect(handle.reloadDecision.kind).toBe('reload')
+    expect(owner.backendPreparation().forcedSkillIds).toEqual([])
 
     handle.close('failed', { reload: false })
     handle.close('reload-restored')
@@ -185,7 +253,7 @@ describe('AcpTurnSkillOwner', () => {
   })
 
   it.each([codexFramework, opencodeFramework])(
-    'revokes earlier Specialist scope on every Main %s turn without reloading',
+    'revokes earlier Specialist scope on %s for unconfirmed context and steering',
     async (framework) => {
       const requestSkillsReload = vi.fn()
       const owner = new AcpTurnSkillOwner({ requestSkillsReload })
@@ -202,6 +270,12 @@ describe('AcpTurnSkillOwner', () => {
       expect(prepared.skillScopeGuidance).toContain(
         'earlier Specialist identity and Specialist-specific Skill or Connector scope'
       )
+      const followUp = await owner.presentFollowUp({
+        frameworkId: framework.id,
+        text: 'also check the figures',
+        selectedSkillIds: []
+      })
+      expect(followUpPromptText(followUp)).toContain('<open_science_main_agent_scope>')
       expect(requestSkillsReload).not.toHaveBeenCalled()
     }
   )
@@ -292,6 +366,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['first']
     })
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['first'] })
 
     const successor = await owner.authorize({
@@ -299,6 +374,7 @@ describe('AcpTurnSkillOwner', () => {
       selectedSkillIds: ['successor']
     })
     expect(successor.reloadDecision).toEqual({ kind: 'reload' })
+    successor.beginReload()
     expect(owner.backendPreparation()).toEqual({ forcedSkillIds: ['successor'] })
 
     first.close('completed')
@@ -340,6 +416,7 @@ describe('AcpTurnSkillOwner', () => {
     await vi.waitFor(() => expect(completions.has('newer')).toBe(true))
     completions.get('newer')?.(['newer'])
     const newer = await newerAuthorization
+    newer.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['newer'] })
 
     completions.get('older')?.(['older'])
@@ -383,6 +460,7 @@ describe('AcpTurnSkillOwner', () => {
     completions.get('first-session')?.(['first-session'])
     const first = await firstSession
     expect(first.reloadDecision).toEqual({ kind: 'reload' })
+    first.beginReload()
     expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['first-session'] })
   })
 
@@ -407,6 +485,7 @@ describe('AcpTurnSkillOwner', () => {
         specialistId: 'specialist-1',
         selectedSkillIds: ['disabled']
       })
+      handle.beginReload()
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
       expect(owner.backendPreparation()).toMatchObject({ forcedSkillIds: ['disabled'] })
 
@@ -429,6 +508,7 @@ describe('AcpTurnSkillOwner', () => {
       specialistId: 'specialist-1',
       selectedSkillIds: ['disabled']
     })
+    handle.beginReload()
 
     const firstConnect = owner.backendPreparation()
     const reconnect = owner.backendPreparation()
@@ -794,6 +874,7 @@ describe('AcpTurnSkillOwner', () => {
       frameworkId: codeBuddyFramework.id,
       selectionText: requestText,
       promptText: requestText,
+      omitMainScopeGuidance: () => true,
       codebuddy: {
         root,
         selectorAvailable: true,
@@ -806,21 +887,25 @@ describe('AcpTurnSkillOwner', () => {
     expect(prepared.skillRuntimeAllowlist).toEqual([])
     expect(prepared.codexSkillInputs).toEqual([])
     expect(prepared.skillActivityInputs).toEqual([{ name: 'mcp-pubmed', path: pubmedPath }])
+    expect(prepared.skillScopeGuidance).toContain('<open_science_codebuddy_skill_route>')
+    expect(prepared.skillScopeGuidance).not.toContain('<open_science_main_agent_scope>')
     expect(prepared.skillScopeGuidance).toContain('mcp-pubmed')
     expect(prepared.skillScopeGuidance).toContain('already loaded by Open-Science')
     expect(prepared.skillScopeGuidance).toContain('PUBMED_ROUTE_SENTINEL')
     expect(prepared.skillScopeGuidance).toContain(
-      'PACKAGE_DIR=${CODEBUDDY_CONFIG_DIR}/skill-runtime/.claude/skills/mcp-pubmed'
+      `PACKAGE_DIR=${join(root, '.claude', 'skills', 'mcp-pubmed')}`
     )
     expect(prepared.skillScopeGuidance).toContain(
       'Resolve every relative reference, script, or asset path'
     )
     expect(prepared.skillScopeGuidance).not.toContain('${CLAUDE_SKILL_DIR}')
-    expect(prepared.skillScopeGuidance).not.toContain(root)
     expect(prepared.skillScopeGuidance).not.toContain(
       'Before any Notebook or Connector call, call `mcp__skills__load_skill`'
     )
-    expect(prepared.skillScopeGuidance).toContain('Do not use Notebook `host.skills`')
+    expect(prepared.skillScopeGuidance).toContain(
+      'Do not use Notebook `host.skills` for Skill routing'
+    )
+    expect(prepared.skillScopeGuidance).toContain("host.skills.read('skill-creator')")
     expect(prepared.skillScopeGuidance).toContain('do not guess Connector names or methods')
     expect(prepared.text).toBe(requestText)
   })
@@ -881,6 +966,113 @@ describe('AcpTurnSkillOwner', () => {
     expect(prepared.skillActivityInputs).toEqual([{ name: 'paper-review', path: projectedPath }])
     expect(prepared.skillScopeGuidance).toContain('PROJECTED_SKILL_SENTINEL')
   })
+
+  it('can read a routed CodeBuddy Skill resource through the Notebook shell', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codebuddy-resource-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const skillDir = join(root, '.claude', 'skills', 'paper-review')
+    await mkdir(join(skillDir, 'references'), { recursive: true })
+    await writeFile(join(skillDir, 'references', 'probe.txt'), 'SKILL_RESOURCE_SENTINEL')
+    await writeFile(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: paper-review\ndescription: Review papers.\n---\nRead references/probe.txt.'
+    )
+    const owner = new AcpTurnSkillOwner({
+      skills: { needForceLoad: async () => [], namesForIds: async () => ['paper-review'] },
+      requestSkillsReload: vi.fn()
+    })
+    const handle = await owner.authorize({ selectedSkillIds: ['paper-review'] })
+    const prepared = await handle.prepareProvider({
+      frameworkId: 'codebuddy',
+      selectionText: 'review papers',
+      promptText: 'review papers',
+      codebuddy: { root, selectorAvailable: false, selectSkills: async () => [] }
+    })
+    const resourceRoot = prepared.skillScopeGuidance!.match(/resource-root="([^"]+)"/)![1]
+    const resource = `${resourceRoot}/references/probe.txt`
+    const result = await runShellCommand({
+      command:
+        process.platform === 'win32' ? `Get-Content -Raw "${resource}"` : `cat "${resource}"`,
+      cwd: root,
+      handoffDir: root,
+      runtimeRoot: join(root, 'runtime'),
+      sessionId: 'codebuddy-resource',
+      projectId: 'codebuddy-resource',
+      timeoutMs: 5_000
+    })
+    expect(result.stderr).toBe('')
+    expect(result.stdout.trim()).toBe('SKILL_RESOURCE_SENTINEL')
+    expect(result.exitCode).toBe(0)
+  })
+
+  it.skipIf(process.platform === 'win32').each(process.platform === 'darwin' ? [0, 25] : [0])(
+    'reads CodeBuddy Skill resources with a %i ms parent pause without replacing the native host root',
+    async (pauseAfterSpawnMs) => {
+      const root = await mkdtemp(join(tmpdir(), 'codebuddy-wsl-resource-'))
+      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const skillDir = join(root, '.claude', 'skills', 'paper-review')
+      await mkdir(skillDir, { recursive: true })
+      await writeFile(join(skillDir, 'probe.txt'), 'WSL_RESOURCE_SENTINEL')
+      // Only host UNC document access is simulated; the mapped guest file is read by a real shell.
+      const hostRoot = `\\\\wsl.localhost\\FixtureDistro${root.replaceAll('/', '\\')}`
+      const loadDocument = vi
+        .spyOn(skillRuntime, 'loadSkillDocumentContent')
+        .mockResolvedValue('Read probe.txt from the Skill directory.')
+      onTestFinished(() => loadDocument.mockRestore())
+      const owner = new AcpTurnSkillOwner({
+        skills: { needForceLoad: async () => [], namesForIds: async () => ['paper-review'] },
+        requestSkillsReload: vi.fn()
+      })
+      const handle = await owner.authorize({ selectedSkillIds: ['paper-review'] })
+      const codebuddy = {
+        root: hostRoot,
+        selectorAvailable: false,
+        selectSkills: async () => [],
+        shellRuntime: {
+          kind: 'wsl2-bash' as const,
+          profileId: 'fixture',
+          distro: 'FixtureDistro',
+          user: 'researcher'
+        }
+      }
+      const prepared = await handle.prepareProvider({
+        frameworkId: 'codebuddy',
+        selectionText: 'review papers',
+        promptText: 'review papers',
+        codebuddy
+      })
+      const guidance = prepared.skillScopeGuidance!
+      const hostResourceRoot = guidance.match(/ resource-root="([^"]+)"/)![1]
+      const shellResourceRoot =
+        guidance.match(/ shell-resource-root="([^"]+)"/)?.[1] ?? hostResourceRoot
+      spawnProbe.pauseAfterSpawnMs = pauseAfterSpawnMs
+      onTestFinished(() => {
+        spawnProbe.pauseAfterSpawnMs = 0
+      })
+      const result = await runShellCommand({
+        command: `cat "${shellResourceRoot}/probe.txt"`,
+        cwd: root,
+        handoffDir: root,
+        runtimeRoot: join(root, 'runtime'),
+        sessionId: 'wsl-resource',
+        projectId: 'wsl-resource',
+        timeoutMs: 5_000
+      })
+      expect(result.stderr).toBe('')
+      expect(result.stdout).toBe('WSL_RESOURCE_SENTINEL')
+      expect(result.exitCode).toBe(0)
+      expect(hostResourceRoot).toBe(join(hostRoot, '.claude', 'skills', 'paper-review'))
+      expect(prepared.skillActivityInputs?.[0].path).toBe(join(hostResourceRoot, 'SKILL.md'))
+      const followUp = await owner.presentFollowUp({
+        frameworkId: 'codebuddy',
+        text: 'also read probe.txt',
+        selectedSkillIds: ['paper-review'],
+        codebuddy
+      })
+      expect(followUp.skillScopeGuidance).toContain(`shell-resource-root="${shellResourceRoot}"`)
+      expect(followUp.skillActivityInputs).toEqual(prepared.skillActivityInputs)
+    }
+  )
 
   it('stops CodeBuddy before dispatch when its projected Skill document cannot be loaded', async () => {
     const pubmed = {
@@ -981,6 +1173,7 @@ describe('AcpTurnSkillOwner', () => {
     )
     expect(prepared.skillActivityInputs).toEqual([])
     expect(prepared.skillScopeGuidance).toContain('No Skill is routed for this turn.')
+    expect(prepared.skillScopeGuidance).toContain("host.skills.read('skill-creator')")
   })
 
   it('loads a CodeBuddy Skill when empty-route confirmation finds a false negative', async () => {

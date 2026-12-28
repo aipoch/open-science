@@ -14,12 +14,23 @@ import type { MessagePdfContextSnapshot } from './session-pdf-contract'
 import type { AgentFrameworkId } from './settings'
 import type { PersistedUploadedAttachment } from './uploads'
 import type { TurnOutcome } from './session-turn-outcome-contract'
+import type { HarnessTurnJournal } from './harness-turn-contract'
+import type { WebInvocationMetadata } from './web-tools'
+import type { PackageWebActivityEvidence } from './session-package-web'
 
 export type PersistedMessageRole = 'user' | 'agent'
 
 export type PersistedMessageStatus = 'complete' | 'streaming' | 'error'
 
 export type MessageAttribution =
+  | Readonly<{
+      kind: 'application'
+      feature: 'schedule'
+      purpose: 'scheduled-wake'
+      scheduleId: string
+      occurrenceId: string
+      scheduledAt: number
+    }>
   | Readonly<{
       kind: 'application'
       feature: 'reviewer'
@@ -143,6 +154,8 @@ export type PersistedChatMessage = {
   pdfContext?: MessagePdfContextSnapshot
   // Settled result of the turn this user Message anchors; absent until Main settles it.
   turnOutcome?: TurnOutcome
+  // Failed attempts survive recovery and terminal outcome replacement.
+  failureHistory?: Exclude<TurnOutcome, { kind: 'completed' }>[]
   // Closed turn identity needed to reconstruct an interrupted turn after an app restart. Ordinary
   // messages omit it; unknown values are discarded by the persistence sanitizer.
   turnIntent?: 'plan-first' | 'save-as-skill'
@@ -152,12 +165,16 @@ export type PersistedChatMessage = {
   // Copied history remains visible, but its execution belongs to the original Session.
   usageOrigin?: Readonly<{ sessionId: string; messageId: string }>
   turnUsage?: AcpTurnTokenUsage
+  teamTurnBilling?: import('./team').TeamTurnBilling
   // Exact per-inference usage; absent for older sessions/providers and whenever coverage is partial.
   modelCallUsage?: AcpModelCallUsage[]
   // Terminal last-model-step context-window snapshots for each visible execution of this user Message.
   contextWindowSamples?: AcpContextWindowSample[]
   // Marks the final Agent message for a turn whose provider did not report usable totals.
   turnUsageUnavailable?: true
+  // Main-owned request facts. Unknown/malformed versions cannot be resumed as an empty turn.
+  harnessTurn?: HarnessTurnJournal
+  harnessTurnInvalid?: true
   structuredOutputEvidence?: Readonly<{
     attemptId: string
     dialect: '2020-12'
@@ -179,7 +196,13 @@ export type PersistedChatMessage = {
 
 export type PersistedToolActivityStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 
-export type PersistedToolActivityDisposition = 'declined' | 'permission-closed'
+const toolActivityDispositions = ['declined', 'permission-closed', 'cancelled'] as const
+export type PersistedToolActivityDisposition = (typeof toolActivityDispositions)[number]
+
+export const isPersistedToolActivityDisposition = (
+  value: unknown
+): value is PersistedToolActivityDisposition =>
+  typeof value === 'string' && (toolActivityDispositions as readonly string[]).includes(value)
 
 // A file location a tool touched; kept small so it can always be persisted.
 export type PersistedToolCallLocation = {
@@ -200,6 +223,8 @@ export type PersistedToolActivity = {
   executionInvocationId?: string
   // Set only by the main-process permission owner, never by provider metadata.
   appOwned?: true
+  webInvocation?: WebInvocationMetadata
+  packageWebEvidence?: PackageWebActivityEvidence
   sortIndex: number
   eventIds: string[]
   providerToolName?: string

@@ -39,7 +39,7 @@ vi.mock('@/components/ui/popover', () => ({
     if (!isValidElement(children)) return <>{children}</>
     return cloneElement(children as ReactElement<Record<string, unknown>>, props)
   },
-  PopoverContent: ({
+  PopoverPanel: ({
     children,
     className,
     'data-testid': testId

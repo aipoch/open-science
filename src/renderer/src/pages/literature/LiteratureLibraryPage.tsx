@@ -1,10 +1,15 @@
+import { LiteratureOverviewBatch } from './detail/LiteratureOverviewBatch'
 import { FileDropZone } from '@/components/FileDropZone'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import type { LiteraturePreviewItem } from './renderer-host'
 import { useLiteratureHost } from './renderer-host'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { LITERATURE_JOB_MAX_ITEMS } from '@aipoch/literature-discovery/jobs'
 import type { PdfAnnotation } from '../../../../shared/pdf-annotations'
+import {
+  literatureOverviewSource,
+  type LiteratureOverviewRequest
+} from '../../../../shared/literature-overview'
 
 import { LiteratureCollectionDeleteDialog } from './collections/LiteratureCollectionDeleteDialog'
 import { setSmartReevaluationConfirmation } from './collections/smart-collection-preferences'
@@ -24,6 +29,12 @@ import { LiteratureDetailDialog } from './detail/LiteratureDetailDialog'
 import { LiteratureDetailOverview } from './detail/LiteratureDetailOverview'
 import { LiteratureMergeDialog } from './duplicates/LiteratureMergeDialog'
 import { useLiteratureMerge } from './duplicates/useLiteratureMerge'
+import { LiteratureLinkImportDialog } from './imports/LiteratureLinkImportDialog'
+import { LiteratureShareToTeamDialog } from './imports/LiteratureShareToTeamDialog'
+import {
+  LiteratureSourceSearchDialog,
+  type SourceSearchDestination
+} from './imports/LiteratureSourceSearchDialog'
 import { LiteratureCreateItemDialog } from './imports/LiteratureCreateItemDialog'
 import {
   LiteraturePdfBatchImportDialog,
@@ -38,7 +49,8 @@ import { useLiteraturePdfStaging } from './imports/useLiteraturePdfStaging'
 import {
   useDisplayedJournalDatasets,
   useJournalDatasets,
-  useJournalSourceYears
+  useJournalSourceYears,
+  useJournalStore
 } from './journals/journal-attribute-store'
 import { LiteratureCandidateDialog } from './list/LiteratureCandidateDialog'
 import { LiteratureInboxList } from './list/LiteratureInboxList'
@@ -55,6 +67,7 @@ import type { LiteratureSort } from './list/useLiteratureQuery'
 import { useLiteratureQuery } from './list/useLiteratureQuery'
 import { useLiteratureTable } from './list/useLiteratureTable'
 import { LiteratureDeletionNotice } from './LiteratureDeletionNotice'
+import { LiteratureZoteroDialog } from './LiteratureZoteroDialog'
 import { isCollectionOnlyChange, useLiteratureChanges } from './useLiteratureChanges'
 import { useAttachmentOperationsStore } from './workflows/literature-attachment-operations'
 import { LiteratureAttachmentOperations } from './workflows/LiteratureAttachmentOperations'
@@ -113,6 +126,7 @@ import { createLiteratureDetailController } from '@aipoch/literature-library/cli
 import type {
   LiteratureCollectionView,
   LiteratureInboxCandidateView,
+  LiteratureRecordImportReceipt,
   LiteratureItemView
 } from '@aipoch/literature-library/contracts'
 import { createLiteratureAttachmentVersionReference } from '../../../../shared/literature-attachment-reference'
@@ -135,7 +149,7 @@ import {
 } from './list/literature-selection'
 import { LiteratureSearchInput } from './list/LiteratureSearchInput'
 import { LiteratureSelectionBoundary } from './list/LiteratureSelection'
-import { LiteratureErrorNotice } from './LiteratureErrorNotice'
+import { LiteratureAlert } from './LiteratureAlert'
 import { LiteratureBackgroundTasks } from './workflows/LiteratureBackgroundTasks'
 import {
   LiteratureBatchLookupDialog,
@@ -151,6 +165,9 @@ import { LiteratureAddMenu } from './list/LiteratureLibraryMenus'
 import { itemDescription } from './literature-item-display'
 
 import { LiteratureRowActions } from './list/LiteratureItemRow'
+import { TeamLiteratureView } from './team/TeamLiteratureView'
+import type { TeamLiteratureTarget } from './team/TeamSidebarSection'
+import { useTeamLiterature } from './team/useTeamLiterature'
 
 const JournalManager = lazy(() =>
   import('./JournalManager').then((module) => ({ default: module.JournalManager }))
@@ -188,6 +205,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const journalDatasets = useJournalDatasets()
   const displayedJournalDatasets = useDisplayedJournalDatasets()
   const journalSourceYears = useJournalSourceYears()
+  const { refreshJournalAttributes } = useJournalStore()
   const { i18n, t } = useTranslation()
 
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
@@ -310,6 +328,23 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     createLiteratureDetailController((id) => hostApi.literature.get(id))
   )
   const selectedItem = detailController.getSnapshot().item
+  const [overviewRevision, setOverviewRevision] = useState(0)
+  const [activeOverviewRequests, setActiveOverviewRequests] = useState<LiteratureOverviewRequest[]>(
+    []
+  )
+  const onOverviewSaved = useCallback(
+    (request: LiteratureOverviewRequest): void => {
+      const detail = detailController.getSnapshot()
+      if (
+        detail.open &&
+        detail.item?.id === request.itemId &&
+        literatureOverviewSource(detail.item).key === request.expectedSourceKey &&
+        (i18n.resolvedLanguage ?? i18n.language) === request.language
+      )
+        setOverviewRevision((revision) => revision + 1)
+    },
+    [detailController, i18n.resolvedLanguage, i18n.language]
+  )
 
   const [error, setError] = useState<string>()
   const [linkedItemError, setLinkedItemError] = useState<string>()
@@ -326,10 +361,52 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const [citationStylesOpen, setCitationStylesOpen] = useState(false)
   const [journalsOpen, setJournalsOpen] = useState(false)
   const [journalsVisited, setJournalsVisited] = useState(false)
+  const [teamOpen, setTeamOpen] = useState(false)
+  const [teamTarget, setTeamTarget] = useState<TeamLiteratureTarget>({ kind: 'all' })
+  const [sharePending, setSharePending] = useState<{
+    connectionKey: string
+    itemIds: string[]
+  }>()
   const closeJournals = useCallback(() => setJournalsOpen(false), [])
   const pdfInputRef = useRef<HTMLInputElement>(null)
   const importPdfInputRef = useRef<HTMLInputElement>(null)
   const importRecordsInputRef = useRef<HTMLInputElement>(null)
+  const [zoteroOpen, setZoteroOpen] = useState(false)
+  const [sourceSearchDestination, setSourceSearchDestination] = useState<SourceSearchDestination>()
+  const receiptScope = JSON.stringify([
+    section,
+    collectionId,
+    projectId,
+    duplicatesOpen,
+    journalsOpen,
+    citationStylesOpen
+  ])
+  const [sourceImport, setSourceImport] = useState<
+    Pick<LiteratureRecordImportReceipt, 'createdCount' | 'reusedCount'> & {
+      destination?: string
+      scope: string
+    }
+  >()
+  // The import receipt belongs to the view the user returns to after the dialog closes.
+  if (sourceImport && sourceImport.scope !== receiptScope) setSourceImport(undefined)
+  const sourceImportMessage = sourceImport
+    ? [
+        t('{{count}} references imported', {
+          count: sourceImport.createdCount,
+          defaultValue_one: '{{count}} reference imported'
+        }),
+        sourceImport.reusedCount > 0 &&
+          t('{{count}} existing references reused', {
+            count: sourceImport.reusedCount,
+            defaultValue_one: '{{count}} existing reference reused'
+          }),
+        sourceImport.destination &&
+          t('Destination: {{destination}}', { destination: sourceImport.destination })
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined
+  const sourceSearchTrigger = useRef<HTMLButtonElement | null>(null)
   const tableScrollRef = useRef<HTMLDivElement>(null)
   const citationStyleRef = useRef<LiteratureCitationStyle>('apa')
   const detailTagMenuOpenRef = useRef(false)
@@ -345,6 +422,62 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setCitationStyles(next)
     if (!next.some(({ id }) => id === citationStyleRef.current)) citationStyleRef.current = 'apa'
   }, [])
+
+  const team = useTeamLiterature({
+    onResourcesSynced: () => {
+      refreshJournalAttributes()
+      void hostApi.literature.citationStyles({ kind: 'list' }).then(
+        ({ styles }) => updateCitationStyles(styles),
+        () => undefined
+      )
+    }
+  })
+
+  // Clear pending shares, team previews, navigation and styles when the team connection changes.
+  const previousTeamConnectionRef = useRef(team.connectionKey)
+  useEffect(() => {
+    if (previousTeamConnectionRef.current === team.connectionKey) return
+    previousTeamConnectionRef.current = team.connectionKey
+    setSharePending(undefined)
+    setTeamTarget({ kind: 'all' })
+    setPreviewItem((current) => (current?.id.startsWith('team:') ? undefined : current))
+    setCitationStyles((current) => {
+      if (!current) return current
+      const next = current.filter(({ source }) => source !== 'team')
+      if (!next.some(({ id }) => id === citationStyleRef.current)) citationStyleRef.current = 'apa'
+      return next.length === current.length ? current : next
+    })
+    let active = true
+    void hostApi.literature.citationStyles({ kind: 'list' }).then(
+      ({ styles }) => {
+        if (active) updateCitationStyles(styles)
+      },
+      () => undefined
+    )
+    return () => {
+      active = false
+    }
+  }, [hostApi.literature, team.connectionKey, updateCitationStyles])
+
+  const openTeamLibrary = useCallback(
+    (target: TeamLiteratureTarget): void => {
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
+      setDuplicatesOpen(false)
+      setTeamOpen(true)
+      setTeamTarget(target)
+      clearSelection()
+    },
+    [clearSelection]
+  )
+
+  const openShareToTeam = useCallback(
+    (itemIds: string[]): void => {
+      if (!team.isAuthenticated || itemIds.length === 0) return
+      setSharePending({ connectionKey: team.connectionKey, itemIds })
+    },
+    [team.connectionKey, team.isAuthenticated]
+  )
 
   const [removedDetailItemId, setRemovedDetailItemId] = useState<string>()
   const detailInteractionRef = useRef(0)
@@ -406,6 +539,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       if (!active) return
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -483,7 +619,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   useEffect(() => {
     if (pendingLiteratureLibrarySection !== 'library') return
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -496,7 +636,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     if (!pendingLiteratureProjectId) return
     const nextProjectId = pendingLiteratureProjectId
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(nextProjectId)
@@ -509,7 +653,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     if (!pendingLiteratureCollectionId) return
     const nextCollectionId = pendingLiteratureCollectionId
     queueMicrotask(() => {
+      setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setSmartFilter('match')
       setSmartDecisionSource('all')
@@ -633,19 +781,38 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     requestMetadataExit(metadataDirtyRef.current, () => changeDetailMode('view'))
   }
 
+  const previousTrashRows = useRef<ReadonlyMap<string, number> | null>(null)
+  useLayoutEffect(() => {
+    const previous = previousTrashRows.current
+    previousTrashRows.current = section === 'trash' ? rowNumbers : null
+    if (section !== 'trash' || !previous) return
+    const { selectedIds } = selectionStore.getSnapshot()
+    if (!selectedIds.size) return
+    const removed: string[] = []
+    for (const id of previous.keys()) {
+      if (selectedIds.has(id) && !rowNumbers.has(id)) removed.push(id)
+    }
+    selectionStore.removeItems(removed)
+  }, [rowNumbers, section, selectionStore])
+
+  useLayoutEffect(() => {
+    if (entriesTotalCount === 0 && selectionStore.getSnapshot().allMatchingSelected)
+      selectionStore.clear()
+  }, [entriesTotalCount, selectionStore])
+
   const appliedTagRevision = useRef(tagRevision)
   useEffect(() => {
     if (appliedTagRevision.current === tagRevision) return
     appliedTagRevision.current = tagRevision
     if (tagId !== 'all') {
-      clearSelection()
+      if (section !== 'trash' || selectionStore.getSnapshot().allMatchingSelected) clearSelection()
       // Keep surviving keyed editors mounted during an authoritative background refresh.
       void reloadEntries(true, true)
     } else {
       // Previously visited filtered scopes must not resurrect old assignment membership.
       void refreshItems([])
     }
-  }, [clearSelection, refreshItems, reloadEntries, tagId, tagRevision])
+  }, [clearSelection, refreshItems, reloadEntries, section, selectionStore, tagId, tagRevision])
 
   const loadEntries = useCallback(
     (force = false, preservePage = false): Promise<boolean | undefined> => {
@@ -667,6 +834,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     if (!page.itemIds) throw new Error('Literature membership is unavailable.')
     return page.itemIds.filter((id) => !excludedMatchingIds.has(id))
   }
+  const shareSelectionToTeam = (): void => {
+    void resolveSelectedItemIds()
+      .then((ids) => {
+        if (ids.length > 0) openShareToTeam(ids)
+      })
+      .catch(() => {
+        /* Keep the current view if the selection cannot be resolved. */
+      })
+  }
 
   const { setReadingStatus, readingStatusError, readingStatusPending } = useLiteratureReadingStatus(
     {
@@ -686,6 +862,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setRestorePreview,
     dialogRestorePreview,
     permanentDeleteIds,
+    preservePermanentDeleteSelection,
     setPermanentDeleteIds,
     permanentDeleteFailed,
     permanentDeletionDiagnostic,
@@ -717,15 +894,17 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     onError: setError
   })
 
+  // Smart membership is computed. Adding its results must not unlink the source.
+  const moveSourceCollectionId = selectedCollection?.smart ? undefined : collectionId
   const {
     linkFailure,
     setLinkFailure,
-    runLinkBatch,
+    retryLinkBatch,
     moveSelectedItems,
     createCollectionForSelection,
     addSelectedItemsToProject
   } = useLiteratureMembership({
-    collectionId,
+    collectionId: moveSourceCollectionId,
     selectionStore,
     detailController,
     entriesKey,
@@ -829,6 +1008,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const selectionBlocked = smartTableBlocked || readingStatusPending
 
   const selectLibrary = (nextCollectionId?: string): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1109,6 +1289,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   })
 
   const selectProject = (nextProjectId: string): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1119,6 +1300,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   }
 
   const selectSection = (nextSection: Exclude<LibrarySection, 'library'>): void => {
+    setTeamOpen(false)
     setCitationStylesOpen(false)
     setJournalsOpen(false)
     setDuplicatesOpen(false)
@@ -1213,6 +1395,47 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   }
 
+  const [isAddingLink, setIsAddingLink] = useState(false)
+  const openSourceSearch = (trigger: HTMLButtonElement | null): void => {
+    sourceSearchTrigger.current = trigger
+    setSourceImport(undefined)
+    setSourceSearchDestination({
+      name:
+        selectedProject?.name ??
+        displayCollections.find(({ id }) => id === collectionId)?.name ??
+        t('All references'),
+      projectId,
+      collectionId
+    })
+  }
+  const restoreSourceSearchFocus = (event: Event): void => {
+    event.preventDefault()
+    const trigger = sourceSearchTrigger.current
+    sourceSearchTrigger.current = null
+    if (trigger?.isConnected) trigger.focus()
+    else libraryEntryRef.current?.focus()
+  }
+  const linkImportTrigger = useRef<HTMLButtonElement | null>(null)
+  const openLinkImport = (trigger: HTMLButtonElement | null): void => {
+    linkImportTrigger.current = trigger
+    setIsAddingLink(true)
+  }
+  const restoreLinkImportFocus = (event: Event): void => {
+    if (!linkImportTrigger.current) return
+    event.preventDefault()
+    // Preserve the next dialog's focus during lookup → review → detail transitions.
+    if (
+      document.querySelector(
+        '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+      )
+    )
+      return
+    const trigger = linkImportTrigger.current
+    linkImportTrigger.current = null
+    if (trigger.isConnected) trigger.focus()
+    else libraryEntryRef.current?.focus()
+  }
+
   const {
     isCreatingItem,
     isSavingNewItem,
@@ -1224,9 +1447,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     isImportingRecords,
     createManualItem,
     beginPdfImport,
+    beginLinkImport,
     closeItemEditor,
     previewRecordImport,
     previewRecordSelection,
+    previewResolvedImport,
     commitRecordImport,
     trackNewMetadataDirty,
     beginManualImport,
@@ -1254,6 +1479,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       detailController.getSnapshot().open ||
       isCreatingItem ||
       recordImport ||
+      sourceSearchDestination ||
       pdfBatch ||
       previewItem
     )
@@ -1339,12 +1565,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
-  const requestBatchLookup = async (mode: BatchLookupMode): Promise<void> => {
+  const requestBatchLookup = async (mode: BatchLookupMode, singleId?: string): Promise<void> => {
     if (isBatching) return
     setIsBatching(true)
     setError(undefined)
     try {
-      const itemIds = await resolveSelectedItemIds()
+      const itemIds = singleId ? [singleId] : await resolveSelectedItemIds()
       if (itemIds.length > LITERATURE_JOB_MAX_ITEMS) {
         setError(
           t('Select no more than {{limit}} references for this task.', {
@@ -1361,13 +1587,11 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   }
 
-  const previewFirstAttachment = (entry: LiteratureItemView): void => {
-    const attachment = entry.attachments.find((candidate) => candidate.versions[0])
-    const version = attachment?.versions[0]
+  const previewAttachment: LiteratureRowActions['previewAttachment'] = (entry, attachment) => {
+    const version = attachment.versions[0]
     if (
       section === 'trash' ||
       entry.deletedAt !== undefined ||
-      !attachment ||
       !version ||
       version.availability === 'unavailable' ||
       useAttachmentOperations
@@ -1455,6 +1679,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     loadProjectCounts
   })
 
+  const openMerge = (): void => {
+    const { selectedIds } = selectionStore.getSnapshot()
+    setMergeSurvivorId(items.find((item) => selectedIds.has(item.id))?.id ?? '')
+    setMergeFieldSources({})
+    setMergeError(undefined)
+    setMergeOpen(true)
+  }
+
   const entriesPagination =
     entriesTotalCount > 0 ? (
       <LiteraturePagination
@@ -1467,7 +1699,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           defaultValue_one: '{{count}} reference'
         })}
         pageSizeLabel={t('References per page')}
-        disabled={selectionBlocked}
+        disabled={selectionBlocked || (section !== 'inbox' && isBatching)}
         loading={entriesLoading}
         onOffsetChange={(offset) => {
           clearSelection()
@@ -1527,7 +1759,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                   className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-border-300 bg-bg-000 data-[state=checked]:border-primary data-[state=checked]:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <Checkbox.Indicator>
-                    <Check className="size-3 text-white" aria-hidden="true" />
+                    <Check className="size-3 text-primary-foreground" aria-hidden="true" />
                   </Checkbox.Indicator>
                 </Checkbox.Root>
                 {t("Don't ask again")}
@@ -1562,18 +1794,20 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     openSelectedItemDetail,
     persistInlineItem,
     setReadingStatus,
-    previewFirstAttachment,
+    previewAttachment,
     setItemsLifecycle,
-    requestPermanentDeletion
+    requestPermanentDeletion,
+    ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
   })
   useLayoutEffect(() => {
     rowActions.current = {
       openSelectedItemDetail,
       persistInlineItem,
       setReadingStatus,
-      previewFirstAttachment,
+      previewAttachment,
       setItemsLifecycle,
-      requestPermanentDeletion
+      requestPermanentDeletion,
+      ...(team.isAuthenticated ? { shareToTeam: openShareToTeam } : {})
     }
   })
 
@@ -1624,12 +1858,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             selectLibrary,
             selectProject,
             openDuplicates: () => {
+              setTeamOpen(false)
               setCitationStylesOpen(false)
               setJournalsOpen(false)
               setDuplicatesOpen(true)
               clearSelection()
             },
             openJournals: () => {
+              setTeamOpen(false)
               setCitationStylesOpen(false)
               setJournalsVisited(true)
               setJournalsOpen(true)
@@ -1637,6 +1873,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               clearSelection()
             },
             openCitationStyles: () => {
+              setTeamOpen(false)
               setJournalsOpen(false)
               setCitationStylesOpen(true)
               setDuplicatesOpen(false)
@@ -1648,6 +1885,10 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           libraryEntryRef={libraryEntryRef}
           returnLabel={returnLabel}
           openCreateCollection={openCreateCollection}
+          team={team}
+          teamOpen={teamOpen}
+          teamTarget={teamTarget}
+          onSelectTeamTarget={openTeamLibrary}
         />
 
         <section className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1681,6 +1922,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 <JournalManager
                   embedded
                   active={journalsOpen}
+                  team={team}
                   onClose={closeJournals}
                   onOpenItem={openJournalReference}
                 />
@@ -1690,9 +1932,20 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           {citationStylesOpen ? (
             <CitationStylesView
               embedded
+              team={team}
               styles={citationStyles}
               onBack={() => setCitationStylesOpen(false)}
               onStylesChange={updateCitationStyles}
+            />
+          ) : null}
+          {teamOpen ? (
+            <TeamLiteratureView
+              key={team.connectionKey}
+              controller={team}
+              target={teamTarget}
+              onSelectTarget={openTeamLibrary}
+              onBack={() => setTeamOpen(false)}
+              onPreview={setPreviewItem}
             />
           ) : null}
           <FileDropZone
@@ -1703,18 +1956,21 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               section !== 'library' ||
               Boolean(
                 selectedCollection?.smart ||
+                teamOpen ||
                 citationStylesOpen ||
                 journalsOpen ||
                 duplicatesOpen ||
                 isCreatingItem ||
                 recordImport ||
+                zoteroOpen ||
+                sourceSearchDestination ||
                 pdfBatch ||
                 previewItem
               )
             }
             className={cn(
               'flex h-full min-h-0 w-full max-w-none flex-col px-4 py-6 lg:px-6 lg:py-8',
-              (citationStylesOpen || journalsOpen || duplicatesOpen) && 'hidden'
+              (teamOpen || citationStylesOpen || journalsOpen || duplicatesOpen) && 'hidden'
             )}
           >
             <LiteratureLibraryHeader
@@ -1732,6 +1988,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               onImportFiles={receiveImportFiles}
               importRecordsInputRef={importRecordsInputRef}
               beginManualImport={beginManualImport}
+              onImportZotero={() => setZoteroOpen(true)}
+              onSearchSource={openSourceSearch}
+              beginLinkImport={openLinkImport}
               query={query}
               searchResetRevision={searchResetRevision}
               setQuery={setQuery}
@@ -1746,7 +2005,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             />
 
             {fileImportError ? (
-              <ErrorNotice inline role="alert" tone="amber" description={fileImportError} />
+              <Alert level="warning" variant="inline" role="alert" description={fileImportError} />
+            ) : null}
+            {sourceImportMessage && !sourceSearchDestination ? (
+              <Alert
+                level="success"
+                variant="inline"
+                role="status"
+                description={sourceImportMessage}
+              />
             ) : null}
             {selectedCollection?.smart && (
               <SmartCollectionPanel
@@ -1856,50 +2123,54 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             >
               <div className="flex min-h-0 flex-1 flex-col">
                 {decisionFailures.map((failure) => (
-                  <LiteratureErrorNotice
+                  <LiteratureAlert
                     key={failure.key}
                     className="mt-3 w-full"
                     description={t('The decision could not be saved in {{collection}}.', {
                       collection: failure.collection
                     })}
-                    primaryButton={{
-                      label: t('Retry'),
-                      onClick: failure.retry,
-                      disabled: pendingDecisions.has(failure.key)
-                    }}
-                    secondaryButton={{
-                      label: t('Dismiss'),
-                      onClick: () =>
-                        setDecisionFailures((current) =>
-                          current.filter((entry) => entry.key !== failure.key)
-                        )
+                    actions={{
+                      primary: {
+                        label: t('Retry'),
+                        onClick: failure.retry,
+                        disabled: pendingDecisions.has(failure.key)
+                      },
+                      secondary: {
+                        label: t('Dismiss'),
+                        onClick: () =>
+                          setDecisionFailures((current) =>
+                            current.filter((entry) => entry.key !== failure.key)
+                          )
+                      }
                     }}
                   />
                 ))}
                 {smartRefreshFailure && smartRefreshFailure === collectionId && (
-                  <LiteratureErrorNotice
+                  <LiteratureAlert
                     className="mt-3 w-full"
                     description={t(
                       'Decision saved, but results could not be refreshed. Reload the collection to see the latest results.'
                     )}
-                    primaryButton={{
-                      label: t('Retry'),
-                      disabled: entriesLoading || isBatching || pendingDecisions.size > 0,
-                      onClick: () => {
-                        void Promise.all([loadEntries(true, true), refreshSmartSummary()])
-                          .then(([refreshed, summary]) => {
-                            if (
-                              refreshed === true &&
-                              summary &&
-                              currentCollectionId.current === collectionId
-                            ) {
-                              setSmartRefreshFailure(undefined)
-                              setError(undefined)
-                            }
-                          })
-                          .catch(() => {
-                            /* Keep the saved-state warning and its read-only retry. */
-                          })
+                    actions={{
+                      primary: {
+                        label: t('Retry'),
+                        disabled: entriesLoading || isBatching || pendingDecisions.size > 0,
+                        onClick: () => {
+                          void Promise.all([loadEntries(true, true), refreshSmartSummary()])
+                            .then(([refreshed, summary]) => {
+                              if (
+                                refreshed === true &&
+                                summary &&
+                                currentCollectionId.current === collectionId
+                              ) {
+                                setSmartRefreshFailure(undefined)
+                                setError(undefined)
+                              }
+                            })
+                            .catch(() => {
+                              /* Keep the saved-state warning and its read-only retry. */
+                            })
+                        }
                       }
                     }}
                   />
@@ -1969,159 +2240,180 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                           items.length > 0 &&
                           items.every((item) => isLiteratureItemSelected(selection, item.id))
                         return (
-                          <div className={cn('flex h-12 min-w-0 items-center justify-end gap-2')}>
-                            {selectedCollection?.smart && !hasSelection && (
-                              <>
-                                <Tabs.Root
-                                  value={smartFilter}
-                                  onValueChange={(value) =>
-                                    setSmartFilter(value as typeof smartFilter)
-                                  }
-                                  className="mr-auto min-w-0 max-w-full"
-                                >
-                                  <Tabs.List
-                                    aria-label={t('Filter decisions')}
-                                    className={literatureTabsListClassName}
-                                  >
-                                    {(
-                                      [
-                                        [
-                                          'match',
-                                          t('Included'),
-                                          t('Papers included by the rule or your manual decision.')
-                                        ],
-                                        [
-                                          'review',
-                                          t('Needs review'),
-                                          t('Uncertain or outdated results that need review.')
-                                        ],
-                                        [
-                                          'no-match',
-                                          t('Excluded'),
-                                          t('Papers excluded by the rule or your manual decision.')
-                                        ],
-                                        [
-                                          'pending',
-                                          t('Not evaluated'),
-                                          t(
-                                            'Papers not evaluated by a model: not started, failed, or insufficient evidence.'
-                                          )
-                                        ]
-                                      ] as const
-                                    ).map(([value, label, hint]) => (
-                                      <Tabs.Trigger
-                                        key={value}
-                                        value={value}
-                                        id={`smart-decision-${value}`}
-                                        aria-controls="smart-collection-results"
-                                        title={hint}
-                                        className={literatureTabClassName}
+                          <LiteratureOverviewBatch
+                            hasSelection={section !== 'inbox' && hasSelection}
+                            resolveSelection={resolveSelectedItemIds}
+                            onOverviewSaved={onOverviewSaved}
+                            onActiveRequestsChange={setActiveOverviewRequests}
+                            onOpenOverview={openSelectedItemDetail}
+                            returnFocusRef={libraryEntryRef}
+                          >
+                            {(overviewActions, generateOverviews) => (
+                              <div
+                                className={cn('flex h-12 min-w-0 items-center justify-end gap-2')}
+                              >
+                                {selectedCollection?.smart && !hasSelection && (
+                                  <>
+                                    <Tabs.Root
+                                      value={smartFilter}
+                                      onValueChange={(value) =>
+                                        setSmartFilter(value as typeof smartFilter)
+                                      }
+                                      className="mr-auto min-w-0 max-w-full"
+                                    >
+                                      <Tabs.List
+                                        aria-label={t('Filter decisions')}
+                                        className={literatureTabsListClassName}
                                       >
-                                        {label}
-                                        <span className="rounded-sm bg-muted px-1.5 text-xs tabular-nums">
-                                          {(smartDecisionSource === 'all'
-                                            ? smartView?.counts
-                                            : smartView?.countsBySource?.[smartDecisionSource])?.[
-                                            value
-                                          ] ?? '—'}
-                                        </span>
-                                      </Tabs.Trigger>
-                                    ))}
-                                  </Tabs.List>
-                                </Tabs.Root>
-                              </>
-                            )}
-                            <LiteratureBackgroundTasks
-                              hidden={hasSelection || section === 'inbox'}
-                              onOpen={(job) =>
-                                setBatchLookup({ mode: job.mode, jobId: job.id, itemIds: [] })
-                              }
-                              onChanged={receiveBackgroundItems}
-                            />
-                            {section !== 'inbox' && (
-                              <>
-                                {!hasSelection && (
-                                  <LiteratureViewControls
-                                    selectedCollection={selectedCollection}
-                                    smartDecisionSource={smartDecisionSource}
-                                    smartView={smartView}
-                                    setSmartDecisionSource={setSmartDecisionSource}
-                                    clearSelection={clearSelection}
-                                    sortBy={sortBy}
-                                    setSortBy={setSortBy}
-                                    filtersOpen={filtersOpen}
-                                    setFiltersOpen={setFiltersOpen}
-                                    yearFilter={yearFilter}
-                                    activeFilterCount={activeFilterCount}
-                                    accessibilityId={accessibilityId}
-                                    tagId={tagId}
-                                    setTagId={setTagId}
-                                    filterItemType={filterItemType}
-                                    setFilterItemType={setFilterItemType}
-                                    itemTypeLabels={itemTypeLabels}
-                                    filterHasPdf={filterHasPdf}
-                                    setFilterHasPdf={setFilterHasPdf}
-                                    filterReadingStatus={filterReadingStatus}
-                                    setFilterReadingStatus={setFilterReadingStatus}
-                                    journalFilterDatasets={journalFilterDatasets}
-                                    journalAttributeFilters={journalAttributeFilters}
-                                    setJournalAttributeFilters={setJournalAttributeFilters}
-                                    clearFilters={clearFilters}
-                                    journalDatasets={journalDatasets}
-                                    journalSourceYears={journalSourceYears}
-                                    tableColumnOrder={tableColumnOrder}
-                                    journalColumns={journalColumns}
-                                    tableColumnLabels={tableColumnLabels}
-                                    visibleTableColumns={visibleTableColumns}
-                                    moveTableColumn={moveTableColumn}
-                                    moveTableColumnBy={moveTableColumnBy}
-                                    setVisibleTableColumns={setVisibleTableColumns}
-                                  />
+                                        {(
+                                          [
+                                            [
+                                              'match',
+                                              t('Included'),
+                                              t(
+                                                'Papers included by the rule or your manual decision.'
+                                              )
+                                            ],
+                                            [
+                                              'review',
+                                              t('Needs review'),
+                                              t('Uncertain or outdated results that need review.')
+                                            ],
+                                            [
+                                              'no-match',
+                                              t('Excluded'),
+                                              t(
+                                                'Papers excluded by the rule or your manual decision.'
+                                              )
+                                            ],
+                                            [
+                                              'pending',
+                                              t('Not evaluated'),
+                                              t(
+                                                'Papers not evaluated by a model: not started, failed, or insufficient evidence.'
+                                              )
+                                            ]
+                                          ] as const
+                                        ).map(([value, label, hint]) => (
+                                          <Tabs.Trigger
+                                            key={value}
+                                            value={value}
+                                            id={`smart-decision-${value}`}
+                                            aria-controls="smart-collection-results"
+                                            title={hint}
+                                            className={literatureTabClassName}
+                                          >
+                                            {label}
+                                            <span className="rounded-sm bg-muted px-1.5 text-xs tabular-nums">
+                                              {(smartDecisionSource === 'all'
+                                                ? smartView?.counts
+                                                : smartView?.countsBySource?.[
+                                                    smartDecisionSource
+                                                  ])?.[value] ?? '—'}
+                                            </span>
+                                          </Tabs.Trigger>
+                                        ))}
+                                      </Tabs.List>
+                                    </Tabs.Root>
+                                  </>
                                 )}
-                                {hasSelection && (
-                                  <LiteratureSelectionToolbar
-                                    selectedItemCount={selectedItemCount}
-                                    selection={selection}
-                                    allLoadedItemsSelected={allLoadedItemsSelected}
-                                    entriesOffset={entriesOffset}
-                                    nextEntriesOffset={nextEntriesOffset}
-                                    formattedMatchingCount={formattedMatchingCount}
-                                    isBatching={isBatching}
-                                    selectionStore={selectionStore}
-                                    clearSelection={clearSelection}
-                                    smartDecisionBatch={smartDecisionBatch}
-                                    collectionId={collectionId}
-                                    selectedCollection={selectedCollection}
-                                    pendingDecisions={pendingDecisions}
-                                    confirmSmartDecision={confirmSmartDecision}
-                                    smartView={smartView}
-                                    prepareSmartReevaluation={prepareSmartReevaluation}
-                                    section={section}
-                                    startingReadingProjectId={startingReadingProjectId}
-                                    requestReadSelection={requestReadSelection}
-                                    setReadingStatus={setReadingStatus}
-                                    batchCollections={batchCollections}
-                                    activeProjects={activeProjects}
-                                    projectsLoaded={projectsLoaded}
-                                    createCollectionForSelection={createCollectionForSelection}
-                                    batchProjectFormDialog={batchProjectFormDialog}
-                                    moveSelectedItems={moveSelectedItems}
-                                    addSelectedItemsToProject={addSelectedItemsToProject}
-                                    items={items}
-                                    previewRestoreSelection={previewRestoreSelection}
-                                    exportSelectedItems={exportSelectedItems}
-                                    requestBatchLookup={requestBatchLookup}
-                                    setMergeSurvivorId={setMergeSurvivorId}
-                                    setMergeFieldSources={setMergeFieldSources}
-                                    setMergeError={setMergeError}
-                                    setMergeOpen={setMergeOpen}
-                                    runLifecycleAction={runLifecycleAction}
-                                    requestPermanentDeletion={requestPermanentDeletion}
-                                  />
+                                {!hasSelection && section !== 'inbox' && overviewActions}
+                                <LiteratureBackgroundTasks
+                                  hidden={hasSelection || section === 'inbox'}
+                                  onOpen={(job) =>
+                                    setBatchLookup({ mode: job.mode, jobId: job.id, itemIds: [] })
+                                  }
+                                  onChanged={receiveBackgroundItems}
+                                />
+                                {section !== 'inbox' && (
+                                  <>
+                                    {!hasSelection && (
+                                      <LiteratureViewControls
+                                        selectedCollection={selectedCollection}
+                                        smartDecisionSource={smartDecisionSource}
+                                        smartView={smartView}
+                                        setSmartDecisionSource={setSmartDecisionSource}
+                                        clearSelection={clearSelection}
+                                        sortBy={sortBy}
+                                        setSortBy={setSortBy}
+                                        filtersOpen={filtersOpen}
+                                        setFiltersOpen={setFiltersOpen}
+                                        yearFilter={yearFilter}
+                                        activeFilterCount={activeFilterCount}
+                                        accessibilityId={accessibilityId}
+                                        tagId={tagId}
+                                        setTagId={setTagId}
+                                        filterItemType={filterItemType}
+                                        setFilterItemType={setFilterItemType}
+                                        itemTypeLabels={itemTypeLabels}
+                                        filterHasPdf={filterHasPdf}
+                                        setFilterHasPdf={setFilterHasPdf}
+                                        filterReadingStatus={filterReadingStatus}
+                                        setFilterReadingStatus={setFilterReadingStatus}
+                                        journalFilterDatasets={journalFilterDatasets}
+                                        journalAttributeFilters={journalAttributeFilters}
+                                        setJournalAttributeFilters={setJournalAttributeFilters}
+                                        clearFilters={clearFilters}
+                                        journalDatasets={journalDatasets}
+                                        journalSourceYears={journalSourceYears}
+                                        tableColumnOrder={tableColumnOrder}
+                                        journalColumns={journalColumns}
+                                        tableColumnLabels={tableColumnLabels}
+                                        visibleTableColumns={visibleTableColumns}
+                                        moveTableColumn={moveTableColumn}
+                                        moveTableColumnBy={moveTableColumnBy}
+                                        setVisibleTableColumns={setVisibleTableColumns}
+                                      />
+                                    )}
+                                    {hasSelection && (
+                                      <LiteratureSelectionToolbar
+                                        overviewActions={overviewActions}
+                                        overviewMenuAction={generateOverviews}
+                                        selectedItemCount={selectedItemCount}
+                                        selection={selection}
+                                        allLoadedItemsSelected={allLoadedItemsSelected}
+                                        entriesOffset={entriesOffset}
+                                        nextEntriesOffset={nextEntriesOffset}
+                                        formattedMatchingCount={formattedMatchingCount}
+                                        isBatching={isBatching}
+                                        selectionStore={selectionStore}
+                                        clearSelection={clearSelection}
+                                        smartDecisionBatch={smartDecisionBatch}
+                                        collectionId={collectionId}
+                                        selectedCollection={selectedCollection}
+                                        pendingDecisions={pendingDecisions}
+                                        confirmSmartDecision={confirmSmartDecision}
+                                        smartView={smartView}
+                                        prepareSmartReevaluation={prepareSmartReevaluation}
+                                        section={section}
+                                        startingReadingProjectId={startingReadingProjectId}
+                                        requestReadSelection={requestReadSelection}
+                                        setReadingStatus={setReadingStatus}
+                                        moveBetweenCollections={Boolean(moveSourceCollectionId)}
+                                        batchCollections={batchCollections}
+                                        activeProjects={activeProjects}
+                                        projectsLoaded={projectsLoaded}
+                                        createCollectionForSelection={createCollectionForSelection}
+                                        batchProjectFormDialog={batchProjectFormDialog}
+                                        moveSelectedItems={moveSelectedItems}
+                                        addSelectedItemsToProject={addSelectedItemsToProject}
+                                        items={items}
+                                        previewRestoreSelection={previewRestoreSelection}
+                                        exportSelectedItems={exportSelectedItems}
+                                        requestBatchLookup={requestBatchLookup}
+                                        openMerge={openMerge}
+                                        runLifecycleAction={runLifecycleAction}
+                                        requestPermanentDeletion={requestPermanentDeletion}
+                                        shareToTeam={
+                                          team.isAuthenticated ? shareSelectionToTeam : undefined
+                                        }
+                                      />
+                                    )}
+                                  </>
                                 )}
-                              </>
+                              </div>
                             )}
-                          </div>
+                          </LiteratureOverviewBatch>
                         )
                       }}
                     </LiteratureSelectionBoundary>
@@ -2175,7 +2467,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {linkFailure && linkFailure.scopeKey === entriesKey ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       className="w-full min-w-0 rounded-md px-3 py-1.5"
                       description={
                         linkFailure.skipped
@@ -2192,46 +2484,46 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                               remaining: linkFailure.itemIds.length
                             })
                       }
-                      primaryButton={
-                        linkFailure.itemIds.length
+                      actions={{
+                        primary: linkFailure.itemIds.length
                           ? {
                               label: t('Retry'),
                               disabled: isBatching,
-                              onClick: () =>
-                                void runLinkBatch(
-                                  linkFailure.command,
-                                  linkFailure.itemIds,
-                                  linkFailure.completed,
-                                  linkFailure.skipped,
-                                  true
-                                )
+                              onClick: () => void retryLinkBatch(linkFailure)
                             }
                           : undefined
-                      }
+                      }}
                     />
                   </div>
                 ) : null}
                 {lifecycleFailure ? (
                   <div className="mt-5">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t('Literature could not be updated.')}
                       description={t('Updated: {{completed}}. Not updated: {{remaining}}.', {
                         completed: lifecycleFailure.completed,
                         remaining: lifecycleFailure.itemIds.length
                       })}
-                      secondaryButton={{
-                        label: t('Retry'),
-                        disabled: isBatching,
-                        onClick: () =>
-                          void setItemsLifecycle(lifecycleFailure.itemIds, lifecycleFailure.state)
+                      actions={{
+                        secondary: {
+                          label: t('Retry'),
+                          disabled: isBatching,
+                          onClick: () =>
+                            void setItemsLifecycle(
+                              lifecycleFailure.itemIds,
+                              lifecycleFailure.state,
+                              lifecycleFailure.selection
+                            )
+                        }
                       }}
                     />
                   </div>
                 ) : null}
                 {candidateUpdateUncertain || candidateCountsFailed ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
-                      className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
+                    <LiteratureAlert
+                      density="compact"
+                      className="w-fit max-w-full"
                       description={
                         candidateUpdateUncertain
                           ? t(
@@ -2244,10 +2536,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                               .filter(Boolean)
                               .join(' ')
                       }
-                      primaryButton={{
-                        label: t('Retry'),
-                        disabled: isBatching || Boolean(pendingCandidateId),
-                        onClick: () => void retryCandidateReads()
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          disabled: isBatching || Boolean(pendingCandidateId),
+                          onClick: () => void retryCandidateReads()
+                        }
                       }}
                     />
                   </div>
@@ -2259,7 +2553,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {permanentDeleteResult?.cleanupPending ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t(
                         'References were permanently deleted. Some files are awaiting cleanup.'
                       )}
@@ -2271,14 +2565,16 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) : null}
                 {permanentDeleteResult && (permanentDeleteResult.refreshFailed || entriesFailed) ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       description={t(
                         'References were permanently deleted, but the view could not be refreshed.'
                       )}
-                      primaryButton={{
-                        label: t('Retry'),
-                        loading: isBatching,
-                        onClick: () => void refreshAfterPermanentDeletion()
+                      actions={{
+                        primary: {
+                          label: t('Retry'),
+                          loading: isBatching,
+                          onClick: () => void refreshAfterPermanentDeletion()
+                        }
                       }}
                     />
                   </div>
@@ -2299,25 +2595,27 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                   error === t('Literature could not be loaded.')
                 ) ? (
                   <div className="mt-2">
-                    <LiteratureErrorNotice
-                      className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
+                    <LiteratureAlert
+                      density="compact"
+                      className="w-fit max-w-full"
                       description={linkedItemError || error || undefined}
-                      primaryButton={
-                        !linkedItemError && error === t('Literature could not be loaded.')
-                          ? {
-                              label: t('Retry'),
-                              disabled: isBatching,
-                              onClick: () => {
-                                void Promise.all([
-                                  loadEntries(true, true),
-                                  loadCollections(),
-                                  loadInboxCounts(),
-                                  loadProjectCounts()
-                                ]).catch(() => setError(t('Literature could not be loaded.')))
+                      actions={{
+                        primary:
+                          !linkedItemError && error === t('Literature could not be loaded.')
+                            ? {
+                                label: t('Retry'),
+                                disabled: isBatching,
+                                onClick: () => {
+                                  void Promise.all([
+                                    loadEntries(true, true),
+                                    loadCollections(),
+                                    loadInboxCounts(),
+                                    loadProjectCounts()
+                                  ]).catch(() => setError(t('Literature could not be loaded.')))
+                                }
                               }
-                            }
-                          : undefined
-                      }
+                            : undefined
+                      }}
                     />
                   </div>
                 ) : null}
@@ -2387,6 +2685,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       <LiteratureInboxList
                         selectionStore={selectionStore}
                         candidates={candidates}
+                        query={query}
                         isBatching={isBatching}
                         pendingCandidateId={pendingCandidateId}
                         clearSelection={clearSelection}
@@ -2421,11 +2720,32 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                     )
                   ) : items.length > 0 || entriesPageTransitionLoading ? (
                     <LiteratureResultsTable
+                      menu={{
+                        scope: entriesKey,
+                        total: entriesTotalCount,
+                        style: citationStyleRef,
+                        locale: citationLocale,
+                        resolveSelectedItemIds,
+                        moveBetweenCollections: Boolean(moveSourceCollectionId),
+                        collections: batchCollections,
+                        projects: projectsLoaded ? activeProjects : [],
+                        moveSelectedItems,
+                        addSelectedItemsToProject,
+                        requestReadSelection,
+                        readingPending: Boolean(startingReadingProjectId || batchReading),
+                        requestBatchLookup,
+                        exportSelectedItems,
+                        openMerge,
+                        previewRestoreSelection,
+                        runLifecycleAction,
+                        setError
+                      }}
                       tableScrollRef={tableScrollRef}
                       tableMinWidth={tableMinWidth}
                       selectedCollection={selectedCollection}
                       smartTableBlocked={selectionBlocked}
                       items={items}
+                      query={query}
                       selectionStore={selectionStore}
                       visibleOrderedTableColumns={visibleOrderedTableColumns}
                       tableColumnLabels={tableColumnLabels}
@@ -2505,7 +2825,10 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                           </Button>
                         ) : (
                           <LiteratureAddMenu
+                            onSearchSource={openSourceSearch}
+                            onImportZotero={() => setZoteroOpen(true)}
                             label={t('Add reference')}
+                            onAddLink={openLinkImport}
                             onAddReference={() => {
                               beginManualImport()
                             }}
@@ -2553,9 +2876,47 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             }}
           />
         ) : null}
+        {zoteroOpen ? <LiteratureZoteroDialog onClose={() => setZoteroOpen(false)} /> : null}
+        {sourceSearchDestination ? (
+          <LiteratureSourceSearchDialog
+            destination={sourceSearchDestination}
+            destinations={[
+              { name: t('All references') },
+              ...activeProjects.map(({ id, name }) => ({ projectId: id, name })),
+              ...displayCollections
+                .filter((collection) => !collection.smart)
+                .map(({ id, name }) => ({ collectionId: id, name }))
+            ]}
+            importMessage={sourceImportMessage}
+            onDestinationChange={setSourceSearchDestination}
+            onCloseAutoFocus={restoreSourceSearchFocus}
+            onClose={(libraryChanged) => {
+              setSourceSearchDestination(undefined)
+              if (!libraryChanged) return
+              void loadEntries(true, true)
+              void loadCollections()
+              void loadProjectCounts()
+            }}
+            onImported={({ createdCount, reusedCount }) => {
+              setSourceImport({
+                scope: receiptScope,
+                createdCount,
+                reusedCount,
+                destination:
+                  sourceSearchDestination.projectId ||
+                  sourceSearchDestination.collectionId ||
+                  projectId ||
+                  collectionId
+                    ? sourceSearchDestination.name
+                    : undefined
+              })
+            }}
+          />
+        ) : null}
         {recordImport ? (
           <LiteratureRecordImportDialog
             recordImport={recordImport}
+            onCloseAutoFocus={'items' in recordImport.source ? restoreLinkImportFocus : undefined}
             duplicatePolicy={duplicatePolicy}
             onDuplicatePolicyChange={setDuplicatePolicy}
             isImportingRecords={isImportingRecords}
@@ -2570,7 +2931,22 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           />
         ) : null}
 
+        {isAddingLink ? (
+          <LiteratureLinkImportDialog
+            onCloseAutoFocus={restoreLinkImportFocus}
+            onClose={() => setIsAddingLink(false)}
+            onBatchResolved={(items) => {
+              setIsAddingLink(false)
+              void previewResolvedImport(items)
+            }}
+            onResolved={(item, source) => {
+              setIsAddingLink(false)
+              beginLinkImport(item, source)
+            }}
+          />
+        ) : null}
         <LiteratureCreateItemDialog
+          onCloseAutoFocus={dialogItemEditor?.linkSource ? restoreLinkImportFocus : undefined}
           isCreatingItem={isCreatingItem}
           isSavingNewItem={isSavingNewItem}
           closeItemEditor={closeItemEditor}
@@ -2636,6 +3012,13 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           relatedDirection={relatedDirection}
           renderOverview={(selectedItem) => (
             <LiteratureDetailOverview
+              overviewRevision={overviewRevision}
+              overviewBatchGenerating={activeOverviewRequests.some(
+                (request) =>
+                  request.itemId === selectedItem.id &&
+                  request.expectedSourceKey === literatureOverviewSource(selectedItem).key &&
+                  request.language === (i18n.resolvedLanguage ?? i18n.language)
+              )}
               onRelated={(direction) => {
                 setRelatedDirection(direction)
                 changeDetailMode('related')
@@ -2800,17 +3183,19 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                   </div>
                 ) : permanentDeleteFailed ? (
                   <div className="mt-3">
-                    <LiteratureErrorNotice
+                    <LiteratureAlert
                       title={t('Literature could not be deleted permanently.')}
                       description={t(
                         'Refresh references to check their current state before trying again.'
                       )}
-                      primaryButton={{
-                        label: t('Refresh'),
-                        onClick: () => {
-                          setPermanentDeleteIds([])
-                          clearSelection()
-                          void loadEntries(true)
+                      actions={{
+                        primary: {
+                          label: t('Refresh'),
+                          onClick: () => {
+                            setPermanentDeleteIds([])
+                            if (!preservePermanentDeleteSelection) clearSelection()
+                            void loadEntries(true)
+                          }
                         }
                       }}
                     />
@@ -2832,7 +3217,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 </AlertDialog.Cancel>
                 <Button
                   type="button"
-                  className="border-transparent bg-danger-000 text-white hover:bg-danger-000/90 hover:text-white"
+                  className="border-transparent bg-danger-000 text-danger-foreground hover:bg-danger-000/90 hover:text-danger-foreground"
                   disabled={isBatching || permanentDeleteFailed}
                   onClick={() => void deleteItemsPermanently()}
                 >
@@ -2876,11 +3261,27 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           />
         ) : null}
         {batchProjectFormDialog.dialog}
+        <LiteratureShareToTeamDialog
+          open={
+            sharePending !== undefined &&
+            sharePending.connectionKey === team.connectionKey &&
+            team.isAuthenticated
+          }
+          controller={team}
+          localItemIds={sharePending?.itemIds ?? []}
+          collections={team.summary?.collections ?? []}
+          describeItem={(itemId) => items.find((item) => item.id === itemId)?.item.title}
+          onClose={() => setSharePending(undefined)}
+          onShared={() => {
+            void team.refreshSummary()
+            setLibraryCountRevision((value) => value + 1)
+          }}
+        />
         <LiteratureFilePreviewDialog
           onFocusFallback={focusPreviewFallback}
           item={previewItem}
           allowReadingContext={false}
-          onReadWithAgent={requestReadWithAgent}
+          onReadWithAgent={previewItem?.format === 'pdf' ? requestReadWithAgent : undefined}
           onClose={closeFilePreview}
         />
       </main>

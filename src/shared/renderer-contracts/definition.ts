@@ -8,6 +8,8 @@ export type AcpListener<Payload> = (payload: Payload) => void
 
 export const WEB = 'web'
 export const LOCAL = 'local'
+export const LOCAL_METHOD = 'local-method'
+export const LOCAL_EVENT = 'local-event'
 export const EVENT = 'event'
 export const CLOSE_PANE_EVENT = 'close-pane-event'
 export const ELECTRON = 'electron'
@@ -36,7 +38,7 @@ export const SESSION_SAVE_JSON = 'session-save-json-undefined'
 export const RUNTIME_VALIDATED = 'runtime-validated'
 
 // prettier-ignore
-export type ContractProfile = typeof WEB | typeof LOCAL | typeof EVENT | typeof CLOSE_PANE_EVENT | typeof ELECTRON | typeof MAPPED_ELECTRON | typeof SEND | typeof WINDOW_FIND_READY | typeof ELECTRON_EVENT | typeof NATIVE | typeof MAPPED_NATIVE | typeof DELEGATED_NATIVE
+export type ContractProfile = typeof WEB | typeof LOCAL | typeof LOCAL_METHOD | typeof LOCAL_EVENT | typeof EVENT | typeof CLOSE_PANE_EVENT | typeof ELECTRON | typeof MAPPED_ELECTRON | typeof SEND | typeof WINDOW_FIND_READY | typeof ELECTRON_EVENT | typeof NATIVE | typeof MAPPED_NATIVE | typeof DELEGATED_NATIVE
 
 // [channel, surface profile?, Electron codec?, Web codec?, Application command?].
 // prettier-ignore
@@ -102,8 +104,9 @@ export const expandEntry = (
     throw new Error('Renderer value has no transport descriptor: ' + publicPath)
   }
   const [channel, profile = WEB, electronCodec, webCodec, applicationCommand] = metadata
-  const isWebRequest = profile === WEB || profile === LOCAL
-  const isWebEvent = profile === EVENT
+  const isWebRequest = profile === WEB || profile === LOCAL || profile === LOCAL_METHOD
+  const localOnly = profile === LOCAL_METHOD || profile === LOCAL_EVENT
+  const isWebEvent = profile === EVENT || profile === LOCAL_EVENT
   const isElectronEvent = profile === ELECTRON_EVENT || profile === CLOSE_PANE_EVENT
   const isNative = profile === NATIVE || profile === MAPPED_NATIVE || profile === DELEGATED_NATIVE
   const kind = isWebEvent || isElectronEvent ? 'event' : 'method'
@@ -147,16 +150,16 @@ export const expandEntry = (
     surfaceInstallation: surface(
       'preload',
       localInstallation,
-      profile === LOCAL ? 'rejecting-stub' : localInstallation
+      profile === LOCAL ? 'rejecting-stub' : localOnly ? 'unavailable' : localInstallation
     ),
     dispatchPolicy: surface(
       electronDispatch,
       localDispatch,
-      profile === LOCAL ? 'rejecting-stub' : localDispatch
+      profile === LOCAL ? 'rejecting-stub' : localOnly ? 'none' : localDispatch
     ),
     eventDeliverability: surface(
       kind === 'event' ? 'electron-ipc' : 'not-event',
-      profile === EVENT ? 'application-event' : kind === 'event' ? 'unavailable' : 'not-event',
+      isWebEvent ? 'application-event' : kind === 'event' ? 'unavailable' : 'not-event',
       profile === EVENT ? 'application-event' : kind === 'event' ? 'unavailable' : 'not-event'
     ),
     authorityFlow: surface(

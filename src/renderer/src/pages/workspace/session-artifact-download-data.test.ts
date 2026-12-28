@@ -46,7 +46,7 @@ describe('Session Artifact download data', () => {
     })
   })
 
-  it('repairs an incomplete Project Files index before listing Session Artifacts', async () => {
+  it('rechecks the Session scope after repairing the index', async () => {
     const getOverview = vi
       .fn()
       .mockResolvedValueOnce({
@@ -76,7 +76,36 @@ describe('Session Artifact download data', () => {
       })
     ).resolves.toEqual([artifact('artifact-1')])
     expect(repairIndex).toHaveBeenCalledWith({ projectId: 'project-1' })
-    expect(getOverview).toHaveBeenCalledTimes(2)
+    expect(getOverview.mock.calls).toEqual([
+      [{ projectId: 'project-1', sessionId: 'session-1' }],
+      [{ projectId: 'project-1', sessionId: 'session-1' }]
+    ])
     expect(readExportFiles).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { complete: true, outcome: 'loads the recovered Session' },
+    { complete: false, outcome: 'keeps the repair error for an incomplete Session' }
+  ])('$outcome when the global repair fails', async ({ complete }) => {
+    const scope = { projectId: 'project-1', sessionId: 'session-1' }
+    const items = [artifact('artifact-1')]
+    const readExportFiles = vi.fn().mockResolvedValue(items)
+    const repairError = new Error('Session file sync failed')
+    const repairIndex = vi.fn().mockRejectedValue(repairError)
+    const getOverview = vi
+      .fn()
+      .mockResolvedValueOnce({ isIndexComplete: false })
+      .mockResolvedValueOnce({ isIndexComplete: complete })
+
+    const result = listAllSessionArtifacts({ ...scope, getOverview, repairIndex, readExportFiles })
+
+    if (complete) {
+      await expect(result).resolves.toEqual(items)
+      expect(readExportFiles).toHaveBeenCalledExactlyOnceWith(scope)
+    } else {
+      await expect(result).rejects.toBe(repairError)
+      expect(readExportFiles).not.toHaveBeenCalled()
+    }
+    expect(getOverview.mock.calls).toEqual([[scope], [scope]])
   })
 })

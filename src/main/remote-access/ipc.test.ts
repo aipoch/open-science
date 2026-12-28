@@ -94,7 +94,8 @@ describe('remote access IPC authorization', () => {
       reject: vi.fn(),
       revoke: vi.fn(),
       revokeBrowsers: vi.fn(),
-      setMode: vi.fn()
+      setMode: vi.fn(),
+      setPinggyToken: vi.fn()
     }
     registerRemoteAccessIpcHandlers(service as unknown as RemoteAccessService)
     const event = { sender: { id: 7 } }
@@ -109,7 +110,11 @@ describe('remote access IPC authorization', () => {
       ['remote-access:revoke-browsers', undefined],
       ['remote-access:revoke-browsers', { browserIds: [] }],
       ['remote-access:revoke-browsers', { browserIds: [''] }],
-      ['remote-access:set-mode', { mode: 'invalid' }]
+      ['remote-access:set-mode', { mode: 'invalid' }],
+      ['remote-access:set-pinggy-token', { token: '-option' }],
+      ['remote-access:set-pinggy-token', { token: 'user@host' }],
+      ['remote-access:set-pinggy-token', { token: 'two words' }],
+      ['remote-access:set-pinggy-token', { token: 'token\n' }]
     ]
 
     for (const [channel, payload] of cases) {
@@ -127,5 +132,6 @@ describe('remote access IPC authorization', () => {
     expect(service.revoke).not.toHaveBeenCalled()
     expect(service.revokeBrowsers).not.toHaveBeenCalled()
     expect(service.setMode).not.toHaveBeenCalled()
+    expect(service.setPinggyToken).not.toHaveBeenCalled()
   })
 })

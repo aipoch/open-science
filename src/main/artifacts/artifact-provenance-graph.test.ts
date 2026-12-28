@@ -187,19 +187,33 @@ const recipeRun = (
 
 describe('artifact provenance graph', () => {
   it('retains advisory cross-language file dependencies from notebook projection', () => {
+    const path = 'outputs/intermediate.csv'
+    const observed = (relation: string, id: string): Record<string, unknown> => ({
+      relation,
+      relativePath: path,
+      pathPortability: 'relative',
+      authority: 'advisory',
+      generation: generation(id, path, checksum('a'))
+    })
     const graph = sealArtifactProvenanceGraph({
       target: target(),
       notebookActivities: [
-        notebookActivity('run-1', 1, []),
-        notebookActivity('run-2', 2, [
-          {
-            relation: 'created',
-            relativePath: 'result.csv',
-            pathPortability: 'relative',
-            authority: 'advisory',
-            generation: generation('g-target', 'result.csv', checksum('b'))
-          }
-        ])
+        notebookActivity('run-1', 1, [observed('created', 'written')]),
+        notebookActivity(
+          'run-2',
+          2,
+          [
+            observed('present-before', 'initial'),
+            {
+              relation: 'created',
+              relativePath: 'result.csv',
+              pathPortability: 'relative',
+              authority: 'advisory',
+              generation: generation('g-target', 'result.csv', checksum('b'))
+            }
+          ],
+          { fileReads: 'partial', state: 'partial' }
+        )
       ],
       computeActivities: [],
       notebookDependencies: {
@@ -215,12 +229,22 @@ describe('artifact provenance graph', () => {
               producerRunId: 'run-1',
               path: 'outputs/intermediate.csv',
               checksum: checksum('a'),
-              confidence: 'verified'
+              generationId: 'written',
+              confidence: 'advisory'
             }
           ]
         }
       }
     })
+    expect(graph.edges).toContainEqual(
+      expect.objectContaining({
+        kind: 'used',
+        activityId: 'run-2',
+        entityId: 'file-generation:written',
+        observedGenerationId: 'initial',
+        authority: 'advisory'
+      })
+    )
     expect(graph.edges).toContainEqual({
       kind: 'depends-on',
       activityId: 'run-2',
@@ -1423,7 +1447,7 @@ describe('artifact provenance graph', () => {
       )
       if (captured.state !== 'available' || captured.kind !== 'notebook')
         throw new Error('Capture failed')
-      const snapshot = JSON.parse(captured.executionJson) as PersistedArtifactExecutionSnapshot
+      const snapshot = JSON.parse(captured.execution.json) as PersistedArtifactExecutionSnapshot
       expect(
         artifactAnalysisRevisionMatchesGraph(snapshot.analysisRevision, snapshot.provenanceGraph)
       ).toBe(true)
@@ -2456,6 +2480,38 @@ describe('artifact provenance graph', () => {
     expect(graph.completeness).toBe('incomplete')
     expect(graph.reasonCodes).toContain('kernel-dependencies-unavailable')
     expect(graph.activities.map((activity) => activity.activityId)).not.toContain('run-1')
+  })
+
+  it('retains the longest priority prefix within the UTF-8 graph budget', () => {
+    // Each filename alone takes 256 KiB. Three fit alongside the mandatory target.
+    const producer = notebookActivity('run-2', 2, [], {
+      inputFiles: Array.from({ length: 6 }, (_, i) => ({
+        inputFileVersionId: 'version-' + i,
+        sourceKind: 'upload-version' as const,
+        sourceFileId: 'upload-' + i,
+        sourceProjectId: 'project-1',
+        sourceSessionId: 'session-1',
+        filename: 'é'.repeat(128 * 1024),
+        sizeBytes: 10,
+        checksum: checksum('a'),
+        storageKey: 'uploads/project-1/session-1/upload-' + i + '/content',
+        association: 'resolver-accessed' as const
+      }))
+    })
+    const graph = sealArtifactProvenanceGraph({
+      target: target(),
+      notebookActivities: [producer],
+      computeActivities: []
+    })
+
+    expect(artifactProvenanceGraphValue(graph)).toBe(true)
+    expect(graph.reasonCodes).toContain('graph-budget-exceeded')
+    expect(graph.entities.map((entity) => entity.entityId)).toEqual([
+      graph.targetEntityId,
+      'registered-input:upload-version:version-0',
+      'registered-input:upload-version:version-1',
+      'registered-input:upload-version:version-2'
+    ])
   })
 
   it('preserves the exact registered input Version as an authoritative dependency', () => {

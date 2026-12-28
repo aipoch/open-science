@@ -9,7 +9,9 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts",
+    "src/shared/connector-template.ts"
   ],
   "interfacePaths": [
     "src/main/settings/connector-template.ts",
@@ -20,7 +22,9 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts",
+    "src/shared/connector-template.ts"
   ],
   "testFiles": {
     "owner": ["src/main/settings/connector-template.test.ts"],
@@ -796,10 +800,17 @@
       "src/shared/renderer-surface-matrix.test.ts",
       "src/main/desktop-startup-recovery.integration.test.ts",
       "src/main/desktop-runtime-launcher.integration.test.ts",
-      "src/main/desktop-runtime-launcher.test.ts"
+      "src/main/desktop-runtime-launcher.test.ts",
+      "src/renderer/src/pages/settings/ConnectorTemplateViews.render.test.tsx"
     ]
   },
-  "consumerModules": ["compute_service", "settings_provider_accounts", "settings_service_facade"],
+  "consumerModules": [
+    "compute_service",
+    "settings_provider_accounts",
+    "settings_service_facade",
+    "desktop_composition"
+  ],
   "capabilityOverlays": ["e2e_delegation", "e2e_regressions", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Image service persistence adds schema and account-reference validation beyond the reviewed source boundary; retain full CI until the expanded boundary is reviewed."
 }

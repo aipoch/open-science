@@ -25,3 +25,20 @@ export const unregisterFindOverlayOwner = (overlay: object): void => {
 export const resolveFindOverlayOwner = (
   overlay: object | null | undefined
 ): FindOverlayOwner | undefined => (overlay ? owners.get(overlay) : undefined)
+
+const repositioners = new WeakMap<object, () => void>()
+
+export const registerFindOverlayRepositioner = (
+  mainWebContents: object,
+  reposition: () => void
+): void => {
+  repositioners.set(mainWebContents, reposition)
+}
+
+export const unregisterFindOverlayRepositioner = (mainWebContents: object): void => {
+  repositioners.delete(mainWebContents)
+}
+
+export const repositionFindOverlay = (mainWebContents: object | null | undefined): void => {
+  if (mainWebContents) repositioners.get(mainWebContents)?.()
+}

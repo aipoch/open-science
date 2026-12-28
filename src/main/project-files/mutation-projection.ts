@@ -237,9 +237,9 @@ const extractSessionFiles = async (
   dataRoot: string,
   legacyArtifactVersionAdopter: LegacyArtifactVersionAdopter,
   session: PersistedChatSession
-): Promise<{ files: IndexedFileInput[]; errors: string[] }> => {
+): Promise<{ files: IndexedFileInput[]; errors: unknown[] }> => {
   const files: IndexedFileInput[] = []
-  const errors: string[] = []
+  const errors: unknown[] = []
   const artifactMessageIds = new Map<string, string>()
   // File failures are isolated so one stale legacy reference cannot block every readable file in
   // the session. The caller keeps the ledger retryable and exposes the partial state in overview.
@@ -248,7 +248,7 @@ const extractSessionFiles = async (
       const file = await toIndexedFile(dataRoot, legacyArtifactVersionAdopter, candidate)
       if (file) files.push(file)
     } catch (error) {
-      errors.push(describeError(error))
+      errors.push(error)
     }
   }
 
@@ -269,7 +269,8 @@ const extractSessionFiles = async (
 
     if (message.role !== 'user') continue
     for (const upload of message.uploads ?? []) {
-      if (upload.sessionId === PENDING_UPLOAD_SESSION_ID) continue
+      // A Task input references an existing Project file; the message does not own it.
+      if (upload.taskInput || upload.sessionId === PENDING_UPLOAD_SESSION_ID) continue
       if (upload.versionId) {
         try {
           const client = await getClient()
@@ -308,7 +309,7 @@ const extractSessionFiles = async (
             sortAtMs: BigInt(message.updatedAt || message.createdAt)
           })
         } catch (error) {
-          errors.push(describeError(error))
+          errors.push(error)
         }
         continue
       }
@@ -523,7 +524,6 @@ const isPendingArtifactPath = (path: string): boolean =>
 
 export {
   buildProjectCollisionFilters,
-  describeError,
   extractSessionFiles,
   fileIdentity,
   getChangedSources,

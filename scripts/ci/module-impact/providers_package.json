@@ -69,7 +69,8 @@
     "packages/providers/src/protocols/chat-completions/stream.ts",
     "packages/providers/src/protocols/chat-completions/stream.test.ts",
     "packages/providers/build.mjs",
-    "packages/providers/THIRD-PARTY-NOTICES"
+    "packages/providers/THIRD-PARTY-NOTICES",
+    "packages/providers/src/transport/request.test.ts"
   ],
   "interfacePaths": [
     "packages/providers/src/providers.ts",
@@ -129,7 +130,8 @@
       "packages/providers/src/protocols/compatibility.test.ts",
       "packages/providers/src/providers/create.test.ts",
       "packages/providers/src/protocols/messages/conversion.test.ts",
-      "packages/providers/src/protocols/chat-completions/stream.test.ts"
+      "packages/providers/src/protocols/chat-completions/stream.test.ts",
+      "packages/providers/src/transport/request.test.ts"
     ],
     "contract": [
       "src/main/settings/responses-request-adapter.architecture.test.ts",
@@ -1367,8 +1369,7 @@
       "src/main/specialist/marketplace/service.test.ts",
       "src/main/uploads/attachment-media.pdf-preview.test.ts",
       "src/renderer/src/reviewer-paged-preview/main.test.ts",
-      "src/renderer/src/stores/specialist-store.test.ts",
-      "src/main/literature/pdf-translation/local.test.ts"
+      "src/renderer/src/stores/specialist-store.test.ts"
     ]
   },
   "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],

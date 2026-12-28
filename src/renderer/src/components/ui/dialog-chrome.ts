@@ -24,6 +24,11 @@ const dialogFormInputClassName =
 const dialogFormTextareaClassName = `${dialogFormInputClassName} w-full resize-none px-3 py-2 text-sm outline-none`
 const dialogCancelButtonClassName =
   'cursor-pointer border-0 shadow-none hover:bg-bg-200 hover:text-foreground'
+const dialogSectionClassName = '@container rounded-lg border border-border text-sm'
+const dialogSectionTriggerClassName =
+  'h-auto min-h-10 w-full justify-start gap-2 rounded-[calc(var(--radius-lg)-1px)] bg-clip-border px-3 py-2 text-start whitespace-normal aria-expanded:rounded-b-none aria-expanded:border-b-border aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:aria-expanded:hover:bg-muted/50'
+const dialogSectionChevronClassName =
+  'size-4 shrink-0 text-muted-foreground transition-transform group-aria-expanded/button:rotate-180 motion-reduce:transition-none'
 
 export {
   dialogBodyClassName,
@@ -38,5 +43,8 @@ export {
   dialogHeaderClassName,
   dialogOverlayClassName,
   dialogPanelClassName,
+  dialogSectionChevronClassName,
+  dialogSectionClassName,
+  dialogSectionTriggerClassName,
   dialogTitleClassName
 }

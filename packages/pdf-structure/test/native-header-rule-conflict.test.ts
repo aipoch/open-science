@@ -9,13 +9,13 @@ const { anonymousHeaderRule: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-header-rule-conflict.mjs')).href
 )
 const { reviewFinalNativeHeaderRuleSources: review } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-rule-conflict.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-header-rule-conflict.mjs')).href
 )
 const { nativeWholeCellInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 it('retains the complete native packet in the anonymous spanning-body fixture', () => {

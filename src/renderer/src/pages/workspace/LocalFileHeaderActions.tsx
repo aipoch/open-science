@@ -1,13 +1,13 @@
 // Action cluster shown in the preview header for local ("This computer") files, replacing the
 // artifact/upload "Download" button row. The primary action reloads the preview from disk; the
-// "…" menu shows the file identity, Copy path, and an "On this machine" group with Download
-// (same save pipeline as managed files) and Save as artifact (same staging pipeline as composer
-// uploads). Kept in its own module so PreviewFileSurface stays source-neutral.
-import { Check, ExternalLink, File, MoreHorizontal, RotateCw } from 'lucide-react'
+// "…" menu shows the file identity, Copy path, and an "On this machine" group with HTML actions,
+// Download (same save pipeline as managed files), and Save as artifact (same staging pipeline as
+// composer uploads). Kept in its own module so PreviewFileSurface stays source-neutral.
+import { Check, ExternalLink, MoreHorizontal, RotateCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ActionMenuItems } from '@/components/action-menu'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { errorDetail } from '@/lib/error-detail'
+import { LocalFileIcon } from './file-type-icon'
 import { usePreviewActions } from './preview-actions/preview-action-hooks'
 
 export type LocalFileActionFailure = Readonly<{
@@ -27,7 +28,7 @@ export type LocalFileActionFailure = Readonly<{
   retry: () => void
 }>
 
-export const LocalFileActionErrorNotice = ({
+export const LocalFileActionAlert = ({
   failure,
   onDismiss
 }: {
@@ -38,12 +39,14 @@ export const LocalFileActionErrorNotice = ({
 
   return (
     <div className="col-span-full min-w-0" data-testid="local-file-action-error-toast">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         title={failure.title}
         description={failure.detail}
-        primaryButton={{ label: t('Retry'), onClick: failure.retry }}
-        dismissButton={{ label: t('Close'), onClick: onDismiss }}
+        actions={{ primary: { label: t('Retry'), onClick: failure.retry } }}
+        dismissLabel={t('Close')}
+        onDismiss={onDismiss}
       />
     </div>
   )
@@ -88,7 +91,7 @@ export const LocalFileFallbackAction = ({
         <span>{t('Open')}</span>
       </Button>
       {failure ? (
-        <LocalFileActionErrorNotice failure={failure} onDismiss={() => setFailure(undefined)} />
+        <LocalFileActionAlert failure={failure} onDismiss={() => setFailure(undefined)} />
       ) : null}
     </>
   )
@@ -116,7 +119,9 @@ export const LocalFileHeaderActions = ({
   const identityEntries = previewActions.entries.filter(
     (entry) => entry.kind === 'action' && entry.action === 'copy-path'
   )
-  const machineEntries = (['download', 'save-as-artifact'] as const).flatMap((action) =>
+  const machineEntries = (
+    ['open-in-browser', 'reveal-in-folder', 'download', 'save-as-artifact'] as const
+  ).flatMap((action) =>
     previewActions.entries.filter((entry) => entry.kind === 'action' && entry.action === action)
   )
 
@@ -166,7 +171,7 @@ export const LocalFileHeaderActions = ({
         {/* z-[70] keeps the menu above the full-screen preview modal (z-[61]). */}
         <DropdownMenuContent align="end" className="z-[70] w-56">
           <div className="flex items-center gap-2 px-2 py-1.5">
-            <File className="size-4 shrink-0 text-text-100" aria-hidden="true" />
+            <LocalFileIcon name={name} className="size-4 shrink-0 text-text-100" />
             <div className="min-w-0">
               <div className="truncate text-[12px] font-medium text-text-000">{name}</div>
               <div className="truncate text-[10px] text-text-100">{path}</div>

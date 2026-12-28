@@ -9,8 +9,9 @@ import type {
 } from '../../shared/session-package'
 import { LOCAL_RESOURCE_BUDGETS } from '../resource-budget'
 import * as usage from '../storage/usage'
-import { createPackageMaterializer } from './materialize'
-import { parseNativeRecords, prepareNativeImport } from './native-snapshot'
+import { packageDiskReserveBytes } from './capacity'
+import { createPackageMaterializer, fileIdentity } from './materialize'
+import { immutableUploadKeys, parseNativeRecords, prepareNativeImport } from './native-snapshot'
 import { COLUMNS } from './records-contract'
 import { validatePackageRecords } from './validation'
 
@@ -61,7 +62,8 @@ it.each(['shared archive object', 'legacy separate objects'])(
       await fs.writeFile(join(source, entries[1].path), payload)
     }
     const copy = await createPackageMaterializer(source, destination, entries)
-    for (const item of entries) await copy(item)
+    for (const item of entries)
+      expect(await copy(item)).toEqual({ checksum, sizeBytes: payload.byteLength })
     const [first, second] = entries.map((item) => join(destination, item.storageKey!))
     expect(await inode(first)).toBe(await inode(second))
     expect(await inode(first)).not.toBe(await inode(join(source, entries[0].path)))
@@ -70,6 +72,45 @@ it.each(['shared archive object', 'legacy separate objects'])(
     expect(await fs.readFile(second)).toEqual(payload)
   }
 )
+
+it('shares a canonical ready upload only while its verified bytes match', async () => {
+  const key = 'uploads/p/s/u/versions/v/content'
+  const item = entry(key)
+  const records = parseNativeRecords({
+    schemaVersion: 1,
+    tables: Object.fromEntries(Object.keys(COLUMNS).map((name) => [name, []]))
+  })
+  records.tables.UploadFile.push({ id: 'u', projectId: 'p', sessionId: 's' })
+  records.tables.UploadVersion.push({
+    id: 'v',
+    uploadFileId: 'u',
+    state: 'ready',
+    contentStorageKey: key
+  })
+  const shared = immutableUploadKeys(records)
+  expect([...shared]).toEqual([key])
+  const path = join(source, item.path)
+  const verified = new Map([
+    [item.path, { checksum, identity: fileIdentity(await fs.stat(path, { bigint: true })) }]
+  ])
+  const copy = await createPackageMaterializer(
+    source,
+    destination,
+    [item],
+    undefined,
+    [key],
+    shared,
+    verified
+  )
+  await copy(item)
+  expect(await inode(join(destination, key))).toBe(await inode(path))
+  await fs.unlink(path)
+  await fs.writeFile(path, Buffer.alloc(payload.length, 7))
+  await expect(copy(item, 'uploads/second')).rejects.toThrow('checksum mismatch')
+  expect(await fs.readFile(join(destination, key))).toEqual(payload)
+  records.tables.ReviewScopeSnapshot.push({ storageKey: key.toUpperCase() })
+  expect(immutableUploadKeys(records).size).toBe(0)
+})
 
 it('keeps mutable files, metadata, other projects and unknown blob layouts isolated', async () => {
   const entries = [
@@ -127,13 +168,29 @@ it.each(['ArtifactMessageSnapshot', 'ReviewScopeSnapshot'] as const)(
       omissions: [],
       excludedFiles: []
     }
-    await prepareNativeImport(source, destination, manifest, records, 'new-project', 'new-session')
+    const { localDigests } = await prepareNativeImport(
+      source,
+      destination,
+      manifest,
+      records,
+      'new-project',
+      'new-session'
+    )
     const [evidence, snapshot] = entries.map((item) =>
       join(destination, item.storageKey!.replace('/project/session/', '/new-project/new-session/'))
     )
     expect(await inode(evidence)).not.toBe(await inode(snapshot))
     expect(await fs.readFile(evidence, 'utf8')).toBe(metadata)
-    expect(JSON.parse(await fs.readFile(snapshot, 'utf8'))).toMatchObject({
+    const contents = await fs.readFile(snapshot)
+    expect(
+      localDigests.get(
+        entries[1].storageKey!.replace('/project/session/', '/new-project/new-session/')
+      )
+    ).toEqual({
+      checksum: createHash('sha256').update(contents).digest('hex'),
+      sizeBytes: contents.length
+    })
+    expect(JSON.parse(contents.toString('utf8'))).toMatchObject({
       projectId: 'new-project',
       sessionId: 'new-session'
     })
@@ -144,7 +201,7 @@ it.each(['notebook-file-evidence', 'file-evidence'])(
   'shares verified %s legacy run and project-pool blobs within one-copy capacity',
   async (namespace) => {
     vi.mocked(usage.availableBytes).mockResolvedValue(
-      LOCAL_RESOURCE_BUDGETS.diskReserveBytes + payload.length
+      packageDiskReserveBytes(payload.length) + payload.length
     )
     const entries = ['one', 'two'].map((run) =>
       entry(`${namespace}/project/session/frames/frame/run-${run}/blobs/sha256-${checksum}`)
@@ -174,7 +231,7 @@ it.each(['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK'])(
 
 it('budgets unique blobs initially and reserves additional space before fallback writes', async () => {
   vi.mocked(usage.availableBytes).mockResolvedValue(
-    LOCAL_RESOURCE_BUDGETS.diskReserveBytes + payload.length
+    packageDiskReserveBytes(payload.length * 2) + payload.length * 2 - 1
   )
   const entries = [entry(blobKey('one')), entry(blobKey('two')), entry(blobKey('three'))]
   const copy = await createPackageMaterializer(source, destination, entries)

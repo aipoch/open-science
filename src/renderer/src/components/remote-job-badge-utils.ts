@@ -1,7 +1,9 @@
 import type { JobSummary } from '../../../shared/compute'
+import { isComputeJobCancelled, isComputeJobTrackingStopped } from '@aipoch/compute'
 
 export const isJobElapsedLive = (job: JobSummary): boolean =>
-  job.cancellation_status !== 'cancelled' &&
+  !isComputeJobTrackingStopped(job) &&
+  !isComputeJobCancelled(job) &&
   (job.status === 'running' || job.status === 'submitted')
 
 // Formats elapsed milliseconds as "Xm Ys" (e.g. "3m 33s") or "Xs" for under a minute.

@@ -61,14 +61,18 @@ describe('ProviderList', () => {
   })
 
   it('translates a row type badge while leaving the provider name alone', () => {
-    const provider = {
+    const provider: ProviderView = {
       id: 'p1',
       name: 'My gateway',
       type: 'custom',
       baseUrl: 'https://gateway.example',
       model: 'some-model',
+      models: ['some-model'],
+      supportsImageInput: false,
+      hasKey: true,
+      needsKey: false,
       apiEndpoints: ['chat-completions']
-    } as unknown as ProviderView
+    }
 
     render(<ProviderList providers={[provider]} {...listProps} />)
     expect(container.textContent).toContain('Custom')
@@ -100,7 +104,7 @@ describe('incompatibilityReason', () => {
   it('localizes the frame while keeping route paths and names verbatim', () => {
     const reason = incompatibilityReason(
       { apiEndpoints: ['chat-completions'], type: 'custom', name: 'OpenAI Gateway' },
-      'Claude Code',
+      { id: 'claude-code', displayName: 'Claude Code' },
       ['messages'],
       i18next.getFixedT('zh-Hans')
     )

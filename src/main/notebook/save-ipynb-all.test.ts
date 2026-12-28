@@ -203,7 +203,7 @@ describe('saveIpynbAll', () => {
     const dialogs = fakeDialogs({ filePaths: [directory] })
     const result = await saveIpynbAll(FILES, { ...dialogs, fsCheck: realFsCheck, fsOps: realFsOps })
     expect(result.saved).toBe(true)
-    if (!result.saved) return
+    if (!result.saved || result.download) return
     expect(result.files).toHaveLength(2)
     expect(readFileSync(result.files[0]!.filePath, 'utf8')).toBe('{"kernelspec":"python3"}')
   })

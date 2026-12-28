@@ -5,10 +5,12 @@ import type {
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpContinueInterruptedTurnRequest,
+  AcpContinueNotebookExecutionRequest,
   AcpDeleteSessionRequest,
   AcpPermissionResponse,
   ElicitationResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
   AcpResumeSessionRequest,
@@ -30,7 +32,13 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import { canAccessSessionPlan, canSatisfyHumanApproval } from '../caller-context'
+import {
+  canAccessSessionPlan,
+  canRelayTaskInteraction,
+  canSatisfyHumanApproval,
+  requireDesktopCaller
+} from '../caller-context'
+import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
 import type { AcpHandlerWorkflows } from './handler-workflows'
 import {
@@ -39,9 +47,10 @@ import {
 } from './response-session-admission'
 import { bindResumeRequestToProject } from './session-project-binding'
 import type { AcpRuntimeCoordinator } from './runtime-coordinator'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { PlanCommandError, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { preserveSessionSizeLimitCode } from '../session-persistence/application-command-errors'
 import { withAgentAuthenticationRecovery } from './prompt-error'
+import { withDesktopComposerCaller } from './prompt-preparation-owner'
 
 const acpStateCommandResponseCodec = validationCodec(
   z.custom<AcpStateCommandResponse>(
@@ -139,13 +148,26 @@ const acpResponseCommandContracts = Object.freeze({
               sessionId: z.string().min(1),
               artifactVersionId: z.string().min(1),
               expectedRevision: z.number().int().nonnegative(),
-              decision: z.enum(['approved', 'rejected'])
+              decision: z.enum(['approved', 'rejected']),
+              source: z.literal('user_relay').optional(),
+              expectedBranchId: z.string().min(1).optional()
             })
             .strict(),
           z
             .object({
               projectId: z.string().min(1),
               sessionId: z.string().min(1),
+              feedback: z.string().min(1)
+            })
+            .strict(),
+          z
+            .object({
+              projectId: z.string().min(1),
+              sessionId: z.string().min(1),
+              artifactVersionId: z.string().min(1),
+              expectedRevision: z.number().int().nonnegative(),
+              source: z.literal('user_relay'),
+              expectedBranchId: z.string().min(1),
               feedback: z.string().min(1)
             })
             .strict()
@@ -157,6 +179,17 @@ const acpResponseCommandContracts = Object.freeze({
 })
 
 const acpCommands = Object.freeze({
+  setForegroundSessions: defineApplicationCommand<
+    'acp:set-foreground-sessions',
+    readonly [sessionIds: string[]],
+    void
+  >(
+    'acp:set-foreground-sessions',
+    defineApplicationCommandContract(
+      validationCodec(z.tuple([z.array(z.string().min(1).max(512)).max(2)])),
+      validationCodec(z.void())
+    )
+  ),
   getState: defineApplicationCommand<'acp:get-state', readonly [], AcpStateSnapshot>(
     'acp:get-state'
   ),
@@ -185,7 +218,7 @@ const acpCommands = Object.freeze({
   >('acp:continue-interrupted-turn'),
   resetSessionContext: defineApplicationCommand<
     'acp:reset-session-context',
-    readonly [request: AcpResumeSessionRequest],
+    readonly [request: AcpResetSessionContextRequest],
     AcpCreateSessionResponse
   >('acp:reset-session-context'),
   compactSession: defineApplicationCommand<
@@ -198,6 +231,11 @@ const acpCommands = Object.freeze({
     readonly [request: AcpPromptRequest],
     AcpStateCommandResponse
   >('acp:send-prompt'),
+  continueNotebookExecution: defineApplicationCommand<
+    'acp:continue-notebook-execution',
+    readonly [request: AcpContinueNotebookExecutionRequest],
+    AcpStateCommandResponse
+  >('acp:continue-notebook-execution'),
   steerFollowUp: defineApplicationCommand<
     'acp:steer-follow-up',
     readonly [request: AcpSteerFollowUpRequest],
@@ -257,6 +295,7 @@ const acpCommands = Object.freeze({
 
 const acpApplicationCommands = defineApplicationCommandGroup('acp', [
   acpCommands.getState,
+  acpCommands.setForegroundSessions,
   acpCommands.connect,
   acpCommands.disconnect,
   acpCommands.createSession,
@@ -265,6 +304,7 @@ const acpApplicationCommands = defineApplicationCommandGroup('acp', [
   acpCommands.resetSessionContext,
   acpCommands.compactSession,
   acpCommands.sendPrompt,
+  acpCommands.continueNotebookExecution,
   acpCommands.steerFollowUp,
   acpCommands.saveAsSkill,
   acpCommands.cancel,
@@ -280,11 +320,11 @@ const acpApplicationCommands = defineApplicationCommandGroup('acp', [
 
 type AcpApplicationCommandRuntime = Pick<
   AcpRuntimeCoordinator,
+  | 'setForegroundSessions'
   | 'getSnapshot'
   | 'getState'
   | 'connect'
   | 'disconnect'
-  | 'resetSessionContext'
   | 'compactSession'
   | 'cancelPrompt'
   | 'steerFollowUp'
@@ -336,6 +376,10 @@ const registerAcpCommands = (
   const scope = registrar.createScope()
   try {
     scope.registerGroup(acpApplicationCommands, {
+      'acp:set-foreground-sessions': ({ callerContext, callerLease, args }) => {
+        requireDesktopCaller(callerContext)
+        dependencies.runtime.setForegroundSessions(callerLease.signal, args[0])
+      },
       'acp:get-state': () => dependencies.runtime.getSnapshot(),
       'acp:connect': (invocation) => stateCommand(dependencies.runtime.connect(invocation.args[0])),
       'acp:disconnect': () => stateCommand(dependencies.runtime.disconnect()),
@@ -352,10 +396,25 @@ const registerAcpCommands = (
           )
         ),
       'acp:continue-interrupted-turn': (invocation) => {
+        if (invocation.args[0].preparationRetryToken !== undefined)
+          requireDesktopCaller(invocation.callerContext)
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
-        return stateCommand(dependencies.workflows.continueInterruptedTurn(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.continueInterruptedTurn(
+            withNotebookUserOperation(invocation.args[0], {
+              assertCurrent: () => {
+                if (
+                  !canSatisfyHumanApproval(invocation.callerContext) ||
+                  invocation.callerLease.signal.aborted ||
+                  !invocation.callerLease.isCurrent()
+                )
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          )
+        )
       },
       'acp:reset-session-context': (invocation) =>
         preserveSessionSizeLimitCode(() =>
@@ -364,11 +423,11 @@ const registerAcpCommands = (
               ? dependencies.archiveAvailability.withSessionAvailableById(
                   invocation.args[0].sessionId,
                   (projectId) =>
-                    dependencies.runtime.resetSessionContext(
+                    dependencies.workflows.resetSessionContext(
                       bindResumeRequestToProject(invocation.args[0], projectId)
                     )
                 )
-              : dependencies.runtime.resetSessionContext(invocation.args[0])
+              : dependencies.workflows.resetSessionContext(invocation.args[0])
           )
         ),
       'acp:compact-session': (invocation) =>
@@ -381,14 +440,39 @@ const registerAcpCommands = (
             : dependencies.runtime.compactSession(invocation.args[0])
         ),
       'acp:send-prompt': (invocation) => {
+        const request: AcpPromptRequest = {
+          ...invocation.args[0],
+          turnIntent: invocation.args[0].turnIntent === 'plan-first' ? 'plan-first' : undefined,
+          permissionPrompts: undefined,
+          continuation: undefined,
+          suppressUserMessage: undefined
+        }
         return stateCommand(
-          dependencies.workflows.sendPrompt({
-            ...invocation.args[0],
-            turnIntent: invocation.args[0].turnIntent === 'plan-first' ? 'plan-first' : undefined,
-            permissionPrompts: undefined,
-            continuation: undefined,
-            suppressUserMessage: undefined
-          })
+          dependencies.workflows.sendPrompt(
+            canSatisfyHumanApproval(invocation.callerContext)
+              ? withNotebookUserOperation(
+                  invocation.callerContext.surface === 'electron' &&
+                    request.recoverPreparation === true
+                    ? withDesktopComposerCaller(request)
+                    : request,
+                  {
+                    assertCurrent: () => {
+                      if (
+                        !canSatisfyHumanApproval(invocation.callerContext) ||
+                        invocation.callerLease.signal.aborted ||
+                        !invocation.callerLease.isCurrent()
+                      )
+                        throw new Error('Notebook user operation expired.')
+                    }
+                  }
+                )
+              : request
+          )
+        )
+      },
+      'acp:continue-notebook-execution': () => {
+        throw new Error(
+          'Submit a new message in the affected conversation to retry Notebook execution.'
         )
       },
       'acp:steer-follow-up': (invocation) =>
@@ -400,7 +484,12 @@ const registerAcpCommands = (
         return stateCommand(dependencies.workflows.saveAsSkill(invocation.args[0]))
       },
       'acp:cancel': (invocation) =>
-        stateCommand(dependencies.runtime.cancelPrompt(invocation.args[0])),
+        stateCommand(
+          dependencies.runtime.cancelPrompt({
+            ...invocation.args[0],
+            userInitiated: canSatisfyHumanApproval(invocation.callerContext)
+          })
+        ),
       'acp:delete-session': (invocation) =>
         stateCommand(dependencies.runtime.deleteSession(invocation.args[0])),
       'acp:respond-permission': (invocation) => {
@@ -481,19 +570,33 @@ const registerAcpCommands = (
         )
       },
       'acp:respond-plan': (invocation) => {
-        if (!canAccessSessionPlan(invocation.callerContext)) {
-          throw new Error(
-            'Only a current human or Task automation caller can respond to a Session Plan.'
+        const [input] = invocation.args
+        const context = invocation.callerContext
+        const external =
+          input.source === 'user_relay' &&
+          Boolean(input.expectedBranchId) &&
+          canRelayTaskInteraction(context)
+        if (!external && !(input.source === undefined && canSatisfyHumanApproval(context))) {
+          throw new PlanCommandError(
+            'interaction-mismatch',
+            'Plan responses require a current human caller or an authenticated local Task relaying a user decision.'
           )
         }
+        const respond = (): ReturnType<AcpRuntimeCoordinator['respondSessionPlan']> =>
+          external
+            ? dependencies.runtime.respondSessionPlan(
+                input,
+                () => canRelayTaskInteraction(context) && invocation.callerLease.isCurrent()
+              )
+            : dependencies.runtime.respondSessionPlan(input)
         return preserveSessionSizeLimitCode(() =>
           dependencies.archiveAvailability
             ? dependencies.archiveAvailability.withSessionAvailable(
-                invocation.args[0].projectId,
-                invocation.args[0].sessionId,
-                () => dependencies.runtime.respondSessionPlan(invocation.args[0])
+                input.projectId,
+                input.sessionId,
+                respond
               )
-            : dependencies.runtime.respondSessionPlan(invocation.args[0])
+            : respond()
         )
       }
     })

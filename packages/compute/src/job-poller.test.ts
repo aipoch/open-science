@@ -12,7 +12,7 @@ import type { ResolvedSshTarget, SshRunner } from './ssh-runner'
 import { createComputeExecution } from './execution'
 import { DispatchTracker } from './dispatch-tracker'
 import type { HarvestFn } from './job-harvest-scheduler'
-import { JobPoller, POLL_INTERVAL_MS } from './job-poller'
+import { JobPoller, POLL_FALLBACK_INTERVAL_MS, POLL_INTERVAL_MS } from './job-poller'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -385,6 +385,375 @@ describe('JobPoller', () => {
         stderrTail: 'Slurm scheduler state: OUT_OF_MEMORY.'
       })
     )
+  })
+
+  it('applies Slurm observations independently and delivers an unavailable result without harvest', async () => {
+    const jobs = ['1', '2'].map((id) =>
+      makeJob({
+        job_id: `job-${id}`,
+        status: 'submitted',
+        execution_mode: 'slurm',
+        remote_workdir: `~/.openscience/jobs/job-${id}`,
+        remote_handle: JSON.stringify({
+          driver: 'slurm',
+          version: 1,
+          scheduler_job_id: id,
+          workdir: `~/.openscience/jobs/job-${id}`,
+          stdout_path: `~/.openscience/jobs/job-${id}/stdout`,
+          stderr_path: `~/.openscience/jobs/job-${id}/stderr`
+        })
+      })
+    )
+    const updateIfStatus = vi.fn(
+      async (id: string, _statuses: unknown, updates: Record<string, unknown>) =>
+        ({
+          ...jobs.find((job) => job.job_id === id)!,
+          status: updates.status ?? 'submitted'
+        }) as ComputeJob
+    )
+    const notifyJob = vi.fn(async () => undefined)
+    const harvestFn = vi.fn(async () => undefined)
+    const runner: SshRunner = {
+      run: vi.fn(async (_target, command) => ({
+        exitCode: command.startsWith('scontrol ') || command.startsWith('sacct ') ? 1 : 0,
+        stdout: command.startsWith('squeue ') ? '1|RUNNING|None\n' : '',
+        stderr: command.startsWith('scontrol ')
+          ? 'Invalid job id specified'
+          : command.startsWith('sacct ')
+            ? 'Accounting storage is disabled'
+            : '',
+        truncated: false,
+        timedOut: false
+      }))
+    }
+    const poller = new JobPoller({
+      connectionBroker: brokerFromRunner(runner),
+      hostRepository: {} as ComputeHostRepository,
+      jobRepository: {
+        findNonTerminal: async () => jobs,
+        findTerminalUnharvested: async () => [],
+        findNotificationReadyUnnotified: async () => [],
+        updateIfStatus
+      } as unknown as ComputeJobRepository,
+      notifyJob,
+      harvestFn
+    })
+    await poller.tick()
+    expect(updateIfStatus).toHaveBeenCalledWith(
+      'job-1',
+      ['submitted'],
+      expect.objectContaining({ status: 'running' })
+    )
+    expect(updateIfStatus).toHaveBeenCalledWith(
+      'job-2',
+      ['submitted', 'running'],
+      expect.objectContaining({
+        status: 'error',
+        errorCode: 'job_status_unavailable',
+        stderrTail: expect.stringContaining('may still be running')
+      })
+    )
+    expect(notifyJob).toHaveBeenCalledWith(
+      expect.objectContaining({ job_id: 'job-2', status: 'error' })
+    )
+    expect(harvestFn).not.toHaveBeenCalled()
+  })
+
+  it.each(['controller', 'accounting', 'tail'] as const)(
+    'persists known Slurm states while a sibling %s query is still pending',
+    async (slowSource) => {
+      const jobs = ['1', '2'].map((id) =>
+        makeJob({
+          job_id: `job-${id}`,
+          status: 'submitted',
+          execution_mode: 'slurm',
+          remote_workdir: `~/.openscience/jobs/job-${id}`,
+          remote_handle: JSON.stringify({
+            driver: 'slurm',
+            version: 1,
+            scheduler_job_id: id,
+            workdir: `~/.openscience/jobs/job-${id}`,
+            stdout_path: `~/.openscience/jobs/job-${id}/stdout`,
+            stderr_path: `~/.openscience/jobs/job-${id}/stderr`
+          })
+        })
+      )
+      const updateIfStatus = vi.fn(
+        async (id: string, _statuses: unknown, updates: Record<string, unknown>) =>
+          ({
+            ...jobs.find((job) => job.job_id === id)!,
+            status: updates.status ?? 'submitted'
+          }) as ComputeJob
+      )
+      let release!: () => void
+      let started!: () => void
+      const pending = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const slowStarted = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const runner: SshRunner = {
+        run: vi.fn(async (_target, command) => {
+          const isSlow =
+            slowSource === 'controller'
+              ? command.includes('scontrol ')
+              : slowSource === 'accounting'
+                ? command.startsWith('sacct ')
+                : command.includes('tail -c ')
+          if (isSlow) {
+            started()
+            await pending
+          }
+          return {
+            exitCode: 0,
+            timedOut: false,
+            truncated: false,
+            stderr: '',
+            stdout: command.startsWith('squeue ')
+              ? '1|RUNNING|None\n'
+              : command.includes('scontrol ') && slowSource === 'tail'
+                ? 'JobId=2 JobState=COMPLETED ExitCode=0:0\n'
+                : ''
+          }
+        })
+      }
+      const poller = new JobPoller({
+        connectionBroker: brokerFromRunner(runner),
+        hostRepository: {} as ComputeHostRepository,
+        jobRepository: {
+          findNonTerminal: async () => jobs,
+          findTerminalUnharvested: async () => [],
+          findNotificationReadyUnnotified: async () => [],
+          get: async (id: string) => jobs.find((job) => job.job_id === id),
+          updateIfStatus
+        } as unknown as ComputeJobRepository,
+        harvestFn: vi.fn(async () => {
+          if (slowSource === 'tail') {
+            started()
+            await pending
+          }
+        })
+      })
+      let tickFinished = false
+      const tick = poller.tick().then(() => {
+        tickFinished = true
+      })
+      try {
+        await slowStarted
+        expect(updateIfStatus).toHaveBeenCalledWith(
+          'job-1',
+          ['submitted'],
+          expect.objectContaining({ status: 'running' })
+        )
+        if (slowSource === 'tail') {
+          expect(updateIfStatus).toHaveBeenCalledWith(
+            'job-2',
+            ['submitted', 'running'],
+            expect.objectContaining({ status: 'success', exitCode: 0 })
+          )
+          await vi.waitFor(() => expect(tickFinished).toBe(true))
+          expect(runner.run).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.stringContaining('tail -c '),
+            expect.anything()
+          )
+        }
+      } finally {
+        release()
+        await tick
+      }
+    }
+  )
+
+  it.each([2, 21])(
+    'does not serialize controller timeouts for %s jobs and recovers them next tick',
+    async (count) => {
+      vi.useFakeTimers()
+      const jobs = Array.from({ length: count }, (_, index) => {
+        const id = String(index + 1)
+        return makeJob({
+          job_id: `job-${id}`,
+          status: 'submitted',
+          execution_mode: 'slurm',
+          remote_workdir: `~/.openscience/jobs/job-${id}`,
+          remote_handle: JSON.stringify({
+            driver: 'slurm',
+            version: 1,
+            scheduler_job_id: id,
+            workdir: `~/.openscience/jobs/job-${id}`,
+            stdout_path: `~/.openscience/jobs/job-${id}/stdout`,
+            stderr_path: `~/.openscience/jobs/job-${id}/stderr`
+          })
+        })
+      })
+      let recovering = false
+      const runner: SshRunner = {
+        run: vi.fn(async (_target, command) => {
+          if (command.includes('scontrol ')) {
+            await new Promise((resolve) => setTimeout(resolve, 30_000))
+            return {
+              exitCode: null,
+              timedOut: true,
+              truncated: false,
+              stdout: '',
+              stderr: 'controller timed out'
+            }
+          }
+          return {
+            exitCode: command.startsWith('sacct ') ? 1 : 0,
+            timedOut: false,
+            truncated: false,
+            stdout: command.startsWith('squeue ')
+              ? recovering
+                ? jobs.map((_, index) => `${index + 1}|RUNNING|None\n`).join('')
+                : '1|RUNNING|None\n'
+              : '',
+            stderr: command.startsWith('sacct ') ? 'Accounting storage is disabled' : ''
+          }
+        })
+      }
+      const poller = new JobPoller({
+        connectionBroker: brokerFromRunner(runner),
+        hostRepository: {} as ComputeHostRepository,
+        jobRepository: {
+          findNonTerminal: async () => jobs,
+          findTerminalUnharvested: async () => [],
+          findNotificationReadyUnnotified: async () => [],
+          get: async (id: string) => jobs.find((job) => job.job_id === id),
+          updateIfStatus: async (
+            id: string,
+            statuses: string[],
+            updates: Record<string, unknown>
+          ) => {
+            const job = jobs.find((job) => job.job_id === id)!
+            if (!statuses.includes(job.status)) return undefined
+            if (updates.status) job.status = updates.status as ComputeJob['status']
+            if ('lastPollError' in updates)
+              job.last_poll_error = updates.lastPollError as string | undefined
+            return job
+          }
+        } as unknown as ComputeJobRepository
+      })
+      let finished = false
+      const tick = poller.tick().then(() => {
+        finished = true
+      })
+      try {
+        await vi.advanceTimersByTimeAsync(0)
+        expect(jobs[0].status).toBe('running')
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(finished).toBe(true)
+        expect(jobs.at(-1)?.status).toBe('submitted')
+        expect(jobs.at(-1)?.last_poll_error).toContain('controller timed out')
+        recovering = true
+        await poller.tick()
+        expect(jobs.every((job) => job.status === 'running' && job.last_poll_error === null)).toBe(
+          true
+        )
+        expect(
+          vi.mocked(runner.run).mock.calls.filter(([, command]) => command.includes('scontrol '))
+        ).toHaveLength(1)
+      } finally {
+        await vi.runAllTimersAsync()
+        await tick
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([
+    ['0:15', 143],
+    ['124:0', 124]
+  ] as const)(
+    'classifies external Slurm cancellation with exit code %s without creating a local operation',
+    async (schedulerExitCode, expectedExitCode) => {
+      const notifyJob = vi.fn(async () => undefined)
+      const job = makeJob({
+        execution_mode: 'slurm',
+        remote_handle: JSON.stringify({
+          driver: 'slurm',
+          version: 1,
+          scheduler_job_id: '321',
+          workdir: '~/.openscience/jobs/job-1',
+          stdout_path: '~/.openscience/jobs/job-1/stdout',
+          stderr_path: '~/.openscience/jobs/job-1/stderr'
+        })
+      })
+      const updateIfStatus = vi.fn(
+        async (_id: string, _statuses: unknown, updates: Record<string, unknown>) =>
+          ({ ...job, ...updates }) as ComputeJob
+      )
+      const runner: SshRunner = {
+        run: vi.fn(async (_target, command) => ({
+          exitCode: 0,
+          stdout: command.startsWith('squeue ')
+            ? '321|CANCELLED|None\n'
+            : command.startsWith('scontrol ')
+              ? `JobId=321 JobState=CANCELLED ExitCode=${schedulerExitCode}\n`
+              : '',
+          stderr: '',
+          truncated: false,
+          timedOut: false
+        }))
+      }
+      await new JobPoller({
+        connectionBroker: brokerFromRunner(runner),
+        hostRepository: {} as ComputeHostRepository,
+        jobRepository: {
+          findNonTerminal: async () => [job],
+          findNotificationReadyUnnotified: async () => [],
+          updateIfStatus
+        } as unknown as ComputeJobRepository,
+        notifyJob
+      }).tick()
+      expect(updateIfStatus).toHaveBeenCalledWith(
+        'job-1',
+        ['submitted', 'running'],
+        expect.objectContaining({
+          status: 'failed',
+          errorCode: 'job_cancelled',
+          exitCode: expectedExitCode
+        })
+      )
+      expect(notifyJob).toHaveBeenCalledWith(expect.objectContaining({ job_id: 'job-1' }))
+    }
+  )
+
+  it('clears a recovered query error while a Slurm task remains pending', async () => {
+    const job = makeJob({
+      status: 'submitted',
+      execution_mode: 'slurm',
+      last_poll_error: 'temporary',
+      remote_handle: JSON.stringify({
+        driver: 'slurm',
+        version: 1,
+        scheduler_job_id: '321',
+        workdir: '~/.openscience/jobs/job-1',
+        stdout_path: '~/.openscience/jobs/job-1/stdout',
+        stderr_path: '~/.openscience/jobs/job-1/stderr'
+      })
+    })
+    const updateIfStatus = vi.fn(async () => job)
+    const runner = makeSshRunner({
+      exitCode: 0,
+      stdout: '321|PENDING|Resources\n',
+      stderr: '',
+      truncated: false,
+      timedOut: false
+    })
+    await new JobPoller({
+      connectionBroker: brokerFromRunner(runner),
+      hostRepository: {} as ComputeHostRepository,
+      jobRepository: {
+        findNonTerminal: async () => [job],
+        updateIfStatus
+      } as unknown as ComputeJobRepository
+    }).tick()
+    expect(updateIfStatus).toHaveBeenCalledWith('job-1', ['submitted'], {
+      lastPollError: null,
+      retryAfterUserAction: false
+    })
   })
 
   it('keeps lifecycle unchanged and records an automatic retry for truncated output', async () => {
@@ -1350,6 +1719,121 @@ describe('JobPoller', () => {
     expect(harvestFn).toHaveBeenCalledOnce()
   })
 
+  it.each(['before-probe', 'during-probe'] as const)(
+    'does not resume timeout handling when cancellation fails %s',
+    async (failureTiming) => {
+      const job = makeJob({ timeout_seconds: 10, started_at: Date.now() - 71_000 })
+      let current = job
+      const stopTracking = (): void => {
+        current = {
+          ...job,
+          cancellation_status: 'failed',
+          cancellation_error: { code: 'cancel_confirmation_failed', message: 'Unconfirmed' }
+        }
+      }
+      let probeStarted!: () => void
+      const probing = new Promise<void>((resolve) => {
+        probeStarted = resolve
+      })
+      let releaseProbe!: () => void
+      const pendingProbe = new Promise<void>((resolve) => {
+        releaseProbe = resolve
+      })
+      const updateIfStatus = vi.fn()
+      const run = vi.fn(async (_target, command: string) => {
+        if (command.includes(`${NONCE}JOB_START:`)) {
+          if (failureTiming === 'before-probe') stopTracking()
+          return {
+            exitCode: 0,
+            stdout: withNonce([
+              'JOB_START:job-1',
+              'alive:1',
+              '',
+              '',
+              'STDOUT_END:job-1',
+              '',
+              'STDERR_END:job-1'
+            ]),
+            stderr: '',
+            truncated: false,
+            timedOut: false
+          }
+        }
+        probeStarted()
+        await pendingProbe
+        return { exitCode: 0, stdout: 'owned', stderr: '', truncated: false, timedOut: false }
+      })
+      const poller = new JobPoller({
+        connectionBroker: brokerFromRunner({ run }),
+        hostRepository: {} as ComputeHostRepository,
+        jobRepository: {
+          findNonTerminal: async () => [job],
+          get: async () => current,
+          updateIfStatus
+        } as unknown as ComputeJobRepository,
+        makeNonce: () => NONCE
+      })
+      const tick = poller.tick()
+      if (failureTiming === 'during-probe') {
+        await probing
+        stopTracking()
+        releaseProbe()
+      }
+      await tick
+
+      expect(run).toHaveBeenCalledTimes(failureTiming === 'during-probe' ? 2 : 1)
+      expect(run.mock.calls.some(([, command]) => command.includes('kill_job_pid 1234'))).toBe(
+        false
+      )
+      expect(updateIfStatus).not.toHaveBeenCalled()
+      expect(current.status).toBe('running')
+      expect(current.cancellation_status).toBe('failed')
+    }
+  )
+
+  it.each(['cancellation-failed', 'receipt-changed'] as const)(
+    'does not clean a legacy workdir when %s during receipt recovery',
+    async (change) => {
+      const job = makeJob({
+        status: 'submitted',
+        remote_handle: undefined,
+        remote_workdir: undefined
+      })
+      let current = job
+      const updateIfStatus = vi.fn()
+      const run = vi.fn(async () => {
+        current =
+          change === 'cancellation-failed'
+            ? {
+                ...job,
+                cancellation_status: 'failed',
+                cancellation_error: { code: 'cancel_confirmation_failed', message: 'Unconfirmed' }
+              }
+            : {
+                ...job,
+                remote_handle: makeJob().remote_handle,
+                remote_workdir: makeJob().remote_workdir
+              }
+        return { exitCode: 2, stdout: '', stderr: '', truncated: false, timedOut: false }
+      })
+      await new JobPoller({
+        connectionBroker: brokerFromRunner({ run }),
+        hostRepository: {
+          get: async () => ({ ...sampleHost(), scratchRoot: '/scratch/legacy' }),
+          updateConcurrencyLimit: async () => undefined
+        } satisfies ComputeHostRepository,
+        jobRepository: {
+          findNonTerminal: async () => [job],
+          get: async () => current,
+          updateIfStatus
+        } as unknown as ComputeJobRepository
+      }).tick()
+
+      expect(run).toHaveBeenCalledOnce()
+      expect(updateIfStatus).not.toHaveBeenCalled()
+    }
+  )
+
   it('does not kill when a fresh state check sees an already-terminal row', async () => {
     const job = makeJob({ timeout_seconds: 10, started_at: Date.now() - 71_000 })
     const updateIfStatus = vi.fn()
@@ -1667,7 +2151,7 @@ describe('JobPoller', () => {
     expect((runner.run as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0)
   })
 
-  it('starts a 15s interval even when the job list is empty', () => {
+  it('keeps only the fallback interval when the job list is empty', () => {
     const jobRepo = {
       findNonTerminal: vi.fn(() => Promise.resolve([]))
     } as unknown as ComputeJobRepository
@@ -1690,7 +2174,41 @@ describe('JobPoller', () => {
     })
     poller.start()
 
-    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), POLL_INTERVAL_MS)
+    expect(setIntervalMock).toHaveBeenCalledWith(expect.any(Function), POLL_FALLBACK_INTERVAL_MS)
+  })
+
+  it('wakes idle recovery and keeps the short cadence only while work exists', async () => {
+    const activeJob = makeJob({ status: 'submitted', remote_handle: undefined })
+    const dispatchTracker = new DispatchTracker()
+    dispatchTracker.begin(activeJob.job_id)
+    const findNonTerminal = vi.fn().mockResolvedValueOnce([activeJob]).mockResolvedValue([])
+    const setIntervalMock = vi.fn(
+      (fn: () => void, ms: number) => ({ fn, ms }) as unknown as ReturnType<typeof setInterval>
+    )
+    const clearIntervalMock = vi.fn()
+    const poller = new JobPoller({
+      connectionBroker: {} as ComputeConnectionBrokerAcquirer,
+      hostRepository: {} as ComputeHostRepository,
+      jobRepository: { findNonTerminal } as unknown as ComputeJobRepository,
+      dispatchTracker,
+      setInterval: setIntervalMock,
+      clearInterval: clearIntervalMock
+    })
+
+    poller.start()
+    await vi.waitFor(() => expect(setIntervalMock).toHaveBeenCalledTimes(2))
+    expect(setIntervalMock).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Function),
+      POLL_FALLBACK_INTERVAL_MS
+    )
+    expect(setIntervalMock).toHaveBeenNthCalledWith(2, expect.any(Function), POLL_INTERVAL_MS)
+
+    await poller.wake()
+    expect(clearIntervalMock).toHaveBeenCalledTimes(1)
+    await poller.wake()
+    expect(findNonTerminal).toHaveBeenCalledTimes(3)
+    await poller.stop()
   })
 
   it('start/stop manage the interval', () => {

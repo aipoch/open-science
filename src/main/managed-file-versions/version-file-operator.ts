@@ -19,6 +19,12 @@ import {
   isSafeManagedFileBasename,
   type ManagedFileSource
 } from '../../shared/managed-file-versions'
+import { cloneFileExclusive } from '../bounded-file-io'
+import {
+  bindStorageRoot,
+  StorageRootChangedError,
+  type StorageRootBinding
+} from '../storage/root-binding'
 
 type VersionFileScope = {
   source: ManagedFileSource
@@ -185,6 +191,7 @@ type NodeVersionFileOperatorOptions = {
 }
 
 type VersionFileSystem = {
+  copyFile: typeof cloneFileExclusive
   link: typeof link
   lstat: typeof lstat
   mkdir: (
@@ -208,6 +215,15 @@ const VERSION_TOKEN_SPACE = 36n ** 8n
 const VERIFIED_IMMUTABLE_FILE_LIMIT = 1024
 const immutableOperationTails = new Map<string, Promise<void>>()
 const verifiedImmutableFiles = new Set<string>()
+
+// Mode a fresh `open(path, O_CREAT, 0o666)` destination receives. A clone copies the version file's
+// private 0o600 mode instead, so normalize it back. Read the umask once: a no-argument
+// `process.umask()` briefly resets it, which races other threads.
+let cachedCreatedFileMode: number | undefined
+const createdFileMode = (): number => (cachedCreatedFileMode ??= 0o666 & ~process.umask())
+
+// libuv cannot clone on Windows (FICLONE_FORCE always fails there), so skip the doomed attempt.
+const canCloneFiles = (): boolean => process.platform !== 'win32'
 
 const immutableVerificationKey = (integrity: Integrity, snapshot: LeaseSnapshot): string =>
   [
@@ -337,10 +353,24 @@ const errorChainHasCode = (error: unknown, expectedCode: string): boolean => {
 
 class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecovery {
   private readonly fileSystem: VersionFileSystem
+  private readonly rootBinding: StorageRootBinding
+  private readonly storageLayoutBinding: StorageRootBinding
 
   constructor(private readonly options: NodeVersionFileOperatorOptions) {
     if (!options.storageRoot) throw new Error('Version file storage root is required.')
+    this.rootBinding = bindStorageRoot(options.storageRoot)
+    // Repositories resolve storage keys lexically. Preserve the original containment rule when
+    // link/.. makes that layout differ from the configured root's native filesystem meaning.
+    const storageLayoutRoot = resolve(options.storageRoot)
+    this.storageLayoutBinding =
+      storageLayoutRoot === options.storageRoot
+        ? this.rootBinding
+        : bindStorageRoot(storageLayoutRoot)
+    // The physical path is fixed before any operation computes paths or serialization keys.
+    // Keep caller options untouched: settings and migration receipts retain their logical path.
+    this.options = { ...options, storageRoot: this.storageLayoutBinding.path }
     this.fileSystem = {
+      copyFile: options.fileSystem?.copyFile ?? cloneFileExclusive,
       link: options.fileSystem?.link ?? link,
       lstat: options.fileSystem?.lstat ?? lstat,
       mkdir: options.fileSystem?.mkdir ?? mkdir,
@@ -666,11 +696,79 @@ class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecover
           await destination?.close().catch(() => undefined)
         }
       }
+      /**
+       * Reflink the verified version into a new exclusive destination. The source is addressed by
+       * path, so it could be swapped after the identity check; the clone is therefore accepted only
+       * when its own bytes match the recorded size and checksum. Any failure or mismatch removes
+       * the clone and returns false so the caller falls back to the handle copy, which can only
+       * produce the leased bytes. FICLONE_FORCE never degrades into a full path-based copy: where
+       * the file system cannot share extents, the handle copy is cheaper than copy-then-rehash.
+       */
+      const cloneTo = async (destinationPath: string): Promise<boolean> => {
+        try {
+          const sourceStats = await this.fileSystem.lstat(localPath, { bigint: true })
+          if (
+            !sourceStats.isFile() ||
+            sourceStats.dev !== snapshot.dev ||
+            sourceStats.ino !== snapshot.ino
+          ) {
+            return false
+          }
+        } catch {
+          return false
+        }
+        try {
+          await this.fileSystem.copyFile(
+            localPath,
+            destinationPath,
+            constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE
+          )
+        } catch {
+          return false
+        }
+        let destination: FileHandle | undefined
+        try {
+          destination = await this.fileSystem.open(
+            destinationPath,
+            constants.O_RDWR | (constants.O_NOFOLLOW ?? 0)
+          )
+          const before = await destination.stat({ bigint: true })
+          if (
+            !before.isFile() ||
+            before.size !== BigInt(expectedIntegrity.sizeBytes) ||
+            (before.dev === snapshot.dev && before.ino === snapshot.ino)
+          ) {
+            throw new Error('Cloned immutable version does not match its record.')
+          }
+          await destination.chmod(createdFileMode())
+          const checksum = await checksumHandle(destination, expectedIntegrity.sizeBytes)
+          const after = await destination.stat({ bigint: true })
+          if (checksum !== expectedIntegrity.checksum || after.size !== before.size) {
+            throw new Error('Cloned immutable version does not match its record.')
+          }
+          await destination.sync()
+          const opened = destination
+          destination = undefined
+          await opened.close()
+          return true
+        } catch {
+          await destination?.close().catch(() => undefined)
+          await this.fileSystem.remove(destinationPath, { force: true }).catch(() => undefined)
+          return false
+        }
+      }
       const copyTo = async (
         destinationPath: string,
         options?: { exclusive?: boolean }
       ): Promise<void> => {
         try {
+          assertOpen()
+          // Only an exclusive destination may be cloned: a non-exclusive copy rewrites the existing
+          // destination inode in place, which a path-level clone (unlink + create) would not.
+          if (options?.exclusive && canCloneFiles() && (await cloneTo(destinationPath))) {
+            await verifyUnchanged()
+            return
+          }
           assertOpen()
           const destination = await this.fileSystem.open(
             destinationPath,
@@ -1312,7 +1410,7 @@ class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecover
   }
 
   private async prepareStorageParent(storageRef: string): Promise<StorageParentSnapshot> {
-    await this.fileSystem.mkdir(this.options.storageRoot, { recursive: true })
+    await this.verifyStorageRoot(true)
     await this.verifyStorageRoot()
     const parentSegments = storageRef.split('/').slice(0, -1)
     let currentPath = resolve(this.options.storageRoot)
@@ -1417,15 +1515,28 @@ class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecover
     await this.assertRealParentInsideStorageRoot(dirname(this.resolveStorageRef(storageRef)))
   }
 
-  private async verifyStorageRoot(): Promise<void> {
-    const rootStats = await this.fileSystem.lstat(this.options.storageRoot)
-    if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
-      throw new VersionFileOperatorError(
-        'INTEGRITY_FAILED',
-        'Immutable version storage root is not a trusted directory.'
-      )
+  private async verifyStorageRoot(prepare = false): Promise<void> {
+    try {
+      const layoutPath = relative(this.rootBinding.path, this.storageLayoutBinding.path)
+      if (isAbsolute(layoutPath) || layoutPath === '..' || layoutPath.startsWith(`..${sep}`)) {
+        // An unavailable binding retains a logical placeholder path. Preserve its original
+        // availability error instead of treating that placeholder as a canonical boundary.
+        await this.rootBinding.verify()
+        await this.storageLayoutBinding.verify()
+        throw new StorageRootChangedError()
+      }
+      if (prepare) {
+        await this.rootBinding.prepare((path) => this.fileSystem.mkdir(path))
+      } else {
+        await this.rootBinding.verify()
+      }
+      if (this.storageLayoutBinding !== this.rootBinding) await this.storageLayoutBinding.verify()
+    } catch (error) {
+      if (!(error instanceof StorageRootChangedError)) throw error
+      throw new VersionFileOperatorError('INTEGRITY_FAILED', error.message, undefined, {
+        cause: error
+      })
     }
-    await this.fileSystem.realpath(this.options.storageRoot)
   }
 
   private async assertRealParentInsideStorageRoot(parentPath: string): Promise<string> {

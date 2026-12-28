@@ -160,7 +160,11 @@ const setup = (
   overrides: Partial<
     Pick<
       AppLifecycleDeps,
+      | 'isRuntimeDisconnected'
       | 'refreshQuitState'
+      | 'holdPendingLaunchOnQuit'
+      | 'resumePendingLaunchAfterCancelledQuit'
+      | 'forwardPendingLaunchOnExit'
       | 'requireCleanBackendShutdown'
       | 'onQuitError'
       | 'handleDisconnectedQuit'
@@ -231,7 +235,11 @@ const setup = (
         trayHandlers = handlers
         return tray as unknown as import('electron').Tray | undefined
       },
+      isRuntimeDisconnected: overrides.isRuntimeDisconnected,
       refreshQuitState: overrides.refreshQuitState,
+      holdPendingLaunchOnQuit: overrides.holdPendingLaunchOnQuit,
+      resumePendingLaunchAfterCancelledQuit: overrides.resumePendingLaunchAfterCancelledQuit,
+      forwardPendingLaunchOnExit: overrides.forwardPendingLaunchOnExit,
       requireCleanBackendShutdown: overrides.requireCleanBackendShutdown,
       onQuitError: overrides.onQuitError,
       handleDisconnectedQuit: overrides.handleDisconnectedQuit,
@@ -461,7 +469,8 @@ describe('installAppLifecycle', () => {
     // Default confirmClose resolves 'quit'; a normal quit goes through the confirm gate first,
     // then the real Electron re-issues before-quit once requestQuit's quit() lands.
     const beforeExit = vi.fn()
-    const { app, tray, shutdownBackends, quit } = setup({ beforeExit })
+    const forwardPendingLaunchOnExit = vi.fn()
+    const { app, tray, shutdownBackends, quit } = setup({ beforeExit, forwardPendingLaunchOnExit })
 
     const event = app.emit('before-quit')
     expect(event.defaultPrevented).toBe(true)
@@ -478,7 +487,8 @@ describe('installAppLifecycle', () => {
     expect(shutdownBackends).toHaveBeenCalledTimes(1)
     expect(tray?.destroy).toHaveBeenCalledTimes(1)
     expect(app.exit).toHaveBeenCalledWith(0)
-    expect(beforeExit).toHaveBeenCalledOnce()
+    expect(beforeExit).toHaveBeenCalledWith(true)
+    expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(true)
     expect(beforeExit.mock.invocationCallOrder[0]).toBeLessThan(
       app.exit.mock.invocationCallOrder[0]
     )
@@ -896,6 +906,48 @@ describe('installAppLifecycle', () => {
     }
   )
 
+  it.each(['preflight', 'final'] as const)(
+    'offers a safe exit on a disconnected %s revision conflict, only with consent',
+    async (stage) => {
+      const flushSessionPersistence = vi.fn(
+        async () => 'conflict' as RendererSessionPersistenceFlushOutcome
+      )
+      if (stage === 'final') flushSessionPersistence.mockResolvedValueOnce('completed')
+      const confirmClose = vi
+        .fn()
+        .mockResolvedValueOnce('cancel')
+        .mockResolvedValueOnce('force-quit')
+      const forwardPendingLaunchOnExit = vi.fn()
+      const resumePendingLaunchAfterCancelledQuit = vi.fn()
+      const { app, closeOpts, shutdownBackends, abortQuitPreparation, quit } = setup({
+        isRuntimeDisconnected: () => true,
+        resumePendingLaunchAfterCancelledQuit,
+        flushSessionPersistence,
+        confirmClose,
+        forwardPendingLaunchOnExit
+      })
+      closeOpts[0].requestQuit()
+      app.emit('before-quit')
+      await flush()
+      expect(abortQuitPreparation).toHaveBeenCalledWith('conflict')
+      expect(confirmClose).toHaveBeenCalledWith('persistence-failed', [])
+      expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce()
+      expect(forwardPendingLaunchOnExit).not.toHaveBeenCalled()
+      expect(shutdownBackends).not.toHaveBeenCalled()
+      expect(app.exit).not.toHaveBeenCalled()
+      closeOpts[0].requestQuit()
+      app.emit('before-quit')
+      await flush()
+      expect(quit).toHaveBeenCalledTimes(3)
+      app.emit('before-quit')
+      await flush()
+      expect(shutdownBackends).toHaveBeenCalledOnce()
+      expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce()
+      expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(false)
+      expect(app.exit).toHaveBeenCalledWith(0)
+    }
+  )
+
   it('keeps the app open when the renderer reports an unresolved Session revision conflict', async () => {
     const flushSessionPersistence = vi.fn(async () => 'conflict' as const)
     const {
@@ -994,9 +1046,16 @@ describe('installAppLifecycle', () => {
   )
 
   it('retries an ordinary quit after the user chooses to retry saving', async () => {
-    const confirmClose = vi.fn(async () => 'retry' as never)
-    const { app, closeOpts, quit } = setup({
-      flushSessionPersistence: vi.fn(async () => 'timeout' as const),
+    const confirmClose = vi.fn(async (): Promise<CloseConfirmChoice> => 'retry')
+    const resumePendingLaunchAfterCancelledQuit = vi.fn()
+    const forwardPendingLaunchOnExit = vi.fn()
+    const { app, closeOpts, quit, abortQuitPreparation } = setup({
+      flushSessionPersistence: vi
+        .fn<() => Promise<RendererSessionPersistenceFlushOutcome>>()
+        .mockResolvedValueOnce('timeout')
+        .mockResolvedValue('completed'),
+      resumePendingLaunchAfterCancelledQuit,
+      forwardPendingLaunchOnExit,
       confirmClose
     })
     closeOpts[0].requestQuit()
@@ -1008,6 +1067,14 @@ describe('installAppLifecycle', () => {
     expect(confirmClose).toHaveBeenCalledWith('persistence-failed', [])
     expect(quit).toHaveBeenCalledTimes(2)
     expect(app.exit).not.toHaveBeenCalled()
+    expect(abortQuitPreparation).toHaveBeenCalledOnce()
+    expect(forwardPendingLaunchOnExit).not.toHaveBeenCalled()
+
+    app.emit('before-quit')
+    await flush()
+    expect(resumePendingLaunchAfterCancelledQuit).not.toHaveBeenCalled()
+    expect(forwardPendingLaunchOnExit).toHaveBeenCalledExactlyOnceWith(true)
+    expect(app.exit).toHaveBeenCalledWith(0)
   })
 
   it.each(['timeout', 'renderer-failed'] as const)(
@@ -2049,6 +2116,25 @@ it('awaits authoritative work before the confirmation and refuses a failed inspe
   await vi.waitFor(() => expect(h.confirmClose).toHaveBeenCalledOnce())
 })
 
+it('holds a launch during inspection and returns it after cancelled quit confirmation', async () => {
+  const holdPendingLaunchOnQuit = vi.fn()
+  const resumePendingLaunchAfterCancelledQuit = vi.fn()
+  const refreshQuitState = vi.fn(async () => false)
+  const h = setup({
+    holdPendingLaunchOnQuit,
+    resumePendingLaunchAfterCancelledQuit,
+    refreshQuitState,
+    confirmClose: async () => 'cancel'
+  })
+  h.app.emit('before-quit')
+  expect(holdPendingLaunchOnQuit).toHaveBeenCalledBefore(refreshQuitState)
+  await vi.waitFor(() => expect(h.quit).toHaveBeenCalledOnce())
+  expect(resumePendingLaunchAfterCancelledQuit).not.toHaveBeenCalled()
+  h.app.emit('before-quit')
+  await vi.waitFor(() => expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce())
+  expect(h.app.exit).not.toHaveBeenCalled()
+})
+
 const replayQuitSynchronously = (h: Harness): void => {
   h.quit.mockImplementation(() => {
     // Reproduce Electron's synchronous reentry, with a cap so a regression fails without hanging.
@@ -2210,6 +2296,28 @@ it('bounds an ordinary exit handoff already in flight when system shutdown arriv
   expect(h.quit).toHaveBeenCalledOnce()
 })
 
+it('gives an admitted native update its own budget and still yields to system shutdown', async () => {
+  vi.useFakeTimers()
+  try {
+    const run = vi.fn(() => new Promise<void>(() => {}))
+    const h = setup({
+      beforeExit: async () => ({ run, timeoutMs: 60_000 }),
+      systemShutdownTimeoutMs: 20
+    })
+    replayQuitSynchronously(h)
+    h.closeOpts[0].requestQuit(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(run).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(h.app.exit).not.toHaveBeenCalled()
+    h.onSystemShutdown()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(h.app.exit).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('refreshes authoritative work before preparing system shutdown', async () => {
   const refreshQuitState = vi.fn(async () => true)
   const prepareForQuit = vi.fn(async () => {
@@ -2304,7 +2412,9 @@ it.each(['quit', 'cancel'] as const)(
       observedWholeService ? ('completed' as const) : ('scope-changed' as const)
     )
     const onQuitError = vi.fn()
+    const resumePendingLaunchAfterCancelledQuit = vi.fn()
     const h = setup({
+      resumePendingLaunchAfterCancelledQuit,
       requireCleanBackendShutdown: true,
       refreshQuitState: async () => {
         const changed = wholeService !== observedWholeService
@@ -2335,10 +2445,12 @@ it.each(['quit', 'cancel'] as const)(
     if (choice === 'quit') {
       await vi.waitFor(() => expect(h.app.exit).toHaveBeenCalledOnce())
       expect(prepareForQuit).toHaveBeenCalledTimes(2)
+      expect(resumePendingLaunchAfterCancelledQuit).not.toHaveBeenCalled()
     } else {
       expect(h.shutdownBackends).not.toHaveBeenCalled()
       expect(h.app.exit).not.toHaveBeenCalled()
       expect(prepareForQuit).toHaveBeenCalledOnce()
+      expect(resumePendingLaunchAfterCancelledQuit).toHaveBeenCalledOnce()
     }
   }
 )

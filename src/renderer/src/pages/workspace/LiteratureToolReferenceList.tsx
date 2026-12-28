@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronRight, TriangleAlert } from 'lucide-react'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import type { ArtifactLiteratureReference } from '../../../../shared/artifact-literature'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { isCollectionOnlyChange, useLiteratureChanges } from '../literature/public/events'
 import { ArtifactLiteratureDetailDialog } from './ArtifactLiteratureDetailDialog'
@@ -72,12 +72,12 @@ const ReferenceList = ({ itemIds }: { itemIds: string[] }): React.JSX.Element =>
       {itemIds.length === 0 ? null : !result ? (
         <p className="py-1 text-xs text-text-200">{t('Loading references…')}</p>
       ) : !result.items ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           icon={TriangleAlert}
           description={t('Could not load references.')}
-          primaryButton={{ label: t('Retry'), onClick: refresh }}
+          actions={{ primary: { label: t('Retry'), onClick: refresh } }}
         />
       ) : (
         <>

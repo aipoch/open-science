@@ -2,6 +2,7 @@
 import { act, createRef, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { registerBlockingOverlay } from './overlay-layer'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from './resizable'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -26,12 +27,12 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, 'offsetLeft', 'get').mockImplementation(function (
     this: HTMLElement
   ) {
-    return this.id === 'right' || this.hasAttribute('data-separator') ? 500 : 0
+    return this.id.endsWith('right') || this.hasAttribute('data-separator') ? 500 : 0
   })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement
   ) {
-    const x = this.id === 'right' || this.hasAttribute('data-separator') ? 500 : 0
+    const x = this.id.endsWith('right') || this.hasAttribute('data-separator') ? 500 : 0
     return new DOMRect(x, 0, this.hasAttribute('data-separator') ? 1 : 500, 800)
   })
   container = document.createElement('div')
@@ -128,13 +129,65 @@ it('ignores background divider hover while an inline preview is expanded as a mo
   const dialog = document.createElement('section')
   dialog.setAttribute('role', 'dialog')
   dialog.setAttribute('aria-modal', 'true')
-  await act(async () => container.querySelector('#right')!.appendChild(dialog))
+  let unregister: (() => void) | undefined
+  await act(async () => {
+    container.querySelector('#right')!.appendChild(dialog)
+    unregister = registerBlockingOverlay({ element: dialog, inlineModal: true })
+  })
   await act(async () => hoverDivider())
   expect(container.querySelector('[data-separator]')?.getAttribute('data-separator')).not.toBe(
     'hover'
   )
 
-  await act(async () => dialog.removeAttribute('aria-modal'))
+  await act(async () => unregister?.())
   await act(async () => hoverDivider())
   expect(container.querySelector('[data-separator]')?.getAttribute('data-separator')).toBe('hover')
+})
+
+it('does not scan descendants for child or data-state mutations inside panels', async () => {
+  await act(async () => renderPanels())
+  const group = container.querySelector<HTMLElement>('[data-group]')!
+  const querySelector = vi.spyOn(group, 'querySelector')
+  querySelector.mockClear()
+
+  const content = document.createElement('div')
+  content.setAttribute('data-state', 'open')
+  await act(async () => container.querySelector('#left')!.appendChild(content))
+  await act(async () => content.setAttribute('data-state', 'closed'))
+
+  expect(querySelector).not.toHaveBeenCalled()
+  await act(async () => hoverDivider())
+  expect(container.querySelector('[data-separator]')?.getAttribute('data-separator')).toBe('hover')
+})
+
+it('keeps a nested group inside an active inline modal interactive while blocking the outer group', async () => {
+  await act(async () =>
+    root.render(
+      <ResizablePanelGroup orientation="horizontal">
+        <ResizablePanel id="left" defaultSize="50%" />
+        <ResizableHandle />
+        <ResizablePanel id="right" defaultSize="50%">
+          <div id="inline-modal" role="dialog" aria-modal="true">
+            <ResizablePanelGroup id="nested-group" orientation="horizontal">
+              <ResizablePanel id="nested-left" defaultSize="50%" />
+              <ResizableHandle />
+              <ResizablePanel id="nested-right" defaultSize="50%" />
+            </ResizablePanelGroup>
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    )
+  )
+  const modal = container.querySelector<HTMLElement>('#inline-modal')!
+  let unregister: (() => void) | undefined
+  await act(async () => {
+    unregister = registerBlockingOverlay({ element: modal, inlineModal: true })
+  })
+
+  await act(async () => hoverDivider())
+  const separators = container.querySelectorAll('[data-separator]')
+  expect(separators[0]?.getAttribute('data-separator')).not.toBe('hover')
+  expect(separators[1]?.getAttribute('data-separator')).toBe('hover')
+
+  await act(async () => unregister?.())
 })

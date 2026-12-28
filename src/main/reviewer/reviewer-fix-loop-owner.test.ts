@@ -47,7 +47,8 @@ vi.mock('./correction-context', () => ({
   ReviewerCorrectionContextChangedError: class extends Error {}
 }))
 
-const { runReviewerFixLoop } = await import('./reviewer-fix-loop-owner')
+const { runReviewerFixLoop, settleFailedReviewerFixLoop } =
+  await import('./reviewer-fix-loop-owner')
 
 const session = (messages: PersistedChatSession['messages']): PersistedChatSession => ({
   id: 'session-1',
@@ -158,6 +159,63 @@ describe('reviewer fix-loop owner', () => {
         status: 'complete'
       }
     ])
+  })
+
+  it('projects aborted findings across the interrupted chain without replacing saved resolutions', async () => {
+    const resolved = { ...openCheck, id: 'checked', resolution: 'resolved' as const }
+    const source = review(openCheck.reviewId, [resolved, openCheck])
+    const nextCheck = { ...openCheck, id: 'next-finding', reviewId: 'next-review' }
+    const next: ReviewWithChecks = {
+      ...review(nextCheck.reviewId, [nextCheck]),
+      submittedChecks: [
+        {
+          kind: 'tracked',
+          submissionIndex: 0,
+          sourceFindingId: openCheck.id,
+          dispositionOutcome: 'still_open',
+          sourceCheck: openCheck,
+          assessment: null
+        }
+      ]
+    }
+    const unrelated = review('another-review', [
+      { ...openCheck, id: 'other-finding', reviewId: 'another-review' }
+    ])
+    const commitFindingDispositions = vi.fn().mockRejectedValue(new Error('storage unavailable'))
+    const result = await settleFailedReviewerFixLoop({
+      review: source,
+      knownReviews: new Map([[source.id, source]]),
+      initialChecks: [openCheck],
+      reviewRepository: {
+        getReviewsForProjectSession: vi.fn().mockResolvedValue([unrelated, next, source]),
+        commitFindingDispositions
+      } as unknown as ReviewRepository,
+      abortSignal: AbortSignal.abort(),
+      error: new Error('fix loop interrupted')
+    })
+
+    expect(commitFindingDispositions).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({
+        sourceFindingId: nextCheck.id,
+        onlyIfOpen: true,
+        trigger: 'aborted'
+      }),
+      expect.objectContaining({
+        sourceFindingId: openCheck.id,
+        onlyIfOpen: true,
+        trigger: 'aborted'
+      })
+    ])
+    expect(result.persisted).toBe(false)
+    expect(result.updates.map((candidate) => candidate.id)).toEqual([next.id, source.id])
+    expect(result.updates[1]?.checks[0]).toEqual(resolved)
+    expect(result.updates[1]?.checks[1]).toMatchObject({
+      resolution: 'unaddressed',
+      unaddressedTrigger: 'aborted'
+    })
+    expect(result.updates[0]?.submittedChecks?.[0]).toMatchObject({
+      sourceCheck: { resolution: 'unaddressed', unaddressedTrigger: 'aborted' }
+    })
   })
 
   it('does not send a correction when cancellation arrives during the durable session load', async () => {
@@ -313,6 +371,37 @@ describe('reviewer fix-loop owner', () => {
       expect(repository.commitFindingDispositions).not.toHaveBeenCalled()
     }
   )
+
+  it('revalidates the source segment under admission while retaining the correction id', async () => {
+    const before = session([initialMessage])
+    const getSession = vi.fn(async () => before)
+    const repository = {
+      commitFindingDispositions: vi.fn(),
+      getReviewsForProjectSession: vi.fn().mockResolvedValue([])
+    } as unknown as ReviewRepository
+    mocks.getActiveConversationContext.mockImplementation((_graph, promptMessageId) => ({
+      promptMessageId,
+      agentFrameId: 'frame',
+      messageBranchId: 'branch',
+      runtimeSegmentId: 'reviewed'
+    }))
+    const admitted = vi.fn()
+    mocks.sendApplicationPrompt.mockImplementationOnce(async (_request, _attribution, options) => {
+      admitted(await options.onPromptAdmitted())
+      throw new Error('Stop after admission')
+    })
+    await runReviewerFixLoop(makeOptions(getSession, repository))
+    const request = mocks.sendApplicationPrompt.mock.calls[0][0]
+    expect(admitted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptMessageId: request.provenanceContext.promptMessageId,
+        originMessageId: 'originating-user',
+        agentFrameId: 'frame',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'reviewed'
+      })
+    )
+  })
 
   it('waits through stale and unrelated durable messages for the exact correction response', async () => {
     const before = session([initialMessage])

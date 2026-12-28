@@ -485,5 +485,6 @@
   },
   "consumerModules": ["session_persistence"],
   "capabilityOverlays": ["e2e_delegation", "e2e_regressions", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Version allocation and replay now compose parameterized SQL with Prisma at runtime. Retain full CI validation until the expanded dependency boundary is reviewed."
 }

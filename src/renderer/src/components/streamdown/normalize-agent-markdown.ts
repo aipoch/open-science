@@ -98,9 +98,39 @@ const normalizeGfmAlerts = (markdown: string): string => {
   return output + replaceGfmAlerts(markdown.slice(proseStart))
 }
 
+const replaceLatexDelimitersInProse = (markdown: string): string =>
+  markdown
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_match, formula: string) => `$$${formula}$$`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_match, formula: string) => `$${formula}$`)
+
+const replaceLatexDelimiters = (markdown: string): string => {
+  let output = ''
+  let proseStart = 0
+  for (const match of markdown.matchAll(/`+[^`]*`+|\[((?:\\.|[^\]])*)\]\([^)]*\)/g)) {
+    output += replaceLatexDelimitersInProse(markdown.slice(proseStart, match.index)) + match[0]
+    proseStart = match.index + match[0].length
+  }
+  return output + replaceLatexDelimitersInProse(markdown.slice(proseStart))
+}
+
+const normalizeLatexDelimiters = (markdown: string): string => {
+  const tracker = createMarkdownFenceScanner()
+  let proseStart = 0
+  let output = ''
+  for (const match of markdown.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const line = match[0]
+    if (!line) continue
+    if (tracker.feed(line.replace(/\r?\n$/, ''))) {
+      output += replaceLatexDelimiters(markdown.slice(proseStart, match.index)) + line
+      proseStart = match.index + line.length
+    }
+  }
+  return output + replaceLatexDelimiters(markdown.slice(proseStart))
+}
+
 /** Normalize agent markdown before Streamdown parses it. */
 const normalizeAgentMarkdown = (markdown: string): string =>
-  normalizeMermaidBlocks(normalizeGfmAlerts(markdown))
+  normalizeLatexDelimiters(normalizeMermaidBlocks(normalizeGfmAlerts(markdown)))
 
 const ALERT_HEADER_LINE = /^>\s*\[![A-Z]+\]\s*\r?$/i
 const BARE_QUOTE_LINE = /^>\r?$/
@@ -172,6 +202,18 @@ const widenPastMermaidOpener = (markdown: string, boundary: number): number => {
   return markdown.lastIndexOf('\n', opener - 1) + 1
 }
 
+const widenPastLatexOpener = (markdown: string, boundary: number): number => {
+  const source = markdown.slice(0, boundary)
+  const openers = new Map<'[' | '(', number>()
+  for (const match of source.matchAll(/\\(\[|\]|\(|\))/g)) {
+    const delimiter = match[1]
+    if (delimiter === '[' || delimiter === '(') openers.set(delimiter, match.index)
+    else openers.delete(delimiter === ']' ? '[' : '(')
+  }
+  const lastOpener = [...openers.values()].sort((a, b) => b - a)[0]
+  return lastOpener === undefined ? boundary : markdown.lastIndexOf('\n', lastOpener - 1) + 1
+}
+
 // Incremental counterpart of the boundary scan for append-only streaming. The base split point
 // is the last blank-line block boundary (alert bodies are consecutive non-empty `>` lines, so
 // only a fence can span a blank line), widened to a fixpoint for the two constructs that reach
@@ -229,7 +271,10 @@ const createNormalizationBoundaryFinder = (): ((markdown: string) => number) => 
 
     let widened = baseBoundary
     while (widened > 0) {
-      const next = widenPastAlert(markdown, widenPastMermaidOpener(markdown, widened))
+      const next = widenPastAlert(
+        markdown,
+        widenPastLatexOpener(markdown, widenPastMermaidOpener(markdown, widened))
+      )
       if (next === widened) return widened
       widened = next
     }
@@ -283,5 +328,6 @@ export {
   createAgentMarkdownNormalizer,
   normalizeAgentMarkdown,
   normalizeGfmAlerts,
+  normalizeLatexDelimiters,
   normalizeMermaidChart
 }

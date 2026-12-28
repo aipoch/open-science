@@ -30,8 +30,10 @@ const ready: SessionReproducibilityBatch = {
   targets: [{ ...target, status: 'queued' }]
 }
 
-it('pins the selected version, requires preflight and keeps the running batch on reopen', async () => {
+it('checks the scoped Artifact snapshot and keeps the running batch when the index becomes incomplete', async () => {
   let batch: SessionReproducibilityBatch | undefined
+  let sessionIndexComplete = true
+  const repairIndex = vi.fn().mockResolvedValue(undefined)
   const command = vi.fn(async (request: SessionReproducibilityCommand) => {
     if (request.action === 'prepare') batch = structuredClone(ready)
     if (request.action === 'start')
@@ -51,9 +53,11 @@ it('pins the selected version, requires preflight and keeps the running batch on
   ;(window as unknown as { api: unknown }).api = {
     artifacts: { sessionReproducibility: command },
     projectFiles: {
-      getOverview: vi.fn().mockResolvedValue({ isIndexComplete: true }),
+      getOverview: async ({ sessionId }: { sessionId?: string }) => ({
+        isIndexComplete: sessionId === session.id && sessionIndexComplete
+      }),
       readExportFiles,
-      repairIndex: vi.fn()
+      repairIndex
     }
   }
   const container = document.createElement('div')
@@ -66,6 +70,7 @@ it('pins the selected version, requires preflight and keeps the running batch on
     await act(async () =>
       root.render(<SessionReproducibilityDialog session={session} onClose={onClose} />)
     )
+    expect(repairIndex).not.toHaveBeenCalled()
     await act(async () => fireEvent.click(button('Check readiness')))
     expect(command).toHaveBeenCalledWith({
       projectId: 'p',
@@ -82,12 +87,16 @@ it('pins the selected version, requires preflight and keeps the running batch on
     })
     await act(async () => root.render(<SessionReproducibilityDialog onClose={onClose} />))
     expect(command.mock.calls.some(([request]) => request.action === 'cancel')).toBe(false)
-    readExportFiles.mockRejectedValueOnce(new Error('index unavailable'))
+    sessionIndexComplete = false
     await act(async () =>
       root.render(<SessionReproducibilityDialog session={session} onClose={onClose} />)
     )
     expect(document.body.textContent).toContain('Checking…')
-    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Session checks could not be loaded or started. Reopen this dialog to retry.'
+    )
+    expect(repairIndex).toHaveBeenCalledExactlyOnceWith({ projectId: session.projectId })
+    expect(readExportFiles).toHaveBeenCalledTimes(1)
     expect(button('Cancel').disabled).toBe(false)
     await act(async () => fireEvent.click(button('Cancel')))
     expect(command).toHaveBeenLastCalledWith({

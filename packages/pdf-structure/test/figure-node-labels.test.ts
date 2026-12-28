@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { pdfTableSourceItemsSchema } from '../src/result'
 
 const { nativeNodeFigureLabels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-node-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/node-labels.mjs')).href
 )
 
 // Three framed nodes and a complete, independently typeset annotation packet.

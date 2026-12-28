@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
 import { allocateDelegateNames } from './delegated-work-admission'
 import { currentAttempt, sameSession } from './delegated-work-record-invariants'
 import type {
@@ -214,7 +216,7 @@ const createInMemoryDelegatedWorkRecords = (input: {
       state.questionRequests.push(structuredClone({ ...request, sequence }))
       return 'admitted'
     },
-    async updateQuestionDraft(requestId, draftAnswers, questionIndex) {
+    async updateQuestionDraft(requestId, draftAnswers, questionIndex, expectedDraft) {
       const index = state.questionRequests.findIndex((request) => request.requestId === requestId)
       const request = state.questionRequests[index]
       if (!request || request.status !== 'pending') {
@@ -228,6 +230,12 @@ const createInMemoryDelegatedWorkRecords = (input: {
           'authorization',
           'delegated question branch is inactive'
         )
+      }
+      if (
+        request.draftQuestionIndex !== expectedDraft?.draftQuestionIndex ||
+        !isDeepStrictEqual(request.draftAnswers, expectedDraft.draftAnswers)
+      ) {
+        throw new ApplicationCommandError('edit-conflict', 'Delegated question draft changed.')
       }
       state.questionRequests[index] = {
         ...request,
@@ -250,6 +258,7 @@ const createInMemoryDelegatedWorkRecords = (input: {
         !previous ||
         previous.id !== input.previousAttemptId ||
         previous.status === 'running' ||
+        (input.taskResponse && child.messageBranchId !== request.sourceMessageBranchId) ||
         state.rootBranchId !== request.rootBranchId ||
         !state.originMessageIds.includes(request.rootOriginMessageId)
       ) {
@@ -266,6 +275,7 @@ const createInMemoryDelegatedWorkRecords = (input: {
       ) {
         throw new DurableDelegatedWorkError('conflict', 'duplicate question continuation identity')
       }
+      input.assertTaskCurrent?.()
       child.attempts.push({
         id: input.attemptId,
         initiatingTurnMessageId: input.initiatingTurnMessageId,
@@ -288,7 +298,8 @@ const createInMemoryDelegatedWorkRecords = (input: {
         draftAnswers: structuredClone(input.answers),
         answers: structuredClone(input.answers),
         respondedAt: input.startedAt,
-        continuationAttemptId: input.attemptId
+        continuationAttemptId: input.attemptId,
+        ...(input.taskResponse ? { taskResponse: input.taskResponse } : {})
       }
     },
     async cancelQuestions(frameId, endedAt, reason) {

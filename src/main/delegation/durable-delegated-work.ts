@@ -1,3 +1,8 @@
+import {
+  notebookExecutionIntent,
+  markNotebookExecutionIntent,
+  type NotebookExecutionIntent
+} from '../notebook/execution-intent'
 import { randomUUID } from 'node:crypto'
 
 import type { AcpAgentRuntimeUpdate } from '../../shared/acp'
@@ -101,6 +106,7 @@ const createDurableDelegatedWork = (
   const turnIdentity = (session: SessionKey, messageId: string): string =>
     `${session.projectId}\u0000${session.sessionId}\u0000${messageId}`
   const assertTurnOpen = async (caller: AuthenticatedDelegateCaller): Promise<void> => {
+    notebookExecutionIntent(caller)?.assertExecutable()
     const { session, originMessageId: messageId, rootExecutionId } = caller
     if (cancelledTurns.has(`${turnIdentity(session, messageId)}\u0000${rootExecutionId ?? ''}`)) {
       throw new DurableDelegatedWorkError(
@@ -130,6 +136,7 @@ const createDurableDelegatedWork = (
     options.resolveSpecialistReference,
     options.validateInput
   )
+  const attemptIntents = new Map<string, WeakRef<NotebookExecutionIntent>>()
   const running = new Map<
     string,
     {
@@ -157,13 +164,17 @@ const createDurableDelegatedWork = (
     task = child.task,
     continuation = false,
     executionBackendClaim?: DelegateExecutionBackendClaim,
-    permissionPrompts?: 'none'
+    permissionPrompts?: 'none',
+    executionIntent?: NotebookExecutionIntent,
+    delegateBatchId?: string
   ): Readonly<{
     completion: Promise<void>
     established: Promise<void>
     accepted: Promise<DelegateMessageAcceptanceEvidence>
   }> => {
     const attempt = currentAttempt(child)
+    executionIntent ??= attemptIntents.get(child.attempts.at(-2)?.id ?? '')?.deref()
+    if (executionIntent) attemptIntents.set(attempt.id, new WeakRef(executionIntent))
     const runtimeSegmentId = createId('runtime')
     let handle: ReturnType<DelegateExecution['run']> | undefined
     let resolveHandle!: (value: ReturnType<DelegateExecution['run']>) => void
@@ -240,6 +251,7 @@ const createDurableDelegatedWork = (
           frameId: child.frameId,
           attemptId: attempt.id,
           runtimeSegmentId,
+          ...(delegateBatchId ? { delegateBatchId } : {}),
           executionModel: attempt.executionModel!,
           ...(executionBackendClaim ? { executionBackend: executionBackendClaim.backend } : {}),
           task,
@@ -257,6 +269,8 @@ const createDurableDelegatedWork = (
           continuation,
           turn: turnLifecycle.create(startedContext, true)
         }
+        executionIntent?.assertExecutable()
+        if (executionIntent) markNotebookExecutionIntent(executionInput, executionIntent)
         handle = options.execution.run(executionInput, slotId)
         resolveHandle(handle)
         markEstablished()
@@ -372,7 +386,7 @@ const createDurableDelegatedWork = (
           runtimeSegmentId: createId('runtime')
         }
         const lifecycle = turnLifecycle.create(pendingContext, false)
-        return (await deliveryHandle).sendMessage(message.text, {
+        const turn = {
           ...lifecycle,
           async begin() {
             context = await options.records.startPendingTurn(
@@ -384,7 +398,11 @@ const createDurableDelegatedWork = (
             )
             await lifecycle.begin?.()
           }
-        })
+        }
+        const messageIntent = notebookExecutionIntent(message) ?? executionIntent
+        messageIntent?.assertExecutable()
+        if (messageIntent) markNotebookExecutionIntent(turn, messageIntent)
+        return (await deliveryHandle).sendMessage(message.text, turn)
       },
       async setPermissionProfile(profile) {
         await (await deliveryHandle).setPermissionProfile(profile)
@@ -444,6 +462,7 @@ const createDurableDelegatedWork = (
       throw new DurableDelegatedWorkError('capacity', toErrorMessage(error))
     }
     const attemptId = createId('attempt')
+    let continuationClaim: DelegateExecutionBackendClaim | undefined
     const command: DurableMessageCommand = { ...draft, continuationAttemptId: attemptId }
     let committed = false
     const abort = async (
@@ -470,10 +489,12 @@ const createDurableDelegatedWork = (
           ])
         }
       } finally {
+        await continuationClaim?.release().catch(() => undefined)
         await reservation.releaseAll()
       }
     }
     try {
+      continuationClaim = await options.certifyBackend?.({ snapshot: executionModel })
       await assertTurnOpen(caller)
       await options.records.continueChild({
         frameId: child.frameId,
@@ -508,8 +529,9 @@ const createDurableDelegatedWork = (
             reservation.slotIds[0],
             command.text.trim(),
             true,
-            undefined,
-            caller.permissionPrompts
+            continuationClaim,
+            caller.permissionPrompts,
+            notebookExecutionIntent(caller)
           ),
         abort
       }
@@ -556,8 +578,19 @@ const createDurableDelegatedWork = (
       const active = running.get(frameId)
       if (active?.attemptId === attemptId) await active.completion
     },
-    launchContinuation: ({ child, session, reservation, message }) => {
-      launch(child, session, reservation, reservation.slotIds[0], message, true)
+    launchContinuation: (input) => {
+      const { child, session, reservation, message } = input
+      launch(
+        child,
+        session,
+        reservation,
+        reservation.slotIds[0],
+        message,
+        true,
+        undefined,
+        undefined,
+        notebookExecutionIntent(input)
+      )
     }
   })
 
@@ -740,6 +773,7 @@ const createDurableDelegatedWork = (
     requestOrRequests: DurableDelegateRequest | readonly DurableDelegateRequest[],
     delegateOptions: Readonly<{ wait?: boolean; timeoutSeconds?: number }>
   ): Promise<DurableDelegateOutcome> => {
+    notebookExecutionIntent(caller)?.assertExecutable()
     const admissionGeneration = stopGeneration
     if (
       delegateOptions.timeoutSeconds !== undefined &&
@@ -800,6 +834,10 @@ const createDurableDelegatedWork = (
     const executionModel = executionModelAdmission.snapshot
     let admissions: ReturnType<typeof admissionPolicy.buildChildren>
     try {
+      // Probe once per batch, before creating durable children. The lease retains the
+      // same backend object for all subsequent Attempt claims.
+      const certified = await options.certifyBackend?.(executionModelAdmission)
+      await certified?.release()
       admissions = admissionPolicy.buildChildren(
         requests,
         resolvedAgents,
@@ -885,7 +923,9 @@ const createDurableDelegatedWork = (
         child.task,
         false,
         claims[index],
-        caller.permissionPrompts
+        caller.permissionPrompts,
+        notebookExecutionIntent(caller),
+        admissions.length > 1 ? admissions[0].attemptId : undefined
       )
     )
     const completions = launches.map(({ completion }) => completion)
@@ -1014,8 +1054,8 @@ const createDurableDelegatedWork = (
     async rootPermissionRequests(session) {
       return permissionOwner.requests(session)
     },
-    async respondToPermission(session, response) {
-      await permissionOwner.respond(session, response)
+    async respondToPermission(session, response, decision) {
+      await permissionOwner.respond(session, response, decision)
     },
     async setPermissionProfile(session, profile) {
       const snapshot = await options.records.snapshot()

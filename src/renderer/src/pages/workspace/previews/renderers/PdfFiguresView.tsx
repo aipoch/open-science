@@ -14,8 +14,8 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { ErrorNotice } from '@/components/error-notice'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
+import { Alert, AlertHelp } from '@/components/ui/alert'
 import { DownloadProgressLine } from '@/components/DownloadProgressLine'
 import {
   ImageIcon,
@@ -630,7 +630,7 @@ const CandidateDetails = ({
         </p>
       ) : null}
       {hasIssues ? (
-        <p className="text-xs text-status-warning-foreground">
+        <p className="text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground">
           {hasTable && !showImage && hasUnassigned
             ? t('Some text could not be placed in the table. Review it below before copying.')
             : t('Check extracted content against the original PDF.')}
@@ -1058,9 +1058,10 @@ export const PdfFiguresView = ({
           <TooltipContent>{t('PDF analysis options')}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <PopoverContent
+      <PopoverPanel
         align="end"
-        className="w-60 space-y-3 border border-border bg-popover p-3 text-popover-foreground"
+        className="w-60"
+        bodyClassName="space-y-3 p-3"
         aria-label={t('PDF analysis options')}
       >
         <div className="flex items-center justify-between gap-3">
@@ -1077,7 +1078,7 @@ export const PdfFiguresView = ({
           <RefreshCw className="size-3.5" aria-hidden="true" />
           {t('Analyze again')}
         </Button>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
   const progressTrack = (
@@ -1181,7 +1182,8 @@ export const PdfFiguresView = ({
         </header>
       ) : null}
       {error && !busy ? (
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           className="m-4 w-auto shrink-0"
           title={cleanupBlocked ? t('PDF analysis is blocked') : t('PDF extraction is unavailable')}
@@ -1194,22 +1196,22 @@ export const PdfFiguresView = ({
                   'PDF analysis could not continue. Check the local model installation and try again.'
                 )
           }
-          help={{
-            whyLabel: t('Extraction progress'),
-            why: t('Extracted {{completed}} / {{total}} pages', {
+        >
+          <AlertHelp
+            whyLabel={t('Extraction progress')}
+            why={t('Extracted {{completed}} / {{total}} pages', {
               completed: results.length,
               total: pageCount
-            }),
-            howLabel: t('Remaining pages'),
-            how: t('Pages not yet attempted: {{remaining}}', { remaining: pageCount - completed })
-          }}
-          tone="amber"
-        />
+            })}
+            howLabel={t('Remaining pages')}
+            how={t('Pages not yet attempted: {{remaining}}', { remaining: pageCount - completed })}
+          />
+        </Alert>
       ) : null}
       {failed.length ? (
         <p
           role="status"
-          className="border-b border-border-200 px-5 py-2 text-xs text-status-warning-foreground"
+          className="border-b border-border-200 px-5 py-2 text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground"
         >
           {t('Could not extract pages: {{pages}}', { pages: failed.join(', ') })}
         </p>

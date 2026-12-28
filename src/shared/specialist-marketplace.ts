@@ -128,11 +128,13 @@ export type GetMarketplaceReleaseRequest = {
 }
 
 export type PrepareMarketplaceInstallRequest = GetMarketplaceReleaseRequest & {
+  progressId?: string
   selectedSkillIds: readonly string[]
   selectedConnectorIds: readonly string[]
 }
 
 export type MarketplaceDownloadProgress = GetMarketplaceReleaseRequest & {
+  progressId?: string
   transferred: number
   total: number
   percent: number

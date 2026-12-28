@@ -6,10 +6,10 @@ const { anonymousNativeFractionCell } = await import(
   pathToFileURL(resolve('test/fixtures/open-native-fraction-cell.mjs')).href
 )
 const { reviewFinalNativeTableSources } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 const { nativePageTextPacketInventory, nativeWholeCellInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 it('retains a flattened stacked fraction without changing its original owners or image geometry', () => {

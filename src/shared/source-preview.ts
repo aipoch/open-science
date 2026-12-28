@@ -17,18 +17,12 @@ type SourcePreviewLoadBase = {
 
 type SourcePreviewLoadState =
   | (SourcePreviewLoadBase & { phase: 'loading' })
-  | (SourcePreviewLoadBase & {
-      phase: 'loaded'
-      httpStatusCode: number
-      httpStatusText: string
-    })
+  | (SourcePreviewLoadBase & { phase: 'loaded' })
   | (SourcePreviewLoadBase & {
       phase: 'failed'
-      failure: 'blocked' | 'certificate' | 'http' | 'network'
+      failure: 'blocked' | 'certificate' | 'network' | 'process-gone' | 'navigation-blocked'
       errorCode?: number
       errorDescription?: string
-      httpStatusCode?: number
-      httpStatusText?: string
     })
 
 const parseHttpsSourceUrl = (value: string): URL | undefined => {
@@ -55,3 +49,5 @@ export type {
   SourcePreviewContextMenuRequest,
   SourcePreviewNavigationBlocked
 }
+
+export type SourceLinkMetadata = { title?: string; description?: string; imageUrl?: string }

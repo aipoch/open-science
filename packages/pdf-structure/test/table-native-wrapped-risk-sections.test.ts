@@ -1,9 +1,7 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = {
   table: {
     id: string
@@ -82,7 +80,7 @@ it('keeps both wrapped risk ratio section titles separate from their measured re
 })
 
 const { recoverClinicalCountSections } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it.each(['ratio heading', 'native closure', 'independent section', 'probability ownership'])(
   'declines wrapped ratio sections without %s',

@@ -11,9 +11,11 @@ import { useTranslation } from 'react-i18next'
 import type { PdfNativeAnnotationImportProgress } from '../../../../../shared/pdf-annotations'
 import type { UploadTransferProgress, UploadedAttachment } from '../../../../../shared/uploads'
 import { stageUploadFile as stageComposerFile } from '@/lib/upload-transfer'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { LiteratureDuplicatePolicyField } from './LiteratureDuplicatePolicyField'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 type Row = {
   file: File
@@ -48,6 +50,7 @@ export function LiteraturePdfBatchImportDialog({
     files.map((file) => ({ file, draft: createDraft(file), checked: true, status: 'pending' }))
   )
   const rowsRef = useRef(rows.map((row) => ({ ...row })))
+  const teamMatches = useTeamIdentifierLookup(rows.flatMap((row) => row.draft.identifiers ?? []))
   const [policy, setPolicy] = useState<LiteratureDuplicatePolicy>('reuse')
   const [reading, setReading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -470,6 +473,14 @@ export function LiteraturePdfBatchImportDialog({
                 )}
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-sm font-medium">{row.draft.title}</p>
+                  {(() => {
+                    const match = teamMatchForIdentifiers(teamMatches, row.draft.identifiers ?? [])
+                    return match ? (
+                      <div className="mt-1">
+                        <TeamLibraryBadge match={match} />
+                      </div>
+                    ) : null
+                  })()}
                   <p className="break-all text-xs text-muted-foreground">{row.file.name}</p>
                 </div>
                 <span className="shrink-0 text-xs text-muted-foreground">
@@ -477,7 +488,7 @@ export function LiteraturePdfBatchImportDialog({
                 </span>
               </div>
               {row.nativeAnnotations && row.nativeAnnotations.unsupportedCount > 0 ? (
-                <p className="pl-7 text-xs text-status-warning-foreground">
+                <p className="pl-7 text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground">
                   {t('Unsupported native annotations: {{count}}', {
                     count: row.nativeAnnotations.unsupportedCount
                   })}
@@ -488,7 +499,7 @@ export function LiteraturePdfBatchImportDialog({
                   {row.metadataNotice}
                 </p>
               ) : null}
-              {row.error ? <LiteratureErrorNotice title={row.error} /> : null}
+              {row.error ? <LiteratureAlert title={row.error} /> : null}
             </li>
           ))}
         </ul>

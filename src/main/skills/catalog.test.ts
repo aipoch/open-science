@@ -1,6 +1,16 @@
 import { SpecialistStorageFixture } from '../../../test/specialist-fixtures'
 import { configureTestElectronHost } from '../../../test/runtime-host'
-import { chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,7 +34,12 @@ import { SettingsRepository } from '../settings/repository'
 import { SettingsDocumentStore } from '../settings/document-store'
 import { SkillCatalogModule } from './catalog'
 import * as skillExport from './export'
-import { marketplaceContentDigest, type MarketplacePackage } from '../skill-marketplace/package'
+import {
+  marketplaceContentDigest,
+  type MarketplacePackage,
+  type SubscribedMarketplacePackage
+} from '../skill-marketplace/package'
+import { policyForSkillMarketplaceEntry } from '../skill-marketplace/installation'
 import { createHash } from 'node:crypto'
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -142,6 +157,7 @@ describe('SkillCatalogModule', () => {
         ...(scenario === 'explicit chip control' ? { selectedSkillIds: [skillId] } : {})
       })
       try {
+        specialist.beginReload()
         await prepare()
         await expect(
           loadSkillDocument(
@@ -262,6 +278,24 @@ describe('SkillCatalogModule', () => {
     expect(settingsMutation).toHaveBeenCalledExactlyOnceWith(expect.any(Function))
     settingsMutation.mockRestore()
     expect(await initial.body('personal-example')).toContain('Updated')
+  })
+
+  it('reserves a normalized name for only the first installable entry in a catalog', async () => {
+    const catalog = await createCatalog()
+    const entry = {
+      ...marketplaceEntry,
+      sourceId: 'github-source',
+      sourceKind: 'github' as const,
+      skillName: 'shared-task'
+    }
+    expect(
+      await catalog.marketplaceInstallations([
+        { ...entry, id: 'blocked/task', installable: false },
+        { ...entry, id: 'one/task' },
+        { ...entry, id: 'two/task' },
+        { ...entry, id: 'three/task', skillName: 'other-task' }
+      ])
+    ).toEqual({ 'two/task': { kind: 'conflict', reason: 'name-taken' } })
   })
 
   it('projects name conflicts without hashing absent Marketplace entries', async () => {
@@ -1380,6 +1414,64 @@ describe('SkillCatalogModule', () => {
     ])
   })
 
+  it('offers the film scene Skill from the same CodeBuddy projection used for explicit loading', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'film-skill-'))
+    roots.push(storageRoot)
+    const bundle = join(storageRoot, 'bundle')
+    const resources = join(process.cwd(), 'resources', 'skills')
+    const scene = (await new SkillRegistry(resources).list()).find((s) => s.id === '3d-assets')!
+    await cp(scene.sourceDir, join(bundle, scene.id), { recursive: true })
+    await writeFile(join(bundle, 'manifest.json'), JSON.stringify({ skills: [scene] }))
+    const catalog = new SkillCatalogModule({
+      storageRoot,
+      repository: new SettingsRepository(storageRoot),
+      skillRegistry: new SkillRegistry(bundle)
+    })
+    const root = join(storageRoot, 'codebuddy', 'skill-runtime')
+    await catalog.createSkill({ name: 'my-scene', description: 'Test scene.', body: 'Scene' })
+    const config = join(root, '.claude')
+    await catalog.materializeSkills(config, [], new Set(), { directoryLayout: 'agent-facing' })
+    try {
+      const candidates = await catalog.codeBuddySkillCatalog(root)
+      expect(candidates.map((s) => s.name)).toEqual(['3d-assets', 'my-scene'])
+      expect(candidates[0].path).toBe(join(config, 'skills', scene.name, 'SKILL.md'))
+      const owner = new AcpTurnSkillOwner({
+        skills: {
+          needForceLoad: (ids) => catalog.skillsNeedingForceLoad(ids),
+          namesForIds: (ids) => catalog.skillNudgeNamesForIds(ids)
+        },
+        requestSkillsReload: vi.fn()
+      })
+      const turn = await owner.authorize({ selectedSkillIds: [scene.id] })
+      try {
+        const selectSkills = vi.fn(async () => [])
+        const prepared = await turn.prepareProvider({
+          frameworkId: 'codebuddy',
+          promptText: '/3D Assets Create a scene.',
+          selectionText: 'Create a scene.',
+          codebuddy: { root, selectorAvailable: true, selectSkills }
+        })
+        expect(selectSkills).not.toHaveBeenCalled()
+        expect(prepared.skillActivityInputs).toEqual([
+          { name: scene.name, path: candidates[0].path }
+        ])
+        expect(prepared.skillScopeGuidance).toContain('references/film-frames.md')
+      } finally {
+        turn.close('completed')
+      }
+      await expect(
+        readFile(join(config, 'skills', scene.name, 'references', 'film-frames.md'), 'utf8')
+      ).resolves.toMatch(/\S/)
+      await catalog.setSkillEnabled({ id: scene.id, enabled: false })
+      expect((await catalog.codeBuddySkillCatalog(root)).map((s) => s.name)).toEqual(['my-scene'])
+      expect(await catalog.codeBuddySkillCatalog(root, [], [])).toEqual([])
+    } finally {
+      await catalog.materializeSkills(config, [scene.id, 'personal-my-scene'], new Set(), {
+        directoryLayout: 'agent-facing'
+      })
+    }
+  })
+
   it('reads CodeBuddy selector candidates only from its isolated Skill projection', async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'settings-codebuddy-catalog-'))
     const bundleRoot = await mkdtemp(join(tmpdir(), 'settings-codebuddy-bundle-'))
@@ -1802,4 +1894,89 @@ it('keeps host usage labels in previews and rechecks the opaque revision under t
   expect(
     JSON.parse(await readFile(join(directory, '.specialist-package.json'), 'utf8')).ownerIds
   ).toEqual(['owner-without-profile'])
+})
+
+it('isolates subscribed source receipts per source and flags cross-source collisions as name-taken', async () => {
+  const catalog = await createCatalog()
+  const filesV1 = [
+    {
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: shared-skill\ndescription: Subscribed\n---\nv1\n')
+    }
+  ]
+  const filesV2 = [
+    {
+      relativePath: 'SKILL.md',
+      content: Buffer.from('---\nname: shared-skill\ndescription: Subscribed\n---\nv2\n')
+    }
+  ]
+  const entrySourceA = {
+    ...marketplaceEntry,
+    id: 'owner/repo/shared-skill',
+    remoteId: 'owner/repo/shared-skill',
+    skillName: 'shared-skill',
+    sourceId: 'github-source-a',
+    sourceKind: 'github' as const,
+    sourceName: 'Source A',
+    version: '1.0.0'
+  }
+  const entrySourceB = {
+    ...entrySourceA,
+    sourceId: 'skillhub-source-b',
+    sourceName: 'Source B',
+    version: '1.0.0'
+  }
+  const pkgV1: SubscribedMarketplacePackage = {
+    files: filesV1,
+    receipt: {
+      sourceId: entrySourceA.sourceId,
+      remoteId: entrySourceA.remoteId,
+      id: 'shared-skill',
+      version: '1.0.0',
+      descriptorSha256: 'a'.repeat(64),
+      contentSha256: marketplaceContentDigest(filesV1)
+    },
+    policy: policyForSkillMarketplaceEntry(entrySourceA)
+  }
+  expect(await catalog.installMarketplace(pkgV1, null)).toMatchObject({
+    id: 'imported-shared-skill',
+    status: 'imported'
+  })
+
+  // Same source offering v2 updates cleanly; different source reports name-taken conflict.
+  const projections = await catalog.marketplaceInstallations([
+    { ...entrySourceA, version: '2.0.0' },
+    entrySourceB
+  ])
+  expect(projections['owner/repo/shared-skill']).toMatchObject({
+    kind: 'conflict',
+    reason: 'name-taken',
+    localSkillId: 'imported-shared-skill'
+  })
+  const sameSourceProjection = await catalog.marketplaceInstallations([
+    { ...entrySourceA, version: '2.0.0' }
+  ])
+  expect(sameSourceProjection['owner/repo/shared-skill']).toMatchObject({
+    kind: 'installed',
+    version: '1.0.0',
+    canUpdate: true,
+    localSkillId: 'imported-shared-skill'
+  })
+
+  const pkgV2: SubscribedMarketplacePackage = {
+    files: filesV2,
+    receipt: {
+      sourceId: entrySourceA.sourceId,
+      remoteId: entrySourceA.remoteId,
+      id: 'shared-skill',
+      version: '2.0.0',
+      descriptorSha256: 'b'.repeat(64),
+      contentSha256: marketplaceContentDigest(filesV2)
+    },
+    policy: policyForSkillMarketplaceEntry(entrySourceA)
+  }
+  expect(await catalog.installMarketplace(pkgV2, '1.0.0')).toMatchObject({
+    id: 'imported-shared-skill',
+    status: 'updated'
+  })
 })

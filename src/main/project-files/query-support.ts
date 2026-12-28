@@ -445,9 +445,9 @@ const countAuthoritativeFiles = async (
 const getAuthoritativeOverviewCounts = async (
   client: ProjectFilesClient,
   projectId: string,
-  search: NormalizedSearch | undefined
+  query: Pick<AuthoritativeCatalogQuery, 'source' | 'sessionId' | 'search'>
 ): Promise<[number, number, number, number]> => {
-  const predicates = authoritativeCatalogPredicates({ search })
+  const predicates = authoritativeCatalogPredicates(query)
   const rows = await client.$queryRaw<AuthoritativeOverviewCounts[]>(Prisma.sql`
     ${authoritativeCatalogCte([projectId])}
     SELECT

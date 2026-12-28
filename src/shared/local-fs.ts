@@ -3,6 +3,12 @@
 // No I/O here: everything is pure and directly unit-testable. Main-process I/O lives in
 // src/main/local-fs/, the renderer talks to it via window.api.localFs.
 
+export class NotebookFolderPermissionsChangedError extends Error {
+  constructor() {
+    super('Folder permissions changed during startup. Retry the Notebook cell.')
+  }
+}
+
 // A single entry returned by a local directory listing (files and directories).
 export type LocalDirEntry = {
   name: string
@@ -57,15 +63,30 @@ export type GrantedLocalRoot = {
   // The Agent input resolver snapshots files from read-only roots and exposes source paths only for
   // read/write roots.
   access: GrantedLocalRootAccess
+  // Runtime-only projection. A shared grant can be used by both native and WSL2 processes.
+  notebookAccess?: 'protected' | 'startup' | 'standard' | 'system' | 'unknown' | 'wsl'
+  wslAccess?: 'startup' | 'system' | 'unknown'
+  writeRestriction?: { unverifiedSessionIds: string[]; pending?: boolean }
 }
 
 export type GrantedLocalRootAccess = 'ro' | 'rw'
 
 // IPC request shapes for the granted-root channels (local-fs:*); shared so preload, main, and the
 // renderer agree on the payloads.
-export type GrantLocalRootRequest = { path: string; access: GrantedLocalRootAccess }
-export type SetGrantedLocalRootAccessRequest = { id: string; access: GrantedLocalRootAccess }
-export type RemoveGrantedLocalRootRequest = { id: string }
+// Null means the user saw an ungranted folder. Older clients omit the snapshot entirely.
+export type FolderGrantSnapshot = Pick<GrantedLocalRoot, 'path' | 'id' | 'access'>
+export const FOLDER_ACCESS_CHANGED = 'FOLDER_ACCESS_CHANGED'
+export type GrantLocalRootRequest = {
+  path: string
+  access: GrantedLocalRootAccess
+  expected?: FolderGrantSnapshot | null
+}
+export type SetGrantedLocalRootAccessRequest = {
+  id: string
+  access: GrantedLocalRootAccess
+  expected?: FolderGrantSnapshot
+}
+export type RemoveGrantedLocalRootRequest = { id: string; expected?: FolderGrantSnapshot }
 
 // Max directory entries returned by a single listDir before truncation kicks in. Keeps the
 // renderer responsive on huge directories (e.g. node_modules).
@@ -168,8 +189,10 @@ export const describeLocalListingError = (
     return { summary: 'Enter an absolute path, starting at /.' }
   if (/invalid characters/i.test(message))
     return { summary: 'That path contains invalid characters.' }
-  // Unrecognized failure: keep the raw text rather than inventing a reason, minus the IPC wrapper.
   const unwrapped = message.replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, '')
+  if (/^DesktopRuntime(?:Disconnected|WriteNotSubmitted)Error:/.test(unwrapped))
+    return { summary: 'Local service connection lost' }
+  // Unrecognized failure: keep the raw text rather than inventing a reason, minus the IPC wrapper.
   return { summary: unwrapped || 'Could not open that folder.' }
 }
 
@@ -249,6 +272,31 @@ export const sameLocalDirectory = (a: string, b: string, platform: string): bool
   const right = withoutTrailingSeparators(b, platform)
   if (!isWindowsLocalPath(left, platform)) return left === right
   return left.replace(/\//g, '\\').toLowerCase() === right.replace(/\//g, '\\').toLowerCase()
+}
+
+const directoryPrefix = (value: string, platform: string): string => {
+  const normalized = platform === 'win32' ? value.toLowerCase().replace(/\\/g, '/') : value
+  return normalized.replace(/\/+$/, '') + '/'
+}
+
+export const localDirectoryContains = (parent: string, path: string, platform: string): boolean =>
+  directoryPrefix(path, platform).startsWith(directoryPrefix(parent, platform))
+
+export const effectiveLocalRoot = (
+  path: string,
+  roots: readonly GrantedLocalRoot[],
+  platform: string
+): GrantedLocalRoot | undefined => {
+  let best: GrantedLocalRoot | undefined
+  for (const root of roots) {
+    if (!localDirectoryContains(root.path, path, platform)) continue
+    if (
+      !best ||
+      (best.access !== root.access ? root.access === 'rw' : root.path.length > best.path.length)
+    )
+      best = root
+  }
+  return best
 }
 
 export const parentLocalPath = (path: string, platform: string): string => {

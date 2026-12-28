@@ -1,8 +1,53 @@
-import type { CustomReasoningEffortTransport, ModelReasoningEffort } from './types'
+import type {
+  CustomReasoningEffortTransport,
+  ModelProtocol,
+  ModelReasoningEffort,
+  ReasoningCapability
+} from './types'
 
-const isMiniMaxM31Model = (vendorId: string | undefined, model: string | undefined): boolean =>
+const isAlwaysThinkingMiniMaxModel = (
+  vendorId: string | undefined,
+  model: string | undefined
+): boolean =>
   vendorId === 'minimax' &&
-  (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M3.1-Flash-Preview')
+  (model === 'MiniMax-M4' ||
+    model === 'MiniMax-M3.1-Flash' ||
+    model === 'MiniMax-M3.1-Flash-Preview')
+
+const canDisableClaudeThinking = (
+  vendorId: string | undefined,
+  model: string | undefined
+): boolean =>
+  vendorId === 'anthropic' &&
+  /^claude-(?:opus-(?:4-[5-8]|5)|sonnet-(?:4-[5-6]|5))(?:\[1m\]|-\d{8})?$/.test(model ?? '')
+
+/** Only official routes can override the effort values declared for the session. */
+export function resolveCompactionReasoningEffort({
+  protocol,
+  vendorId,
+  model,
+  lowestEffort,
+  catalogCapability
+}: {
+  protocol: ModelProtocol
+  vendorId?: string
+  model: string
+  lowestEffort?: ModelReasoningEffort
+  catalogCapability?: ReasoningCapability
+}): ModelReasoningEffort | undefined {
+  if (isAlwaysThinkingMiniMaxModel(vendorId, model)) return 'low'
+  if (
+    vendorId === 'deepseek' ||
+    vendorId === 'xiaomimimo' ||
+    (vendorId === 'minimax' && protocol !== 'responses') ||
+    (vendorId === 'openrouter' &&
+      catalogCapability?.supported &&
+      catalogCapability.values.includes('none')) ||
+    (protocol === 'messages' && canDisableClaudeThinking(vendorId, model))
+  )
+    return 'none'
+  return lowestEffort
+}
 
 export type ChatReasoningTransport = {
   reasoningEffort?: ModelReasoningEffort
@@ -38,8 +83,8 @@ export const resolveChatReasoningTransport = (
   }
 
   if (transport === 'minimax') {
-    if (isMiniMaxM31Model(vendorId, model)) {
-      // M3.1 always thinks. Auxiliary callers requesting no thinking use its lowest tier;
+    if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
+      // These models always think. Auxiliary callers requesting no thinking use the lowest tier;
       // sending `none` or disabled thinking would fail with HTTP 400.
       // https://platform.minimax.io/docs/api-reference/text-openai-api
       return {
@@ -74,18 +119,13 @@ export const resolveMessagesReasoningTransport = (
   effort: ModelReasoningEffort,
   customTransport?: CustomReasoningEffortTransport
 ): MessagesReasoningTransport => {
-  if (isMiniMaxM31Model(vendorId, model)) {
+  if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
     return {
       thinking: { type: 'adaptive' },
       outputConfig: { effort: effort === 'none' ? 'low' : effort }
     }
   }
-  // Known Claude models that allow disabling thinking. Unknown / always-on models keep
-  // their declared lowest effort instead of receiving an unsupported disable request.
-  const disableClaudeThinking =
-    vendorId === 'anthropic' &&
-    /^claude-(?:opus-(?:4-[5-8]|5)|sonnet-(?:4-[5-6]|5))(?:\[1m\]|-\d{8})?$/.test(model ?? '')
-  if (effort === 'none' || (effort === 'low' && disableClaudeThinking)) {
+  if (effort === 'none' || (effort === 'low' && canDisableClaudeThinking(vendorId, model))) {
     return { thinking: { type: 'disabled' } }
   }
   return vendorId === 'minimax' || customTransport === 'minimax'
@@ -98,5 +138,7 @@ export const resolveResponsesReasoningTransport = (
   model: string | undefined,
   effort: ModelReasoningEffort
 ): { reasoning: { effort: ModelReasoningEffort } } => ({
-  reasoning: { effort: effort === 'none' && isMiniMaxM31Model(vendorId, model) ? 'low' : effort }
+  reasoning: {
+    effort: effort === 'none' && isAlwaysThinkingMiniMaxModel(vendorId, model) ? 'low' : effort
+  }
 })

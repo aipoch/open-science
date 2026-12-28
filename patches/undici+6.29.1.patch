@@ -1,0 +1,26 @@
+diff --git a/node_modules/undici/lib/dispatcher/client-h1.js b/node_modules/undici/lib/dispatcher/client-h1.js
+--- a/node_modules/undici/lib/dispatcher/client-h1.js
++++ b/node_modules/undici/lib/dispatcher/client-h1.js
+@@ -303,4 +303,3 @@
+   finish () {
+     assert(currentParser === null)
+     assert(this.ptr != null)
+-    assert(!this.paused)
+@@ -310,1 +309,17 @@
++    // Backport nodejs/undici#5474: drain buffered bytes before signalling EOF.
++    if (this.paused) {
++      let data
++      do {
++        llhttp.llhttp_resume(this.ptr)
++        this.paused = false
++        data = this.socket.read() || EMPTY_BUF
++        this.execute(data)
++      } while (this.paused && data.length > 0)
++
++      if (this.paused) {
++        llhttp.llhttp_resume(this.ptr)
++        this.paused = false
++      }
++    }
++
+     let ret

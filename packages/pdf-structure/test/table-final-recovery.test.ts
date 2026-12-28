@@ -11,16 +11,16 @@ const {
   recoverRuledBottomBoundaryCrop,
   recoverWideTableBottomCrop,
   recoverCompleteTerminalSourceRowCrop
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { rebaseTableCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 const {
   recoverUnassignedStubSpans,
   recoverUnassignedSlashScoreRows,
   recoverUnassignedBracketIntervalRows,
   recoverUnassignedRepeatedGroupLabels
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/cell-text.mjs')).href)
 
 it('stops a padded crop at an explicit ruled bottom before following prose', () => {
   const table = model(3, [0, 20, 40, 60])
@@ -537,7 +537,7 @@ it('splits a wide bracket confidence run by its five x lanes', () => {
 })
 
 const { recoverThresholdSweepGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/record-grid.mjs')).href
 )
 const item = (
   text: string,

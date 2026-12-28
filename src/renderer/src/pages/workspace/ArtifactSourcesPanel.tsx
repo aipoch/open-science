@@ -4,6 +4,7 @@ import { Check, Eye, LoaderCircle, SlidersHorizontal } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -230,6 +231,9 @@ const ArtifactSourcesPanel = ({
                   {(styles ?? []).map((style) => (
                     <SelectItem key={style.id} value={style.id}>
                       {style.title}
+                      {style.source === 'team' ? (
+                        <Badge variant="outline">{t('Team')}</Badge>
+                      ) : null}
                     </SelectItem>
                   ))}
                 </SelectContent>

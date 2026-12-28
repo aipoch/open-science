@@ -5,15 +5,12 @@ const { anonymousRasterSubcaptions, anonymousDualApiRaster } = await import(
   pathToFileURL(resolve('test/fixtures/ordered-raster-subcaptions.mjs')).href
 )
 const { nativeOrderedRasterSubcaptionCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-ordered-raster-subcaptions.mjs'))
-    .href
+  pathToFileURL(resolve('resources/figure/native/ordered-raster-subcaptions.mjs')).href
 )
 const { nativePageTextPacketInventory, nativePageTextPacketInventoryWithDualApiCertificate } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { attachNativeDualApiEvidence, matchNativeFigureRenderContext } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 const { addAnonymousUnclaimedFigureGlyph } = await import(
   pathToFileURL(resolve('test/fixtures/closed-save-figure.mjs')).href

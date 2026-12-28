@@ -1,10 +1,62 @@
+import { extname } from 'node:path'
 import type { NotebookRunDocument } from '../../shared/notebook'
 import type {
   PackageExcludedFile,
   PackageSelectableFile,
   SessionPackageInventoryEntry
 } from '../../shared/session-package'
-import type { PackageRecords } from './records-contract'
+import { legacyUploadFilename, toSafeUploadFilename } from '../uploads/storage-helpers'
+import type { NativeRow, PackageRecords } from './records-contract'
+
+// A legacy upload may have lost Unicode in its staged name, including a -2 ... -100
+// collision counter. Only restore a safe original that explains the recorded name.
+const uploadDisplayName = (row: NativeRow): string => {
+  const stored = String(row.filename)
+  const original = row.originalFilename
+  if (typeof original !== 'string' || !/[^\p{ASCII}]/u.test(original) || original === stored)
+    return stored
+  const name = original.normalize('NFC')
+  if (toSafeUploadFilename(name) !== name) return stored
+  const legacy = legacyUploadFilename(original)
+  const extension = extname(legacy)
+  const stem = legacy.slice(0, legacy.length - extension.length)
+  if (stored === legacy) return name
+  if (stored.startsWith(stem) && stored.endsWith(extension)) {
+    const suffix = stored.slice(stem.length, stored.length - extension.length)
+    if (/^-(?:[2-9]|[1-9]\d|100)$/.test(suffix)) return name
+  }
+  return stored
+}
+
+// Manifest validation and forwarding must still use the original version filename and storage key.
+export const packageFilesForDisplay = <T extends PackageExcludedFile>(
+  records: { tables: Pick<PackageRecords['tables'], 'UploadVersion'> },
+  files: readonly T[]
+): T[] => {
+  if (!files.length) return []
+  const names = new Map(
+    records.tables.UploadVersion.map((row) => [row.contentStorageKey, uploadDisplayName(row)])
+  )
+  // An excluded Notebook copy has its own storage key. Only use the display name
+  // when all originals matching the validated project, stored name and size agree.
+  const copyKey = (file: T): string =>
+    JSON.stringify([file.storageKey.split('/')[1], file.filename, file.sizeBytes])
+  const copies = new Map<string, string | null>()
+  if (files.some((file) => isNotebookInputCopy(file.storageKey))) {
+    for (const file of files) {
+      if (isNotebookInputCopy(file.storageKey)) continue
+      const key = copyKey(file)
+      const name = names.get(file.storageKey) ?? file.filename
+      copies.set(key, copies.has(key) && copies.get(key) !== name ? null : name)
+    }
+  }
+  return files.map((file) => {
+    const filename = isNotebookInputCopy(file.storageKey)
+      ? copies.get(copyKey(file))
+      : names.get(file.storageKey)
+    return filename && filename !== file.filename ? { ...file, filename } : file
+  })
+}
 
 // Only immutable file payloads are optional. Metadata, snapshots and their integrity checks remain
 // required even when the user chooses not to share an Artifact's content.
@@ -29,7 +81,7 @@ export const selectablePackageFiles = (
     if (typeof name === 'string') add(inputUsers, input.inputFileVersionId, name)
   }
   for (const version of versions)
-    add(descendants, version.basedOnVersionId, String(version.filename))
+    add(descendants, version.basedOnVersionId, uploadDisplayName(version))
   for (const review of records.tables.Review) {
     const scope = JSON.parse(String(review.scope))
     for (const id of new Set([

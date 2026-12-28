@@ -4,8 +4,14 @@ import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { processBirthIdentity } from '../../src/main/process-birth-identity'
 import { DelegatedProcessOwnership } from '../../src/main/delegation/process-ownership'
-import { acquireRuntimeDirectorySync } from '../../src/main/runtime-ownership'
-import { isRuntimeProcessAlive } from '../../src/main/runtime-stop-confirmation'
+import {
+  acquireRuntimeDirectorySync,
+  RuntimeOwnershipConflict
+} from '../../src/main/runtime-ownership'
+import {
+  isRuntimeProcessAlive,
+  waitForRuntimeStopped
+} from '../../src/main/runtime-stop-confirmation'
 
 type CapturedProcess = { pid: number; birthToken: string }
 export type CapturedFixtureProcess = CapturedProcess & { child: ChildProcess }
@@ -21,8 +27,8 @@ export type CapturedFixtureAgent = CapturedProcess & { receiptId: string }
 export type CapturedFixtureRoot = Readonly<{
   path: string
   canonicalRoot: string
-  dev: number
-  ino: number
+  dev: bigint
+  ino: bigint
 }>
 
 const capturedRoots = new WeakSet<CapturedFixtureRoot>()
@@ -31,7 +37,8 @@ const capturedRoots = new WeakSet<CapturedFixtureRoot>()
 export async function captureFixtureRoot(root: string): Promise<CapturedFixtureRoot> {
   if (!isAbsolute(root) || resolve(root, '..') === resolve(root))
     throw new Error('Fixture cleanup requires its own private temporary root.')
-  const metadata = await lstat(root)
+  // Windows file IDs can differ only in bits lost by Number conversion.
+  const metadata = await lstat(root, { bigint: true })
   if (!metadata.isDirectory() || metadata.isSymbolicLink())
     throw new Error('Fixture cleanup root must be a real directory, not a symbolic link.')
   const target = Object.freeze({
@@ -50,7 +57,7 @@ export async function makeCapturedFixtureDirectoriesWritable(
 ): Promise<void> {
   if (!target || !capturedRoots.has(target))
     throw new Error('Fixture cleanup root was not captured by this fixture.')
-  const root = await lstat(target.path)
+  const root = await lstat(target.path, { bigint: true })
   if (
     root.isSymbolicLink() ||
     !root.isDirectory() ||
@@ -62,7 +69,7 @@ export async function makeCapturedFixtureDirectoriesWritable(
   // Windows deletion uses ACL/read-only handling, not POSIX directory write/search bits.
   if (process.platform === 'win32') return
   const visit = async (path: string): Promise<void> => {
-    const metadata = await lstat(path)
+    const metadata = await lstat(path, { bigint: true })
     if (metadata.isSymbolicLink() || !metadata.isDirectory()) return
     const canonical = await realpath(path)
     const within = relative(target.canonicalRoot, canonical)
@@ -75,10 +82,10 @@ export async function makeCapturedFixtureDirectoriesWritable(
       constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0)
     )
     try {
-      const opened = await directory.stat()
+      const opened = await directory.stat({ bigint: true })
       if (!opened.isDirectory() || opened.dev !== metadata.dev || opened.ino !== metadata.ino)
         throw new Error('Fixture cleanup directory identity changed; preserve the root.')
-      await directory.chmod((opened.mode & 0o7777) | 0o300)
+      await directory.chmod((Number(opened.mode) & 0o7777) | 0o300)
       for (const entry of await readdir(path, { withFileTypes: true }))
         if (entry.isDirectory() && !entry.isSymbolicLink()) await visit(join(path, entry.name))
     } finally {
@@ -159,7 +166,10 @@ export async function cleanupObservedFixtureService(
   const lease = acquireRuntimeDirectorySync(observed.configRoot)
   try {
     for (const namespace of ['main-agent-process-ownership', 'delegation-process-ownership']) {
-      if (new DelegatedProcessOwnership(observed.configRoot, namespace).receipts().length)
+      const ownership = new DelegatedProcessOwnership(observed.configRoot, namespace)
+      // The dead service may leave receipts; recovery still requires real tree/Job proof.
+      await ownership.recover()
+      if (ownership.receipts().length)
         throw new Error(
           `Fixture agent ownership remains unresolved; preserve ${observed.configRoot}`
         )
@@ -230,7 +240,18 @@ export async function cleanupFixtureService(target: CapturedService | undefined)
   if (!target) return
   await cleanupCapturedProcess(target)
   // Prove release using the real lock. Never delete ownership records to make a test pass.
-  acquireRuntimeDirectorySync(target.configRoot).release()
+  try {
+    acquireRuntimeDirectorySync(target.configRoot).release()
+  } catch (error) {
+    if (process.platform !== 'win32' || !(error instanceof RuntimeOwnershipConflict)) throw error
+    // Windows can report process exit before the final SQLite lock is released.
+    const lease = await waitForRuntimeStopped({
+      ...target,
+      requireCleanExit: false,
+      timeoutMs: 3000
+    })
+    lease.release()
+  }
 }
 
 /** Persisted ownership, as well as birth identity, proves independently grouped agent leaders. */

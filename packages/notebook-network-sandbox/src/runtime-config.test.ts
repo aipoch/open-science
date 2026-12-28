@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const gateway = vi.hoisted(() => ({
@@ -126,7 +127,12 @@ describe('Notebook runtime configuration updates', () => {
       allowedDomains: [],
       deniedDomains: [],
       trustedPrivateDestinations: [
-        { hostname: 'lab.internal.example', port: 8443, approvedAddresses: ['10.32.0.7'] }
+        {
+          hostname: 'lab.internal.example',
+          protocol: 'http' as const,
+          port: 8443,
+          approvedAddresses: ['10.32.0.7']
+        }
       ]
     }
     const next = createRuntimeConfig({
@@ -136,7 +142,9 @@ describe('Notebook runtime configuration updates', () => {
     NotebookNetworkRuntime.updateConfig(next)
     dnsLookup.mockResolvedValue([{ address: '10.32.0.7', family: 4 }])
     const decide = vi.mocked(CommandGateway.open).mock.calls[0]![0].decide
-    await expect(decide('lab.internal.example', 8443)).resolves.toMatchObject({
+    await expect(
+      decide('lab.internal.example', 8443, 'block', undefined, 'http')
+    ).resolves.toMatchObject({
       allowed: true,
       address: '10.32.0.7'
     })
@@ -147,15 +155,17 @@ describe('Notebook runtime configuration updates', () => {
           resolve = done
         })
     )
-    const pending = decide('lab.internal.example', 8443)
+    const pending = decide('lab.internal.example', 8443, 'block', undefined, 'http')
     NotebookNetworkRuntime.updateConfig({ ...next, trustedPrivateDestinations: [] })
     resolve([{ address: '10.32.0.7', family: 4 }])
     await expect(pending).resolves.toMatchObject({ allowed: false })
-    await expect(decide('lab.internal.example', 8443)).resolves.toMatchObject({ allowed: false })
+    await expect(
+      decide('lab.internal.example', 8443, 'block', undefined, 'http')
+    ).resolves.toMatchObject({ allowed: false })
     expect(gateway.resetConnections).toHaveBeenCalledTimes(2)
   })
 
-  it('routes disabled overlapping domains through approval after a live policy update', async () => {
+  it('keeps HTTPS default access independent from obsolete domain groups', async () => {
     const policy = {
       allowedDomains: ['*.example.org'],
       askDomains: ['rest.example.org'],
@@ -165,7 +175,7 @@ describe('Notebook runtime configuration updates', () => {
       createRuntimeConfig({ resources: { root: '/resources' }, policy: value })
     NotebookNetworkRuntime.updateConfig(next(policy))
     const decide = vi.mocked(CommandGateway.open).mock.calls[0]![0].decide
-    await expect(decide('rest.example.org', 443)).resolves.toMatchObject({ allowed: false })
+    await expect(decide('rest.example.org', 443)).resolves.toMatchObject({ allowed: true })
     await expect(decide('www.example.org', 443)).resolves.toMatchObject({ allowed: true })
     NotebookNetworkRuntime.updateConfig(
       next({ ...policy, allowedDomains: ['*.example.org', 'rest.example.org'] })
@@ -615,7 +625,8 @@ describe('Notebook runtime configuration updates', () => {
     expect(windowsSupervisedLaunch).toHaveBeenCalledOnce()
     expect(windowsSupervisedLaunch).toHaveBeenCalledWith(
       expect.objectContaining({
-        windowsShellControlPipe: 'OpenScience.Shell.0123456789abcdef0123456789abcdef'
+        windowsShellControlPipe: 'OpenScience.Shell.0123456789abcdef0123456789abcdef',
+        ownershipRoot: 'C:\\ownership'
       })
     )
     await expect(wrapped.confirmProcessTreeTermination?.()).resolves.toBe(true)
@@ -650,6 +661,69 @@ describe('R admission launch protection', () => {
     vi.mocked(isWindowsProtectionConfigured).mockResolvedValue(true)
     vi.mocked(getWindowsRuntimeAccess).mockResolvedValue({ authorized: true, registered: true })
     await NotebookNetworkRuntime.initialize(config(['example.com']), async () => false)
+  })
+
+  it.each([false, true])(
+    'starts a kernel with its own gateway credentials during Windows Shell cleanup (protected: %s)',
+    async (protectedMode) => {
+      vi.mocked(isWindowsProtectionConfigured).mockResolvedValue(protectedMode)
+      const launch = { ...request(protectedMode), superviseProcessTree: true }
+      await NotebookNetworkRuntime.wrap({
+        ...launch,
+        executable: 'powershell.exe',
+        commandId: 'shell',
+        windowsProcessKind: 'shell'
+      })
+      const release = Promise.withResolvers<void>()
+      gateway.close.mockReturnValueOnce(release.promise)
+      const cleanup = NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: true
+      })
+      try {
+        const kernel = NotebookNetworkRuntime.wrap({ ...launch, windowsProcessKind: 'kernel' })
+        const launcher = protectedMode ? windowsLaunch : windowsSupervisedLaunch
+        await vi.waitFor(() => expect(launcher).toHaveBeenCalledTimes(2))
+        await kernel
+        expect(launcher).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            executable: 'Rscript.exe',
+            gatewayCredentials: { username: 'notebook-r-admission', password: expect.any(String) }
+          })
+        )
+      } finally {
+        release.resolve()
+        await cleanup
+      }
+    }
+  )
+
+  it('keeps the protected Shell trust file until the original Job is reaped', async () => {
+    const shell = await NotebookNetworkRuntime.wrap({
+      ...request(true),
+      executable: 'powershell.exe',
+      commandId: 'shell',
+      windowsProcessKind: 'shell'
+    })
+    const path = shell.env.SSL_CERT_FILE!
+    expect((await stat(path)).isFile()).toBe(true)
+    try {
+      const result = await NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: false,
+        processState: 'termination-unknown'
+      })
+      expect(result).toMatchObject({
+        processesTerminated: false,
+        networkClosed: true,
+        temporaryResourcesRemoved: false
+      })
+      expect((await stat(path)).isFile()).toBe(true)
+    } finally {
+      await NotebookNetworkRuntime.cleanupAfterCommand('shell', 'timeout', {
+        processesTerminated: true,
+        processState: 'started-and-reaped'
+      })
+    }
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('keeps the authenticated gateway for admitted standard R despite stale protected initialization', async () => {

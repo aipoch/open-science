@@ -39,6 +39,25 @@ const listSourceFiles = (directory: string): string[] =>
 const windowsRuntimeSignal =
   /['"]win32['"]|powershell|taskkill(?:\.exe)?|windowsHide|SystemRoot|WINDIR|USERPROFILE|ProgramFiles|LOCALAPPDATA|APPDATA/i
 
+it.each([
+  'src/main/update/installation-occupancy.ts',
+  'src/main/update/installation-protection.test.ts',
+  'packages/open-science/installation-startup.cjs',
+  '.github/workflows/update-occupancy.yml'
+])('selects the update occupancy gate for %s', (path) => {
+  expect(classifyChanges([{ path, status: 'modified' }]).lanes).toContain('update_occupancy_source')
+})
+
+it.each([
+  'src/main/update/downloader.ts',
+  'src/main/update/runtime-strategy.ts',
+  'src/main/update/windows-update-handoff.ts'
+])('keeps unrelated update code out of the occupancy gate for %s', (path) => {
+  expect(classifyChanges([{ path, status: 'modified' }]).lanes).not.toContain(
+    'update_occupancy_source'
+  )
+})
+
 describe('declared test evidence without source ownership', () => {
   const path = 'scripts/unowned-consumer.test.ts'
   const moduleManifest = {
@@ -313,6 +332,12 @@ describe('pull request change classification', () => {
         'docs/internal/pr-gate.md -> documentation'
       ])
     )
+  })
+
+  it('checks the glossary on German README edits', () => {
+    const plan = classifyChanges([{ path: 'docs/de/README.md', status: 'modified' }])
+
+    expect(plan.lanes).toEqual(['policy', 'docs', 'i18n'])
   })
 
   it.each([
@@ -950,9 +975,13 @@ describe('desktop E2E routing', () => {
     }
     expect(run('e2e_accessibility_macos')).toBe('npm run test:e2e:accessibility:signal')
     for (const files of Object.values(lanes)) expect(files.length).toBeGreaterThan(0)
-    // Windows mainline journeys/workspace follow the macOS script that owns each tagged spec.
-    const windowsFunctional = tagged.filter((path) => lanes.e2e_functional_macos.includes(path))
-    const windowsWorkspace = tagged.filter((path) => lanes.e2e_workspace_macos.includes(path))
+    // PR Windows jobs select by product journey tag, including tagged supplemental regressions.
+    const windowsFunctional = tagged.filter((path) =>
+      /@pr-mainline-(?:projects|notebook|windows)\b/.test(readFileSync(path, 'utf8'))
+    )
+    const windowsWorkspace = tagged.filter((path) =>
+      /@pr-mainline-(?:conversation|files)\b/.test(readFileSync(path, 'utf8'))
+    )
     expect([...windowsFunctional, ...windowsWorkspace].sort()).toEqual(tagged.sort())
     return {
       ...lanes,
@@ -963,6 +992,8 @@ describe('desktop E2E routing', () => {
 
   it.each([
     ['e2e/accessibility.spec.ts', ['e2e_accessibility_macos']],
+    ['e2e/composed-analysis.spec.ts', ['e2e_workspace_macos', 'e2e_workspace_windows']],
+    ['e2e/custom-provider-http.spec.ts', ['e2e_workspace_windows', 'e2e_regressions_macos']],
     ['e2e/desktop-runtime-recovery.spec.ts', ['e2e_regressions_macos']],
     ['e2e/delegation-resume.spec.ts', ['e2e_delegation_macos']],
     ['e2e/session-fork.spec.ts', ['e2e_functional_macos']],

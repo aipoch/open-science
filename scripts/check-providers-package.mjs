@@ -62,7 +62,7 @@ try {
     npm(['run', 'build'], source)
     npm(['run', 'typecheck'], source)
     // Upstream builds do not rerun unchanged upstream unit suites.
-    if (name === 'providers') npm(['test'], source)
+    if (name === 'providers' && !process.argv.includes('--skip-tests')) npm(['test'], source)
     const packed = JSON.parse(
       execFileSync(process.execPath, [npmCli, 'pack', '--json', '--pack-destination', work], {
         cwd: source,
@@ -131,16 +131,32 @@ for (const [entry, esm] of Object.entries({ '': providers, '/protocol': protocol
   const cjs = require('@aipoch/providers' + entry)
   for (const key of Object.keys(cjs)) assert.equal(cjs[key], (esm as Record<string, unknown>)[key])
 }
+const expectedReason: errors.ProviderErrorReason = 'model_not_found'
+const summarize: errors.SummarizeProviderError = () => undefined
+const errorResponse = new Response('Model is unavailable', {
+  status: 400,
+  headers: { 'x-request-id': 'installed-error' }
+})
+const errorEvidence: errors.UpstreamErrorDiagnostics = await errors.normalizeUpstreamError(
+  errorResponse,
+  new AbortController().signal,
+  summarize
+)
+assert.ok(errors.PROVIDER_ERROR_CODES.includes(expectedReason))
+assert.deepEqual(errorEvidence, { reason: expectedReason, requestId: 'installed-error' })
+assert.deepEqual(errors.providerRequestIdHeaders(errorResponse.headers), { 'x-request-id': 'installed-error' })
 for (const entry of ['/local', '/classification', '/providers', '/catalog', '/package.json', '/dist/client.js', '/src/provider-registry', '/provider-text-generation']) {
   assert.throws(() => require('@aipoch/providers' + entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
   await assert.rejects(import('@aipoch/providers' + entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 }
-for (const name of ['getVendorModelIds','getVendorModelContextWindow','resolveVendorApiEndpoints','vendorHasRegions','isVendorModelResponsesSupported','TYPESAFE_MODEL_ID']) assert.equal(Object.hasOwn(providers,name),false)
-for (const name of ['resolveMessagesUrl','resolveResponsesUrl']) assert.equal(Object.hasOwn(protocol,name),false)
+for (const name of ['getVendorModelIds','getVendorModelContextWindow','vendorHasRegions','isVendorModelResponsesSupported','TYPESAFE_MODEL_ID']) assert.equal(Object.hasOwn(providers,name),false)
+assert.equal(Object.hasOwn(protocol,'resolveResponsesUrl'),false)
 assert.deepEqual(Object.keys(protocol).filter(name=>/anthropic|openai/i.test(name)), [])
 assert.equal(providers.getOfficialVendor('openai')?.id, 'openai')
+assert.deepEqual(providers.resolveVendorApiEndpoints('openai'), ['responses'])
 assert.equal(transport.isSecureProviderUrl(new URL('http://example.test')), false)
 assert.equal(protocol.resolveChatCompletionsUrl({ baseUrl: 'https://example.test/proxy' }), 'https://example.test/proxy/v1/chat/completions')
+assert.equal(protocol.resolveMessagesUrl('https://example.test/proxy/v1/messages/?tenant=a'), 'https://example.test/proxy/v1/messages?tenant=a')
 assert.equal(protocol.convertResponsesRequest({body:{input:'Hello'}, model:'model'}).model, 'model')
 assert.deepEqual(protocol.normalizeChatCompletionsUsage({prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: {cached_tokens: 3}}), {inputTokens:7,cacheTokens:3,cachedReadTokens:3,cachedWriteTokens:0,outputTokens:2})
 const config: client.ProviderConfiguration = {id:'custom',textGeneration:{protocol:'chat-completions',url:'http://127.0.0.1:9090/v1/chat/completions'}}
@@ -192,8 +208,10 @@ const namespace = protocol.prepareNativeResponsesRequest({tools:[{type:'namespac
 assert.deepEqual(namespace.restore({type:'function_call',name:'tools__run'}),{type:'function_call',namespace:'tools',name:'run'})
 const models=await client.createProvider({id:'deepseek',key:'discovery-token',fetch:async(url,init)=>{assert.equal(url,'https://api.deepseek.com/v1/models');assert.equal(new Headers(init?.headers).get('authorization'),'Bearer discovery-token');return Response.json({data:[{id:'m'}]})}}).listModels()
 assert.deepEqual(models.models,['m'])
-const cancelledDiscovery = await client.createProvider({id:'deepseek',fetch:async()=>{throw new Error('Cancelled discovery sent a request')}}).listModels({signal:AbortSignal.abort(new Error('cancelled'))})
-assert.deepEqual(cancelledDiscovery,{ok:false,message:'cancelled'})
+let cancelledRequests = 0
+const cancelledDiscovery = await client.createProvider({id:'deepseek',key:'discovery-token',fetch:async()=>{cancelledRequests++;throw new Error('Cancelled discovery sent a request')}}).listModels({signal:AbortSignal.abort(new Error('cancelled'))})
+assert.deepEqual(cancelledDiscovery,{ok:false,code:'network',message:'Could not load the model catalog.'})
+assert.equal(cancelledRequests,0)
 console.log('PASS installed providers CJS/ESM identities, exports, types, classification, discovery, native Responses, xAI and client')
 `
   )
@@ -233,7 +251,42 @@ void model; void input; void config; void usage
   )
   writeFileSync(
     join(consumer, 'browser.mjs'),
-    `import { getProviderDefinition, getProviderModels, getOfficialVendor, getVendorModelReasoningCapability } from '@aipoch/providers'; import { providerTextGenerationFailure } from '@aipoch/providers/errors'; import { isSecureProviderUrl } from '@aipoch/providers/transport'; globalThis.providerDefinitions = {getProviderDefinition,getProviderModels,getOfficialVendor,providerTextGenerationFailure,getVendorModelReasoningCapability}; if(!isSecureProviderUrl(new URL('https://example.test')))throw new Error('Browser transport URL helper failed');`
+    `
+import {
+  getProviderDefinition,
+  getProviderModels,
+  getOfficialVendor,
+  getVendorModelReasoningCapability
+} from '@aipoch/providers'
+import {
+  normalizeProviderError,
+  normalizeUpstreamError,
+  providerTextGenerationFailure
+} from '@aipoch/providers/errors'
+import { isSecureProviderUrl } from '@aipoch/providers/transport'
+
+globalThis.providerDefinitions = {
+  getProviderDefinition,
+  getProviderModels,
+  getOfficialVendor,
+  providerTextGenerationFailure,
+  getVendorModelReasoningCapability
+}
+if (!isSecureProviderUrl(new URL('https://example.test'))) {
+  throw new Error('Browser transport URL helper failed')
+}
+if (normalizeProviderError({ error: { code: 'request_timeout' } }).reason !== 'request_timeout') {
+  throw new Error('Browser provider error classification failed')
+}
+void normalizeUpstreamError(
+  new Response('Model is unavailable', { status: 400, headers: { 'request-id': 'browser-error' } }),
+  new AbortController().signal
+).then(({ reason, requestId }) => {
+  if (reason !== 'model_not_found' || requestId !== 'browser-error') {
+    throw new Error('Browser provider response diagnostics failed')
+  }
+})
+`
   )
   run(
     [

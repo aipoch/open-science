@@ -16,7 +16,7 @@ import { BookOpenText, LoaderCircle, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MAX_SESSION_PDF_CONTEXTS } from '../../../../../shared/session-persistence'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { literatureReadingDocument } from './literature-reading'
 
 export const LiteratureReadingDialog = ({
@@ -72,7 +72,7 @@ export const LiteratureReadingDialog = ({
           </div>
           <div className={`${dialogBodyClassName} min-h-0 overflow-y-auto`}>
             {error ? (
-              <LiteratureErrorNotice title={error} />
+              <LiteratureAlert title={error} />
             ) : !entries ? (
               <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                 <LoaderCircle

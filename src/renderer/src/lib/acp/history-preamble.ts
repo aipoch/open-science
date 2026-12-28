@@ -1,17 +1,21 @@
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../../shared/agent-framework-id'
 import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import type {
   HistoryReplayDescriptor,
   HistoryReplayTarget
 } from '../../../../shared/history-replay-contract'
 import { resolveModelContextWindow } from '../../../../shared/provider-model-policy'
-import { buildSessionHistoryReplay } from '../../../../shared/session-history-replay'
-import { isHiddenControlMessage } from '../../../../shared/session-persistence'
 import {
-  requiresChatCompletionsBridge,
-  type AgentFrameworkId,
-  type AgentFrameworkView,
-  type ProviderView
+  buildSessionHistoryReplay,
+  buildSessionHistoryAttachmentBindings
+} from '../../../../shared/session-history-replay'
+import { isHiddenControlMessage } from '../../../../shared/session-persistence'
+import type {
+  AgentFrameworkId,
+  AgentFrameworkView,
+  ProviderView
 } from '../../../../shared/settings'
+import { requiresChatCompletionsBridge } from '../../../../shared/settings-runtime'
 import type { UploadedAttachment } from '../../../../shared/uploads'
 import type { ChatMessage } from '../../stores/session-store-contract'
 
@@ -20,9 +24,8 @@ export const resolveHistoryReplayTarget = (
   provider?: ProviderView,
   framework?: AgentFrameworkView
 ): HistoryReplayTarget => {
-  if (frameworkId === 'opencode') return 'opencode'
-  if (frameworkId === 'codebuddy') return 'codebuddy'
-  if (frameworkId !== 'codex') return 'claude-code'
+  const selectedFramework = frameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID
+  if (selectedFramework !== 'codex') return selectedFramework
   if (
     provider &&
     framework &&
@@ -96,3 +99,12 @@ export type {
   HistoryReplayDescriptor,
   HistoryReplayTarget
 } from '../../../../shared/history-preamble'
+
+export const buildWorkspaceHistoryAttachmentBindings = (
+  messages: ChatMessage[],
+  projectId?: string
+): UploadedAttachment[] =>
+  buildSessionHistoryAttachmentBindings(
+    messages.filter((message) => !isHiddenControlMessage(message)),
+    projectId
+  )

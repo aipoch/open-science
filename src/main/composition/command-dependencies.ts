@@ -1,3 +1,11 @@
+import type { DictationOwner } from '../dictation/owner'
+import { createPackageAttachmentCommands } from '../session-package/package-attachment-commands'
+import { sessionMetadataReceipt } from '../../shared/session-persistence'
+import type { ImageTaskOwner } from '../image-model/tasks'
+import { hasCallerAuthority } from '../caller-context'
+import type { ScheduleManagement } from '../schedules/management'
+import type { composeResearchFilm } from './research-film'
+import type { LocalModelApi } from '../../shared/local-models'
 import { UseCaseCatalog } from '../session-package/use-case-catalog'
 import { createSessionRecoveryFolderCommand } from '../session-persistence/ipc'
 import { createCompletionHandoffCommands } from '../agents/completion-handoff-ipc'
@@ -18,6 +26,8 @@ import { createAcpRuntime } from '../acp/runtime-composition'
 import { type ApplicationCommandCompositionDependencies } from '../application-command-composition'
 import { createCliCommandOwner } from '../cli-install/ipc'
 import { createGithubCommandOwner } from '../github-ipc'
+import { LiteratureSourceSearch } from '../literature/source-search'
+import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
 import { createLiteratureCommandOwner } from '../literature/command-owner'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { createLogsCommandOwner } from '../logs-ipc'
@@ -25,14 +35,22 @@ import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createRuntimeWorkflows } from '../notebook/runtime-workflows'
 import { TaskNotificationService } from '../notifications/task-notifications'
 import { broadcastToRenderers } from '../renderer-broadcast'
+import { LIFECYCLE_CHANNELS } from '../../shared/lifecycle-events'
+import { createPptxEditCommands } from '../pptx-edit/application-commands'
+import { createPptxDraftCommands } from '../pptx-edit/draft-commands'
 import { linkPdfContextWithCapability } from '../session-persistence/pdf-context-link-workflow'
 import { SETTINGS_INSTALL_LOG_CHANNEL } from '../settings/ipc'
-import { withDataRootWrite } from '../storage/migration-state'
+import {
+  withDataRootWrite,
+  isMigrationInProgress,
+  isMigrationPending
+} from '../storage/migration-state'
 import type { composeAgentWorkflows } from './agent-completion'
 import type { composeAgentRuntime } from './agent-runtime'
 import type { composeArtifactSurfaces } from './artifact-surfaces'
 import type { composeComputeAdmission, composeComputeServices } from './compute'
 import type { composeConnectors } from './connectors'
+import type { composeResearchSources } from './research-sources'
 import type { composeDelegation } from './delegation'
 import type { composeDocumentReading } from './document-reading'
 import type { composeHandoff, composeStorageHandoff } from './handoff'
@@ -44,13 +62,18 @@ import type { composeResearchCatalog } from './research-catalog'
 import { registerReviewerComposition } from './reviewer'
 import type { composeSessionAuthority } from './session-authority'
 import type { composeSessionFoundation } from './session-foundation'
+import type { TeamCaseService } from '../session-package/team-cases'
 import type { composeSessionPackageSurfaces, composeSessionPackages } from './session-packages'
 import type { composeSessionSurfaces } from './session-surfaces'
 import type { composeSettingsBootstrap } from './settings-bootstrap'
 import type { composeSettingsEffects } from './settings-effects'
 import type { composeStorageStartup } from './storage-startup'
+import { AnswerSpeechOwner } from '../speech/answer-speech-owner'
+import { fetchSpeech } from '../settings/speech-model-owner'
 
 export function composeCommandDependencies({
+  schedules,
+  imageTasks,
   localeOwner,
   reportUploadProgress,
   sideChatCommands,
@@ -65,12 +88,16 @@ export function composeCommandDependencies({
   managedFiles,
   sessionAuthority,
   documentReading,
+  researchFilm,
+  dictation,
+  localModels,
   projectLifecycle,
   notebookRuntime,
   researchCatalog,
   taskNotifications,
   notificationDelivery,
   connectors,
+  researchSources,
   computeServices,
   computeAdmission,
   delegation,
@@ -90,9 +117,12 @@ export function composeCommandDependencies({
   storageHandoff,
   artifactSurfaces,
   sessionPackageSurfaces,
+  teamCases,
+  caseAttachments,
   reviewerCommandOwner,
   listAppIconPreviews
 }: {
+  imageTasks: ImageTaskOwner
   reportUploadProgress: ((clientId: string, progress: UploadTransferProgress) => void) | undefined
   localeOwner: LocalePreferenceOwner
   sideChatCommands: SideChatCommandOwner
@@ -104,8 +134,14 @@ export function composeCommandDependencies({
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   sessionFoundation: Awaited<ReturnType<typeof composeSessionFoundation>>
   sessionPackages: Awaited<ReturnType<typeof composeSessionPackages>>
+  caseAttachments?: import('../session-package/case-attachments').CaseAttachmentPreviews
+  teamCases?: Pick<TeamCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
   managedFiles: ReturnType<typeof composeManagedFiles>
+  schedules: ScheduleManagement
   sessionAuthority: Awaited<ReturnType<typeof composeSessionAuthority>>
+  researchFilm: Awaited<ReturnType<typeof composeResearchFilm>>
+  dictation?: DictationOwner
+  localModels: LocalModelApi
   documentReading: Awaited<ReturnType<typeof composeDocumentReading>>
   projectLifecycle: ReturnType<typeof composeProjectLifecycle>
   notebookRuntime: Awaited<ReturnType<typeof composeNotebookRuntime>>
@@ -113,6 +149,7 @@ export function composeCommandDependencies({
   taskNotifications: TaskNotificationService
   notificationDelivery: import('../notifications/desktop-delivery').DesktopNotificationDelivery
   connectors: Awaited<ReturnType<typeof composeConnectors>>
+  researchSources: ReturnType<typeof composeResearchSources>
   computeServices: ReturnType<typeof composeComputeServices>
   computeAdmission: Awaited<ReturnType<typeof composeComputeAdmission>>
   delegation: ReturnType<typeof composeDelegation>
@@ -136,7 +173,8 @@ export function composeCommandDependencies({
   listAppIconPreviews: (() => import('../../shared/settings').AppIconPreview[]) | undefined
 }): { applicationCommandDependencies: ApplicationCommandCompositionDependencies } {
   const useCaseCatalog = new UseCaseCatalog(resolveConfigRoot())
-  void useCaseCatalog.refresh()
+  // Optional startup warm-up must not reject startup; the marketplace owns its retry UI.
+  void useCaseCatalog.refresh().catch(() => undefined)
   const sessionReplay = new SessionReplayService(
     new SessionReplayRepository(() => getProjectDbClient(resolveConfigRoot())),
     {
@@ -153,11 +191,17 @@ export function composeCommandDependencies({
     )
   )
   const openRecoveryFolder = createSessionRecoveryFolderCommand(sessionFoundation.sessionRepository)
+  const speech = new AnswerSpeechOwner(
+    settingsBootstrap.settingsService.speechModels,
+    researchFilm.researchNarrationModels,
+    fetchSpeech
+  )
   const applicationCommandDependencies: ApplicationCommandCompositionDependencies = {
     sideChat: sideChatCommands,
     pdfTranslation: documentReading.pdfTranslationOwner,
     sessionReplay,
     specialist: sessionSurfaces.specialistApplicationOwner,
+    schedules,
     bookmarks: documentReading.bookmarkService,
     pdfAnnotations: documentReading.pdfAnnotationService,
     acp: {
@@ -173,6 +217,12 @@ export function composeCommandDependencies({
     },
     notebook: {
       workflows: notebookRuntime.notebookCommands,
+      resourceReleaseBlockedReason: () =>
+        sessionPackages.packageHandoffHeld.current
+          ? 'package-handoff'
+          : isMigrationInProgress() || isMigrationPending()
+            ? 'data-migration'
+            : undefined,
       readInputPreview: (request) => sessionAuthority.notebookInputRegistry.readPreview(request)
     },
     notebookEnvironment: notebookEnvironmentLifecycle,
@@ -205,6 +255,7 @@ export function composeCommandDependencies({
     },
     settingsRuntime: {
       workflows: settingsEffects.settingsWorkflows.runtime,
+      team: settingsBootstrap.settingsService,
       snapshotCommits: settingsBootstrap.settingsSnapshotCommits
     },
     compute: {
@@ -220,7 +271,14 @@ export function composeCommandDependencies({
     permissionGrants: settingsEffects.permissionGrantProjection,
     tags: researchCatalog.tagService,
     literature: createLiteratureCommandOwner({
+      literatureSourceSearch: new LiteratureSourceSearch(
+        connectorPubmedSearchProvider(connectors.connectorService)
+      ),
+      manualLiteratureSourceSearch: researchSources.manualLiteratureSourceSearch,
+      literatureOverview: researchCatalog.literatureOverview,
+      literatureOverviewBatch: researchCatalog.literatureOverviewBatch,
       journalAttributes: researchCatalog.journalAttributes,
+      teamLiterature: researchCatalog.teamLiterature,
       literatureBatchJobs: researchCatalog.literatureBatchJobs,
       literatureCitationFormatter: researchCatalog.literatureCitationFormatter,
       literatureReferenceResolver: researchCatalog.literatureReferenceResolver,
@@ -235,6 +293,7 @@ export function composeCommandDependencies({
       literatureCitationDocument: researchCatalog.literatureCitationDocument,
       literatureCatalog: researchCatalog.literatureCatalog,
       literaturePdfImporter: researchCatalog.literaturePdfImporter,
+      literatureCollector: researchCatalog.literatureCollector,
       contentRepository: managedFiles.contentRepository
     }),
     memory: {
@@ -255,7 +314,43 @@ export function composeCommandDependencies({
     },
     dataContent: {
       useCaseCatalog,
+      caseAttachments,
+      teamCases: teamCases ?? {
+        listCases: async () => ({ ok: false, errorCode: 'unconfigured' }),
+        getCase: async () => ({ ok: false, errorCode: 'unconfigured' }),
+        importCase: async (caseId: string) => ({
+          status: 'failed',
+          caseId,
+          errorCode: 'unconfigured'
+        }),
+        cancelImport: () => ({ cancelled: false })
+      },
       officePreviewCommands,
+      pptxEditCommands: createPptxEditCommands({
+        sessions: managedFiles.pptxEditSessions,
+        withDataRootWrite,
+        onSaved: (request, result) => {
+          if (result.kind !== 'created' || result.replayed) return
+          const identity = managedFiles.pptxEditSessions.identityOf(request.sessionId)
+          if (!identity) return
+          broadcastToRenderers('project-files:changed', {
+            projectId: identity.projectId,
+            sources: [identity.source],
+            kind: 'upsert'
+          })
+        }
+      }),
+      pptxDraftCommands: createPptxDraftCommands({
+        drafts: managedFiles.pptxDrafts,
+        review: managedFiles.pptxDraftReview,
+        withDataRootWrite,
+        onSaved: (identity) =>
+          broadcastToRenderers('project-files:changed', {
+            projectId: identity.projectId,
+            sources: [identity.source],
+            kind: 'upsert'
+          })
+      }),
       fileSaveCommands,
       reproducibility: artifactSurfaces.reproducibilityCommands,
       managedFileVersions: projectLifecycle.managedFileVersionHandlers,
@@ -270,7 +365,12 @@ export function composeCommandDependencies({
         cancelSessionDiagnostics: (invocation) =>
           sessionFoundation.sessionDiagnosticsDesktop.cancel(invocation.args[0]),
         sessionPackageOperation: async (invocation) =>
-          sessionPackageSurfaces.sessionPackageDesktop.respond(invocation.args[0]),
+          invocation.callerContext.surface === 'electron'
+            ? sessionPackageSurfaces.sessionPackageDesktop.respond(
+                invocation.args[0],
+                invocation.callerContext.clientId
+              )
+            : sessionPackageSurfaces.sessionPackageDesktop.respond(invocation.args[0]),
         forkSession: (invocation) =>
           sessionPackageSurfaces.sessionPackageDesktop.fork(
             invocation.args[0],
@@ -289,8 +389,16 @@ export function composeCommandDependencies({
           ),
         importSessionPackage: async (invocation) => {
           const source = invocation.args[1]
+          const { stagedUpload, ...importOptions } = invocation.args[2] ?? {}
+          // The CLI supplies a caller-owned file. Renderer-staged bytes must resolve under the
+          // managed upload root, and only those can be released after the import.
+          const localFile =
+            invocation.args[2]?.nonInteractive === true &&
+            hasCallerAuthority(invocation.callerContext, 'import-local-package-path')
           const stagedPath =
-            invocation.callerContext.surface === 'web' && typeof source === 'string'
+            typeof source === 'string' &&
+            !localFile &&
+            (invocation.callerContext.surface === 'web' || stagedUpload === true)
               ? await uploadRepository.resolveManagedUploadPath(
                   { path: source },
                   { sessionId: PENDING_UPLOAD_SESSION_ID }
@@ -301,9 +409,8 @@ export function composeCommandDependencies({
             invocation.callerContext.lifecycleClientId,
             invocation.args[0],
             stagedPath ?? source,
-            false,
             {
-              ...invocation.args[2],
+              ...importOptions,
               ...(stagedPath
                 ? {
                     onReleased: async () => {
@@ -323,7 +430,10 @@ export function composeCommandDependencies({
         },
         exportConversationFromInvokingWindow: (invocation) =>
           sessionPackageSurfaces.conversationExportService.exportConversation(
-            invocation.args[0],
+            {
+              ...invocation.args[0],
+              browserDownload: invocation.callerContext.surface === 'web'
+            },
             invocation.callerContext.clientId
           ),
         stageLocalFileWithProgress: (invocation) => {
@@ -338,6 +448,9 @@ export function composeCommandDependencies({
       },
       events: applicationEvents,
       managedPreview: managedFiles.managedPreviewOwners,
+      imageTasks,
+      researchVideoPresentation: researchFilm.researchVideoPresentation,
+      videoExportTools: researchFilm.videoExportTools,
       preview: {
         load: (request) => sessionPackages.previewStateRepository.get(request.projectId),
         save: (request) =>
@@ -348,6 +461,12 @@ export function composeCommandDependencies({
           ),
         delete: (request) => sessionPackages.previewStateRepository.delete(request.projectId)
       },
+      packageAttachments: createPackageAttachmentCommands(
+        sessionPackageSurfaces,
+        projectLifecycle.uploadCommandOwner,
+        (projectId) =>
+          broadcastToRenderers('project-files:changed', { projectId, sources: [], kind: 'delete' })
+      ),
       projectFiles: projectLifecycle.projectFilesHandlers,
       projects: projectLifecycle.projectHandlers,
       sessions: {
@@ -408,6 +527,21 @@ export function composeCommandDependencies({
           return context
         },
         editDetails: (request) => sessionSurfaces.sessionDetailsOwner.edit(request),
+        rename: async (request) =>
+          sessionMetadataReceipt(await sessionSurfaces.sessionDetailsOwner.rename(request)),
+        setPinned: async (request) => {
+          const session =
+            await sessionAuthority.sessionPersistenceCoordinator.setSessionPinned(request)
+          try {
+            applicationEvents.publish(LIFECYCLE_CHANNELS.sessionUpdated, {
+              session,
+              originClientId: 'main:session-pin'
+            })
+          } catch {
+            // A derived notification cannot turn a durable metadata commit into a failed write.
+          }
+          return sessionMetadataReceipt(session)
+        },
         bindTaskSession: (request) =>
           sessionAuthority.sessionPersistenceCoordinator.bindTaskSession(request),
         admitTaskTurn: (request) =>
@@ -446,6 +580,7 @@ export function composeCommandDependencies({
       uploads: projectLifecycle.uploadCommandOwner,
       withDataRootWrite
     },
+    speech,
     host: {
       completionHandoff: createCompletionHandoffCommands(
         agentCompletion.completionHandoffLifecycle
@@ -453,7 +588,8 @@ export function composeCommandDependencies({
       locale: localeOwner,
       network: createNetworkCommandOwner(),
       backgroundResults: settingsEffects.backgroundResultActivity,
-      localModels: documentReading.localModels,
+      dictation,
+      localModels,
       pdfStructure: documentReading.pdfStructureReader,
       cli: cliCommandOwner,
       github: githubCommandOwner,

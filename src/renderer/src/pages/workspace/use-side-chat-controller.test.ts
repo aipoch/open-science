@@ -14,9 +14,16 @@ const createRoot: typeof createReactRoot = (...args) => {
 }
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useProjectStore, createInitialProjectState } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSessionStore } from '@/stores/session-store'
-import { SideChatProvider, useSideChatController } from './use-side-chat-controller'
+import {
+  SideChatProvider,
+  useSideChatController,
+  useSideChatTransfers
+} from './use-side-chat-controller'
+
+const sideChatCloseDismissedKey = 'open-science:side-chat-close-confirmation-dismissed'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -56,6 +63,7 @@ const sideChatParent = (
   ]
 })
 beforeEach(() => {
+  window.localStorage.removeItem(sideChatCloseDismissedKey)
   useSessionStore.setState({
     sessions: [
       ...[
@@ -79,10 +87,141 @@ afterEach(() => {
   act(() => {
     for (const root of roots) root.unmount()
   })
+  window.localStorage.removeItem(sideChatCloseDismissedKey)
   window.api = originalApi
 })
 
 describe('Side chat renderer controller', () => {
+  it('ignores an initial snapshot read before the user closed a streamed chat', async () => {
+    const initial =
+      Promise.withResolvers<import('../../../../shared/side-chat').SideChatSnapshotList>()
+    let listener: ((event: never) => void) | undefined
+    window.api = {
+      sideChat: {
+        list: vi.fn(() => initial.promise),
+        close: vi.fn(async () => undefined),
+        onEvent: vi.fn((callback) => {
+          listener = callback as never
+          return () => undefined
+        }),
+        onRelayDelivered: vi.fn(() => () => undefined)
+      }
+    } as unknown as Window['api']
+    const root = createRoot(document.createElement('div'))
+    let chat!: ReturnType<typeof useSideChatController>
+    const Harness = (): null => {
+      chat = useSideChatController({ sessionId: 'main-1', projectId: 'project-1' }, 'side-1')
+      return null
+    }
+    await act(async () =>
+      root.render(createElement(SideChatProvider, null, createElement(Harness)))
+    )
+    act(() =>
+      listener?.({
+        revision: 1,
+        parentSessionId: 'main-1',
+        projectId: 'project-1',
+        sideSessionId: 'side-1',
+        event: { kind: 'message', role: 'assistant', text: 'Live answer' }
+      } as never)
+    )
+    expect(chat.view).toBeDefined()
+    act(() => chat.close())
+    await act(async () => {
+      initial.resolve({
+        revision: 1,
+        chats: [
+          {
+            revision: 1,
+            parentSessionId: 'main-1',
+            projectId: 'project-1',
+            sideSessionId: 'side-1',
+            entries: [],
+            running: false
+          }
+        ]
+      })
+      await initial.promise
+    })
+    expect(chat.view).toBeUndefined()
+    act(() => root.unmount())
+  })
+
+  it('keeps a user-closed tab closed after cleanup fails, late events, and target refresh', async () => {
+    const { usePreviewWorkbenchStore, createInitialPreviewWorkbenchState, sideChatTabId } =
+      await import('@/stores/preview-workbench-store')
+    usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+    usePreviewWorkbenchStore.getState().activateProject('project-1')
+    const cleanup = Promise.withResolvers<void>()
+    let listener: ((event: never) => void) | undefined
+    const snapshot = {
+      revision: 1,
+      chats: [
+        {
+          revision: 1,
+          parentSessionId: 'main-1',
+          projectId: 'project-1',
+          sideSessionId: 'side-1',
+          entries: [],
+          running: false
+        }
+      ]
+    }
+    window.api = {
+      sideChat: {
+        list: vi.fn(async () => snapshot),
+        close: vi.fn(() => cleanup.promise),
+        onEvent: vi.fn((callback) => {
+          listener = callback as never
+          return () => undefined
+        }),
+        onRelayDelivered: vi.fn(() => () => undefined)
+      }
+    } as unknown as Window['api']
+    const root = createRoot(document.createElement('div'))
+    let chat!: ReturnType<typeof useSideChatController>
+    let transfers!: ReturnType<typeof useSideChatTransfers>
+    const Harness = (): null => {
+      chat = useSideChatController({ sessionId: 'main-1', projectId: 'project-1' }, 'side-1')
+      transfers = useSideChatTransfers()
+      return null
+    }
+    try {
+      await act(async () =>
+        root.render(createElement(SideChatProvider, null, createElement(Harness)))
+      )
+      expect(chat.view).toBeDefined()
+      act(() => chat.close())
+      expect(chat.view).toBeUndefined()
+      expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).not.toContain(
+        sideChatTabId('side-1')
+      )
+      await act(async () => {
+        cleanup.reject(new Error('Side chat process tree was not reaped.'))
+        await cleanup.promise.catch(() => undefined)
+      })
+      expect(chat.view).toBeUndefined()
+      await act(async () => {
+        listener?.({
+          revision: 2,
+          parentSessionId: 'main-1',
+          projectId: 'project-1',
+          sideSessionId: 'side-1',
+          event: { kind: 'error', text: 'Internal cleanup diagnostics' }
+        } as never)
+        // Annotation destinations refresh from the runtime's last snapshot.
+        await transfers.refresh()
+      })
+      expect(chat.view).toBeUndefined()
+      expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).not.toContain(
+        sideChatTabId('side-1')
+      )
+    } finally {
+      act(() => root.unmount())
+      usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+    }
+  })
+
   it('keeps application children mounted when the first Side chat opens and the last closes', () => {
     const container = document.createElement('div')
     const root = createRoot(container)
@@ -353,7 +492,7 @@ describe('Side chat renderer controller', () => {
     act(() => root.unmount())
   })
 
-  it('restores the panel when durable cleanup fails so close can be retried', async () => {
+  it('keeps the panel closed when durable cleanup fails', async () => {
     const close = vi
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error('Session file is busy'))
@@ -388,17 +527,7 @@ describe('Side chat renderer controller', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(result.current.view).toMatchObject({
-      sideSessionId: 'side-close-retry',
-      error: expect.stringContaining('Session file is busy')
-    })
-
-    await act(async () => {
-      result.current.close()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(close).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledOnce()
     expect(result.current.view).toBeUndefined()
     act(() => root.unmount())
   })
@@ -717,7 +846,6 @@ it('localizes the restoration message in a non-English interface', async () => {
 it.each([
   'restore-failed',
   'closing',
-  'close-failed',
   'connection-closed',
   'interrupted-snapshot',
   'cancelled-snapshot',
@@ -760,7 +888,6 @@ it.each([
           return snapshot
         }),
         close: vi.fn(async () => {
-          if (scenario === 'close-failed') throw new Error('diagnostic-detail')
           await closed.promise
         }),
         onEvent: vi.fn((callback) => {
@@ -780,8 +907,7 @@ it.each([
       await act(async () =>
         root.render(createElement(SideChatProvider, null, createElement(Harness)))
       )
-      if (scenario === 'closing' || scenario === 'close-failed')
-        await act(async () => controller.close())
+      if (scenario === 'closing') await act(async () => controller.close())
       if (scenario === 'connection-closed')
         act(() =>
           listener?.({
@@ -793,8 +919,7 @@ it.each([
           } as never)
         )
       const notice = controller.unavailableReason ?? controller.view?.error
-      if (scenario === 'restore-failed' || scenario === 'close-failed')
-        expect(notice).toContain('diagnostic-detail')
+      if (scenario === 'restore-failed') expect(notice).toContain('diagnostic-detail')
       expect(notice).toMatch(/[\u3400-\u9fff]/)
     } finally {
       await act(async () => {
@@ -1094,6 +1219,183 @@ it('restores siblings after restart and omits a confirmed closed Side chat', asy
   act(() => root.unmount())
   container.remove()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+})
+
+it('remembers "Don\'t ask again" only after confirming Side chat close', async () => {
+  const { usePreviewWorkbenchStore, createInitialPreviewWorkbenchState, sideChatTabId } =
+    await import('@/stores/preview-workbench-store')
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  usePreviewWorkbenchStore.getState().activateProject('saved-project')
+  const saved = {
+    revision: 1,
+    parentSessionId: 'saved-parent',
+    projectId: 'saved-project',
+    sideSessionId: 'saved-first',
+    entries: [
+      {
+        id: 'saved-message',
+        kind: 'message' as const,
+        role: 'user' as const,
+        text: 'First chat'
+      }
+    ],
+    running: false
+  }
+  const second = { ...saved, sideSessionId: 'saved-second' }
+  const close = vi.fn(async () => undefined)
+  window.api = {
+    sideChat: {
+      list: vi.fn(async () => ({ revision: 1, chats: [saved, second] })),
+      close,
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      onEvent: vi.fn(() => () => undefined)
+    }
+  } as unknown as Window['api']
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => root.render(createElement(SideChatProvider, null)))
+
+  const firstId = sideChatTabId('saved-first')
+  const secondId = sideChatTabId('saved-second')
+  const dialog = (): Element | null => document.querySelector('[role="alertdialog"]')
+  const checkbox = (): HTMLInputElement =>
+    dialog()!.querySelector('input[type="checkbox"]') as HTMLInputElement
+
+  // Checking "Don't ask again" and cancelling does not persist the preference.
+  act(() => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
+  })
+  expect(checkbox().checked).toBe(false)
+  act(() => {
+    checkbox().click()
+  })
+  expect(checkbox().checked).toBe(true)
+  act(() => {
+    ;[...dialog()!.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Cancel')!
+      .click()
+  })
+  expect(close).not.toHaveBeenCalled()
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === firstId)).toBe(true)
+
+  // Reopening shows the checkbox reset to unchecked; confirming with it checked persists dismissal.
+  act(() => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
+  })
+  expect(checkbox().checked).toBe(false)
+  act(() => {
+    checkbox().click()
+  })
+  expect(checkbox().checked).toBe(true)
+  await act(async () => {
+    ;[...dialog()!.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Close Side chat')!
+      .click()
+  })
+  expect(close).toHaveBeenCalledExactlyOnceWith({ sideSessionId: 'saved-first' })
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === firstId)).toBe(false)
+
+  // Closing a second Side chat tab now proceeds immediately without opening a confirmation dialog.
+  await act(async () => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(secondId)).toBe(true)
+  })
+  expect(dialog()).toBeNull()
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(close).toHaveBeenLastCalledWith({ sideSessionId: 'saved-second' })
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === secondId)).toBe(false)
+
+  act(() => root.unmount())
+  container.remove()
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+})
+
+it('keeps the dialog open and shows an error when saving "Don\'t ask again" fails', async () => {
+  const { usePreviewWorkbenchStore, createInitialPreviewWorkbenchState, sideChatTabId } =
+    await import('@/stores/preview-workbench-store')
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  usePreviewWorkbenchStore.getState().activateProject('saved-project')
+  const saved = {
+    revision: 1,
+    parentSessionId: 'saved-parent',
+    projectId: 'saved-project',
+    sideSessionId: 'saved-fail',
+    entries: [
+      {
+        id: 'saved-message',
+        kind: 'message' as const,
+        role: 'user' as const,
+        text: 'Persist failure test'
+      }
+    ],
+    running: false
+  }
+  const close = vi.fn(async () => undefined)
+  window.api = {
+    sideChat: {
+      list: vi.fn(async () => ({ revision: 1, chats: [saved] })),
+      close,
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      onEvent: vi.fn(() => () => undefined)
+    }
+  } as unknown as Window['api']
+  const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    throw new Error('QuotaExceededError')
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(SideChatProvider, null)))
+    const tabId = sideChatTabId('saved-fail')
+    const dialog = (): Element | null => document.querySelector('[role="alertdialog"]')
+    const checkbox = (): HTMLInputElement =>
+      dialog()!.querySelector('input[type="checkbox"]') as HTMLInputElement
+
+    act(() => {
+      expect(usePreviewWorkbenchStore.getState().removeItem(tabId)).toBe(false)
+    })
+    act(() => {
+      checkbox().click()
+    })
+    expect(checkbox().checked).toBe(true)
+
+    await act(async () => {
+      ;[...dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Close Side chat')!
+        .click()
+    })
+    expect(dialog()).not.toBeNull()
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Settings could not be saved'
+    )
+    expect(close).not.toHaveBeenCalled()
+    expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === tabId)).toBe(true)
+
+    // Unchecking clears the error and allows closing without saving the preference.
+    act(() => {
+      checkbox().click()
+    })
+    expect(checkbox().checked).toBe(false)
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+    await act(async () => {
+      ;[...dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Close Side chat')!
+        .click()
+    })
+    expect(dialog()).toBeNull()
+    expect(close).toHaveBeenCalledExactlyOnceWith({ sideSessionId: 'saved-fail' })
+    expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === tabId)).toBe(false)
+  } finally {
+    setItemSpy.mockRestore()
+    act(() => root.unmount())
+    container.remove()
+    usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  }
 })
 
 describe('Side chat model choices', () => {
@@ -1435,4 +1737,294 @@ it('applies persistence readiness to direct side-panel sends and rechecks stale 
   act(render)
   await act(async () => expect(await chat.send('Preserve on storage failure')).toBe(true))
   expect(start).toHaveBeenCalledOnce()
+})
+
+describe('Side chat selector isolation and referential stability (C5)', () => {
+  const makeProject = (
+    id: string,
+    archivedAt?: number
+  ): import('../../../../shared/projects').Project => ({
+    id,
+    name: id,
+    description: '',
+    isExample: false,
+    createdAt: 1,
+    updatedAt: 1,
+    ...(archivedAt !== undefined ? { archivedAt } : {})
+  })
+
+  it('ignores unrelated session/project updates and non-availability parent session edits', () => {
+    const previousProjectState = useProjectStore.getState()
+    useProjectStore.setState({
+      ...createInitialProjectState(),
+      isLoaded: true,
+      projects: [makeProject('project-1'), makeProject('project-other')]
+    })
+    window.api = {
+      sideChat: {
+        onEvent: () => () => undefined,
+        onRelayDelivered: () => () => undefined
+      }
+    } as unknown as Window['api']
+
+    let controllerRenders = 0
+    let scopedTransfersRenders = 0
+    let unscopedTransfersRenders = 0
+    let latestController!: ReturnType<typeof useSideChatController>
+    let latestScopedTransfers!: ReturnType<typeof useSideChatTransfers>
+    let latestUnscopedTransfers!: ReturnType<typeof useSideChatTransfers>
+
+    const ControllerHarness = (): null => {
+      controllerRenders += 1
+      latestController = useSideChatController({ sessionId: 'main-1', projectId: 'project-1' })
+      return null
+    }
+    const ScopedTransfersHarness = (): null => {
+      scopedTransfersRenders += 1
+      latestScopedTransfers = useSideChatTransfers({
+        sessionId: 'main-1',
+        projectId: 'project-1'
+      })
+      return null
+    }
+    const UnscopedTransfersHarness = (): null => {
+      unscopedTransfersRenders += 1
+      latestUnscopedTransfers = useSideChatTransfers()
+      return null
+    }
+
+    const root = createRoot(document.createElement('div'))
+    try {
+      act(() =>
+        root.render(
+          createElement(
+            SideChatProvider,
+            null,
+            createElement(ControllerHarness),
+            createElement(ScopedTransfersHarness),
+            createElement(UnscopedTransfersHarness)
+          )
+        )
+      )
+
+      const initialController = latestController
+      const initialScopedTransfers = latestScopedTransfers
+      const initialUnscopedTransfers = latestUnscopedTransfers
+      expect(controllerRenders).toBe(1)
+      expect(scopedTransfersRenders).toBe(1)
+      expect(unscopedTransfersRenders).toBe(1)
+
+      // 1. Unrelated session added and updated
+      act(() => {
+        useSessionStore.setState((state) => ({
+          sessions: [
+            ...state.sessions.map((session) =>
+              session.id === 'main-other'
+                ? { ...session, status: 'running' as const, updatedAt: 99 }
+                : session
+            ),
+            sideChatParent('brand-new-background', 'project-other')
+          ]
+        }))
+      })
+      // 2. Unrelated project mutated and same project non-archive fields updated
+      act(() => {
+        useProjectStore.setState({
+          projects: [
+            { ...makeProject('project-1'), name: 'Renamed project', updatedAt: 100 },
+            makeProject('project-other', 500),
+            makeProject('project-added')
+          ]
+        })
+      })
+      // 3. Non-availability updates on the current parent session (streaming assistant text, status/updatedAt)
+      act(() => {
+        useSessionStore.setState((state) => ({
+          sessions: state.sessions.map((session) =>
+            session.id === 'main-1'
+              ? {
+                  ...session,
+                  status: 'running' as const,
+                  updatedAt: 200,
+                  messages: [
+                    ...session.messages,
+                    {
+                      id: 'agent-stream',
+                      role: 'agent' as const,
+                      content: 'Streaming chunk',
+                      status: 'streaming' as const,
+                      eventIds: [],
+                      createdAt: 2,
+                      updatedAt: 2
+                    }
+                  ]
+                }
+              : session
+          )
+        }))
+      })
+
+      expect(controllerRenders).toBe(1)
+      expect(scopedTransfersRenders).toBe(1)
+      expect(unscopedTransfersRenders).toBe(1)
+      expect(latestController).toBe(initialController)
+      expect(latestScopedTransfers).toBe(initialScopedTransfers)
+      expect(latestUnscopedTransfers).toBe(initialUnscopedTransfers)
+    } finally {
+      act(() => root.unmount())
+      useProjectStore.setState(previousProjectState)
+    }
+  })
+
+  it('re-renders on availability-relevant parent session and project changes', () => {
+    const previousProjectState = useProjectStore.getState()
+    useProjectStore.setState({
+      ...createInitialProjectState(),
+      isLoaded: true,
+      projects: [makeProject('project-1')]
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          ...sideChatParent('main-1', 'project-1'),
+          messages: []
+        }
+      ]
+    })
+    window.api = {
+      sideChat: {
+        onEvent: () => () => undefined,
+        onRelayDelivered: () => () => undefined
+      }
+    } as unknown as Window['api']
+
+    let chat!: ReturnType<typeof useSideChatController>
+    let transfers!: ReturnType<typeof useSideChatTransfers>
+    const parent = { sessionId: 'main-1', projectId: 'project-1' }
+
+    const Harness = (): null => {
+      chat = useSideChatController(parent)
+      transfers = useSideChatTransfers(parent)
+      return null
+    }
+
+    const root = createRoot(document.createElement('div'))
+    try {
+      act(() => root.render(createElement(SideChatProvider, null, createElement(Harness))))
+      expect(chat.openDisabledReason).toContain('Send a message')
+      expect(transfers.unavailableReason(parent)).toContain('Send a message')
+
+      // Adding first user message unlocks side chat
+      act(() => {
+        useSessionStore.setState({ sessions: [sideChatParent('main-1', 'project-1')] })
+      })
+      expect(chat.openDisabledReason).toBeUndefined()
+      expect(transfers.unavailableReason(parent)).toBeUndefined()
+
+      // isPending blocks open/send
+      act(() => {
+        useSessionStore.setState({
+          sessions: [{ ...sideChatParent('main-1', 'project-1'), isPending: true }]
+        })
+      })
+      expect(chat.openDisabledReason).toContain('Resolve')
+
+      // packageOrigin makes parent read-only
+      act(() => {
+        useSessionStore.setState({
+          sessions: [
+            {
+              ...sideChatParent('main-1', 'project-1'),
+              packageOrigin: { packageId: 'pkg-1', version: '1.0.0' } as never
+            }
+          ]
+        })
+      })
+      expect(chat.openDisabledReason).toContain('read-only')
+
+      // conversationGraphSyncBlocked blocks send (not open)
+      act(() => {
+        useSessionStore.setState({
+          sessions: [
+            { ...sideChatParent('main-1', 'project-1'), conversationGraphSyncBlocked: true }
+          ]
+        })
+      })
+      expect(chat.openDisabledReason).toBeUndefined()
+      expect(chat.unavailableReason).toContain('Waiting')
+
+      // Archiving the session makes parent unavailable
+      act(() => {
+        useSessionStore.setState({
+          sessions: [{ ...sideChatParent('main-1', 'project-1'), archivedAt: 10 }]
+        })
+      })
+      expect(chat.openDisabledReason).toContain('unavailable')
+
+      // Restoring session, then archiving project makes parent unavailable
+      act(() => {
+        useSessionStore.setState({ sessions: [sideChatParent('main-1', 'project-1')] })
+      })
+      expect(chat.openDisabledReason).toBeUndefined()
+      act(() => {
+        useProjectStore.setState({ projects: [makeProject('project-1', 20)] })
+      })
+      expect(chat.openDisabledReason).toContain('unavailable')
+      expect(transfers.unavailableReason(parent)).toContain('unavailable')
+
+      // Unarchiving then removing project when isLoaded is true makes parent unavailable
+      act(() => {
+        useProjectStore.setState({ projects: [makeProject('project-1')] })
+      })
+      expect(chat.openDisabledReason).toBeUndefined()
+      act(() => {
+        useProjectStore.setState({ projects: [] })
+      })
+      expect(chat.openDisabledReason).toContain('unavailable')
+      expect(transfers.unavailableReason(parent)).toContain('unavailable')
+    } finally {
+      act(() => root.unmount())
+      useProjectStore.setState(previousProjectState)
+    }
+  })
+
+  it('preserves controller and transfer object identity across fresh inline parent and persistence literals', () => {
+    window.api = {
+      sideChat: {
+        onEvent: () => () => undefined,
+        onRelayDelivered: () => () => undefined
+      }
+    } as unknown as Window['api']
+
+    const controllers: ReturnType<typeof useSideChatController>[] = []
+    const transfersList: ReturnType<typeof useSideChatTransfers>[] = []
+    const blockedSessionIds: string[] = []
+
+    const Consumer = (): null => {
+      controllers.push(useSideChatController({ sessionId: 'main-1', projectId: 'project-1' }))
+      transfersList.push(useSideChatTransfers({ sessionId: 'main-1', projectId: 'project-1' }))
+      return null
+    }
+
+    const root = createRoot(document.createElement('div'))
+    const renderTree = (): void => {
+      root.render(
+        createElement(
+          SideChatProvider,
+          { persistence: { ready: true, blockedSessionIds } },
+          createElement(Consumer)
+        )
+      )
+    }
+    try {
+      act(renderTree)
+      act(renderTree)
+      expect(controllers).toHaveLength(2)
+      expect(transfersList).toHaveLength(2)
+      expect(controllers[1]).toBe(controllers[0])
+      expect(transfersList[1]).toBe(transfersList[0])
+    } finally {
+      act(() => root.unmount())
+    }
+  })
 })

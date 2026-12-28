@@ -7,7 +7,7 @@ import { Gauge, Minimize2 } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FocusEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
   AcpContextUsage,
@@ -181,13 +181,15 @@ const ComposerContextUsage = ({
           <span className="tabular-nums @max-[28rem]/composer:hidden">{label}</span>
         </button>
       </PopoverAnchor>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={t('Context window')}
         ref={contentRef}
         id={contentId}
         side="top"
         align="center"
         sideOffset={8}
-        className="hover-bubble w-72 max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-menu"
+        className="hover-bubble w-72 max-w-[calc(100vw-2rem)]"
+        bodyClassName="p-3"
         onPointerEnter={keepOpen}
         onPointerLeave={scheduleClose}
         onFocusCapture={keepOpen}
@@ -325,7 +327,7 @@ const ComposerContextUsage = ({
             </div>
           ) : null}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

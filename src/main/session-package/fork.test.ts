@@ -15,6 +15,7 @@ import { UploadRepository } from '../uploads/repository'
 import { createSessionPackageDesktop } from './desktop-composition'
 import { englishNativeTranslator } from '../locale/main-process-messages'
 import { createAcpHandlerWorkflows } from '../acp/handler-workflows'
+import { freshSessionAttachment } from '../acp/session-agent-target'
 import {
   resolveActiveConversationMessages,
   synchronizeActiveConversationMessages
@@ -29,6 +30,7 @@ import {
   createArtifactVersionRequest
 } from '../artifacts/provenance-test-fixtures'
 import { SessionRepository } from '../session-persistence/repository'
+import { completeRuntimeAttachmentRecovery } from '../session-persistence/runtime-attachment-recovery'
 import { SessionPackageService } from './service'
 import {
   createLinearConversationGraph,
@@ -154,6 +156,20 @@ it.each(['local', 'imported'] as const)(
     })
 
     const child = await service.fork(source)
+    const origin = join(
+      fixture.storageRoot,
+      'artifacts',
+      child.projectId,
+      child.sessionId,
+      '.session-fork'
+    )
+    expect((await fileSystem.readdir(join(origin, 'source'))).sort()).toEqual([
+      'manifest.json',
+      'records.json'
+    ])
+    expect((await service.readOrigin(child)).sourceManifest.source.sessionId).toBe(
+      sourceKind === 'local' ? source.sessionId : 'session-1'
+    )
     expect(
       (await repository.loadSession(child.projectId, child.sessionId))?.forkOrigin
     ).toBeTruthy()
@@ -162,6 +178,37 @@ it.each(['local', 'imported'] as const)(
     )
   }
 )
+
+it('stages fork snapshots under the swept data temp root with the host PID', async () => {
+  const { fixture } = await setup()
+  const redirected = join(fixture.storageRoot, '..', `redirected-temp-${process.pid}`)
+  const service = new SessionPackageService({
+    storageRoot: fixture.storageRoot,
+    packageTemporaryRoot: redirected,
+    getClient: async () => fixture.client
+  })
+  const dataTemp = join(fixture.storageRoot, 'session-package-temp')
+  const originalRename = fileSystem.rename
+  const snapshots: string[] = []
+  vi.spyOn(fileSystem, 'rename').mockImplementation(async (from, to) => {
+    if (String(from).includes(`${sep}open-science-package-`)) snapshots.push(String(from))
+    return originalRename(from, to)
+  })
+  try {
+    await service.fork({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0].startsWith(dataTemp + sep)).toBe(true)
+    expect(snapshots[0].slice(dataTemp.length + 1)).toMatch(
+      new RegExp(`^open-science-package-export-${process.pid}-[A-Za-z0-9]{6}$`)
+    )
+    expect(await fileSystem.readdir(dataTemp)).toEqual([])
+    expect(await fileSystem.readdir(fixture.storageRoot)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^open-science-package-(?:export|forward)-/)])
+    )
+  } finally {
+    await rm(redirected, { recursive: true, force: true })
+  }
+})
 
 it('forks all branches with fresh identities, independent files, replay and no Side Chat', async () => {
   const { fixture, repository, service } = await setup()
@@ -393,6 +440,13 @@ it('recovers the same child after committed records fail to publish, without cop
   const child = await repository.loadSession('project-1', failed.recovery.sessionId)
   expect(child?.forkOrigin?.importId).toBe(failed.recovery.operationId)
   expect(child?.packageOrigin).toBeUndefined()
+  expect(
+    (
+      await fileSystem.readdir(
+        join(fixture.storageRoot, 'artifacts', 'project-1', child!.id, '.session-fork', 'source')
+      )
+    ).sort()
+  ).toEqual(['manifest.json', 'records.json'])
   const copied = (await repository.loadAll()).sessions.filter((s) => s.forkOrigin)
   expect(copied).toHaveLength(1)
   await service.recover()
@@ -444,7 +498,6 @@ it.each(['local', 'imported'] as const)(
       sessionPackageService: service,
       translate: englishNativeTranslator,
       archiveCoordinator: archive,
-      sessionPersistenceCoordinator: persistence,
       applicationEvents: {
         publish: (channel, payload) => {
           if (channel === 'session:created')
@@ -470,6 +523,7 @@ it.each(['local', 'imported'] as const)(
           hasLiveSession: () => false,
           captureSessionBackend: () => undefined,
           resumeSession: resume,
+          resetSessionContext: vi.fn(),
           startPrompt: vi.fn(),
           getLatestUserPrompt: () => undefined,
           startContinuation: vi.fn(),
@@ -477,10 +531,16 @@ it.each(['local', 'imported'] as const)(
         },
         { create: vi.fn() } as Parameters<typeof createAcpHandlerWorkflows>[1],
         undefined,
-        archive
+        archive,
+        {
+          loadSession: (projectId, sessionId) =>
+            persistence.loadSessionForContinuation(projectId, sessionId)
+        }
       )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
-      expect(resume).toHaveBeenCalledWith(expect.objectContaining({ projectId: child.projectId }))
+      expect(resume).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: child.projectId, [freshSessionAttachment]: true })
+      )
       const messages = [
         ...fork.messages,
         {
@@ -535,7 +595,25 @@ it.each(['local', 'imported'] as const)(
         archived: false,
         expectedRevision: archived.revision!
       })
+      await persistence.mutateRuntimeSession(child, (session) =>
+        completeRuntimeAttachmentRecovery(session, {
+          sessionId: child.sessionId,
+          frameworkId: 'opencode',
+          backendId: 'opencode:target',
+          providerSessionId: 'ses_fork',
+          providerContinuityToken: 'fork-continuity',
+          contextReset: true
+        })
+      )
       await workflows.resumeSession({ sessionId: child.sessionId, cwd: fork.cwd })
+      expect(resume).toHaveBeenLastCalledWith({
+        ...child,
+        cwd: fork.cwd,
+        previousFrameworkId: 'opencode',
+        previousBackendId: 'opencode:target',
+        providerSessionId: 'ses_fork',
+        providerContinuityToken: 'fork-continuity'
+      })
       const grandchild = (await desktop.fork(child))!
       expect(await persistence.sessionProjectId(grandchild.sessionId)).toBe(child.projectId)
       const reloaded = new SessionPersistenceCoordinator(repository, files)
@@ -594,7 +672,12 @@ it.each(['local', 'imported'] as const)(
     expect((await bookmarks.list(grandchildId)).items[0].target.source).toMatchObject({
       sessionId: grandchildId.sessionId
     })
-    await bookmarks.updateNote({ ...sourceId, id: 'private-bookmark', note: 'Changed source note' })
+    await bookmarks.updateNote({
+      ...sourceId,
+      id: 'private-bookmark',
+      expectedNote: 'Private research note',
+      note: 'Changed source note'
+    })
     expect((await bookmarks.list(childId)).items[0].note).toBe('Private research note')
     const path = join(fixture.storageRoot, 'private-export.science')
     await service.exportTo(childId, path)
@@ -817,6 +900,56 @@ it('reforks Notebook files without copying the previous publication ownership ma
   ).resolves.toBeDefined()
 })
 
+it('preserves large immutable Notebook output through fork, refork and archive import', async () => {
+  const { fixture, service } = await setup()
+  const source = { projectId: 'project-1', sessionId: 'session-1' }
+  const lane = createFrameNotebookLane(source.projectId, source.sessionId, 'root-frame')
+  const document = await fixture.notebookRepository.loadOrCreate({
+    ...source,
+    lane,
+    workspaceCwd: fixture.storageRoot
+  })
+  const stdout = 'Research result\n'.repeat(10000)
+  await fixture.notebookRepository.appendRun({
+    ...source,
+    lane,
+    run: {
+      runId: 'large-run',
+      cellId: 'large-cell',
+      source: 'agent',
+      kernelKind: 'python',
+      script: 'print("Research result")',
+      status: 'completed',
+      startedAt: 1,
+      endedAt: 2,
+      text: { stdout, stderr: '', traceback: '', plain: [] },
+      outputs: [],
+      artifacts: [],
+      workingFiles: []
+    }
+  })
+  expect(
+    JSON.parse(await readFile(join(document.notebookSessionRoot, 'run.json'), 'utf8')).version
+  ).toBe(2)
+  const first = await service.fork(source)
+  const second = await service.fork(first)
+  const archive = join(fixture.storageRoot, 'large-output.science')
+  await service.exportTo(second, archive)
+  const imported = await service.importFrom(archive, undefined, undefined, undefined, {
+    projectId: source.projectId
+  })
+  for (const target of [first, second, imported]) {
+    const root = join(fixture.storageRoot, 'notebooks', target.projectId, target.sessionId)
+    const paths = await fileSystem.readdir(root, { recursive: true })
+    expect(paths.some((path) => path.includes('.run-records'))).toBe(false)
+    const runPath = paths.find((path) => path.endsWith('run.json'))!
+    const stored = JSON.parse(await readFile(join(root, runPath), 'utf8'))
+    expect(stored.version).toBe(1)
+    expect(stored.runs[0].text.stdout).toBe(stdout)
+    expect(stored.runs[0].runId).not.toBe('large-run')
+  }
+})
+
 it('numbers sibling forks and nests the direct source title', async () => {
   const { repository, service } = await setup()
   const source = { projectId: 'project-1', sessionId: 'session-1' }
@@ -968,7 +1101,7 @@ it('persists distinct bounded titles for queued forks of a long Unicode title', 
   expect((await repository.loadSession(source.projectId, source.id))?.title).toBe(title)
 })
 
-// Exercise desktop selection/confirmation with the real SQLite, JSON and live publication owners.
+// Exercise automatic desktop import with the real SQLite, JSON and live publication owners.
 const setupImportPublication = async (
   roots: 'shared' | 'separate'
 ): Promise<{
@@ -987,8 +1120,7 @@ const setupImportPublication = async (
   desktop: SessionPackageDesktop
   afterImport: (identity: { projectId: string; sessionId: string }) => Promise<void>
   archive: string
-  select: (destination: 'new' | 'existing') => Promise<void>
-  confirm: () => Promise<void>
+  importPackage: (destination: 'new' | 'existing') => ReturnType<SessionPackageDesktop['import']>
 }> => {
   const fixture = await createProvenanceTestFixture()
   fixtures.push(fixture)
@@ -1060,32 +1192,25 @@ const setupImportPublication = async (
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
-    afterImport
+    afterImport,
+    onOperationChanged: (snapshot) => {
+      if (snapshot.state === 'awaiting-selection' && snapshot.importPreview)
+        queueMicrotask(() =>
+          desktop.respond({ action: 'confirm-import', operationId: snapshot.id })
+        )
+    }
   })
   const archive = join(fixture.storageRoot, 'research.science')
   await service.exportTo({ projectId: 'source', sessionId: 'source-session' }, archive)
-  const select = async (destination: 'new' | 'existing'): Promise<void> => {
-    desktop.enqueueFile(archive)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'), {
-      timeout: 10_000
-    })
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: destination === 'new' ? { projectName: 'Imported project' } : { projectId: 'source' }
-    })
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.importPreview).toBeDefined(), {
-      timeout: 10_000
-    })
-    expect(await fixture.client.project.count()).toBe(1)
-    expect(await fixture.client.session.count()).toBe(1)
-    expect(publications).toEqual([])
-  }
-  const confirm = async (): Promise<void> => {
-    desktop.respond({ action: 'confirm-import', operationId: desktop.operations.snapshot!.id })
-    // Real import validation and cleanup can exceed the default 1s wait on Windows.
-    await vi.waitFor(() => expect(desktop.operations.active).toBe(false), { timeout: 10_000 })
-  }
+  const importPackage = (
+    destination: 'new' | 'existing'
+  ): ReturnType<SessionPackageDesktop['import']> =>
+    desktop.import(
+      undefined,
+      undefined,
+      destination === 'new' ? { projectName: 'Imported project' } : { projectId: 'source' },
+      archive
+    )
   return {
     fixture,
     repository,
@@ -1098,8 +1223,7 @@ const setupImportPublication = async (
     desktop,
     afterImport,
     archive,
-    select,
-    confirm
+    importPackage
   }
 }
 
@@ -1113,8 +1237,7 @@ it.each([
   async (destination, roots) => {
     const owner = await setupImportPublication(roots)
     try {
-      await owner.select(destination)
-      await owner.confirm()
+      await owner.importPackage(destination)
       expect(owner.desktop.operations.snapshot?.state).toBe('succeeded')
       expect(owner.publications).toHaveLength(1)
       const [publication] = owner.publications
@@ -1176,7 +1299,6 @@ it.each([
     const owner = await setupImportPublication(roots)
     let recovery: SessionPackageService | undefined
     try {
-      await owner.select('new')
       const injected =
         failure === 'save'
           ? vi
@@ -1185,7 +1307,7 @@ it.each([
           : vi
               .spyOn(owner.persistence, 'adoptPublishedSession')
               .mockRejectedValueOnce(new Error('Catalog adoption unavailable'))
-      await owner.confirm()
+      await expect(owner.importPackage('new')).rejects.toThrow()
       expect(owner.desktop.operations.snapshot?.state).toBe('failed')
       expect(owner.afterImport).not.toHaveBeenCalled()
       if (failure === 'save') expect(owner.publications).toEqual([])
@@ -1319,7 +1441,6 @@ it.each(['session', 'project', 'origin'] as const)(
   async (mismatch) => {
     const owner = await setupImportPublication('shared')
     try {
-      await owner.select('new')
       const save = SessionRepository.prototype.saveSession
       let importedSaves = 0
       const injected = vi
@@ -1335,7 +1456,7 @@ it.each(['session', 'project', 'origin'] as const)(
             packageOrigin: { ...saved.packageOrigin, importId: 'other-operation' }
           }
         })
-      await owner.confirm()
+      await expect(owner.importPackage('new')).rejects.toThrow()
       expect(owner.desktop.operations.snapshot?.state).toBe('failed')
       expect(owner.publications).toEqual([])
       expect(owner.afterImport).not.toHaveBeenCalled()
@@ -1359,3 +1480,66 @@ it.each(['session', 'project', 'origin'] as const)(
     }
   }
 )
+
+it('forks pending Run history without publishing the source manifest', async () => {
+  const { fixture, service } = await setup()
+  const projectId = 'project-1',
+    sessionId = 'session-1'
+  const lane = createFrameNotebookLane(projectId, sessionId, 'root-frame')
+  const request = { projectId, sessionId, lane }
+  const doc = await fixture.notebookRepository.loadOrCreate({
+    ...request,
+    workspaceCwd: fixture.storageRoot
+  })
+  const manifest = join(doc.notebookSessionRoot, 'run.json')
+  const run = {
+    runId: 'pending',
+    cellId: 'cell',
+    source: 'agent' as const,
+    kernelKind: 'bash' as const,
+    script: 'echo result',
+    status: 'queued' as const,
+    startedAt: 1,
+    text: { stdout: '', stderr: '', traceback: '', plain: [] },
+    outputs: [],
+    workingFiles: [],
+    submissionIdentity: 'submission',
+    submissionFingerprint: 'a'.repeat(64)
+  }
+  const cold = JSON.parse(await readFile(manifest, 'utf8'))
+  cold.runs = Array.from({ length: 32 }, (_, i) => ({
+    ...run,
+    runId: 'old-' + i,
+    submissionIdentity: 'old-' + i,
+    status: 'completed',
+    script: 'x'.repeat(34 * 1024)
+  }))
+  const bytes = JSON.stringify(cold)
+  await writeFile(manifest, bytes)
+  await fixture.notebookRepository.appendOrGetRun({ ...request, run })
+  await expect(service.fork({ projectId, sessionId })).rejects.toThrow(/Wait for Notebook runs/)
+  await fixture.notebookRepository.transitionRun({
+    ...request,
+    expectedStatus: 'queued',
+    run: { ...run, status: 'running' }
+  })
+  await fixture.notebookRepository.commitTerminalRun({
+    ...request,
+    expectedStatus: 'running',
+    run: {
+      ...run,
+      status: 'completed',
+      endedAt: 2,
+      text: { ...run.text, stdout: 'pending result'.repeat(10000) }
+    }
+  })
+  const copy = await service.fork({ projectId, sessionId })
+  const docs = await fixture.notebookRepository.readSessionDocuments(copy.projectId, copy.sessionId)
+  expect(docs.flatMap((d) => d.runs)).toHaveLength(33)
+  expect(docs.flatMap((d) => d.runs).at(-1)?.text.stdout).toBe('pending result'.repeat(10000))
+  expect(await readFile(manifest, 'utf8')).toBe(bytes)
+  for (const d of docs)
+    await expect(stat(join(d.notebookSessionRoot, '.pending-runs'))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
+})

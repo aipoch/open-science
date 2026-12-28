@@ -10,10 +10,10 @@ type SourceLine = {
   fontSize: number
 }
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { nativeCaptionLiteralFragments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-script-order.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-script-order.mjs')).href
 )
 const line = (
   text: string,

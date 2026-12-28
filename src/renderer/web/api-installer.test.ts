@@ -32,6 +32,47 @@ function surface<Electron, Web>(electron: Electron, web: Web): Surface<Electron,
 }
 
 describe('installWebRendererContracts', () => {
+  it.each([
+    ['europe-pmc', undefined],
+    ['opencitations', undefined],
+    ['opencitations', 'index']
+  ] as const)(
+    'forwards %s temporary citation centers in mode %s without replacing the saved root identity',
+    async (provider, opencitationsMode) => {
+      const api: Record<string, unknown> = {}
+      const result = {
+        itemId: 'saved-root',
+        metadataRevision: 7,
+        direction: 'references',
+        state: 'ready',
+        provider,
+        ...(opencitationsMode ? { opencitationsMode } : {}),
+        records: []
+      }
+      const invoke = vi.fn().mockResolvedValue(result)
+      installWebRendererContracts(api, {
+        availableRpcChannels: new Set(['literature:related']),
+        restrictedRpcChannels: new Set(),
+        invoke,
+        subscribe: vi.fn(),
+        nativeAdapters: {}
+      })
+      const request = {
+        itemId: 'saved-root',
+        expectedMetadataRevision: 7,
+        direction: 'references',
+        provider,
+        ...(opencitationsMode ? { opencitationsMode } : {}),
+        seedPaperId:
+          provider === 'opencitations' ? 'opencitations:br/06180349574' : 'europe-pmc:MED:10647931',
+        resolutionToken: '00000000-0000-4000-8000-000000000001',
+        offset: 0
+      }
+      await expect(methodAt(api, 'literature.related')!(request)).resolves.toEqual(result)
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('literature:related', [request])
+    }
+  )
+
   it('carries the inspected target and intent across the local Web storage boundary', async () => {
     const api: Record<string, unknown> = {}
     const invoke = vi.fn()
@@ -137,31 +178,22 @@ describe('installWebRendererContracts', () => {
     expect(parseLiteratureDeletionError(result)).toEqual(diagnostic)
   })
 
-  it('returns a cache miss locally and installs a rejecting cache lookup remotely', async () => {
-    const channel = 'pdf-structure:read-cached'
+  it('forwards remote PDF cache lookups and preserves a cache miss', async () => {
     const request = { attachmentVersionId: 'version-1', page: 1 }
     const invoke = vi.fn().mockResolvedValue(undefined)
-    const local: Record<string, unknown> = {}
-    installWebRendererContracts(local, {
-      availableRpcChannels: new Set([channel]),
+    const remote: Record<string, unknown> = {}
+    const available = RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
+      channel && surfaceInstallation.remoteWeb === 'web-rpc' ? [channel] : []
+    )
+    installWebRendererContracts(remote, {
+      availableRpcChannels: new Set(available),
       restrictedRpcChannels: new Set(),
       invoke,
       subscribe: vi.fn(),
       nativeAdapters: {}
     })
-    await expect(methodAt(local, 'pdfStructure.readCached')?.(request)).resolves.toBeUndefined()
-    expect(invoke).toHaveBeenCalledWith(channel, [request])
-    invoke.mockClear()
-    const remote: Record<string, unknown> = {}
-    installWebRendererContracts(remote, {
-      availableRpcChannels: new Set(),
-      restrictedRpcChannels: new Set([channel]),
-      invoke,
-      subscribe: vi.fn(),
-      nativeAdapters: {}
-    })
-    await expect(methodAt(remote, 'pdfStructure.readCached')?.(request)).rejects.toThrow()
-    expect(invoke).not.toHaveBeenCalled()
+    await expect(methodAt(remote, 'pdfStructure.readCached')?.(request)).resolves.toBeUndefined()
+    expect(invoke).toHaveBeenCalledWith('pdf-structure:read-cached', [request])
   })
 
   it('forwards the Session delegation mutation unchanged and returns the authoritative Session', async () => {

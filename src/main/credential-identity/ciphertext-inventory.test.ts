@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createCipheriv, createHash } from 'node:crypto'
 import {
   copyFileSync,
   existsSync,
@@ -11,13 +12,20 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readCredentialCiphertexts, verifyCredentialCiphertexts } from './ciphertext-inventory'
 import { prepareCredentialValidation, selectStartupCredentialIdentity } from './bootstrap'
 import { CredentialIdentityError } from './selection'
+import { createCredentialAccess } from './access'
+import { createNodeSecureStorageCipher } from './node-cipher'
 import { resolveBootstrapConfigRoot, resolveElectronProfile } from '../storage/electron-profile'
+import { SettingsDocumentStore } from '../settings/document-store'
+import { decodeDeviceCredentialsDocument } from '../settings/device-credentials-codec'
+import { TeamCredentialStore, TEAM_CREDENTIALS_FILE } from '../settings/team-credential-store'
+import { readDurableJsonFile } from '@aipoch/durable-files'
 
 const roots: string[] = []
 const fixture = (): { configRoot: string; profilePath: string } => {
@@ -33,17 +41,80 @@ const ref = (text: string): string => `enc:${Buffer.from(text).toString('base64'
 afterEach(() => roots.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })))
 
 describe('read-only ciphertext inventory', () => {
-  it('includes the Semantic Scholar credential in startup key validation', () => {
+  it.each([23, 24])(
+    'accepts a valid Windows cookie from Chromium schema v%i at startup',
+    (version) => {
+      const paths = fixture()
+      const identity = { backend: 'windows-dpapi', appName: 'Open-Science' } as const
+      const key = Buffer.alloc(32, 0x63)
+      const nonce = Buffer.alloc(12, 0x42)
+      const host = 'example.com'
+      // Chromium v24 encrypts the binary SHA-256 domain digest before the cookie value.
+      // Produce the record independently of the application's string encryption API.
+      const plaintext = Buffer.concat([
+        ...(version >= 24 ? [createHash('sha256').update(host).digest()] : []),
+        Buffer.from('session-value')
+      ])
+      const producer = createCipheriv('aes-256-gcm', key, nonce)
+      const encrypted = Buffer.concat([
+        Buffer.from('v10'),
+        nonce,
+        producer.update(plaintext),
+        producer.final(),
+        producer.getAuthTag()
+      ])
+      const statePath = join(paths.profilePath, 'Local State')
+      const state = JSON.stringify({
+        os_crypt: { encrypted_key: Buffer.from('DPAPIfixture').toString('base64') }
+      })
+      writeFileSync(statePath, state)
+      const cookiePath = join(paths.profilePath, 'Cookies')
+      const db = new DatabaseSync(cookiePath)
+      db.exec(
+        'CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER); CREATE TABLE cookies(host_key TEXT, encrypted_value BLOB)'
+      )
+      db.prepare('INSERT INTO meta VALUES (?, ?)').run('version', version)
+      db.prepare('INSERT INTO cookies VALUES (?, ?)').run(host, encrypted)
+      db.close()
+      const original = readFileSync(cookiePath)
+      // Only the OS key retrieval is injected, using its existing public dependency boundary.
+      const cipher = createNodeSecureStorageCipher(identity, paths.profilePath, {
+        readPassword: vi.fn(),
+        unprotect: () => Buffer.from(key)
+      })
+      const recover = vi.fn()
+      const access = createCredentialAccess({ identity, cipher, probe: vi.fn(), recover })
+      let failure: unknown
+      try {
+        const inventory = readCredentialCiphertexts(paths)
+        expect(inventory).toEqual([encrypted])
+        try {
+          verifyCredentialCiphertexts(inventory, (value) => access.decryptString(value))
+        } catch (error) {
+          failure = error
+        }
+        expect(readFileSync(cookiePath)).toEqual(original)
+        expect(readFileSync(statePath, 'utf8')).toBe(state)
+        expect(failure, 'valid cookie ciphertext must not block startup').toBeUndefined()
+        expect(recover).not.toHaveBeenCalled()
+      } finally {
+        cipher.dispose()
+        key.fill(0)
+      }
+    }
+  )
+
+  it('includes a retired literature credential in startup key validation', () => {
     const paths = fixture()
     writeFileSync(
       join(paths.configRoot, 'settings.json'),
       JSON.stringify({
         version: 1,
-        connectors: { semanticScholarApiKeyRef: ref('semantic-scholar-ciphertext') }
+        connectors: { semanticScholarApiKeyRef: ref('retired-semantic-scholar-ciphertext') }
       })
     )
     expect(readCredentialCiphertexts(paths).map((value) => value.toString())).toContain(
-      'semantic-scholar-ciphertext'
+      'retired-semantic-scholar-ciphertext'
     )
   })
 
@@ -242,6 +313,8 @@ describe('read-only ciphertext inventory', () => {
       version: 2,
       providers: [{ keyRef: ref('old-provider') }],
       classification: { services: [{ keyRef: ref('classification-key') }] },
+      speechServices: [{ keyRef: ref('speech-key') }],
+      imageServices: [{ keyRef: ref('image-key') }],
       connectors: { customMcpServers: [{ envRefs: { TOKEN: ref('old-env') } }] }
     })
     const credentials = JSON.stringify({
@@ -265,6 +338,8 @@ describe('read-only ciphertext inventory', () => {
     expect(readCredentialCiphertexts(paths).map((b) => b.toString())).toEqual([
       'old-provider',
       'classification-key',
+      'speech-key',
+      'image-key',
       'old-env',
       'old-oauth'
     ])
@@ -325,6 +400,157 @@ describe('read-only ciphertext inventory', () => {
     expect(() => readCredentialCiphertexts(paths)).toThrow(/recovery/i)
     expect(readdirSync(paths.configRoot)).toEqual(['credentials.json.123.tmp'])
   })
+
+  it('validates a recoverable device credential and skips a torn write to the same document', async () => {
+    const paths = fixture()
+    const path = join(paths.configRoot, 'credentials.json')
+    const temporary = `${path}.1700000000000-1.tmp`
+    const torn = `${path}.1700000001000-2.tmp`
+    const credential = {
+      id: 'fixture',
+      displayName: 'Example',
+      kind: 'api_key',
+      secretRef: ref('only-copy'),
+      createdAt: 1,
+      updatedAt: 1
+    }
+    const document = { version: 1, credentials: [credential] }
+    writeFileSync(temporary, JSON.stringify(document))
+    writeFileSync(torn, '{"version":1,"credentials":[')
+
+    const inventory = readCredentialCiphertexts(paths)
+    expect(inventory).toEqual([Buffer.from('only-copy')])
+    expect(existsSync(path)).toBe(false)
+    expect(existsSync(temporary)).toBe(true)
+    expect(existsSync(torn)).toBe(true)
+    verifyCredentialCiphertexts(inventory, () => 'valid')
+    await expect(readDurableJsonFile(path, decodeDeviceCredentialsDocument)).resolves.toEqual({
+      status: 'found',
+      value: document
+    })
+    expect(readFileSync(path, 'utf8')).toBe(JSON.stringify(document))
+    expect(readdirSync(paths.configRoot)).toEqual(['credentials.json'])
+  })
+
+  it('inventories Team credentials without promoting them before key verification', async () => {
+    const paths = fixture()
+    const path = join(paths.configRoot, TEAM_CREDENTIALS_FILE)
+    const temporary = `${path}.1700000000000-1.tmp`
+    const document = {
+      version: 1,
+      serverUrl: 'https://team.example.test',
+      installationId: 'fixture-installation',
+      credentialRef: ref('team-session'),
+      updatedAt: 1
+    }
+    const contents = JSON.stringify(document)
+    writeFileSync(temporary, contents)
+    expect(readCredentialCiphertexts(paths)).toEqual([Buffer.from('team-session')])
+    expect(existsSync(path)).toBe(false)
+    expect(readFileSync(temporary, 'utf8')).toBe(contents)
+
+    await expect(new TeamCredentialStore(paths.configRoot).readDocument()).resolves.toEqual(
+      document
+    )
+    expect(readFileSync(path, 'utf8')).toBe(contents)
+    expect(readCredentialCiphertexts(paths)).toEqual([Buffer.from('team-session')])
+  })
+
+  it('waits for an active current-format writer and preserves its file', () => {
+    const paths = fixture()
+    const temporary = join(
+      paths.configRoot,
+      `settings.json.${process.pid}-12345678-1234-1234-1234-123456789abc.tmp`
+    )
+    const contents = JSON.stringify({ version: 2, githubTokenRef: ref('staged') })
+    writeFileSync(temporary, contents)
+    expect(() => readCredentialCiphertexts(paths)).toThrow(
+      expect.objectContaining({
+        diagnostic: expect.objectContaining({ reason: 'pending-document' })
+      })
+    )
+    expect(readFileSync(temporary, 'utf8')).toBe(contents)
+  })
+
+  it('blocks on a non-file at a recognized recovery path', () => {
+    const paths = fixture()
+    const temporary = join(paths.configRoot, 'credentials.json.1700000000000-1.tmp')
+    mkdirSync(temporary)
+    expect(() => readCredentialCiphertexts(paths)).toThrow(
+      expect.objectContaining({
+        diagnostic: expect.objectContaining({ reason: 'unsupported-file' })
+      })
+    )
+    expect(readdirSync(paths.configRoot)).toEqual(['credentials.json.1700000000000-1.tmp'])
+  })
+
+  it('retains a newer settings recovery document alongside a valid committed file', () => {
+    const paths = fixture()
+    const path = join(paths.configRoot, 'settings.json')
+    const primary = '{"version":2}'
+    const future = '{"version":999,"opaque":"retain"}'
+    const temporary = `${path}.1700000000000-1.tmp`
+    writeFileSync(path, primary)
+    writeFileSync(temporary, future)
+    expect(() => readCredentialCiphertexts(paths)).toThrow(/newer than supported/)
+    expect(readFileSync(path, 'utf8')).toBe(primary)
+    expect(readFileSync(temporary, 'utf8')).toBe(future)
+  })
+
+  it.each([true, false])(
+    'validates the documents left by a crashed settings writer (committed file present: %s)',
+    async (hasPrimary) => {
+      const paths = fixture()
+      const path = join(paths.configRoot, 'settings.json')
+      const committed = JSON.stringify({ version: 2, githubTokenRef: ref('committed') })
+      const staged = JSON.stringify({ version: 2, githubTokenRef: ref('staged') })
+      if (hasPrimary) writeFileSync(path, committed)
+      const writer = spawnSync(process.execPath, [
+        '-e',
+        `
+        const { writeDurableJsonFile } = require(process.argv[1])
+        writeDurableJsonFile(process.argv[2], process.argv[3], {
+          rename: async (source) => {
+            require('node:fs').writeSync(1, source)
+            process.kill(process.pid, 'SIGKILL')
+          }
+        }).catch((error) => { console.error(error); process.exitCode = 2 })
+        `,
+        createRequire(import.meta.url).resolve('@aipoch/durable-files'),
+        path,
+        staged
+      ])
+      expect(writer.error).toBeUndefined()
+      expect(writer.status).toBe(process.platform === 'win32' ? 1 : null)
+      expect(writer.signal).toBe(process.platform === 'win32' ? null : 'SIGKILL')
+      const temporary = writer.stdout.toString()
+      expect(readFileSync(temporary, 'utf8')).toBe(staged)
+      expect(existsSync(path)).toBe(hasPrimary)
+
+      const inventory = readCredentialCiphertexts(paths)
+      expect(inventory).toEqual(
+        (hasPrimary ? ['committed', 'staged'] : ['staged']).map((value) => Buffer.from(value))
+      )
+      expect(() =>
+        verifyCredentialCiphertexts(inventory, (value) => {
+          if (value.toString() === 'staged') throw new Error('Wrong key')
+          return 'valid'
+        })
+      ).toThrow(expect.objectContaining({ reason: 'decryption-failed' }))
+      expect(readFileSync(temporary, 'utf8')).toBe(staged)
+      expect(existsSync(path)).toBe(hasPrimary)
+
+      verifyCredentialCiphertexts(inventory, () => 'valid')
+      await expect(
+        new SettingsDocumentStore(paths.configRoot).readExisting()
+      ).resolves.toMatchObject({ githubTokenRef: ref(hasPrimary ? 'committed' : 'staged') })
+      expect(readFileSync(path, 'utf8')).toBe(hasPrimary ? committed : staged)
+      expect(existsSync(temporary)).toBe(false)
+      expect(readCredentialCiphertexts(paths)).toEqual([
+        Buffer.from(hasPrimary ? 'committed' : 'staged')
+      ])
+    }
+  )
 
   it('preserves a classified native key failure through the complete ciphertext validation boundary', () => {
     const failure = new CredentialIdentityError('native-secret-operation-failed')
@@ -465,4 +691,38 @@ it('accepts historical settings version 1 without migration or rewriting', () =>
   writeFileSync(path, contents)
   expect(readCredentialCiphertexts(paths).map((value) => value.toString())).toEqual(['legacy'])
   expect(readFileSync(path, 'utf8')).toBe(contents)
+})
+
+it('inventories managed compute accounts and Ray tokens and preserves interrupted credential updates for recovery', () => {
+  const paths = fixture()
+  const name = 'compute-hugging-face-account.json'
+  const ciphertext = Buffer.from('compute-account')
+  writeFileSync(
+    join(paths.configRoot, name),
+    JSON.stringify({
+      version: 1,
+      source: 'managed',
+      sealed: 'open-science:protected:v1:' + ciphertext.toString('base64')
+    })
+  )
+  const rayFile = 'compute-ray-tokens.json'
+  const ray = Buffer.from('ray-test')
+  writeFileSync(
+    join(paths.configRoot, rayFile),
+    JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          endpoint: 'https://ray.test',
+          sealed: 'open-science:protected:v1:' + ray.toString('base64')
+        }
+      ]
+    })
+  )
+  expect(readCredentialCiphertexts(paths)).toEqual([ciphertext, ray])
+  writeFileSync(join(paths.configRoot, rayFile + '.pending.tmp'), '{}')
+  expect(() => readCredentialCiphertexts(paths)).toThrow()
+  rmSync(join(paths.configRoot, rayFile + '.pending.tmp'))
+  writeFileSync(join(paths.configRoot, name + '.pending.tmp'), '{}')
+  expect(() => readCredentialCiphertexts(paths)).toThrow()
 })

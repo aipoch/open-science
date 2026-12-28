@@ -1,3 +1,8 @@
+import * as codeBuddyProfile from './codebuddy-profile'
+import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
+import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
+import { CODEX_BRIDGE_MODEL } from '../agent-framework/codex'
+import { releaseResolvedAgentBackendLeases } from '../agent-framework'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,11 +13,12 @@ import { SideChatRuntimeOwner } from '../side-chat/runtime-owner'
 import { SideChatRelayOwner } from '../acp/side-chat-relay-owner'
 import type { ResolvedAgentBackend } from '../agent-framework'
 
-import { SETTINGS_FILE_VERSION } from '../../shared/settings'
+import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { buildTeamProviderRecord } from './team-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -157,6 +163,7 @@ const makeProtocolForwardingBridgeDouble = (index: number): ProtocolForwardingBr
 
 type HarnessOptions = {
   storageRoot?: string
+  skillRuntimeMcpEntryPath?: string
   settings?: StoredSettings
   frameworkOverride?: string
   connectorIds?: string[]
@@ -249,7 +256,9 @@ const makeHarness = (options: HarnessOptions = {}) => {
 
   const runtime = {
     resolveClaudeExecutable: vi.fn(async () => '/runtime/claude'),
+    resolvePiExecutable: vi.fn(async () => '/runtime/pi'),
     resolveOpencodeExecutable: vi.fn(async () => '/runtime/opencode'),
+    supportsOpenCodeDesktop: vi.fn(async () => false),
     probeOpencodeVersion: vi.fn(async () => '1.19.4'),
     resolveCodeBuddyExecutable: vi.fn(async () => '/runtime/codebuddy'),
     resolveCodexExecutable: vi.fn(async () => '/runtime/codex-acp'),
@@ -277,7 +286,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
         connectorSkillNames: names,
         allowedNames: names,
         mainAllowedNames: names,
-        allowedPaths: []
+        allowedPaths: [] as string[]
       }
     }),
     materializeAgentConfigFiles: vi.fn(async (files?: AgentConfigFile[]) => {
@@ -334,7 +343,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     connectors,
     storageRoot: options.storageRoot ?? '/storage',
     userClaudeDir: '/user/.claude',
-    skillRuntimeMcpEntryPath: '/app/main.js',
+    skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? '/app/main.js',
     readFrameworkOverride,
     createResponsesToChatCompletionsBridge,
     createNativeResponsesProxy,
@@ -386,6 +395,114 @@ const expectRuntimeNotStarted = (runtime: ReturnType<typeof makeHarness>['runtim
 }
 
 describe('AgentBackendResolver construction and selection', () => {
+  it.each([
+    ['claude-code', 'messages', 'https://gateway.example', 'claude-anthropic'],
+    ['opencode', 'messages', 'https://gateway.example', 'opencode-anthropic'],
+    ['opencode', 'chat-completions', 'https://gateway.example', 'opencode-openai'],
+    ['codex', 'responses', 'https://api.openai.com', 'codex-responses'],
+    ['codex', 'responses', 'https://gateway.example', 'codex-responses-compatibility'],
+    ['codex', 'chat-completions', 'https://gateway.example', 'codex-bridge'],
+    ['codebuddy', 'chat-completions', 'https://gateway.example', 'codebuddy-openai'],
+    ['pi', 'messages', 'https://gateway.example', 'pi'],
+    ['open-science-agent', 'messages', 'https://gateway.example', 'open-science-agent']
+  ] as const)(
+    'resolves an unpublished draft through %s / %s at %s',
+    async (frameworkId, endpoint, baseUrl, route) => {
+      const root = await mkdtemp(join(tmpdir(), 'validation-backend-'))
+      const settings = makeSettings({ agentFrameworkId: frameworkId })
+      const harness = makeHarness({ settings })
+      const original = JSON.stringify(settings)
+      let resolved: ResolvedAgentBackend | undefined
+      try {
+        resolved = await harness.resolver.resolveValidationTarget(
+          {
+            type: 'custom',
+            model: 'gpt-5.4',
+            baseUrl,
+            apiEndpoints: [endpoint],
+            key: 'draft-secret'
+          },
+          settings,
+          root
+        )
+        expect(resolved.modelRoute).toBe(route)
+        expect(resolved.providerId).toBe('validation')
+        expect(resolved.contextUsageModel).toBe('gpt-5.4')
+        expect(JSON.stringify(settings)).toBe(original)
+        expect(harness.readSettings).not.toHaveBeenCalled()
+        expect(harness.runtime.provisionClaudeRuntimeConfig).not.toHaveBeenCalled()
+        expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+        for (const [files] of harness.runtime.materializeAgentConfigFiles.mock.calls)
+          for (const file of files ?? []) expect(file.path.startsWith(root)).toBe(true)
+        if (frameworkId === 'claude-code')
+          expect(resolved.env.CLAUDE_CONFIG_DIR.startsWith(root)).toBe(true)
+      } finally {
+        if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('validates a Codex subscription with its app-owned account and exact model', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+    const settings = makeSettings({ agentFrameworkId: 'codex' })
+    const harness = makeHarness({ settings, storageRoot: join(root, 'profile') })
+    let resolved: ResolvedAgentBackend | undefined
+    try {
+      resolved = await harness.resolver.resolveValidationTarget(
+        {
+          type: 'codex-isolated',
+          codexAuthMode: 'imported',
+          model: 'gpt-5.4',
+          apiEndpoints: ['responses']
+        },
+        settings,
+        join(root, 'probe')
+      )
+      expect(resolved.providerId).toBe('builtin-codex-subscription')
+      expect(resolved.contextUsageModel).toBe('gpt-5.4')
+      expect(resolved.env.CODEX_HOME).toBe(join(root, 'profile', 'codex-subscription'))
+      expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      expect(harness.readSettings).not.toHaveBeenCalled()
+    } finally {
+      if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['internal', 'external'] as const)(
+    'validates the explicitly selected shared CodeBuddy site %s',
+    async (site) => {
+      const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+      const siteCheck = vi
+        .spyOn(codeBuddyProfile, 'sharedCodeBuddySiteMatches')
+        .mockReturnValue(true)
+      const settings = makeSettings({ agentFrameworkId: 'codebuddy' })
+      const harness = makeHarness({ settings, storageRoot: root })
+      let resolved: ResolvedAgentBackend | undefined
+      try {
+        resolved = await harness.resolver.resolveValidationTarget(
+          {
+            type: 'codebuddy-subscription',
+            codeBuddyAuthMode: 'shared',
+            codeBuddySite: site,
+            model: 'glm-4.7',
+            apiEndpoints: ['chat-completions']
+          },
+          settings,
+          join(root, 'probe')
+        )
+        expect(resolved.providerId).toBe(codeBuddyAccounts[site].id)
+        expect(resolved.contextUsageModel).toBe('glm-4.7')
+        expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      } finally {
+        siteCheck.mockRestore()
+        if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('constructs without side effects and captures a secret-free framework selection', async () => {
     const harness = makeHarness({
       settings: makeSettings({ agentFrameworkId: 'codex' })
@@ -428,6 +545,35 @@ describe('AgentBackendResolver construction and selection', () => {
 })
 
 describe('AgentBackendResolver configured and explicit targets', () => {
+  it.each(['gemini', 'messages'] as const)(
+    'reports no compatible Team model before starting Codex when Team only advertises %s',
+    async (protocol) => {
+      const provider = buildTeamProviderRecord('https://lab.example.com', {
+        user: { id: 'member' },
+        device: { id: 'desktop' },
+        models: [{ id: 'model-a', protocols: [protocol] }]
+      })
+      const projection = new ProviderRuntimeProjectionOwner()
+      const harness = makeHarness({
+        settings: makeSettings({
+          providers: [provider],
+          activeProviderId: provider.id,
+          activeModel: undefined,
+          agentFrameworkId: 'codex'
+        })
+      })
+      harness.resolveRuntimeTarget.mockImplementation((record, selection, framework) =>
+        projection.resolveRuntimeTarget(record, selection, framework)
+      )
+
+      await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
+        'team has no models compatible with the current agent.'
+      )
+      await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
+      expectRuntimeNotStarted(harness.runtime)
+    }
+  )
+
   it('fails closed instead of rerouting an admitted backend after endpoint compatibility changes', async () => {
     let apiEndpoints: ProviderRuntimeTarget['apiEndpoints'] = ['chat-completions']
     const harness = makeHarness({
@@ -498,6 +644,38 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     expect(harness.createResponsesToChatCompletionsBridge).not.toHaveBeenCalled()
     expect(backend.responsesTransportLease).toBeDefined()
     await backend.responsesTransportLease?.release()
+  })
+
+  it('coalesces concurrent Codex home writes and checks the home again on a later launch', async () => {
+    const provider: StoredProvider = {
+      id: 'builtin-codex-subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated',
+      name: 'Codex subscription',
+      model: 'gpt-5.4'
+    }
+    const harness = makeHarness({
+      settings: makeSettings({
+        providers: [provider],
+        activeProviderId: provider.id,
+        activeModel: provider.model,
+        agentFrameworkId: 'codex'
+      }),
+      targetOverride: () => ({
+        apiEndpoints: ['responses'],
+        provider: { apiEndpoints: ['responses'] }
+      })
+    })
+    const gate = Promise.withResolvers<undefined>()
+    harness.ensureCodexSubscriptionHome.mockReturnValueOnce(gate.promise)
+    const launch = (): Promise<ResolvedAgentBackend> => harness.resolver.resolveActiveBackend()
+    const pair = Promise.all([launch(), launch()])
+    await vi.waitFor(() => expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalled())
+    gate.resolve(undefined)
+    await pair
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledOnce()
+    await launch()
+    expect(harness.ensureCodexSubscriptionHome).toHaveBeenCalledTimes(2)
   })
 
   it.each(['start', 'resume'] as const)(
@@ -869,7 +1047,8 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     try {
       expect((backend.sessionOptions as { settings?: unknown })?.settings).toEqual({
         skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
+        disableBundledSkills: true,
+        permissions: { ask: ['WebFetch'], deny: ['Read(//storage/claude-private/**)'] }
       })
       expect(harness.runtime.provisionClaudeRuntimeConfig).toHaveBeenCalledWith(
         harness.getSettings(),
@@ -926,25 +1105,9 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     }
   )
 
-  it.each([
-    {
-      providerType: 'claude-shared' as const,
-      expectedSettings: expect.objectContaining({
-        disableBundledSkills: true,
-        permissions: { deny: ['Read(//storage/claude-private/**)'] }
-      })
-    },
-    { providerType: 'claude-isolated' as const, expectedSettings: undefined },
-    {
-      providerType: 'custom' as const,
-      expectedSettings: expect.objectContaining({
-        skipWebFetchPreflight: true,
-        permissions: { ask: ['WebFetch'] }
-      })
-    }
-  ])(
-    'mounts the external canonical Skill projection read-only for $providerType Claude sessions',
-    async ({ providerType, expectedSettings }) => {
+  it.each(['claude-shared', 'claude-isolated', 'custom'] as const)(
+    'isolates native grants and mounts the Skill projection read-only for %s Claude sessions',
+    async (providerType) => {
       const provider: StoredProvider = {
         ...makeStoredProvider('claude-provider'),
         type: providerType
@@ -957,6 +1120,16 @@ describe('AgentBackendResolver configured and explicit targets', () => {
         })
       })
 
+      const profile = await harness.runtime.provisionClaudeRuntimeConfig()
+      const permissions = {
+        ...profile.privateSettings.permissions,
+        allow: ['Read', 'Write', 'Edit'],
+        ask: ['WebSearch', 'WebFetch']
+      }
+      harness.runtime.provisionClaudeRuntimeConfig.mockResolvedValue({
+        ...profile,
+        privateSettings: { ...profile.privateSettings, permissions }
+      })
       const backend = await harness.resolver.resolveActiveBackend()
       const projectionRoot = '/storage/runtime-support/agent-skills/claude/v1/revision-1'
 
@@ -970,11 +1143,12 @@ describe('AgentBackendResolver configured and explicit targets', () => {
           }
         }
       })
-      if (expectedSettings === undefined) {
-        expect(backend.sessionOptions).not.toHaveProperty('settings')
-      } else {
-        expect(backend.sessionOptions).toHaveProperty('settings', expectedSettings)
-      }
+      expect(backend.sessionOptions).toHaveProperty('settingSources', [])
+      expect(backend.sessionOptions).toHaveProperty('settings.permissions', {
+        deny: ['Read(//storage/claude-private/**)'],
+        ask: ['WebSearch', 'WebFetch']
+      })
+      expect(permissions.allow).toEqual(['Read', 'Write', 'Edit'])
       expect(backend.sessionOptions).not.toHaveProperty('strictPluginOnlyCustomization')
     }
   )
@@ -1075,6 +1249,58 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     await backend.messagesBridgeLease?.release()
     await backend.responsesTransportLease?.release()
     await backend.providerTransportLease?.release()
+  })
+
+  it('sets the Claude output budget only for a restricted target with a known limit', async () => {
+    const harness = makeHarness({
+      targetOverride: () => ({ provider: { maxOutputTokens: 64_000 } })
+    })
+    const target = await harness.resolver.captureExplicitTarget()
+    const restricted = await harness.resolver.resolveExplicitTarget(target, {
+      includeSkillAndConnectorContext: false,
+      useResolvedModelOutputLimit: true
+    })
+    const capped = await harness.resolver.resolveExplicitTarget(target, {
+      includeSkillAndConnectorContext: false,
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    const higher = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 128000
+    })
+    const main = await harness.resolver.resolveActiveBackend()
+    try {
+      expect(capped.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('8192')
+      expect(higher.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
+      expect(restricted.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe('64000')
+      expect(main.env).not.toHaveProperty('CLAUDE_CODE_MAX_OUTPUT_TOKENS')
+    } finally {
+      await restricted.messagesBridgeLease?.release()
+      await capped.messagesBridgeLease?.release()
+      await higher.messagesBridgeLease?.release()
+      await main.messagesBridgeLease?.release()
+    }
+  })
+
+  it('applies an explicit task ceiling to a custom Claude target without a published limit', async () => {
+    const harness = makeHarness()
+    const target = {
+      ...(await harness.resolver.captureExplicitTarget()),
+      reasoningEffort: 'low' as const
+    }
+    const restricted = await harness.resolver.resolveExplicitTarget(target, {
+      useResolvedModelOutputLimit: true,
+      maxOutputTokens: 8192
+    })
+    try {
+      expect(restricted.env).toMatchObject({
+        CLAUDE_CODE_MAX_OUTPUT_TOKENS: '8192',
+        CLAUDE_CODE_EFFORT_LEVEL: 'low'
+      })
+    } finally {
+      await restricted.messagesBridgeLease?.release()
+    }
   })
 
   it('keeps a single Claude target behind loopback and projects its model target', async () => {
@@ -1189,7 +1415,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       backendId: 'codex:provider-a',
       route: 'codex-bridge',
       model: 'model-a',
-      sessionModel: 'gpt-5.4',
+      sessionModel: CODEX_BRIDGE_MODEL,
       sessionModelRequired: false,
       supportsImageInput: true,
       reasoningEffort: 'max',
@@ -1219,6 +1445,22 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     })
   })
 
+  it('uses loadable skill names as directory IDs for OpenCode 2.x', async () => {
+    const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+    harness.runtime.probeOpencodeVersion.mockResolvedValue('2.2.7')
+
+    const backend = await harness.resolver.resolveActiveBackend()
+
+    expect(harness.runtime.prepareAgentSkillDiscovery).toHaveBeenCalledWith(
+      expect.anything(),
+      join('/storage', 'opencode', 'config', 'opencode'),
+      expect.any(Set),
+      undefined,
+      { directoryLayout: 'agent-facing-shared' }
+    )
+    await backend.providerTransportLease?.release()
+  })
+
   it('does not pass removed listener flags to OpenCode 2.x ACP', async () => {
     const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
     harness.runtime.probeOpencodeVersion.mockResolvedValue('2.1.4')
@@ -1229,6 +1471,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
     expect(backend.args ?? []).not.toContain('--port')
     expect(backend.args ?? []).not.toContain('--hostname')
     expect(harness.runtime.probeOpencodeVersion).toHaveBeenCalledWith('/runtime/opencode')
+    expect(harness.runtime.supportsOpenCodeDesktop).not.toHaveBeenCalled()
     expect(harness.runtime.reserveOpenCodeUsagePort).not.toHaveBeenCalled()
     await backend.providerTransportLease?.release()
   })
@@ -1244,6 +1487,17 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       expect(harness.runtime.reserveOpenCodeUsagePort).not.toHaveBeenCalled()
     }
   )
+
+  it('distinguishes an OpenCode version probe failure from an unsupported version', async () => {
+    const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+    const cause = Object.assign(new Error('process could not start'), { code: 'ENOMEM' })
+    harness.runtime.probeOpencodeVersion.mockRejectedValue(cause)
+    await expect(harness.resolver.resolveActiveBackend()).rejects.toMatchObject({
+      message: 'OpenCode CLI version check failed.',
+      cause
+    })
+    expect(harness.runtime.reserveOpenCodeUsagePort).not.toHaveBeenCalled()
+  })
 
   it('pre-registers immutable OpenCode provider routes without exposing upstream credentials', async () => {
     const providerA = {
@@ -1280,6 +1534,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
           id: JSON.stringify(['opencode', 'provider-a', 'model-a']),
           wire: 'chat-completions',
           endpoint: 'https://provider-a.example/v1/chat/completions',
+          adaptStream: expect.any(Function),
           key: 'plain:provider-a-key-ref',
           model: 'model-a'
         }
@@ -1293,6 +1548,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
           id: JSON.stringify(['opencode', 'provider-b', 'model-b']),
           wire: 'chat-completions',
           endpoint: 'https://provider-b.example/custom/chat/completions',
+          adaptStream: expect.any(Function),
           key: 'plain:provider-b-key-ref',
           model: 'model-b'
         }
@@ -1653,6 +1909,158 @@ describe('AgentBackendResolver configured and explicit targets', () => {
 })
 
 describe('AgentBackendResolver runtime delegation', () => {
+  it('writes each CodeBuddy Reviewer model and settings directly into its own profile', async () => {
+    const harness = makeHarness()
+    const roots = [join(tmpdir(), 'review-a'), join(tmpdir(), 'review-b')]
+    const resolved = await Promise.all(
+      roots.map((root) =>
+        harness.resolver.resolveExplicitTarget(
+          {
+            frameworkId: 'codebuddy',
+            providerId: 'provider-a',
+            model: { kind: 'provider-default' },
+            reasoningEffort: 'default'
+          },
+          { includeSkillAndConnectorContext: false, codeBuddyReviewerProfile: root }
+        )
+      )
+    )
+    try {
+      const files = harness.runtime.materializeAgentConfigFiles.mock.calls.flatMap(([batch]) =>
+        (batch ?? []).map((file) => file.path)
+      )
+      expect(files.sort()).toEqual(
+        roots.flatMap((root) => [join(root, 'models.json'), join(root, 'settings.json')]).sort()
+      )
+      resolved.forEach((backend, i) => {
+        expect(backend.env.CODEBUDDY_CONFIG_DIR).toBe(roots[i])
+        expect(backend.env.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1')
+        expect(backend.sessionOptions).toBeUndefined()
+      })
+    } finally {
+      await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
+    }
+  })
+
+  it.each([true, false])(
+    'uses the desktop probe for OpenCode routing and sharing (supported: %s)',
+    async (supported) => {
+      const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+      harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(supported)
+      const backend = await harness.resolver.resolveActiveBackend({
+        includeSkillAndConnectorContext: false
+      })
+      try {
+        expect(harness.runtime.supportsOpenCodeDesktop).toHaveBeenCalledWith(
+          '/runtime/opencode',
+          '1.19.4'
+        )
+        expect(Boolean(backend.opencodeDesktopPlugin)).toBe(supported)
+        expect(Boolean(backend.restrictedLaunchKey)).toBe(supported)
+        expect(
+          backend.opencodeConfigFiles?.some((file) => file.path.includes('desktop-tools-'))
+        ).toBe(supported)
+        expect(backend.opencodeUsageApi).toBeDefined()
+      } finally {
+        await releaseResolvedAgentBackendLeases(backend)
+      }
+    }
+  )
+
+  it('isolates concurrent Reviewer files without changing the OpenCode launch fingerprint', async () => {
+    const harness = makeHarness()
+    harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(true)
+    const target = {
+      frameworkId: 'opencode',
+      providerId: 'provider-a',
+      model: { kind: 'provider-default' },
+      reasoningEffort: 'default'
+    } as const
+    const roots = [join(tmpdir(), 'review-a'), join(tmpdir(), 'review-b')]
+    const resolved = await Promise.all(
+      roots.map((root) =>
+        harness.resolver.resolveExplicitTarget(target, {
+          includeSkillAndConnectorContext: false,
+          opencodeProfile: { root }
+        })
+      )
+    )
+    try {
+      expect(resolved[0].restrictedLaunchKey).toBeTruthy()
+      expect(resolved[0].restrictedLaunchKey).toBe(resolved[1].restrictedLaunchKey)
+      resolved.forEach((backend, i) => {
+        expect(JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT!).agent).toMatchObject({
+          title: { disable: true },
+          'open-science-reviewer': { mode: 'primary', permission: { '*': 'deny' } }
+        })
+        expect(backend.env.XDG_CONFIG_HOME).toBe(join(roots[i], 'opencode', 'config'))
+        expect(backend.env.XDG_DATA_HOME).toBe(join(roots[i], 'opencode', 'data'))
+        expect(backend.env.OPENCODE_TEST_HOME).toBe(join(roots[i], 'opencode', 'home'))
+        expect(backend.opencodeDesktopPlugin).toContain(roots[i])
+        expect(backend.opencodeConfigFiles?.length).toBeGreaterThan(0)
+        expect(backend.opencodeConfigFiles?.every((file) => file.path.startsWith(roots[i]))).toBe(
+          true
+        )
+      })
+      expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledTimes(2)
+    } finally {
+      await Promise.all(resolved.map(releaseResolvedAgentBackendLeases))
+    }
+  })
+
+  it.each([
+    ['1.18.3', true],
+    ['1.19.6', true],
+    ['1.19.6', false],
+    ['2.0.0', false]
+  ] as const)(
+    'limits the OpenCode %s native read exception to discovered managed Skill packages (desktop: %s)',
+    async (version, desktop) => {
+      const storageRoot = join(tmpdir(), 'opencode-skill-read')
+      const harness = makeHarness({
+        settings: makeSettings({ agentFrameworkId: 'opencode' }),
+        storageRoot
+      })
+      harness.runtime.probeOpencodeVersion.mockResolvedValue(version)
+      harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(desktop)
+      const storage = join(storageRoot, 'opencode')
+      const config = join(storage, 'config', 'opencode')
+      const skills = join(config, 'skills')
+      const skill = join(skills, 'os-example')
+      harness.runtime.prepareAgentSkillDiscovery.mockResolvedValueOnce({
+        connectorSkillNames: [],
+        allowedNames: ['example'],
+        mainAllowedNames: ['example'],
+        allowedPaths: [
+          join(skill, 'SKILL.md'),
+          join(config, 'SKILL.md'),
+          join(skills, 'nested', 'dir', 'SKILL.md'),
+          join(skills, 'unknown', 'README.md')
+        ]
+      })
+      const backend = await harness.resolver.resolveActiveBackend()
+      await releaseResolvedAgentBackendLeases(backend)
+      expect(backend.opencodeSkillReads).toEqual(
+        desktop ? { protectedRoot: storage, packageRoots: [skill] } : undefined
+      )
+    }
+  )
+
+  it('defers restricted Side chat materialization without suppressing normal OpenCode config', async () => {
+    const harness = makeHarness({ settings: makeSettings({ agentFrameworkId: 'opencode' }) })
+    harness.runtime.supportsOpenCodeDesktop.mockResolvedValue(true)
+    const side = await harness.resolver.resolveActiveBackend({
+      includeSkillAndConnectorContext: false,
+      opencodeProfile: 'deferred'
+    })
+    await releaseResolvedAgentBackendLeases(side)
+    expect(harness.runtime.materializeAgentConfigFiles).not.toHaveBeenCalled()
+    const main = await harness.resolver.resolveActiveBackend()
+    await releaseResolvedAgentBackendLeases(main)
+    expect(JSON.parse(main.env.OPENCODE_CONFIG_CONTENT!).agent.title).toBeUndefined()
+    expect(harness.runtime.materializeAgentConfigFiles).toHaveBeenCalledOnce()
+  })
+
   it('preserves legacy spawn-config error priority by resolving Claude before the provider', async () => {
     const harness = makeHarness({
       settings: makeSettings({ providers: [], activeProviderId: undefined })
@@ -1878,6 +2286,61 @@ describe('AgentBackendResolver bridge predicates', () => {
     }
   )
 
+  it('opens a saved China conversation through its original account after activating the international account', async () => {
+    const providers = Object.values(codeBuddyAccounts).map((identity) => ({
+      ...identity,
+      type: 'codebuddy-subscription' as const,
+      model: 'shared-model',
+      apiEndpoints: ['chat-completions' as const]
+    }))
+    const projection = new ProviderRuntimeProjectionOwner()
+    const harness = makeHarness({
+      settings: makeSettings({
+        providers,
+        activeProviderId: codeBuddyAccounts.external.id,
+        agentFrameworkId: 'codebuddy'
+      })
+    })
+    harness.resolveRuntimeTarget.mockImplementation((record, selection, framework) =>
+      projection.resolveRuntimeTarget(record, selection, framework)
+    )
+    const backend = await harness.resolver.resolveExplicitTarget({
+      frameworkId: 'codebuddy',
+      providerId: codeBuddyAccounts.internal.id,
+      model: { kind: 'required', id: 'shared-model' },
+      reasoningEffort: 'default'
+    })
+    expect(backend).toMatchObject({
+      providerId: codeBuddyAccounts.internal.id,
+      backendId: 'codebuddy:' + codeBuddyAccounts.internal.id,
+      modelRoute: 'codebuddy-subscription',
+      sessionModelRequired: true,
+      env: { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' }
+    })
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, 'internal')
+    expect(backend.env).not.toHaveProperty('CODEBUDDY_BASE_URL')
+    const root = join(tmpdir(), 'review-internal')
+    const reviewer = await harness.resolver.resolveExplicitTarget(
+      {
+        frameworkId: 'codebuddy',
+        providerId: codeBuddyAccounts.internal.id,
+        model: { kind: 'required', id: 'shared-model' },
+        reasoningEffort: 'default'
+      },
+      { includeSkillAndConnectorContext: false, codeBuddyReviewerProfile: root }
+    )
+    expect(reviewer.env).toMatchObject({
+      HOME: backend.env.HOME,
+      USERPROFILE: backend.env.USERPROFILE,
+      CODEBUDDY_INTERNET_ENVIRONMENT: 'internal',
+      CODEBUDDY_CONFIG_DIR: root
+    })
+    expect(reviewer.env).not.toHaveProperty('CODEBUDDY_API_KEY')
+    expect(
+      harness.runtime.materializeAgentConfigFiles.mock.calls.at(-1)?.[0]?.map((file) => file.path)
+    ).toEqual([join(root, 'settings.json')])
+  })
+
   it('provisions an isolated Connector Skill runtime for CodeBuddy', async () => {
     const harness = makeHarness({ connectorIds: ['pubmed'] })
 
@@ -1888,6 +2351,7 @@ describe('AgentBackendResolver bridge predicates', () => {
       reasoningEffort: 'high'
     })
 
+    expect(harness.runtime.resolveCodeBuddyExecutable).toHaveBeenCalledWith(undefined, undefined)
     expect(harness.runtime.prepareAgentSkillDiscovery).toHaveBeenCalledWith(
       expect.any(Object),
       join('/storage', 'codebuddy', 'skill-runtime', '.claude'),
@@ -2367,3 +2831,51 @@ it.each([undefined, 'unsupported', 'none-high'] as const)(
     expectRuntimeNotStarted(harness.runtime)
   }
 )
+
+describe('independent built-in harness route', () => {
+  it('acquires a host bridge without launching or configuring another framework', async () => {
+    const h = makeHarness({
+      settings: makeSettings({ agentFrameworkId: 'open-science-agent' }),
+      targetOverride: () => ({ configRevision: 1 })
+    })
+    const backend = await h.resolver.resolveActiveBackend()
+    expect(backend.framework.id).toBe('open-science-agent')
+    expect(backend.modelRoute).toBe('open-science-agent')
+    expect(backend.authentication?._meta?.['open-science-agent']).toMatchObject({
+      model: 'model-a',
+      modelIdentity: JSON.stringify(['open-science-agent', 'provider-a', 1, 'model-a']),
+      compactionParameters: { reasoning: { effort: 'low' } }
+    })
+    expect(JSON.stringify(backend.env)).not.toContain('plain:')
+    expect(backend.providerTransportLease?.setTarget('other')).toBe(false)
+    expect(h.runtime.prepareAgentSkillDiscovery).toHaveBeenCalledWith(
+      h.getSettings(),
+      join('/storage', 'open-science-agent', 'skill-runtime'),
+      new Set(),
+      undefined
+    )
+    expect(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]).toMatchObject({
+      root: join('/storage', 'open-science-agent', 'skill-runtime'),
+      skillsDirectory: join('/storage', 'open-science-agent', 'skill-runtime', 'skills')
+    })
+    vi.mocked(h.runtime.prepareAgentSkillDiscovery).mockClear()
+    expectRuntimeNotStarted(h.runtime)
+    await backend.providerTransportLease?.release()
+    expect(h.protocolForwardingBridges[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('launches the bundled Agent from its own entry while Skills keep the backend entry', async () => {
+    const backendEntry = join('/app', 'out', 'backend', 'index.cjs')
+    const h = makeHarness({
+      settings: makeSettings({ agentFrameworkId: 'open-science-agent' }),
+      skillRuntimeMcpEntryPath: backendEntry,
+      targetOverride: () => ({ configRevision: 1 })
+    })
+    const backend = await h.resolver.resolveActiveBackend()
+    expect(backend.executablePath).toBe(join('/app', 'out', 'backend', 'internal-agent.cjs'))
+    expect(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]).toMatchObject({
+      entryPath: backendEntry
+    })
+    await backend.providerTransportLease?.release()
+  })
+})

@@ -4,7 +4,7 @@ import * as Dialog from '@/components/ui/dialog'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogOverlayClassName,
   dialogPanelClassName,
@@ -53,7 +53,7 @@ export const SessionPackageImportError = (): React.JSX.Element => {
             <Dialog.Description className="sr-only">
               {t('Your existing research is unchanged.')}
             </Dialog.Description>
-            <ErrorNotice inline role="alert" tone="amber" description={dialogError} />
+            <Alert level="warning" variant="inline" role="alert" description={dialogError} />
           </div>
           <div className={dialogFooterClassName}>
             <Button onClick={() => setError(undefined)}>{t('Close')}</Button>

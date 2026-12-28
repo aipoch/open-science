@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { recoverNativeStackedRecordGrid, recoverNativeStackedRecordRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-stacked-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-stacked-records.mjs')).href
 )
 
 type Item = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }

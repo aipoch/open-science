@@ -141,6 +141,21 @@ describe('storage info store', () => {
     })
   })
 
+  it('keeps the post-cleanup scan when an earlier scan finishes last', async () => {
+    let finish!: (info: StorageInfo) => void
+    const getInfo = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<StorageInfo>((resolve) => (finish = resolve)))
+      .mockResolvedValueOnce(storageInfo(2))
+    setStorageApi(getInfo)
+    const before = useStorageInfoStore.getState().load()
+    await useStorageInfoStore.getState().refresh()
+    finish(storageInfo(10))
+    await before
+    expect((await useStorageInfoStore.getState().load()).usage.totalBytes).toBe(2)
+    expect(getInfo).toHaveBeenCalledTimes(2)
+  })
+
   it('forces a manual refresh and preserves the last successful scan on failure', async () => {
     const getInfo = vi
       .fn()

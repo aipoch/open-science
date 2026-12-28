@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { reconcileRuledLeafHeaderSpans } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(

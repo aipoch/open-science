@@ -7,7 +7,7 @@ const { anonymousWrappedPanelSubcaptions } = await import(
   pathToFileURL(resolve('test/fixtures/wrapped-panel-subcaptions.mjs')).href
 )
 const { nativeCompleteFormCrop, nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> => {
   const a = f.args
@@ -69,7 +69,7 @@ it('keeps foreign micro-sign source normalization outside this contract', async 
   r.str = 'μ'
   r.sourceItem.text = 'μ'
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
   a[5][a[5].length - 1] = tableTextToken(r, a[6].viewport, 0)
   expect(prove(f)).toBeUndefined()

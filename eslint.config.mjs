@@ -25,6 +25,7 @@ export default defineConfig(
       // Git worktrees hold full source copies; don't lint duplicate source from either supported root.
       '**/.claude/**',
       '**/.worktree/**',
+      '**/.worktrees/**',
       // Codex worktrees (same duplicate-source rationale as .claude/.worktree) and local SDD scratch.
       '**/.codex/**',
       '**/.scratch/**',
@@ -65,7 +66,13 @@ export default defineConfig(
     }
   },
   {
-    files: ['resources/notebook/*.js', 'resources/find-overlay/*.js'],
+    files: [
+      'resources/notebook/*.js',
+      'resources/find-overlay/*.js',
+      'packages/research-film/resources/scene/**/*.js',
+      'scripts/build-pi-acp.mjs',
+      'src/main/pi-acp/permission-guard.mjs'
+    ],
     rules: typescriptRulesOff
   },
   {

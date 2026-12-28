@@ -1,3 +1,4 @@
+import { isDesktopRuntimeRecoveryFailed } from '../../../../shared/desktop-runtime-recovery'
 import { useCallback, useEffect, useRef } from 'react'
 import {
   ACP_RESTORED_PERMISSION_CLEAR_FAILED_EVENT_TITLE,
@@ -16,7 +17,8 @@ import type { HistoryReplayDescriptor } from '../../../../shared/history-replay-
 import { useSessionStore } from '../../stores/session-store'
 import {
   assertDesktopRuntimeWrite,
-  getDesktopRuntimeEpoch
+  getDesktopRuntimeEpoch,
+  useDesktopRuntimeRecoveryStore
 } from '../../stores/desktop-runtime-recovery-store'
 import {
   loadPersistedSession,
@@ -617,6 +619,23 @@ const syncWorkspaceElicitationState = (requests: PendingElicitationRequest[]): v
       store.setElicitationPending(sessionId, false, { liveProjection })
   }
   for (const session of store.sessions) {
+    // An edit made before its activity arrives belongs only to that live request.
+    for (const [id, draft] of Object.entries(session.elicitationEditDrafts ?? {})) {
+      const activity =
+        session.activities?.find((item) => item.id === id) ??
+        session.conversationGraph?.activities.find((item) => item.id === id)
+      if (activity?.elicitation?.state === 'pending') continue
+      if (
+        !requests.some(
+          (request) =>
+            request.sessionId === session.id &&
+            request.toolCallId === id &&
+            request.requestId === draft.requestId
+        )
+      ) {
+        store.setElicitationEditDraft(session.id, id, draft.requestId, undefined)
+      }
+    }
     if (
       liveProjection === 'writer' &&
       (session.status === 'waiting-for-user' || session.status === 'waiting-permission') &&
@@ -850,6 +869,13 @@ const drainWorkspaceRuntimeEventsForPersistence = async (
   // behind it. Legacy unversioned pulls have no ordering proof and must not overwrite live state.
   if (accepted && snapshot.revision !== undefined) reconcileRuntimeSnapshot?.(snapshot)
 }
+
+// A terminal recovery quit cannot pull another snapshot. Still drain every accepted
+// event before the normal session, preview, draft and unsent-message checks.
+export const drainWorkspaceRuntimeEventsForQuit = (): Promise<void> =>
+  isDesktopRuntimeRecoveryFailed(useDesktopRuntimeRecoveryStore.getState())
+    ? liveWorkspaceRuntimeEventProcessor.drain()
+    : drainWorkspaceRuntimeEventsForPersistence()
 
 const useWorkspaceRuntimeEventDrain = (
   reconcileRuntimeSnapshot: (snapshot: AcpStateSnapshot) => void

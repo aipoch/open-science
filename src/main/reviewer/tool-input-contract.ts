@@ -13,6 +13,22 @@ export const MAX_SPREADSHEET_COLUMNS = 50
 export const MAX_SPREADSHEET_CELLS = 50_000
 export const MAX_XLSX_ROWS = 1_048_576
 
+export const REVIEW_CHECK_FIELD_GUIDANCE = {
+  artifactVersionId:
+    'Optional. Links this check to the saved output it evaluates. Use the exact version ID returned ' +
+    'by read_artifact for a work_product. Cite source documents in evidence.',
+  locator:
+    'Required for warn and fail checks, optional for pass checks. Copy blockIndex and contentHash ' +
+    'from the same read_turn block that contains the claim being checked. For an activity block, ' +
+    'read its execution log using its sourceId.',
+  sourceFindingId:
+    'For a tracked check in a re-review, copy its sourceFindingId from the review request. ' +
+    'Omit it for a new finding.'
+}
+
+export const REVIEW_SUBMISSION_TOOL_DESCRIPTION =
+  'Submit structured review checks. If validation fails, use the feedback to correct the input and retry. '
+
 // Zod schema for the optional locator on a check submitted by the reviewer.
 export const checkLocatorSchema = z.object({
   blockRef: z
@@ -44,14 +60,8 @@ export const checkFields = {
     .string()
     .min(1)
     .optional()
-    .describe(
-      'Stable id of an original Review Check being re-evaluated. Required for every tracked check ' +
-        'during a fix-loop re-review; never invent or rewrite this id.'
-    ),
-  artifactVersionId: z
-    .string()
-    .optional()
-    .describe('If this check relates to an artifact, its version id')
+    .describe(REVIEW_CHECK_FIELD_GUIDANCE.sourceFindingId),
+  artifactVersionId: z.string().optional().describe(REVIEW_CHECK_FIELD_GUIDANCE.artifactVersionId)
 }
 
 // The status controls the locator contract at the schema seam: pass may summarize a verified area,
@@ -60,16 +70,12 @@ export const checkSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('pass').describe('Verified and supported by the audited evidence.'),
     ...checkFields,
-    locator: checkLocatorSchema
-      .optional()
-      .describe('Optional block-level locator for a passing verification.')
+    locator: checkLocatorSchema.optional().describe(REVIEW_CHECK_FIELD_GUIDANCE.locator)
   }),
   z.object({
     status: z.enum(['warn', 'fail']).describe('A warning or failure that requires exact location.'),
     ...checkFields,
-    locator: checkLocatorSchema.describe(
-      'Required block-level locator for the claim being warned or failed.'
-    )
+    locator: checkLocatorSchema.describe(REVIEW_CHECK_FIELD_GUIDANCE.locator)
   })
 ])
 

@@ -6,10 +6,10 @@ const { rowspanAcrossFullDivider } = await import(
   pathToFileURL(resolve('test/fixtures/native-rowspan-printed-divider.mjs')).href
 )
 const { nativeTableLayoutConflicts: conflicts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-layout-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/layout-conflicts.mjs')).href
 )
 const { reviewFinalNativeTableSources: review } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 const marker = 'native-row-span-crosses-full-printed-separator'

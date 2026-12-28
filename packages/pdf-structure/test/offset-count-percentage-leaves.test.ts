@@ -5,15 +5,13 @@ import { pathToFileURL } from 'node:url'
 const { recoverNativeHeaderGrid } = await import(
   pathToFileURL(
     resolve(
-      process.env.PDF_HEADER_REPLAY_MODULE ?? 'resources/literature-pdf-native-header-grid.mjs'
+      process.env.PDF_HEADER_REPLAY_MODULE ?? 'resources/table/headers/native-header-grid.mjs'
     )
   ).href
 )
 const { refineTable } = await import(
   pathToFileURL(
-    resolve(
-      process.env.PDF_HEADER_REFINE_REPLAY_MODULE ?? 'resources/literature-pdf-table-refine.mjs'
-    )
+    resolve(process.env.PDF_HEADER_REFINE_REPLAY_MODULE ?? 'resources/table/refine.mjs')
   ).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {

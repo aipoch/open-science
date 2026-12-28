@@ -2,7 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { applySourceHeaderSpans, removeOverlappingMergeProposals } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 
 it.each([2, 3])('replaces only competing proposals in a %i-row source header', (headerRowCount) => {

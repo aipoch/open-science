@@ -16,7 +16,7 @@ import { classificationFailureText } from './smart-collection-decisions'
 import { useTranslation } from 'react-i18next'
 import type { SmartCollectionRow } from '@aipoch/literature-screening/contracts'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 
 type Decision = 'include' | 'exclude' | 'automatic'
 export type SmartCollectionCellActions = {
@@ -222,7 +222,9 @@ export function SmartCollectionAssessment({
         </button>
       </PopoverTrigger>
       {open && (
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Evaluation details')}
           ref={contentRef}
           tabIndex={-1}
           onOpenAutoFocus={(event) => {
@@ -239,7 +241,7 @@ export function SmartCollectionAssessment({
           collisionPadding={8}
           sticky="always"
           hideWhenDetached
-          className="hover-bubble w-80 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto space-y-3 rounded-xl border border-border bg-bg-000 p-4 text-sm text-foreground shadow-lg"
+          className="hover-bubble w-80 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto space-y-3 p-4 text-sm"
         >
           <h3 className="flex items-center gap-2 font-medium">
             <ClipboardList className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -384,7 +386,7 @@ export function SmartCollectionAssessment({
               {t('Update collection')}
             </Button>
           )}
-        </PopoverContent>
+        </PopoverPanel>
       )}
     </Popover>
   )

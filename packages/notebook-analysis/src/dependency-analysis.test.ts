@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,6 +16,7 @@ import { NotebookDependencyProjector } from './dependency-projection'
 import { analyzePythonSources } from './dependency-analysis-python'
 import type {
   NotebookDependencyAnalysisSidecar,
+  NotebookDependencyProjection,
   NotebookDependencyTypeSummary
 } from './dependency-analysis-types'
 
@@ -56,6 +57,92 @@ const run = (
   artifacts: [],
   workingFiles: [],
   inputFiles: []
+})
+
+it('keeps scalar cells small while resolving chained methods and later scientific imports', async () => {
+  const scripts = [
+    'n = 1',
+    'label = " sample "',
+    'parts = label.strip().split()',
+    'import numpy as np',
+    'a = np.array([n])',
+    'n = 2'
+  ]
+  const facts = await analyzePythonSources(scripts)
+  const scalarTypes = facts[0]!.typeSummaries ?? []
+  expect(scalarTypes.map((type) => type.name)).toContain('python.scalar')
+  expect(scalarTypes.map((type) => type.name)).not.toContain('pandas.DataFrame')
+  const projection = projectNotebookDependencies(
+    facts.map((facts, index) => ({
+      run: run('run-' + index, 'cell-' + index, scripts[index]!, index + 1),
+      facts
+    }))
+  )
+  expect(projection.stalenessByRunId['run-2']).toEqual({ state: 'clear' })
+  expect(projection.stalenessByRunId['run-4']).toMatchObject({
+    state: 'stale',
+    causedByRunId: 'run-5'
+  })
+})
+
+it('reads earlier scripts a bounded number of times during a cold batch', async () => {
+  const storageRoot = await mkdtemp(join(tmpdir(), 'notebook-history-scan-'))
+  temporaryRoots.push(storageRoot)
+  const runs = Array.from({ length: 80 }, (_, index) =>
+    run('r' + index, 'c' + index, 'v = 1', index)
+  )
+  let firstScriptReads = 0
+  Object.defineProperty(runs[0], 'script', {
+    get() {
+      firstScriptReads++
+      return 'v = 1'
+    }
+  })
+  const analyzer = new NotebookDependencyAnalyzer({
+    storageRoot,
+    repository: { readSessionRuns: async () => runs }
+  })
+  await analyzer.project({ projectId: 'p', sessionId: 's' })
+  // Hashing and analyzing a run take a few reads. Replaying it for every later run takes 79 more.
+  expect(firstScriptReads).toBeLessThan(20)
+})
+
+it('keeps interleaved kernel contexts equivalent to analyzing one additional run at a time', async () => {
+  const storageRoot = await mkdtemp(join(tmpdir(), 'notebook-batch-context-'))
+  temporaryRoots.push(storageRoot)
+  const history = [
+    run('r0', 'c0', 'path = "a.csv"', 0),
+    { ...run('r1', 'c1', 'path = "b.csv"', 1), environment: 'other' },
+    run('r2', 'c2', 'result = open(path).read()', 2),
+    { ...run('r3', 'c3', 'result = open(path).read()', 3), environment: 'other' },
+    { ...run('r4', 'c4', 'path = unknown()', 4), status: 'failed' as const },
+    { ...run('r5', 'c5', 'path = "new.csv"', 5), kernelEpochId: 'epoch-2' },
+    run('r6', 'c6', 'result = open(path).read()', 6),
+    { ...run('r7', 'c7', 'result = open(path).read()', 7), kernelEpochId: 'epoch-2' }
+  ]
+  const project = async (
+    sessionId: string,
+    incremental: boolean
+  ): Promise<{
+    runs: NotebookDependencyAnalysisSidecar['runs']
+    projection: NotebookDependencyProjection
+  }> => {
+    let length = incremental ? 1 : history.length
+    const analyzer = new NotebookDependencyAnalyzer({
+      storageRoot,
+      repository: { readSessionRuns: async () => history.slice(0, length) }
+    })
+    for (; length < history.length; length++) await analyzer.project({ projectId: 'p', sessionId })
+    const projection = await analyzer.project({ projectId: 'p', sessionId })
+    const cache = JSON.parse(
+      await readFile(
+        join(storageRoot, 'notebooks', 'p', sessionId, 'cache', 'dependency-analysis.json'),
+        'utf8'
+      )
+    )
+    return { runs: cache.runs, projection }
+  }
+  expect(await project('batch', false)).toEqual(await project('one-at-a-time', true))
 })
 
 describe('Python lexical summary boundaries', () => {
@@ -1415,6 +1502,48 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     ])
   })
 
+  it('preserves UTF-8 history when extending a sidecar and when its clone source changes', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-dependencies-'))
+    temporaryRoots.push(storageRoot)
+    const runs = Array.from({ length: 20 }, (_, i) =>
+      run(
+        'run-' + i,
+        'cell-' + i,
+        'from pathlib import Path\n路径 = Path("结果.csv").read_bytes().split()\nPath("报告").write_text(str(路径))',
+        i
+      )
+    )
+    const request = { projectId: 'p', sessionId: 's' }
+    const path = join(storageRoot, 'notebooks', 'p', 's', 'cache', 'dependency-analysis.json')
+    let clones = 0
+    const analyzer = new NotebookDependencyAnalyzer({
+      storageRoot,
+      repository: { readSessionRuns: async () => runs },
+      cloneFileExclusive: async (source, destination) => {
+        if (++clones === 2) {
+          const contents = await readFile(source, 'utf8')
+          await rename(source, source + '.old')
+          await writeFile(source, contents.replace('run-0', 'bad-0'))
+        }
+        await copyFile(source, destination)
+      }
+    })
+    await analyzer.project(request)
+    const original = JSON.parse(await readFile(path, 'utf8'))
+    for (const i of [20, 21]) {
+      const info = await stat(path, { bigint: true })
+      const before = clones
+      expect(info.size).toBeGreaterThan(128n * 1024n)
+      runs.push(run('run-' + i, 'cell-' + i, '大小 = len(路径)', i))
+      await analyzer.project(request)
+      if (process.platform !== 'win32' && info.ino && info.ctimeNs % 1_000_000n)
+        expect(clones).toBe(before + 1)
+      const saved = JSON.parse(await readFile(path, 'utf8'))
+      expect(Object.keys(saved.runs)).toEqual(runs.map((r) => r.runId))
+      expect(saved.runs['run-0']).toEqual(original.runs['run-0'])
+    }
+  })
+
   it('persists facts and accepts a v1 sidecar without projection snapshots', async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-dependencies-'))
     temporaryRoots.push(storageRoot)
@@ -1625,6 +1754,32 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     } finally {
       append.mockRestore()
     }
+  })
+
+  it('rebuilds obsolete Run facts while retaining a finalized epoch on upgrade', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-analysis-upgrade-'))
+    temporaryRoots.push(storageRoot)
+    const runs = [run('r1', 'c1', 'x = 1', 1)]
+    const options = { storageRoot, repository: { readSessionRuns: async () => runs } }
+    const request = { projectId: 'project', sessionId: 'session' }
+    const old = new NotebookDependencyAnalyzer(options)
+    const expected = await old.project(request)
+    await old.finalizeEpochs({ ...request, kernelEpochIds: ['epoch-1'] })
+    const path = join(storageRoot, 'notebooks/project/session/cache/dependency-analysis.json')
+    const cache = JSON.parse(await readFile(path, 'utf8'))
+    const groups = Object.keys(cache.projectionSnapshots)
+    expect(groups).toHaveLength(1)
+    cache.analyzerRevision = 'previous-revision'
+    cache.runs.r1 = { checksum: 'obsolete', facts: { state: 'obsolete' } }
+    cache.projectionSnapshots[groups[0]!].checksum = 'obsolete'
+    await writeFile(path, JSON.stringify(cache))
+    await expect(new NotebookDependencyAnalyzer(options).project(request)).resolves.toEqual(
+      expected
+    )
+    const updated = JSON.parse(await readFile(path, 'utf8'))
+    expect(updated.analyzerRevision).not.toBe(cache.analyzerRevision)
+    expect(Object.keys(updated.projectionSnapshots)).toEqual(groups)
+    expect(updated.projectionSnapshots[groups[0]!].checksum).not.toBe('obsolete')
   })
 
   it('keeps a long epoch incremental and restores its finalized snapshot without replay', async () => {
@@ -2221,9 +2376,48 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     const refreshedSidecar = JSON.parse(await readFile(sidecarPath, 'utf8')) as {
       runs: Record<string, { checksum: string }>
     }
-    expect(repository.readSessionRuns).toHaveBeenCalledTimes(1)
+    expect(repository.readSessionRuns).toHaveBeenCalledTimes(2)
+    expect(repository.readSessionRuns).toHaveBeenNthCalledWith(1, 'default-project', 'session-1')
+    expect(repository.readSessionRuns).toHaveBeenNthCalledWith(2, 'default-project', 'session-1', {
+      includeEnvironmentManifests: true,
+      deferEnvironmentManifest: expect.any(Function)
+    })
     expect(refreshedSidecar.runs['run-1']?.checksum).not.toBe('stale-revision-checksum')
     expect(refreshedSidecar.runs['current-run']).toBeUndefined()
+  })
+
+  it('keeps lazy environment manifests cache-stable', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-lazy-manifest-cache-'))
+    temporaryRoots.push(storageRoot)
+    const rootRun = {
+      ...run('run-1', 'define-output', "output_path = 'figures/chart.png'", 1),
+      environmentCapture: { state: 'available' as const, manifestChecksum: 'a'.repeat(64) }
+    }
+    const runs: NotebookRunRecord[] = [rootRun]
+    const repository = { readSessionRuns: vi.fn(async () => runs) }
+    await new NotebookDependencyAnalyzer({ storageRoot, repository }).project({
+      projectId: 'default-project',
+      sessionId: 'session-1',
+      completedRun: rootRun,
+      interpreter: unusedPython
+    })
+    runs.push({
+      ...run('current-run', 'save-output', 'plt.savefig(output_path)', 2),
+      status: 'running'
+    })
+    repository.readSessionRuns.mockClear()
+
+    await new NotebookDependencyAnalyzer({ storageRoot, repository }).sourceFileAccessContext({
+      projectId: 'default-project',
+      sessionId: 'session-1',
+      currentRunId: 'current-run',
+      language: 'python',
+      environment: 'default-python',
+      kernelEpochId: 'epoch-1'
+    })
+
+    expect(repository.readSessionRuns).toHaveBeenCalledTimes(1)
+    expect(repository.readSessionRuns).toHaveBeenCalledWith('default-project', 'session-1')
   })
 
   it('projects a persisted strict wrapper and invalidates it after its dependency is rebound', async () => {
@@ -2697,15 +2891,6 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-corrupt-dependencies-'))
     temporaryRoots.push(storageRoot)
     const cacheRoot = join(storageRoot, 'notebooks', 'default-project', 'session-1', 'cache')
-    await mkdir(cacheRoot, { recursive: true })
-    await writeFile(
-      join(cacheRoot, 'dependency-analysis.json'),
-      JSON.stringify({
-        version: 1,
-        analyzerVersion: 1,
-        runs: { 'run-1': { checksum: 'corrupt', facts: 'not-an-object' } }
-      })
-    )
     const analyzedRun = run('run-1', 'prepare', 'x = 1', 1)
     const analyze = vi.fn(async () => [
       { state: 'available' as const, definedNames: ['x'], usedNames: [], mutatedNames: [] }
@@ -2716,9 +2901,20 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
       analyze
     })
 
-    await analyzer.project({ projectId: 'default-project', sessionId: 'session-1' })
+    const request = { projectId: 'default-project', sessionId: 'session-1' }
+    await analyzer.project(request)
+    const path = join(cacheRoot, 'dependency-analysis.json')
+    const bytes = await readFile(path)
+    const corrupt = JSON.stringify({
+      version: 1,
+      analyzerVersion: 1,
+      runs: { 'run-1': { checksum: 'corrupt', facts: 'not-an-object' } }
+    })
+    await writeFile(path, corrupt.padEnd(bytes.length))
+    await analyzer.project(request)
 
-    expect(analyze).toHaveBeenCalledOnce()
+    expect(analyze).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(await readFile(path, 'utf8')).runs['run-1']).toBeDefined()
   })
 
   it.each(['aliases', 'possiblyMutatedNames', 'safeCallNames', 'safeCallArgumentNames'])(

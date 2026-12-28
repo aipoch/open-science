@@ -3,15 +3,15 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const runtime = (name: string): string => pathToFileURL(resolve('resources', name)).href
-const { refineTable, hasTableEvidence } = await import(runtime('literature-pdf-table-refine.mjs'))
+const { refineTable, hasTableEvidence } = await import(runtime('table/refine.mjs'))
 const { recoverSegmentedRecordGrid } = await import(
-  runtime('literature-pdf-segmented-record-grid.mjs')
+  runtime('table/grids/segmented-record-grid.mjs')
 )
 const { recoverSectionedCoefficientsGrid } = await import(
-  runtime('literature-pdf-regression-grid.mjs')
+  runtime('table/grids/regression-grid.mjs')
 )
-const { findCaptionCandidates } = await import(runtime('literature-pdf-caption-group.mjs'))
-const { associateGraphicalTables } = await import(runtime('literature-pdf-association.mjs'))
+const { findCaptionCandidates } = await import(runtime('caption/group.mjs'))
+const { associateGraphicalTables } = await import(runtime('figure/association.mjs'))
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
 const refine = (x: ReturnType<typeof load>): ReturnType<typeof refineTable> =>

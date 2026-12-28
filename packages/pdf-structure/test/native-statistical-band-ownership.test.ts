@@ -2,11 +2,9 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { splitPdfNumericRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
@@ -95,7 +93,7 @@ it.each([true, false])(
   'requires an in-table citation for an alphanumeric expansion: %s',
   async (cited) => {
     const { associateTableNotes } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+      pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
     )
     const x = fixture('cited-alphanumeric-definition-below-closing-rule')
     if (!cited) x.page.lines[0].text = 'Other positive 3 (30) 1 (10)'

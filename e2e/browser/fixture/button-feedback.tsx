@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { initI18n, prepareI18nLocale } from '@/i18n'
 import { isLocale } from '../../../src/shared/locale'
 import { UpdateCapsule } from '@/components/UpdateCapsule'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Button } from '@/components/ui/button'
 import { RestoreDefaultPermissionsButton } from '@/pages/settings/RestoreDefaultPermissionsButton'
@@ -78,6 +78,9 @@ export function Fixture(): React.JSX.Element {
           {(['idle', 'loading', 'success', 'error'] as const).map((state) => (
             <RestoreDefaultPermissionsButton key={state} state={state} onRestore={() => {}} />
           ))}
+          <Button variant="destructive" data-testid="destructive-action">
+            {t('Delete')}
+          </Button>
         </div>
       </section>
       <section className="flex flex-wrap items-center gap-4" aria-label="Download states">
@@ -101,10 +104,13 @@ export function Fixture(): React.JSX.Element {
       <section aria-label="Code copy">
         <WorkspaceToolCodeBlock code={'mean = sum(values) / len(values)'} copyable />
       </section>
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={t('Try again')}
         description={t('Could not copy code. Try again.')}
-        primaryButton={{ label: t('Retry'), loading: restoring, onClick: () => setRestoring(true) }}
+        actions={{
+          primary: { label: t('Retry'), loading: restoring, onClick: () => setRestoring(true) }
+        }}
       />
       <section className="rounded-lg border border-border" aria-label="Proxy form">
         <NetworkProxyForm onDone={() => {}} />

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { open, type FileHandle } from 'node:fs/promises'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -20,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   connectionProbeSpecification,
   isWindowsProtectionConfigured,
+  preflightWindowsFilesystem,
   windowsElevationScript,
   windowsLaunch,
   windowsSupervisedLaunch,
@@ -99,6 +101,7 @@ describe.runIf(process.platform === 'win32')('Windows native Shell control pipe'
           process.cwd(),
           `packages/notebook-network-sandbox/vendor/windows/${process.arch}/notebook-appcontainer-host.exe`
         ),
+        ownershipRoot: root,
         gatewayPort: 49700,
         gatewayCredentials: { username: 'unused', password: 'unused' },
         env: process.env,
@@ -174,6 +177,115 @@ describe('Windows AppContainer network fence probe', () => {
     expect(command).toContain("ConnectAsync('127.0.0.1', 49700)")
     expect(command).toContain('}\ncatch { exit 33 }\nfinally { $client.Dispose() }')
     expect(command).not.toContain('}; catch')
+  })
+})
+
+describe.runIf(process.platform !== 'win32')('Windows ACL preflight host contract', () => {
+  const host = (body: string): { root: string; executable: string } => {
+    const root = mkdtempSync(join(tmpdir(), 'acl-preflight-'))
+    const executable = join(root, 'host')
+    writeFileSync(executable, `#!/bin/sh\n${body}\n`)
+    chmodSync(executable, 0o755)
+    return { root, executable }
+  }
+
+  it('serializes path, access, requestedPath and scope and parses a detailed failure', async () => {
+    const fixture = host(
+      `node -e 'const s=JSON.parse(Buffer.from(process.argv[1],"base64url")); if(s.path!=="C:\\\\locked"||s.access!=="rw"||s.requestedPath!=="C:\\\\shortcut"||s.scope!=="target") process.exit(2)' "$4"
+       printf '%s\\n' '{"ok":false,"error":{"code":"WINDOWS_ACL_ACCESS_DENIED","path":"C:\\\\locked","access":"rw","stage":"target","win32Code":5,"message":"denied","remediation":"choose another folder"}}'`
+    )
+    try {
+      await expect(
+        preflightWindowsFilesystem(fixture.executable, 'installation', '/ownership', {
+          path: 'C:\\locked',
+          access: 'rw',
+          requestedPath: 'C:\\shortcut',
+          scope: 'target'
+        })
+      ).resolves.toEqual({
+        ok: false,
+        error: {
+          code: 'WINDOWS_ACL_ACCESS_DENIED',
+          path: 'C:\\locked',
+          access: 'rw',
+          stage: 'target',
+          win32Code: 5,
+          message: 'denied',
+          remediation: 'choose another folder'
+        }
+      })
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
+  it('passes the actual filesystem boundaries to the native planner', async () => {
+    const fixture = host(
+      `node -e 'const s=JSON.parse(Buffer.from(process.argv[1],"base64url")); if(s.filesystem.deniedReadRoots.length!==1 || s.filesystem.deniedWriteRoots.length!==1 || s.filesystem.readWriteRoots.length!==1) process.exit(2); console.log(JSON.stringify({ok:true}))' "$4"`
+    )
+    const protectedPath = join(fixture.root, 'protected')
+    mkdirSync(protectedPath)
+    try {
+      await expect(
+        preflightWindowsFilesystem(fixture.executable, 'installation', '/ownership', {
+          path: fixture.root,
+          access: 'rw',
+          filesystem: {
+            readOnlyRoots: [fixture.root],
+            readWriteRoots: [fixture.root],
+            deniedReadRoots: [protectedPath],
+            deniedWriteRoots: [protectedPath]
+          }
+        })
+      ).resolves.toEqual({ ok: true })
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels an in-progress native scan without reporting a folder permission failure', async () => {
+    const fixture = host(`printf ready > "$0.ready"
+while :; do :; done`)
+    const controller = new AbortController()
+    const reason = new Error('user stopped execution')
+    const scan = preflightWindowsFilesystem(
+      fixture.executable,
+      'installation',
+      '/ownership',
+      {
+        path: 'C:\\data',
+        access: 'ro'
+      },
+      controller.signal
+    )
+    // Observe rejection before aborting, so no rejection can escape the test harness.
+    const outcome = scan.catch((error: unknown) => error)
+    try {
+      await vi.waitFor(() => expect(existsSync(`${fixture.executable}.ready`)).toBe(true))
+      controller.abort(reason)
+      expect(await outcome).toBe(reason)
+    } finally {
+      controller.abort(reason)
+      await outcome
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
+  })
+
+  it('fails closed unless ok is exactly true or false', async () => {
+    const fixture = host(`printf '%s\\n' '{"ok":null,"error":{}}'`)
+    try {
+      await expect(
+        preflightWindowsFilesystem(fixture.executable, 'installation', '/ownership', {
+          path: 'C:\\folder',
+          access: 'ro'
+        })
+      ).resolves.toMatchObject({
+        ok: false,
+        error: { code: 'WINDOWS_ACL_PREFLIGHT_INVALID_RESPONSE' }
+      })
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true })
+    }
   })
 })
 
@@ -292,7 +404,7 @@ describe('Windows AppContainer launch', () => {
     ).toEqual([ELECTRON_NO_STDIO_INIT, 'repl_loop.js'])
   })
 
-  it('keeps nested optional PATH candidates until their individual permissions are checked', () => {
+  it('keeps nested optional folder candidates until their individual permissions are checked', () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'optional-path-')))
     const parent = join(root, 'tools')
     const child = join(parent, 'bin')
@@ -308,6 +420,7 @@ describe('Windows AppContainer launch', () => {
         filesystem: {
           readOnlyRoots: [],
           optionalReadOnlyRoots: [parent, child, child],
+          optionalReadWriteRoots: [parent, child, child],
           readWriteRoots: [root],
           deniedReadRoots: [],
           deniedWriteRoots: []
@@ -320,16 +433,20 @@ describe('Windows AppContainer launch', () => {
         Buffer.from(launch.argv.at(-1)!, 'base64url').toString('utf8')
       )
       expect(specification.optionalReadOnlyRoots).toEqual([parent, child])
+      expect(specification.optionalReadWriteRoots).toEqual([parent, child])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   })
 
   it('supervises standard-mode commands without requiring AppContainer setup', () => {
+    vi.stubEnv('SystemRoot', 'C:\\Windows')
+    vi.stubEnv('PATH', '')
     const request = {
       command: 'Write-Output ready',
       cwd: 'C:\\workspace',
       hostPath: 'C:\\resources\\notebook-sandbox-host.exe',
+      ownershipRoot: 'C:\\resources\\notebook-sandbox',
       gatewayPort: 49700,
       gatewayCredentials: { username: 'command', password: 'secret' },
       env: {}
@@ -347,15 +464,106 @@ describe('Windows AppContainer launch', () => {
     }
 
     expect(launch.argv.slice(0, 2)).toEqual([request.hostPath, 'supervise'])
+    expect(launch.processTreeProof).toMatchObject({
+      path: expect.stringContaining('.open-science-process-tree-terminated-'),
+      token: expect.any(String),
+      requestPath: expect.stringContaining('.request')
+    })
     expect(launch.confirmProcessTreeTermination).toBeTypeOf('function')
     expect(launch.requestProcessTreeTermination).toBeTypeOf('function')
     expect(specification).toMatchObject({
-      executable: 'powershell.exe',
+      executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       arguments: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', request.command],
       cwd: request.cwd,
       terminationProofPath: expect.stringContaining('.open-science-process-tree-terminated-'),
       terminationProofToken: expect.any(String)
     })
+  })
+
+  it('waits for persistent Shell Job proof beyond the ordinary stop window', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-job-proof-'))
+    const request = {
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot: root,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    }
+    try {
+      const launches = [
+        windowsSupervisedLaunch(request),
+        windowsLaunch({
+          ...request,
+          installationId: '0123456789abcdef01234567',
+          filesystem: {
+            readOnlyRoots: [],
+            readWriteRoots: [root],
+            deniedReadRoots: [],
+            deniedWriteRoots: []
+          }
+        })
+      ]
+      const stopping = launches.map((launch) => launch.requestProcessTreeTermination())
+      // The native supervisor can still be draining its Job after the usual two seconds.
+      await new Promise((resolve) => setTimeout(resolve, 3500))
+      for (const { processTreeProof: proof } of launches) {
+        expect(readFileSync(proof.requestPath, 'utf8')).toBe(proof.token)
+        writeFileSync(
+          proof.path,
+          JSON.stringify({ version: 1, token: proof.token, processState: 'started-and-reaped' })
+        )
+      }
+      await expect(Promise.all(stopping)).resolves.toEqual([true, true])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 10_000)
+
+  it('grants the Shell proof grace period only on the first successful request write', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shell-proof-retry-'))
+    const ownershipRoot = join(root, 'initially-missing')
+    const launch = windowsSupervisedLaunch({
+      command: 'unused',
+      cwd: root,
+      hostPath: join(root, 'host.exe'),
+      ownershipRoot,
+      gatewayPort: 49700,
+      gatewayCredentials: { username: 'unused', password: 'unused' },
+      env: {},
+      windowsShellControlPipe: 'test-control'
+    })
+    const { requestPath, path, token } = launch.processTreeProof
+    vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] })
+    vi.setTimerTickMode('nextTimerAsync')
+    try {
+      // A failed write must leave both delivery and the grace period available.
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now()).toBe(0)
+      mkdirSync(ownershipRoot)
+      const first = launch.requestProcessTreeTermination()
+      expect(launch.requestProcessTreeTermination()).toBe(first)
+      await expect(first).resolves.toBe(false)
+      expect(readFileSync(requestPath, 'utf8')).toBe(token)
+      expect(performance.now()).toBe(7000)
+
+      // A repeated request only checks the original proof for the ordinary two seconds.
+      rmSync(requestPath)
+      const start = performance.now()
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(false)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+
+      writeFileSync(path, JSON.stringify({ version: 1, token, processState: 'started-and-reaped' }))
+      await expect(launch.requestProcessTreeTermination()).resolves.toBe(true)
+      expect(performance.now() - start).toBe(2000)
+      expect(existsSync(requestPath)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('retries a termination request after its temporary directory becomes available', async () => {
@@ -365,6 +573,7 @@ describe('Windows AppContainer launch', () => {
       command: 'unused',
       cwd: root,
       hostPath: join(root, 'host.exe'),
+      ownershipRoot: temporary,
       gatewayPort: 49700,
       gatewayCredentials: { username: 'unused', password: 'unused' },
       env: { TEMP: temporary }
@@ -407,6 +616,7 @@ describe('Windows AppContainer launch', () => {
           command: 'unused',
           cwd: root,
           hostPath: join(root, 'host.exe'),
+          ownershipRoot: root,
           gatewayPort: 49700,
           gatewayCredentials: { username: 'unused', password: 'unused' },
           env: { TEMP: root }
@@ -433,6 +643,7 @@ describe('Windows AppContainer launch', () => {
 
           writeFileSync(spec.terminationProofPath, JSON.stringify(proof))
           await expect(launch.confirmProcessState()).resolves.toBe(terminalState)
+          await launch.releaseProcessTreeProof()
           expect(existsSync(spec.terminationProofPath)).toBe(false)
           await expect(launch.confirmProcessTreeTermination()).resolves.toBe(true)
           await expect(launch.confirmProcessState()).resolves.toBe(terminalState)
@@ -457,6 +668,32 @@ describe('Windows AppContainer launch', () => {
     const launch = windowsStandardLaunch(request)
 
     expect(launch.argv).toEqual([request.executable, ...request.args])
+  })
+
+  it('reports an unverified folder restriction when the native host is unavailable', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'missing-restrict-host-'))
+    try {
+      const launch = windowsLaunch({
+        command: '',
+        cwd: root,
+        gatewayPort: 49700,
+        gatewayCredentials: { username: 'command', password: 'secret' },
+        env: {},
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [],
+          optionalReadWriteRoots: [root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        },
+        hostPath: join(root, 'missing-host.exe'),
+        installationId: '0123456789abcdef01234567',
+        ownershipRoot: root
+      })
+      await expect(launch.restrictFolderWrites(root)).resolves.toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('supplies the AppContainer-local data base when the command environment is isolated', () => {
@@ -488,8 +725,46 @@ describe('Windows AppContainer launch', () => {
     expect(launch.env.LOCALAPPDATA).toBe(localAppData)
   })
 
+  it('keeps process-tree proof files outside the workload temporary root', () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'windows-proof-root-')))
+    const ownerRoot = join(root, 'ownership')
+    const temporary = join(root, 'command-temp')
+    mkdirSync(ownerRoot)
+    mkdirSync(temporary)
+    try {
+      const launch = windowsLaunch({
+        command: 'node repl_loop.js',
+        executable: process.execPath,
+        args: [],
+        cwd: temporary,
+        gatewayPort: 49700,
+        gatewayCredentials: { username: 'command', password: 'secret' },
+        env: { TEMP: temporary, TMP: temporary },
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [temporary],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        },
+        hostPath: join(root, 'host.exe'),
+        installationId: '0123456789abcdef01234567',
+        ownershipRoot: ownerRoot
+      })
+      const specification = JSON.parse(
+        Buffer.from(launch.argv.at(-1)!, 'base64url').toString('utf8')
+      ) as { terminationProofPath: string; terminationRequestPath: string }
+
+      expect(specification.terminationProofPath.startsWith(ownerRoot)).toBe(true)
+      expect(specification.terminationRequestPath.startsWith(ownerRoot)).toBe(true)
+      expect(specification.terminationProofPath.startsWith(temporary)).toBe(false)
+      expect(specification.terminationRequestPath.startsWith(temporary)).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('passes managed Skill read grants and write denials to the native Windows host', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'windows-skill-policy-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'windows-skill-policy-')))
     const skills = join(root, 'Application data 科研', 'codex', 'skills')
     mkdirSync(skills, { recursive: true })
     try {
@@ -696,6 +971,7 @@ describe('Windows AppContainer launch', () => {
           process.cwd(),
           'packages/notebook-network-sandbox/vendor/windows/x64/notebook-appcontainer-host.exe'
         ),
+        ownershipRoot: root,
         gatewayPort: 49700,
         gatewayCredentials: { username: 'command', password: 'secret' },
         env: process.env

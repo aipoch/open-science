@@ -1,10 +1,12 @@
+import { classifyFailure } from '../../../shared/failure/classify'
+import type { ClassifiedFailure } from '../../../shared/failure/contract'
+import type { TeamTurnBilling } from '../../../shared/team'
 import { MAX_ACP_RUNTIME_EVENTS, sanitizeAcpContextWindowSample } from '../../../shared/acp'
 import type {
   AcpContextWindowSample,
   AcpModelCallUsage,
   AcpTurnTokenUsage
 } from '../../../shared/acp-usage-contract'
-import { isReportableRunFailure } from '../../../shared/run-error-classification'
 import type {
   PersistedActivityGroup,
   PersistedChatSession,
@@ -82,7 +84,7 @@ const settleConversationGraphSyncFailure = (
     error: input.runError
       ? `${input.runError}\n\n${CONVERSATION_GRAPH_SYNC_ERROR}`
       : CONVERSATION_GRAPH_SYNC_ERROR,
-    errorReportable: true,
+    failure: classifyFailure({ origin: 'operation', text: CONVERSATION_GRAPH_SYNC_ERROR }),
     messages: input.messages,
     activities: input.activities,
     activityGroups: input.activityGroups,
@@ -97,7 +99,8 @@ const completeStreamingMessages = (
   promptMessageId: string | undefined,
   turnUsage: AcpTurnTokenUsage | undefined,
   modelCallUsage: readonly AcpModelCallUsage[] | undefined,
-  now: number
+  now: number,
+  teamTurnBilling?: TeamTurnBilling
 ): ChatMessage[] => {
   const promptResponses = promptMessageId
     ? messages.filter(
@@ -122,11 +125,13 @@ const completeStreamingMessages = (
         ? {
             turnUsage: undefined,
             turnUsageUnavailable: undefined,
-            modelCallUsage: undefined
+            modelCallUsage: undefined,
+            teamTurnBilling: undefined
           }
         : {}),
       ...(completesStream ? { status: 'complete' as const } : {}),
       ...(recordsCompletion ? { completedAt: now } : {}),
+      ...(ownsTurnUsageFooter && teamTurnBilling ? { teamTurnBilling } : {}),
       ...(ownsTurnUsageFooter
         ? turnUsage
           ? {
@@ -333,7 +338,7 @@ export const projectArtifactError = (
     ...session,
     status: 'error',
     error: `${retryable ? ARTIFACT_ERROR_PREFIX : TERMINAL_ARTIFACT_ERROR_PREFIX}: ${error}`,
-    errorReportable: true,
+    failure: classifyFailure({ origin: 'operation', text: error }),
     artifactErrorEventIds,
     updatedAt: Date.now()
   }
@@ -355,7 +360,7 @@ export const projectArtifactErrorCleared = (
     ...session,
     status: session.activeRun ? 'running' : 'idle',
     error: undefined,
-    errorReportable: undefined,
+    failure: undefined,
     artifactErrorEventIds: undefined,
     updatedAt: Date.now()
   }
@@ -366,7 +371,8 @@ export const projectFinishedRun = (
   turnUsage?: AcpTurnTokenUsage,
   promptMessageId?: string,
   contextWindowSample?: RunTerminalContextWindowSample,
-  modelCallUsage?: readonly AcpModelCallUsage[]
+  modelCallUsage?: readonly AcpModelCallUsage[],
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const keepArtifactError = isArtifactFinalizationError(session.error)
   const now = Math.max(Date.now(), session.updatedAt + 1)
@@ -379,7 +385,8 @@ export const projectFinishedRun = (
         terminalPromptMessageId,
         turnUsage,
         modelCallUsage,
-        now
+        now,
+        teamTurnBilling
       ),
       terminalPromptMessageId,
       contextWindowSample,
@@ -410,7 +417,7 @@ export const projectFinishedRun = (
     ...CLEARED_AGENT_RUN_STATE,
     status: keepArtifactError ? 'error' : planAwaitingApproval ? 'waiting-plan-approval' : 'idle',
     error: keepArtifactError ? session.error : undefined,
-    errorReportable: keepArtifactError ? session.errorReportable : undefined,
+    failure: keepArtifactError ? session.failure : undefined,
     resumeRecovery: undefined,
     interrupted: undefined,
     messages,
@@ -425,15 +432,26 @@ export const projectFinishedRun = (
 export const projectFailedRun = (
   session: ChatSession,
   error: string,
-  reportable?: boolean,
+  failure?: ClassifiedFailure,
   promptMessageId = session.activeRun?.promptMessageId,
-  contextWindowSample?: RunTerminalContextWindowSample
+  contextWindowSample?: RunTerminalContextWindowSample,
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const now = Math.max(Date.now(), session.updatedAt + 1)
+  const failedMessages = failStreamingMessages(session.messages, now)
   const messages = compactTerminalMessageEventIds(
     appendContextWindowSample(
       session,
-      failStreamingMessages(session.messages, now),
+      teamTurnBilling
+        ? completeStreamingMessages(
+            failedMessages,
+            promptMessageId,
+            undefined,
+            undefined,
+            now,
+            teamTurnBilling
+          )
+        : failedMessages,
       promptMessageId,
       contextWindowSample,
       now
@@ -464,9 +482,9 @@ export const projectFailedRun = (
     ...CLEARED_AGENT_RUN_STATE,
     status: planAwaitingApproval ? 'waiting-plan-approval' : 'error',
     error: planAwaitingApproval ? undefined : error,
-    errorReportable: planAwaitingApproval
+    failure: planAwaitingApproval
       ? undefined
-      : (reportable ?? isReportableRunFailure(error)),
+      : (failure ?? classifyFailure({ origin: 'operation', text: error })),
     messages,
     activities,
     activityGroups,
@@ -493,7 +511,7 @@ export const projectCompactionFailed = (session: ChatSession, error: string): Ch
         status: 'error',
         compacting: undefined,
         error,
-        errorReportable: false,
+        failure: classifyFailure({ origin: 'operation', text: error }),
         updatedAt: Date.now()
       }
     : session
@@ -505,15 +523,23 @@ export const projectInterruptedRun = (
   promptMessageId = session.activeRun?.promptMessageId,
   contextWindowSample?: RunTerminalContextWindowSample,
   turnUsage?: AcpTurnTokenUsage,
-  modelCallUsage?: readonly AcpModelCallUsage[]
+  modelCallUsage?: readonly AcpModelCallUsage[],
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const now = Math.max(Date.now(), session.updatedAt + 1)
   const failedMessages = failStreamingMessages(session.messages, now)
   const messages = compactTerminalMessageEventIds(
     appendContextWindowSample(
       session,
-      (turnUsage
-        ? completeStreamingMessages(failedMessages, promptMessageId, turnUsage, modelCallUsage, now)
+      (turnUsage || teamTurnBilling
+        ? completeStreamingMessages(
+            failedMessages,
+            promptMessageId,
+            turnUsage,
+            modelCallUsage,
+            now,
+            teamTurnBilling
+          )
         : failedMessages
       ).map((message) =>
         message.id === promptMessageId && message.role === 'user'
@@ -571,7 +597,7 @@ export const projectInterruptedRun = (
     interrupted: planAwaitingApproval ? undefined : true,
     resumeRecovery: planAwaitingApproval ? undefined : resumeRecovery,
     error: planAwaitingApproval ? undefined : error,
-    errorReportable: undefined,
+    failure: undefined,
     messages,
     activities,
     activityGroups,

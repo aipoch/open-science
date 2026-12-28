@@ -1,5 +1,5 @@
 import { ExternalTextLink } from '@/components/ExternalTextLink'
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
 import { useFileCredentialNotice } from './use-file-credential-notice'
 import { KeyRound, X } from 'lucide-react'
@@ -164,14 +164,22 @@ export function ConnectorCredentialControls({
             t('Stored encrypted on this computer and sent only to api.openalex.org.')}
         </p>
         {!encryptionAvailable ? (
-          <InlineNotice level="error" role="note">
-            {t('Secure key storage is unavailable. Unlock the system keychain and try again.')}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="note"
+            description={t(
+              'Secure key storage is unavailable. Unlock the system keychain and try again.'
+            )}
+          />
         ) : null}
         {pending?.responseFailed || failedRequestId === request.id ? (
-          <InlineNotice level="error" role="alert">
-            {t('Could not save this credential. Try again.')}
-          </InlineNotice>
+          <Alert
+            level="error"
+            variant="inline"
+            role="alert"
+            description={t('Could not save this credential. Try again.')}
+          />
         ) : null}
         {validationError ? (
           <p role="alert" className={fieldErrorClassName}>

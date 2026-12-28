@@ -207,7 +207,7 @@ const postSearch = async (
   ctx: ToolContext,
   endpoint: 'projects' | 'cases' | 'files',
   body: Obj
-): Promise<unknown> => ctx.postJson(`${GDC_API}/${endpoint}`, body)
+): Promise<unknown> => ctx.postJson(`${GDC_API}/${endpoint}`, body, { includeContentLength: true })
 
 const listProjects = async (ctx: ToolContext, args: Record<string, unknown>): Promise<unknown> => {
   const { page, pageSize, from } = pageArgs(args)

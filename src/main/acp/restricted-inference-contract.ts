@@ -3,16 +3,24 @@ import { sanitizeAcpTurnTokenUsage } from '../../shared/acp'
 import type { AcpMessageImage } from '../../shared/acp-image-contract'
 import type { AcpTurnTokenUsage } from '../../shared/acp-usage-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
-import type { ExplicitAgentBackendTarget } from '../settings/backend-target'
+import type { EmptyOutputRecovery, ExplicitAgentBackendTarget } from '../settings/backend-target'
+import type { ProviderPromptFailure } from '../../shared/provider-prompt-failure'
 
 export type RestrictedInferenceErrorCode =
-  'cancelled' | 'output-limit' | 'shutting-down' | 'tool-violation' | 'transport-unavailable'
+  | 'cancelled'
+  | 'first-text-timeout'
+  | 'output-limit'
+  | 'provider-failed'
+  | 'shutting-down'
+  | 'tool-violation'
+  | 'transport-unavailable'
 
 export class RestrictedInferenceError extends Error {
   constructor(
     readonly code: RestrictedInferenceErrorCode,
     message: string,
-    readonly usage?: AcpTurnTokenUsage
+    readonly usage?: AcpTurnTokenUsage,
+    readonly providerFailure?: ProviderPromptFailure
   ) {
     super(message)
   }
@@ -25,6 +33,7 @@ export const extractRestrictedInferenceUsage = (error: unknown): AcpTurnTokenUsa
 }
 
 export type RestrictedInferenceResult = Readonly<{
+  // Model output excluding proven operational notices; unknown messages remain intact.
   text: string
   frameworkId: AgentFrameworkId
   model: string
@@ -40,6 +49,18 @@ export type RestrictedInferenceRunInput = Readonly<{
   agentName: string
   description: string
   signal?: AbortSignal
+  onTimings?: (timings: {
+    runtimeSessionId?: string
+    promptSentMs?: number
+    firstUpdateMs?: number
+    firstTextMs?: number
+    lastTextMs?: number
+    cleanupStartedMs: number
+    finishedMs: number
+  }) => void
+  emptyOutputRecovery?: EmptyOutputRecovery
+  firstTextTimeoutMs?: number
+  maxOutputTokens?: number
   outputLimitBytes?: number
 }>
 

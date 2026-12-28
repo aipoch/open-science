@@ -2,7 +2,7 @@ import { resolve, sep } from 'node:path'
 import ts from 'typescript'
 import { expect, it } from 'vitest'
 
-it('publishes the complete safe Connector and credential contracts', () => {
+it('publishes the safe Connector, credential and Literature import contracts', () => {
   const path = resolve('cli/connector-contract.fixture.ts').split(sep).join('/')
   const source = `
     import type { OpenScienceClient } from '../packages/open-science/index'
@@ -16,6 +16,19 @@ it('publishes the complete safe Connector and credential contracts', () => {
     type Credentials = Assert<Equal<Awaited<ReturnType<OpenScienceClient['listCredentials']>>, Shared.DeviceCredentialsSnapshot>>
     type Create = Assert<Equal<Parameters<OpenScienceClient['createCredential']>[0], Shared.CreateDeviceCredentialRequest>>
     type Created = Assert<Equal<Awaited<ReturnType<OpenScienceClient['createCredential']>>, Shared.CreateDeviceCredentialResult>>
+
+    declare const client: OpenScienceClient
+    const { items } = await client.searchLiteratureSource({ source: 'pubmed', query: 'sample' })
+    const preview = { mode: 'preview' as const, items }
+    client.importLiterature(preview)
+    const invalidPreview = { ...preview, onTrashedMatch: 'reject' as const }
+    // @ts-expect-error onTrashedMatch is only valid when committing the import.
+    client.importLiterature(invalidPreview)
+    const commit = {
+      mode: 'commit', content: 'sample', onTrashedMatch: 'reject'
+    } satisfies Parameters<OpenScienceClient['importLiterature']>[0]
+    client.importLiterature(commit)
+    client.importLiterature({ mode: 'commit', content: 'sample' })
   `
   const options: ts.CompilerOptions = {
     noEmit: true,

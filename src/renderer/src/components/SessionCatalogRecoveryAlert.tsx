@@ -11,7 +11,7 @@ import {
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { SessionPersistenceAlert } from './SessionPersistenceAlert'
-import { ErrorNotice } from './error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   SESSION_RECOVERY_COMPUTE_JOBS_ERROR,
   type DeleteSessionRecoveryFileRequest
@@ -320,10 +320,10 @@ const SessionCatalogRecoveryAlertContent = ({
             </p>
           ) : null}
           {deleteFailed ? (
-            <ErrorNotice
-              inline
-              role="alert"
+            <Alert
               level="error"
+              variant="inline"
+              role="alert"
               description={
                 computeJobsBlockDeletion
                   ? t(

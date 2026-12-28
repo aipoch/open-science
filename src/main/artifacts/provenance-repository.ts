@@ -1,17 +1,25 @@
+import {
+  imageTaskEvidenceMatches,
+  ImageTaskIntegrityError,
+  type ImageTask
+} from '../../shared/image-task'
+import { ProvenanceIntegrityError } from '../../shared/provenance-read-result'
+import type { ArtifactVersionEvidence } from '../../shared/artifact-provenance'
 import { persistentContentReferences } from '../storage/prisma-content-references'
+import { createLogger } from '@aipoch/diagnostics/node'
 import { randomUUID } from 'node:crypto'
-import { readFile, realpath, rm, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { readFile, rm, stat } from 'node:fs/promises'
+import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import type { ArtifactVersion, PrismaClient } from '@prisma/client'
+import type { ArtifactVersion, ComputeJob, PrismaClient } from '@prisma/client'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 
 import type {
-  AppGeneratedArtifactProducer,
   SaveArtifactVersionRequest,
   ArtifactWriteSourceScope,
   ArtifactLineageProvenance,
+  ArtifactVersionCoreProvenance,
   ArtifactVersionDescriptor,
   ArtifactVersionFile,
   ArtifactVersionProvenance,
@@ -34,22 +42,31 @@ import {
   parseOwnedExecutionFileEvidenceSummary
 } from '../../shared/execution-file-evidence'
 import { ArtifactRepository } from './repository'
+import { PENDING_DIR } from './storage-layout'
 import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { defaultFileDurability, type FileDurability } from '@aipoch/durable-files'
 import {
   ArtifactProvenanceVersionWriter,
   normalizeArtifactFilename as normalizeFilename,
+  readReplayVersion,
+  readReplaySuccessor,
+  readReservationUsage,
   type PublishCompatibilityRouting,
   type PersistedVersionFileRecord
 } from './provenance-version-writer'
 import { getNotebookSessionRoot, NotebookRunRepository } from '../notebook/repository'
 import { canonicalJson, sha256 } from './provenance-canonical'
-import { computeEvidenceOwnsSource } from './compute-output-evidence'
-import { ArtifactProvenanceProducerCapture } from './provenance-producer-capture'
+import { createGraphEvidenceReader } from './execution-evidence-log'
+import { computeEvidenceOwnsSource, computeSourceRelativePath } from './compute-output-evidence'
+import {
+  ArtifactProvenanceProducerCapture,
+  type AppGeneratedArtifactWriteProducer
+} from './provenance-producer-capture'
 import {
   ArtifactFinalizationProofError,
   ArtifactOwnershipPersistenceRaceError,
   ArtifactProvenanceMessageFinalizer,
+  type ArtifactFinalizationOptions,
   type ArtifactFinalizationProofReason
 } from './provenance-message-finalization'
 import {
@@ -60,12 +77,21 @@ import {
 } from './provenance-finalization-recovery'
 import { ArtifactProvenanceStagingRecovery } from './provenance-staging-recovery'
 import { ArtifactProvenanceUnindexedRecovery } from './provenance-unindexed-recovery'
-import { resolveStorageKey, storageKey } from './provenance-storage'
+import {
+  ArtifactVersionMirrors,
+  assertRegularStoragePath,
+  resolveStorageKey,
+  storageKey
+} from './provenance-storage'
 import { ArtifactProvenanceReadModel } from './provenance-read-model'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { ArtifactProvenanceDependencyReader } from './provenance-dependency-reader'
 import type { HostLineageDependencyRelation, HostLineageDirection } from '../../shared/host-lineage'
-import { requireAgentArtifactVersion } from './provenance-version-kind'
+import {
+  requireAgentArtifactMetadata,
+  requireAgentArtifactVersion,
+  requireGeneratedArtifactVersion
+} from './provenance-version-kind'
 import {
   LOCAL_RESOURCE_BUDGETS,
   ResourceBudgetExceededError,
@@ -99,6 +125,7 @@ import {
 } from './literature-manifest'
 import { readPreparedLiteratureSidecar } from './prepared-literature-sidecar'
 import { validateArtifactSaveSource } from './save-request'
+import type { PendingFileTransactionRequest } from './pending-file-contract'
 import type { NotebookDependencyAnalyzer } from '@aipoch/notebook-analysis'
 
 const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -146,11 +173,12 @@ export type WriteAppGeneratedArtifactVersionRequest = Omit<
   | 'contentType'
 > & {
   filename: string
-  content: string
+  content: string | Buffer
+  writeOperationId?: string
   encoding?: ArtifactWriteEncoding
   contentType?: string
   kind?: 'plan'
-  producer?: AppGeneratedArtifactProducer
+  producer?: AppGeneratedArtifactWriteProducer
 }
 
 type ArtifactStorageReconciliationResult = {
@@ -277,7 +305,8 @@ class ArtifactProvenanceRepository {
       new NodeVersionFileOperator({ storageRoot: options.storageRoot })
     this.writeBudgetOwner = new ArtifactWriteBudgetOwner({
       storageRoot: options.storageRoot,
-      getClient: options.getClient,
+      readReservationUsage: async (request, operationIds) =>
+        readReservationUsage(await options.getClient(), request, operationIds),
       compatibilityRepository: this.compatibilityRepository,
       resourceBudgets: options.resourceBudgets,
       now: () => this.now().getTime()
@@ -373,156 +402,155 @@ class ArtifactProvenanceRepository {
       createId: this.createId,
       dependencyAnalyzer: options.dependencyAnalyzer,
       computeJobReader: {
-        findByProducer: async (projectId, sessionId, producerRunId, priorityJobIds = []) => {
+        findByProducer: async (projectId, sessionId, producerRunId, source) => {
           const client = await options.getClient()
-          const select = {
-            id: true,
-            providerId: true,
-            shape: true,
-            status: true,
-            fileEvidence: true,
-            createdAt: true
-          } as const
-          const prioritized = [...new Set(priorityJobIds)].slice(0, 100)
-          const priorityJobs =
-            prioritized.length > 0
-              ? await client.computeJob.findMany({
-                  where: {
-                    projectId,
-                    sessionId,
+          const limit = 100
+          type Job = Pick<ComputeJob, 'id' | 'providerId' | 'shape' | 'status' | 'createdAt'> & {
+            fileEvidence: ReturnType<typeof parseOwnedExecutionFileEvidenceSummary>
+          }
+          const readPage = async (cursor?: string): Promise<Job[]> => {
+            const jobs = await client.computeJob.findMany({
+              where: { projectId, sessionId, producerRunId },
+              select: {
+                id: true,
+                providerId: true,
+                shape: true,
+                status: true,
+                fileEvidence: true,
+                createdAt: true
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              take: limit + 1,
+              ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {})
+            })
+            return jobs.map((job) => {
+              let fileEvidence
+              try {
+                fileEvidence = job.fileEvidence
+                  ? parseOwnedExecutionFileEvidenceSummary(JSON.parse(job.fileEvidence), {
+                      activityId: job.id,
+                      activityKind: 'compute-job',
+                      parentActivityId: producerRunId,
+                      storageKey: `execution-file-evidence/${projectId}/${sessionId}/activity-${job.id}/evidence.json`
+                    })
+                  : undefined
+              } catch {
+                fileEvidence = undefined
+              }
+
+              return { ...job, fileEvidence }
+            })
+          }
+
+          // The first page supplies the graph and one extra row signals truncation.
+          // Only output ownership can require looking beyond that page.
+          const first = await readPage()
+          const selectedJobs = first.slice(0, limit)
+          let ownerCount = 0
+          // A complete page without immutable evidence cannot own the source.
+          // A truncated page may still have an owner beyond the graph limit.
+          if (
+            source &&
+            (first.length > limit ||
+              first.some((job) => hasImmutableExecutionFileEvidenceReference(job.fileEvidence)))
+          ) {
+            const root = getNotebookSessionRoot(options.storageRoot, projectId, sessionId)
+            // For a complete graph, defer the physical path check until the
+            // first output with matching bytes. Check aliases and external
+            // sources up front to avoid opening unrelated evidence or pages.
+            const sourcePath = source.observation.path
+            let resolved: Promise<string | undefined> | undefined
+            const resolveRelativePath = (): Promise<string | undefined> =>
+              (resolved ??= computeSourceRelativePath(root, sourcePath))
+            const checkFirst = first.length > limit || !sourcePath.startsWith(root + sep)
+            const maxBytes = 16 * 1024 * 1024
+            let page = checkFirst && !(await resolveRelativePath()) ? [] : first
+            while (page.length) {
+              // Keep at most one page of evidence. A later page may reference
+              // records published after the first query.
+              const findMatches =
+                page === first && page.length <= limit
+                  ? source.findMatches
+                  : createGraphEvidenceReader(options.storageRoot, maxBytes).findMatches
+              const candidates = page.flatMap((job) => {
+                const summary = job.fileEvidence
+                if (!hasImmutableExecutionFileEvidenceReference(summary)) return []
+                const { storageKey, checksum, evidenceId } = summary
+                return [{ job, storageKey, checksum, evidenceId }]
+              })
+              const owners = await findMatches(
+                candidates,
+                ({ job, evidenceId }, bytes) =>
+                  computeEvidenceOwnsSource(JSON.parse(bytes.toString('utf8')), {
+                    activityId: job.id,
                     producerRunId,
-                    id: { in: prioritized }
-                  },
-                  select,
-                  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
-                })
-              : []
-          const jobs = await client.computeJob.findMany({
-            where: {
-              projectId,
-              sessionId,
-              producerRunId,
-              ...(prioritized.length > 0 ? { id: { notIn: prioritized } } : {})
-            },
-            select,
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            take: 101 - priorityJobs.length
-          })
-          // Priority controls inclusion in the bound, not the causal order of selected jobs.
-          const selectedJobs = [...priorityJobs, ...jobs]
-            .slice(0, 100)
+                    evidenceId,
+                    resolveRelativePath,
+                    checksum: source.checksum,
+                    sizeBytes: source.observation.sizeBytes
+                  }),
+                2 - ownerCount
+              )
+              for (const { job } of owners) {
+                ownerCount++
+                if (ownerCount > 1) break
+                // A late owner displaces the last non-owner, preserving causal order.
+                if (!selectedJobs.includes(job)) selectedJobs[limit - 1] = job
+              }
+              if (ownerCount > 1 || page.length <= limit) break
+              page = await readPage(page[limit].id)
+            }
+          }
+
+          const activities = selectedJobs
             .sort(
               (left, right) =>
                 left.createdAt.getTime() - right.createdAt.getTime() ||
                 (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
             )
-          const activities = selectedJobs.map((job) => {
-            let fileEvidence
-            try {
-              fileEvidence = job.fileEvidence
-                ? parseOwnedExecutionFileEvidenceSummary(JSON.parse(job.fileEvidence), {
-                    activityId: job.id,
-                    activityKind: 'compute-job',
-                    parentActivityId: producerRunId,
-                    storageKey: `execution-file-evidence/${projectId}/${sessionId}/activity-${job.id}/evidence.json`
-                  })
-                : undefined
-            } catch {
-              fileEvidence = undefined
-            }
-            return {
-              evidence: {
-                activity_id: job.id,
-                provider_id: job.providerId,
-                shape: job.shape,
-                status: job.status as import('@aipoch/compute').ComputeJobStatus,
-                file_evidence: {
-                  state: fileEvidence?.state ?? 'unavailable',
-                  ...(fileEvidence?.evidenceId ? { evidence_id: fileEvidence.evidenceId } : {}),
-                  ...(fileEvidence?.checksum ? { checksum: fileEvidence.checksum } : {}),
-                  ...(fileEvidence?.storageKey ? { storage_key: fileEvidence.storageKey } : {}),
-                  ...(fileEvidence?.generationCount !== undefined
-                    ? { generation_count: fileEvidence.generationCount }
-                    : {}),
-                  reason_codes: fileEvidence?.reasonCodes ?? ['evidence-persistence-failed']
-                }
-              },
-              ...(fileEvidence ? { fileEvidence } : {})
-            }
-          })
-          return {
-            activities,
-            omittedActivityCount: Math.max(0, priorityJobs.length + jobs.length - activities.length)
-          }
-        },
-        findOutputOwners: async (
-          projectId,
-          sessionId,
-          producerRunId,
-          observation,
-          artifactChecksum
-        ) => {
-          const sessionRoot = await realpath(
-            getNotebookSessionRoot(options.storageRoot, projectId, sessionId)
-          ).catch(() => getNotebookSessionRoot(options.storageRoot, projectId, sessionId))
-          const sourcePath = await realpath(observation.path).catch(() => undefined)
-          if (!sourcePath) return []
-          const nested = relative(sessionRoot, sourcePath)
-          if (!nested || nested === '..' || nested.startsWith(`..${sep}`) || isAbsolute(nested)) {
-            return []
-          }
-          const relativePath = nested.split(sep).join('/')
-          const client = await options.getClient()
-          const owners: string[] = []
-          let cursor: string | undefined
-          do {
-            const jobs = await client.computeJob.findMany({
-              where: { projectId, sessionId, producerRunId },
-              select: { id: true, fileEvidence: true },
-              orderBy: { id: 'asc' },
-              take: 100,
-              ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {})
-            })
-            for (const job of jobs) {
-              try {
-                const storageKey = `execution-file-evidence/${projectId}/${sessionId}/activity-${job.id}/evidence.json`
-                const summary = job.fileEvidence
-                  ? parseOwnedExecutionFileEvidenceSummary(JSON.parse(job.fileEvidence), {
-                      activityId: job.id,
-                      activityKind: 'compute-job',
-                      parentActivityId: producerRunId,
-                      storageKey
-                    })
-                  : undefined
-                if (!hasImmutableExecutionFileEvidenceReference(summary)) continue
-                const evidenceBytes = await readFile(
-                  join(options.storageRoot, ...summary.storageKey.split('/'))
-                )
-                if (sha256(evidenceBytes) !== summary.checksum) continue
-                const evidence = JSON.parse(evidenceBytes.toString('utf8')) as unknown
-                if (
-                  computeEvidenceOwnsSource(evidence, {
-                    activityId: job.id,
-                    producerRunId,
-                    evidenceId: summary.evidenceId,
-                    relativePath,
-                    checksum: artifactChecksum,
-                    sizeBytes: observation.sizeBytes
-                  })
-                ) {
-                  owners.push(job.id)
-                }
-              } catch {
-                // Missing, malformed, or modified evidence cannot establish source ownership.
+            .map((job) => {
+              const { fileEvidence } = job
+              return {
+                evidence: {
+                  activity_id: job.id,
+                  provider_id: job.providerId,
+                  shape: job.shape,
+                  status: job.status as import('@aipoch/compute').ComputeJobStatus,
+                  file_evidence: {
+                    state: fileEvidence?.state ?? 'unavailable',
+                    ...(fileEvidence?.evidenceId ? { evidence_id: fileEvidence.evidenceId } : {}),
+                    ...(fileEvidence?.checksum ? { checksum: fileEvidence.checksum } : {}),
+                    ...(fileEvidence?.storageKey ? { storage_key: fileEvidence.storageKey } : {}),
+                    ...(fileEvidence?.generationCount !== undefined
+                      ? { generation_count: fileEvidence.generationCount }
+                      : {}),
+                    reason_codes: fileEvidence?.reasonCodes ?? ['evidence-persistence-failed']
+                  }
+                },
+                ...(fileEvidence ? { fileEvidence } : {})
               }
-            }
-            cursor = jobs.length === 100 ? jobs.at(-1)?.id : undefined
-          } while (cursor)
-          return owners
+            })
+
+          return { ownerCount, activities, omittedActivityCount: first.length - activities.length }
         }
       }
     })
+    const mirrors = new ArtifactVersionMirrors({
+      storageRoot: options.storageRoot,
+      sha256,
+      durability: this.durability,
+      maxBytes:
+        options.resourceBudgets?.artifactFileBytes ?? LOCAL_RESOURCE_BUDGETS.artifactFileBytes,
+      createId: randomUUID,
+      reportFailure: (versionId, error) =>
+        createLogger('artifact-provenance').warn(
+          `Artifact Version ${versionId} mirror write failed. Finalization or recovery will retry.`,
+          error
+        )
+    })
     this.messageFinalizer = new ArtifactProvenanceMessageFinalizer({
+      storageRoot: options.storageRoot,
+      ensurePendingMirrors: mirrors.ensurePendingMirrors.bind(mirrors),
       getClient: options.getClient,
       now: this.now,
       loadSession: options.loadSession,
@@ -545,12 +573,14 @@ class ArtifactProvenanceRepository {
         this.toArtifactVersionFile(version, projectId, appSessionId)
     })
     this.unindexedRecovery = new ArtifactProvenanceUnindexedRecovery({
+      ensurePendingMirrors: mirrors.ensurePendingMirrors.bind(mirrors),
       storageRoot: options.storageRoot,
       getClient: options.getClient,
       compatibilityRepository: this.compatibilityRepository,
       createId: this.createId
     })
     this.versionWriter = new ArtifactProvenanceVersionWriter({
+      mirrors,
       storageRoot: options.storageRoot,
       getClient: options.getClient,
       compatibilityRepository: this.compatibilityRepository,
@@ -566,8 +596,8 @@ class ArtifactProvenanceRepository {
         this.literatureManifestOwner.prepare(request, context),
       recoverStagingVersion: (version, projectId, appSessionId, filename, publish) =>
         this.stagingRecovery.recoverVersion(version, projectId, appSessionId, filename, publish),
-      projectVersionFile: (version, projectId, appSessionId) =>
-        this.toArtifactVersionFile(version, projectId, appSessionId)
+      projectVersionFile: (version, projectId, appSessionId, snapshot) =>
+        this.toArtifactVersionFile(version, projectId, appSessionId, snapshot)
     })
   }
 
@@ -577,17 +607,265 @@ class ArtifactProvenanceRepository {
   async writeAppGeneratedVersion(
     request: WriteAppGeneratedArtifactVersionRequest
   ): Promise<ArtifactVersionFile> {
-    const { content, encoding = 'utf8', kind, producer, ...versionRequest } = request
+    const { content, encoding, kind, producer, ...versionRequest } = request
+    const source: PendingFileTransactionRequest['source'] =
+      typeof content === 'string'
+        ? { kind: 'inline', content, encoding: encoding ?? 'utf8' }
+        : { kind: 'inline', content, encoding: 'base64' }
     return this.writeGeneratedVersion(
       {
         ...versionRequest,
-        writeOperationId: `artifact-app-write-${this.createId()}`,
-        source: { kind: 'inline', content, encoding }
+        writeOperationId:
+          request.writeOperationId ??
+          `artifact-app-write-${request.imageTaskId ?? this.createId()}`,
+        source
       },
       { allowedImportRoots: [] },
       undefined,
-      { kind, producer, encoding }
+      { kind, producer, encoding: source.encoding }
     )
+  }
+
+  async verifyImageTaskResults(
+    tasks: readonly (Pick<
+      ImageTask,
+      'id' | 'projectId' | 'sessionId' | 'frameId' | 'branchId' | 'state' | 'result'
+    > & { edit: { source: Pick<ImageTask['edit']['source'], 'sourceVersionId'> } })[]
+  ): Promise<void> {
+    const completed = tasks.filter((task) => task.state === 'succeeded' && task.result)
+    if (!completed.length) return
+    const rows = await (
+      await this.options.getClient()
+    ).artifactVersion.findMany({
+      where: { id: { in: completed.map((task) => task.result!.versionId) }, state: 'finalized' },
+      select: {
+        id: true,
+        artifactId: true,
+        artifactRunId: true,
+        agentFrameId: true,
+        messageBranchId: true,
+        checksum: true,
+        sizeBytes: true,
+        evidenceJson: true,
+        artifact: { select: { projectId: true, sessionId: true } }
+      }
+    })
+    const versions = new Map(rows.map((row) => [row.id, row]))
+    const invalid: string[] = []
+    for (const task of completed) {
+      const result = task.result!
+      const row = versions.get(result.versionId)
+      let evidence: ArtifactVersionEvidence | undefined
+      try {
+        evidence = row?.evidenceJson ? JSON.parse(row.evidenceJson) : undefined
+      } catch {
+        invalid.push(task.id)
+        continue
+      }
+      if (
+        !row ||
+        row.artifact.projectId !== task.projectId ||
+        row.artifact.sessionId !== task.sessionId ||
+        row.artifactId !== result.artifactId ||
+        row.artifactRunId !== task.id ||
+        row.agentFrameId !== task.frameId ||
+        row.messageBranchId !== task.branchId ||
+        row.checksum !== result.checksum ||
+        row.sizeBytes !== BigInt(result.size) ||
+        !imageTaskEvidenceMatches(evidence, task.id, task.edit.source.sourceVersionId)
+      )
+        invalid.push(task.id)
+    }
+    if (invalid.length) throw new ImageTaskIntegrityError(invalid)
+  }
+
+  async readImageInvocationVersion(request: {
+    projectId: string
+    appSessionId: string
+    artifactRunId: string
+    agentFrameId: string
+    messageBranchId: string
+    promptMessageId: string
+    writeOperationId: string
+    invocationId: string
+  }): Promise<ArtifactVersionCoreProvenance | undefined> {
+    const row = await (
+      await this.options.getClient()
+    ).artifactVersion.findFirst({
+      where: {
+        writeOperationId: request.writeOperationId,
+        artifactRunId: request.artifactRunId,
+        agentFrameId: request.agentFrameId,
+        messageBranchId: request.messageBranchId,
+        promptMessageId: request.promptMessageId,
+        artifact: { projectId: request.projectId, sessionId: request.appSessionId },
+        state: { in: ['staging', 'pending', 'finalized'] }
+      }
+    })
+    if (!row) return undefined
+    if (row.state === 'staging') await this.recoverStagedImageVersion(request, row.id)
+    const core = await this.getVersionCore({
+      ...request,
+      artifactId: row.artifactId,
+      versionId: row.id
+    })
+    const producer = core.evidence.producer
+    if (
+      core.contentStatus.state !== 'available' ||
+      producer.state !== 'available' ||
+      !('kind' in producer) ||
+      producer.connector_id !== 'image-model' ||
+      producer.invocation_id !== request.invocationId
+    )
+      return undefined
+    return core
+  }
+
+  async recoverImageTaskVersion(request: {
+    projectId: string
+    appSessionId: string
+    taskId: string
+    sourceVersionId: string
+  }): Promise<ArtifactVersionFile | undefined> {
+    const row = await (
+      await this.options.getClient()
+    ).artifactVersion.findFirst({
+      where: {
+        artifactRunId: request.taskId,
+        artifact: { projectId: request.projectId, sessionId: request.appSessionId },
+        promptMessageId: null,
+        state: { in: ['staging', 'pending', 'finalized'] }
+      }
+    })
+    if (row?.state === 'staging') await this.recoverStagedImageVersion(request, row.id)
+    return row ? this.publishImageTaskVersion({ ...request, versionId: row.id }) : undefined
+  }
+
+  private async recoverStagedImageVersion(
+    scope: { projectId: string; appSessionId: string },
+    versionId: string
+  ): Promise<void> {
+    await this.withSessionMutation(scope, async () => {
+      const client = await this.options.getClient()
+      const version = await client.artifactVersion.findUnique({
+        where: {
+          id: versionId,
+          artifact: { projectId: scope.projectId, sessionId: scope.appSessionId },
+          state: 'staging'
+        }
+      })
+      if (!version) return
+      await this.stagingRecovery.recoverVersion(
+        requireGeneratedArtifactVersion(version),
+        scope.projectId,
+        scope.appSessionId,
+        version.filename
+      )
+    })
+  }
+
+  async publishImageTaskVersion(request: {
+    projectId: string
+    appSessionId: string
+    taskId: string
+    versionId: string
+    sourceVersionId: string
+  }): Promise<ArtifactVersionFile> {
+    return this.withSessionMutation(request, async () => {
+      const client = await this.options.getClient()
+      const candidate = await client.artifactVersion.findFirst({
+        where: {
+          id: request.versionId,
+          artifactRunId: request.taskId,
+          artifact: { projectId: request.projectId, sessionId: request.appSessionId },
+          state: { in: ['pending', 'finalized'] }
+        }
+      })
+      if (!candidate) throw new ImageTaskIntegrityError([request.taskId])
+      const core = await this.getVersionCore({
+        ...request,
+        artifactId: candidate.artifactId
+      }).catch((error: unknown) => {
+        if (error instanceof ProvenanceIntegrityError)
+          throw new ImageTaskIntegrityError([request.taskId])
+        throw error
+      })
+      if (
+        core.contentStatus.state !== 'available' ||
+        !imageTaskEvidenceMatches(core.evidence, request.taskId, request.sourceVersionId)
+      )
+        throw new ImageTaskIntegrityError([request.taskId])
+      const version = await client.$transaction(async (tx) => {
+        const row = await tx.artifactVersion.findFirst({
+          where: {
+            id: request.versionId,
+            artifactRunId: request.taskId,
+            artifact: { projectId: request.projectId, sessionId: request.appSessionId },
+            state: { in: ['pending', 'finalized'] }
+          },
+          include: { artifact: { include: { originSession: true, currentVersion: true } } }
+        })
+        if (!row || row.artifact.originSession.state !== 'active')
+          throw new ImageTaskIntegrityError([request.taskId])
+        requireGeneratedArtifactVersion(row)
+        const evidence = JSON.parse(row.evidenceJson!) as ArtifactVersionEvidence
+        if (
+          !imageTaskEvidenceMatches(evidence, request.taskId, request.sourceVersionId) ||
+          row.promptMessageId !== null
+        )
+          throw new ImageTaskIntegrityError([request.taskId])
+        const published = await tx.artifactVersion.update({
+          where: { id: row.id },
+          data: {
+            state: 'finalized',
+            managedVisibleAt: row.managedVisibleAt ?? this.now()
+          }
+        })
+        // Match conversation publication: newer results become current, but retries cannot roll back.
+        if (
+          !row.artifact.currentVersion ||
+          row.artifact.currentVersion.versionNumber < row.versionNumber
+        )
+          await tx.artifactLineage.update({
+            where: { id: row.artifactId },
+            data: { currentVersionId: row.id }
+          })
+        return published
+      })
+      const pendingKey = storageKey(
+        'artifacts',
+        request.projectId,
+        request.appSessionId,
+        PENDING_DIR,
+        request.taskId
+      )
+      try {
+        await assertRegularStoragePath(this.options.storageRoot, pendingKey)
+        const pendingFiles = await this.compatibilityRepository.listPendingRunFiles({
+          projectId: request.projectId,
+          sessionId: request.appSessionId,
+          runId: request.taskId
+        })
+        if (pendingFiles.length !== 1 || pendingFiles[0].versionId !== version.id) {
+          throw new Error('Image task staging ownership could not be verified.')
+        }
+        await rm(resolveStorageKey(this.options.storageRoot, pendingKey), {
+          recursive: true,
+          force: true
+        })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          createLogger('artifact-provenance').warn(
+            'Published image task staging could not be removed.'
+          )
+        }
+      }
+      return this.toArtifactVersionFile(
+        requireGeneratedArtifactVersion(version),
+        request.projectId,
+        request.appSessionId
+      )
+    })
   }
 
   withSessionMutation<Result>(
@@ -607,19 +885,20 @@ class ArtifactProvenanceRepository {
     if (!sourceScope || !Array.isArray(sourceScope.allowedImportRoots)) {
       throw new Error('Artifact save requires a trusted source scope.')
     }
-    return this.writeGeneratedVersion(request, sourceScope, signal, undefined, onMetadataBytes)
+    return this.writeGeneratedVersion(request, sourceScope, signal, undefined, { onMetadataBytes })
   }
 
   private writeGeneratedVersion(
-    request: SaveArtifactVersionRequest,
+    request: Omit<SaveArtifactVersionRequest, 'source'> &
+      Pick<PendingFileTransactionRequest, 'source'>,
     sourceScope: ArtifactWriteSourceScope,
     signal?: AbortSignal,
     app?: {
       kind?: 'plan'
-      producer?: AppGeneratedArtifactProducer
+      producer?: AppGeneratedArtifactWriteProducer
       encoding: ArtifactWriteEncoding
     },
-    onMetadataBytes?: (bytes: number) => void
+    rpc?: { onMetadataBytes?: (bytes: number) => void }
   ): Promise<ArtifactVersionFile> {
     return this.versionWriter.withSessionWrite(
       request,
@@ -632,37 +911,40 @@ class ArtifactProvenanceRepository {
         if (
           !app &&
           request.source.kind === 'inline' &&
-          (await (
-            await this.options.getClient()
-          ).artifactVersion.findUnique({
-            where: { writeOperationId: request.writeOperationId },
-            select: { id: true }
-          }))
+          typeof request.source.content === 'string'
         ) {
           const { source, ...versionRequest } = request
-          return writeVersion(
-            {
-              ...versionRequest,
-              sourceKind: 'inline',
-              writeRequestChecksum: sha256(
-                JSON.stringify({
-                  contentChecksum: sha256(Buffer.from(source.content, source.encoding)),
-                  contentType: request.contentType ?? null,
-                  filename: request.filename,
-                  producerRunId: request.producerRunId ?? null,
-                  literature: request.literature ?? null,
-                  sourceKind: 'inline',
-                  sourceFileObservation: null
-                })
-              )
-            },
-            this.replayRoutingPublisher(
-              request.projectId,
-              request.artifactStorageSessionId,
-              request.filename
-            ),
-            signal
+          const inlineReplay = await readReplayVersion(
+            await this.options.getClient(),
+            versionRequest.writeOperationId
           )
+          if (inlineReplay) {
+            return writeVersion(
+              {
+                ...versionRequest,
+                sourceKind: 'inline',
+                writeRequestChecksum: sha256(
+                  JSON.stringify({
+                    contentChecksum: sha256(Buffer.from(request.source.content, source.encoding)),
+                    contentType: request.contentType ?? null,
+                    filename: request.filename,
+                    producerRunId: request.producerRunId ?? null,
+                    literature: request.literature ?? null,
+                    sourceKind: 'inline',
+                    sourceFileObservation: null
+                  })
+                )
+              },
+              this.replayRoutingPublisher(
+                request.projectId,
+                request.artifactStorageSessionId,
+                request.filename,
+                inlineReplay.isLatestPending === 1n
+              ),
+              signal,
+              { inlineReplay }
+            )
+          }
         }
         const segments =
           request.source.kind === 'localPath'
@@ -679,25 +961,26 @@ class ArtifactProvenanceRepository {
             : []),
           ...(sourceScope.workspaceCwd ? [sourceScope.workspaceCwd] : [])
         ]
-        const prepared = request.literature
-          ? undefined
-          : await readPreparedLiteratureSidecar(
-              request.source,
-              sourceScope.allowedImportRoots,
-              relativeBaseDirs,
-              {
-                signal,
-                grantedImportRoots: sourceScope.grantedImportRoots,
-                maxBytes: Math.max(
-                  0,
-                  LOCAL_RESOURCE_BUDGETS.requestBytes -
-                    Buffer.byteLength(
-                      JSON.stringify({ method: 'artifactSaveVersion', params: request })
-                    )
-                ),
-                onBytes: onMetadataBytes
-              }
-            )
+        const prepared =
+          request.literature || request.source.kind !== 'localPath'
+            ? undefined
+            : await readPreparedLiteratureSidecar(
+                request.source,
+                sourceScope.allowedImportRoots,
+                relativeBaseDirs,
+                {
+                  signal,
+                  grantedImportRoots: sourceScope.grantedImportRoots,
+                  maxBytes: Math.max(
+                    0,
+                    LOCAL_RESOURCE_BUDGETS.requestBytes -
+                      Buffer.byteLength(
+                        JSON.stringify({ method: 'artifactSaveVersion', params: request })
+                      )
+                  ),
+                  onBytes: rpc?.onMetadataBytes
+                }
+              )
         const literature = request.literature ?? prepared?.literature
         const { source, ...versionRequest } = request
         let replacementChecksum: string | undefined
@@ -716,6 +999,12 @@ class ArtifactProvenanceRepository {
             grantedImportRoots: sourceScope.grantedImportRoots,
             relativeBaseDirs,
             signal,
+            deferMimeTypeToRouting: !app,
+            // Host-generated images already passed the image service's 64 MiB byte check.
+            maxInlineBytes:
+              app?.producer?.kind === 'connector' && app.producer.connectorId === 'image-model'
+                ? LOCAL_RESOURCE_BUDGETS.requestBytes
+                : undefined,
             reserveFile: (fileBytes) => this.writeBudgetOwner.reserve({ ...request, fileBytes }),
             releaseFileReservation: (reservationId) =>
               this.writeBudgetOwner.release({ ...request, reservationId }),
@@ -728,7 +1017,13 @@ class ArtifactProvenanceRepository {
               return version !== null && version.checksum === replacementChecksum
             }
           },
-          async (_file, sourceFileObservation, bindVersionRouting, fileDigest, reservation) => {
+          async (
+            pendingFile,
+            sourceFileObservation,
+            bindVersionRouting,
+            fileDigest,
+            reservation
+          ) => {
             replacementChecksum = fileDigest.checksum
             if (!reservation) throw new Error('Artifact write reservation was not created.')
             if (prepared && prepared.contentChecksum !== fileDigest.checksum) {
@@ -771,7 +1066,7 @@ class ArtifactProvenanceRepository {
                 resourceSizeBytes: fileDigest.sizeBytes,
                 resourceChecksum: fileDigest.checksum
               },
-              (version) =>
+              (version, publication) =>
                 bindVersionRouting(
                   {
                     artifactId: version.artifactId,
@@ -781,10 +1076,16 @@ class ArtifactProvenanceRepository {
                     checksum: version.checksum,
                     mimeType: version.contentType ?? undefined
                   },
-                  resolveStorageKey(this.options.storageRoot, version.contentStorageKey)
+                  resolveStorageKey(this.options.storageRoot, version.contentStorageKey),
+                  publication?.pendingDigest
                 ),
               signal,
-              app?.producer
+              {
+                appGeneratedProducer: app?.producer,
+                pendingFile,
+                deferNotebookMirrors: !app,
+                replayChecked: request.source.kind === 'localPath'
+              }
             )
           }
         )
@@ -852,27 +1153,25 @@ class ArtifactProvenanceRepository {
   private replayRoutingPublisher(
     projectId: string,
     artifactStorageSessionId: string,
-    filename: string
+    filename: string,
+    isLatestPending = false
   ): PublishCompatibilityRouting {
+    // Only reuse the lookup during immediate replay under the session lock.
+    // Staging recovery must check again when it repairs the route.
+    if (isLatestPending) {
+      return this.stagingRecovery.routingPublisher(projectId, artifactStorageSessionId, filename)
+    }
     return async (version, options) => {
       // Retrying an older successful operation must not replace a newer same-run publication.
       // Validate/repair the durable successor's route while returning the originally requested Version.
       const client = await this.options.getClient()
-      const successor = await client.artifactVersion.findFirst({
-        where: {
-          artifactId: version.artifactId,
-          artifactRunId: version.artifactRunId,
-          versionNumber: { gt: version.versionNumber },
-          state: { in: ['pending', 'finalized'] }
-        },
-        orderBy: { versionNumber: 'desc' }
-      })
+      const successor = await readReplaySuccessor(client, version)
       if (successor) {
         await this.stagingRecovery.routingPublisher(
           projectId,
           artifactStorageSessionId,
           successor.filename
-        )(requireAgentArtifactVersion(successor), {
+        )(requireAgentArtifactMetadata(successor, !!successor.evidenceBytes), {
           replaceUnroutedBytes: true,
           signal: options?.signal
         })
@@ -899,22 +1198,23 @@ class ArtifactProvenanceRepository {
     const writeOperationId = assertSafeSegment(request.writeOperationId, 'write operation id')
     const normalizedFilename = normalizeFilename(request.filename)
     const client = await this.options.getClient()
-    const existing = await client.artifactVersion.findUnique({
-      where: { writeOperationId },
-      include: { artifact: true }
-    })
+    const existing = await readReplayVersion(
+      client,
+      writeOperationId,
+      request.producerRunId === undefined
+    )
     if (!existing) return undefined
-    const agentVersion = requireAgentArtifactVersion(existing)
+    const agentVersion = requireAgentArtifactMetadata(existing, !!existing.evidenceBytes)
     const producerMatches =
       request.producerRunId !== undefined
         ? (agentVersion.producerRunId ?? undefined) === request.producerRunId
         : agentVersion.producerRunId === null ||
-          hasServerInferredProducer(agentVersion.evidenceJson)
+          (!!agentVersion.evidenceJson && hasServerInferredProducer(agentVersion.evidenceJson))
     if (
-      agentVersion.artifact.projectId !== projectId ||
-      agentVersion.artifact.sessionId !== appSessionId ||
+      agentVersion.projectId !== projectId ||
+      agentVersion.sessionId !== appSessionId ||
       agentVersion.artifactRunId !== artifactRunId ||
-      agentVersion.artifact.normalizedFilename !== normalizedFilename ||
+      agentVersion.normalizedFilename !== normalizedFilename ||
       (agentVersion.contentType ?? undefined) !== request.contentType ||
       !producerMatches
     ) {
@@ -924,7 +1224,7 @@ class ArtifactProvenanceRepository {
     }
     if (agentVersion.state === 'staging') {
       return this.stagingRecovery.recoverVersion(
-        agentVersion,
+        requireAgentArtifactVersion(agentVersion),
         projectId,
         appSessionId,
         request.filename,
@@ -938,18 +1238,22 @@ class ArtifactProvenanceRepository {
       await this.replayRoutingPublisher(
         projectId,
         artifactStorageSessionId,
-        request.filename
+        request.filename,
+        existing.isLatestPending === 1n
       )(agentVersion, { replaceUnroutedBytes: true })
     }
-    return this.toArtifactVersionFile(agentVersion, projectId, appSessionId)
+    return this.toArtifactVersionFile(agentVersion, projectId, appSessionId, agentVersion.snapshot)
   }
 
   async validateFinalizationOwnership(request: FinalizeArtifactVersionsRequest): Promise<void> {
     return this.messageFinalizer.validateOwnership(request)
   }
 
-  async finalizeRun(request: FinalizeArtifactVersionsRequest): Promise<ArtifactVersionFile[]> {
-    return this.messageFinalizer.finalizeRun(request)
+  async finalizeRun(
+    request: FinalizeArtifactVersionsRequest,
+    options?: ArtifactFinalizationOptions
+  ): Promise<ArtifactVersionFile[]> {
+    return this.messageFinalizer.finalizeRun(request, options)
   }
 
   async activateFinalizedRun(
@@ -990,6 +1294,40 @@ class ArtifactProvenanceRepository {
   ): Promise<ArtifactProjectReconciliationSnapshot> {
     const projectId = assertSafeSegment(projectIdInput, 'project id')
     return this.finalizationRecovery.prepareProjectReconciliation(projectId)
+  }
+
+  async planOrphanStagingCleanup(
+    projectIdInput: string,
+    appSessionIdInput: string,
+    startupCutoff: number
+  ): Promise<
+    Array<
+      (
+        commit: (apply: () => Promise<void>) => Promise<boolean>
+      ) => Promise<'complete' | 'stale' | 'busy'>
+    >
+  > {
+    const projectId = assertSafeSegment(projectIdInput, 'project id')
+    const appSessionId = assertSafeSegment(appSessionIdInput, 'session id')
+    const actions = await this.stagingRecovery.planOrphanStagingCleanup(
+      projectId,
+      appSessionId,
+      startupCutoff
+    )
+    return actions.map((apply) => async (commit) => {
+      let removeDetached: (() => Promise<void>) | undefined
+      const reservation = await this.versionWriter.tryWithSessionWrite(
+        { projectId, appSessionId },
+        () =>
+          commit(async () => {
+            removeDetached = await apply()
+          })
+      )
+      if (!reservation.acquired) return 'busy'
+      if (!reservation.result) return 'stale'
+      await removeDetached?.()
+      return 'complete'
+    })
   }
 
   async reconcileSession(
@@ -1197,7 +1535,7 @@ class ArtifactProvenanceRepository {
     })
     const versionsById = new Map(
       versions.map((version) => {
-        const agentVersion = requireAgentArtifactVersion(version)
+        const agentVersion = requireGeneratedArtifactVersion(version)
         return [agentVersion.id, agentVersion] as const
       })
     )
@@ -1339,12 +1677,25 @@ class ArtifactProvenanceRepository {
     if (version.contentBlobId) {
       const verification = await this.contentRepository.verify(version.contentBlobId)
       if (verification.state === 'available') return { state: 'available' }
+      // Quarantine blocks subsequent opens; preserve the observed content failure instead of
+      // relabeling an already diagnosed checksum failure as a missing file.
+      const reason =
+        verification.reason === 'not-available'
+          ? (
+              await (
+                await this.options.getClient()
+              ).contentBlob.findUnique({
+                where: { id: version.contentBlobId },
+                select: { lastVerificationFailure: true }
+              })
+            )?.lastVerificationFailure
+          : verification.reason
       return {
         state: 'unavailable',
         reason:
-          verification.reason === 'checksum-mismatch' ||
-          verification.reason === 'size-mismatch' ||
-          verification.reason === 'changed-during-verification'
+          reason === 'checksum-mismatch' ||
+          reason === 'size-mismatch' ||
+          reason === 'changed-during-verification'
             ? 'checksum-mismatch'
             : 'missing'
       }
@@ -1356,6 +1707,8 @@ class ArtifactProvenanceRepository {
         return { state: 'unavailable', reason: 'checksum-mismatch' }
       const content = await digestFileWithinBudget(
         resolveStorageKey(this.options.storageRoot, version.contentStorageKey),
+        expectedBytes,
+        undefined,
         expectedBytes
       )
       return BigInt(content.sizeBytes) === version.sizeBytes &&
@@ -1549,6 +1902,17 @@ class ArtifactProvenanceRepository {
       force: true
     })
 
+    const attachmentKey = storageKey('uploads', 'attachment', projectId)
+    try {
+      await assertRegularStoragePath(this.options.storageRoot, attachmentKey)
+      await rm(resolveStorageKey(this.options.storageRoot, attachmentKey), {
+        recursive: true,
+        force: true
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+
     await client.$transaction(async (tx) => {
       await tx.artifactVersionInput.deleteMany({
         where: {
@@ -1613,7 +1977,8 @@ class ArtifactProvenanceRepository {
   private async toArtifactVersionFile(
     version: ProjectableVersionFileRecord,
     projectId: string,
-    appSessionId: string
+    appSessionId: string,
+    snapshot?: { environmentName?: string }
   ): Promise<ArtifactVersionFile> {
     // Descriptors remain readable when immutable bytes are missing so Provenance can report the
     // unavailable content state instead of hiding the surviving evidence and metadata.
@@ -1631,12 +1996,12 @@ class ArtifactProvenanceRepository {
         }
         throw error
       })
-    let environment: string | undefined
-    if (version.executionSnapshotJson && version.producerRunId) {
-      const snapshot = JSON.parse(version.executionSnapshotJson) as {
+    let environment = snapshot?.environmentName
+    if (!snapshot && version.executionSnapshotJson && version.producerRunId) {
+      const execution = JSON.parse(version.executionSnapshotJson) as {
         runs?: Array<{ runId?: string; environmentName?: string }>
       }
-      environment = snapshot.runs?.find(
+      environment = execution.runs?.find(
         (run) => run.runId === version.producerRunId
       )?.environmentName
     }

@@ -10,6 +10,7 @@ import { ProviderForm } from './ProviderForm'
 import { getApiKeySecurityCopyKeys } from './provider-key-security'
 import {
   createEmptyProviderFormValue,
+  providerKindPatch,
   type ProviderFormErrors,
   type ProviderFormValue
 } from './provider-form-value'
@@ -71,6 +72,94 @@ const render = (
 }
 
 describe('ProviderForm field switching', () => {
+  it('opens model discovery for an HTTP gateway and undoes imports without changing the original draft', () => {
+    const initial = createEmptyProviderFormValue({
+      type: 'custom',
+      baseUrl: 'http://gateway.test/v1',
+      key: 'fixture',
+      model: 'original',
+      contextWindow: '8192'
+    })
+    const refresh = vi.fn()
+    const renderDraft = (value: ProviderFormValue): void => {
+      root.render(
+        <ProviderForm
+          value={value}
+          onChange={(patch) => renderDraft({ ...value, ...patch })}
+          onRefreshModels={refresh}
+          modelCatalog={{ fetchedAt: 1, models: [{ id: 'original' }, { id: 'new-model' }] }}
+        />
+      )
+    }
+    act(() => renderDraft(initial))
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="dialog"][aria-expanded]'
+    )!
+    act(() => trigger.click())
+    expect(refresh).toHaveBeenCalledOnce()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.querySelector('input[type="search"]')).toBe(document.activeElement)
+    expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
+    expect(dialog.textContent).toContain('gateway.test/v1')
+    const group = dialog.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded]')!
+    expect(group.getAttribute('aria-expanded')).toBe('false')
+    expect(dialog.textContent).not.toContain('original')
+    act(() => group.click())
+    expect(dialog.textContent).toContain('original')
+    expect(dialog.textContent).toContain('Configured')
+    act(() => group.click())
+    const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        input,
+        'GIN ori'
+      )
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(dialog.textContent).toContain('original')
+    expect(dialog.textContent).not.toContain('new-model')
+    expect(dialog.querySelector('button[aria-controls]')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    )
+    act(() => dialog.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click())
+    act(() =>
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Add model · new-model"]')!.click()
+    )
+    expect(container.querySelectorAll('input[aria-label="Model ID"]')).toHaveLength(2)
+    act(() =>
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Remove model · new-model"]')!.click()
+    )
+    expect(container.querySelector<HTMLInputElement>('#provider-model')?.value).toBe('original')
+    expect(container.querySelector<HTMLInputElement>('#provider-context-window')?.value).toBe(
+      '8192'
+    )
+  })
+
+  it('shows the picked provider with a Change action instead of the type dropdown', () => {
+    const onChangeProviderKind = vi.fn()
+    const value = createEmptyProviderFormValue({
+      type: 'custom',
+      name: 'Ollama',
+      baseUrl: 'http://localhost:11434',
+      apiEndpoint: 'chat-completions'
+    })
+    act(() => {
+      root.render(
+        <ProviderForm
+          value={value}
+          onChange={vi.fn()}
+          onChangeProviderKind={onChangeProviderKind}
+        />
+      )
+    })
+
+    const header = container.querySelector('[role="group"][aria-label="Provider type"]')
+    expect(header?.textContent).toContain('Ollama')
+    expect(container.querySelector('button[aria-label="Provider type"]')).toBeNull()
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Change provider"]')!.click())
+    expect(onChangeProviderKind).toHaveBeenCalledOnce()
+  })
+
   it.each(['Provider type', 'Endpoint'])(
     'locks %s while saving and restores it after saving settles',
     (label) => {
@@ -207,7 +296,7 @@ describe('ProviderForm field switching', () => {
       framework: {
         id: 'opencode',
         displayName: 'OpenCode',
-        supportedApiTypes: ['messages', 'chat-completions'],
+        supportedApiTypes: ['chat-completions', 'messages'],
         supportsSkills: true
       }
     })
@@ -228,7 +317,11 @@ describe('ProviderForm field switching', () => {
       expect(container.textContent).toContain(model)
     }
     expect(container.textContent).not.toContain('sensenova-u1')
-    expect(container.textContent).not.toContain('Refresh from vendor')
+    const refreshButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (button) => button.textContent?.trim() === 'Refresh model list'
+    )
+    expect(refreshButton).not.toBeNull()
+    expect(refreshButton?.disabled).toBe(true)
     expect(
       container.querySelector('a[href="https://platform.sensenova.cn/console/keys"]')?.textContent
     ).toBe('Get an API key')
@@ -245,6 +338,11 @@ describe('ProviderForm field switching', () => {
     expect(container.textContent).toContain('sensenova-6.8-flash-lite')
     expect(container.textContent).not.toContain('deepseek-v4-pro')
     expect(container.textContent).not.toContain('sensenova-6.7-flash-lite')
+    expect(
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Refresh model list'
+      )
+    ).toBeUndefined()
     expect(
       container.querySelector('a[href="https://platform.sensenova.ai/console/keys"]')?.textContent
     ).toBe('Get an API key')
@@ -301,6 +399,64 @@ describe('ProviderForm field switching', () => {
     ).toBeNull()
     // The auth style selector was removed; custom always uses a bearer token.
     expect(container.querySelector('[aria-label="Auth style"]')).toBeNull()
+  })
+
+  it.each([
+    ['cloudflare-ai-gateway', '#provider-cloudflare-mode', '@cf/openai/gpt-oss-120b'],
+    ['aws-bedrock', '#provider-manual-format', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0']
+  ])(
+    'shows editable default model rows without a refresh control for %s',
+    (vendorId, formatSelector, modelId) => {
+      render(createEmptyProviderFormValue(providerKindPatch(`official:${vendorId}`)))
+      const format = container.querySelector(formatSelector)!
+      const key = container.querySelector('#provider-key')!
+      const model = container.querySelector<HTMLInputElement>('[aria-label="Model ID"]')!
+
+      expect(format.compareDocumentPosition(key) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(key.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(model.value).toBe(modelId)
+      expect(container.textContent).toContain('Add model')
+      expect(container.textContent).not.toContain('Refresh model list')
+      expect(container.textContent).not.toContain('Advanced settings')
+    }
+  )
+
+  it('shows the Vectrust API format up front and selects models directly from the shortlist', () => {
+    const onChange = vi.fn()
+    render(createEmptyProviderFormValue(providerKindPatch('official:vectrust')), { onChange })
+    const format = container.querySelector('#provider-manual-format')!
+    const key = container.querySelector('#provider-key')!
+
+    expect(format.compareDocumentPosition(key) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('#provider-model')).toBeNull()
+    expect(container.querySelector('#provider-manual-context-window')).toBeNull()
+    expect(container.querySelector('[aria-label="Model ID"]')).toBeNull()
+    expect(container.textContent).not.toContain('Add model')
+    expect(container.textContent).not.toContain('Advanced settings')
+    expect(container.textContent).not.toContain('Refresh model list')
+
+    act(() => {
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === 'glm-5.3')
+        ?.click()
+    })
+    expect(onChange).toHaveBeenCalledWith({ model: 'glm-5.3', contextWindow: '' })
+  })
+
+  it('shows the required Foundry resource and deployment with the API key', () => {
+    render(createEmptyProviderFormValue(providerKindPatch('official:microsoft-foundry')))
+    const location = container.querySelector('#provider-manual-location')!
+    const key = container.querySelector('#provider-key')!
+    const deployment = container.querySelector('[aria-label="Deployment name"]')!
+    expect(location.compareDocumentPosition(key) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(key.compareDocumentPosition(deployment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(container.querySelector('#provider-manual-format')).not.toBeNull()
+    expect(container.querySelector('[aria-label="Context window"]')).not.toBeNull()
+    expect((deployment as HTMLInputElement).value).toBe('')
+    expect(deployment.getAttribute('placeholder')).toBe('claude-sonnet-5-5')
+    expect(container.textContent).not.toContain('Advanced settings')
+    expect(container.textContent).toContain('Add model')
+    expect(container.textContent).not.toContain('Refresh model list')
   })
 
   it('opens Advanced settings when saved model limits would otherwise be hidden', () => {
@@ -416,7 +572,11 @@ describe('ProviderForm field switching', () => {
     expect(icon?.getAttribute('src')).toMatch(/^data:image\/svg\+xml/)
     expect(decodeURIComponent(icon?.getAttribute('src') ?? '')).toContain('<title>BaiLian</title>')
     expect(container.querySelector('[aria-label="Endpoint"]')?.textContent).toContain('China')
+    expect(container.textContent).toContain('qwen4-max-preview')
     expect(container.textContent).toContain('qwen3.8-max')
+    expect(container.textContent).toContain('qwen4-max')
+    const text = container.textContent ?? ''
+    expect(text.indexOf('Workspace ID')).toBeLessThan(text.indexOf('Supported models'))
   })
 
   it('reuses the bundled Bailian brand mark for Bailian for Plan', () => {
@@ -435,7 +595,7 @@ describe('ProviderForm field switching', () => {
     expect(providerType?.textContent).toContain('Bailian for Plan')
     expect(icon?.getAttribute('src')).toMatch(/^data:image\/svg\+xml/)
     expect(decodeURIComponent(icon?.getAttribute('src') ?? '')).toContain('<title>BaiLian</title>')
-    expect(container.textContent).toContain('qwen3.8-max-preview')
+    expect(container.textContent).toContain('qwen4-max-preview')
   })
 
   it('allows a custom gateway to select the Responses endpoint', () => {

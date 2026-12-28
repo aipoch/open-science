@@ -3,6 +3,7 @@ import type {
   DeleteSkillRequest,
   ImportAgentHomeSkillsResult,
   ImportSkillResult,
+  ImportSkillZipBatchRequest,
   ImportSkillZipBatchResult,
   ScanRepoResult,
   SkillImportPreviewContent,
@@ -37,7 +38,7 @@ export type SettingsSkillsActions = {
   ) => Promise<ImportSkillResult>
   importSkillZipBatch: (
     dataBase64: string,
-    items: { subPath: string; replaceId?: string }[]
+    items: ImportSkillZipBatchRequest['items']
   ) => Promise<ImportSkillZipBatchResult>
   previewSkillZip: (dataBase64: string) => Promise<SkillBundlePreviewResult>
   previewGitHubSkill: (url: string) => Promise<SkillImportPreviewContent>

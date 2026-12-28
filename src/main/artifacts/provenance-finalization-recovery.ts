@@ -370,14 +370,14 @@ class ArtifactProvenanceFinalizationRecovery {
         messageId: proof.messageId,
         artifactVersionIds: markerVersionIds
       }
-      let finalized: ArtifactVersionFile[]
       try {
         // Commit complete ownership and execution proof before the irreversible compatibility move.
         // A crash or I/O failure after this point leaves a finalized-but-unlinked Version, which the
         // candidate selector above deliberately retries on the next startup.
-        finalized = await this.options.messageFinalizer.finalizeRunWithDurableSession(
+        await this.options.messageFinalizer.finalizeRunWithDurableSession(
           finalizationRequest,
-          durableSession
+          durableSession,
+          { projectFiles: false }
         )
       } catch (error) {
         if (error instanceof ArtifactFinalizationProofError) {
@@ -400,7 +400,7 @@ class ArtifactProvenanceFinalizationRecovery {
         artifactVersionIds: markerVersionIds,
         provenanceContext: markerContext
       })
-      finalized = await this.options.messageFinalizer.activateFinalizedRunWithDurableSession(
+      const finalized = await this.options.messageFinalizer.activateFinalizedRunWithDurableSession(
         finalizationRequest,
         durableSession
       )

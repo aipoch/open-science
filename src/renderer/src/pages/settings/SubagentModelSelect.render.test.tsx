@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import {
   ReviewerModelSelect,
   SessionDetailsModelSelect,
@@ -364,6 +365,135 @@ describe('SessionDetailsModelSelect', () => {
     ).toBe(true)
     act(() => root.unmount())
   })
+
+  it('disables effort with Same as main model when no active main model is configured', () => {
+    useSettingsStore.setState({
+      activeProviderId: undefined,
+      activeModel: undefined,
+      providers: []
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+    act(() => root.unmount())
+  })
+
+  it('resolves effective model effort for an active official provider without provider.model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
+    act(() => root.unmount())
+  })
+
+  it('displays Default when persisted Session details reasoningEffort is default', () => {
+    useSettingsStore.setState({
+      sessionDetailsModel: { mode: 'inherit', reasoningEffort: 'default' }
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('Default')
+    act(() => root.unmount())
+  })
+
+  it('resolves inherited effort against the first framework-compatible Team model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only', 'team:chat-compat'],
+          modelProtocols: {
+            'team:responses-only': ['responses'],
+            'team:chat-compat': ['chat-completions']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            },
+            'team:chat-compat': {
+              reasoning_options: [{ type: 'effort', values: ['none', 'high'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
+    act(() => root.unmount())
+  })
+
+  it('disables effort with Same as main model when the active model is stale', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: 'removed-model',
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => root.render(<SessionDetailsModelSelect />))
+
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+    act(() => root.unmount())
+  })
 })
 
 describe('VisionModelSelect', () => {
@@ -443,6 +573,62 @@ describe('VisionModelSelect', () => {
     })
     act(() => root.unmount())
   })
+
+  it.each(['imported', 'isolated'] as const)(
+    'offers %s Codex models for built-in Subagents',
+    (codexAuthMode) => {
+      useSettingsStore.setState({
+        agentFrameworkId: 'open-science-agent',
+        agentFrameworks: [
+          {
+            id: 'open-science-agent',
+            displayName: 'Open-Science Agent',
+            supportsSkills: true,
+            supportedApiTypes: ['responses', 'messages', 'chat-completions']
+          }
+        ],
+        providers: [
+          {
+            id: 'builtin-codex-subscription',
+            type: 'codex-isolated',
+            codexAuthMode,
+            name: 'Codex subscription',
+            apiEndpoints: ['responses'],
+            models: ['gpt-5.5'],
+            supportsImageInput: true,
+            hasKey: false,
+            needsKey: false
+          }
+        ]
+      })
+      const container = document.createElement('div')
+      document.body.append(container)
+      const root = createRoot(container)
+      act(() => root.render(<SubagentModelSelect />))
+      const trigger = document.body.querySelector<HTMLButtonElement>(
+        '[aria-label="Subagent model Model"]'
+      )
+      act(() => {
+        trigger?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+        trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      const option = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="option"]')
+      ).find((candidate) => candidate.textContent?.includes('gpt-5.5'))
+      expect(option).toBeDefined()
+      act(() => {
+        option?.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }))
+        option?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      expect(useSettingsStore.getState().setSubagentModel).toHaveBeenCalledWith({
+        mode: 'fixed',
+        providerId: 'builtin-codex-subscription',
+        model: 'gpt-5.5',
+        reasoningEffort: 'default'
+      })
+      act(() => root.unmount())
+    }
+  )
 
   it('offers an image-capable Codex subscription model', () => {
     useSettingsStore.setState({

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { openWorkspaceTab, previewTab, useWorkspaceTabs } from '../../stores/workspace-tabs-store'
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -815,6 +816,44 @@ describe('usePreviewPersistence per-project save/restore', () => {
       )
       expect(preview.items.some(({ id }) => id === 'old-report')).toBe(true)
       expect(useSessionStore.getState().selectedSessionId).toBeUndefined()
+    }
+  )
+
+  it('collapses an expired right tool when the only durable tab belongs on the left', async () => {
+    const project = 'restore-left-only'
+    const file = createStoredFileItem()
+    openWorkspaceTab(project, previewTab(file.id), 'conversation')
+    openWorkspaceTab(project, previewTab('temporary'))
+    const state = toPersistedPreviewState({
+      ...usePreviewWorkbenchStore.getState(),
+      items: [file],
+      panelState: 'open'
+    })
+    load.mockResolvedValueOnce({ revision: 1, state })
+    await act(async () => root.render(<PersistenceHarness projectId={project} />))
+    expect(useWorkspaceTabs.getState().projects[project].preview.tabs).toEqual([])
+    expect(usePreviewWorkbenchStore.getState().panelState).toBe('collapsed')
+    expect(useWorkspaceTabs.getState().projects[project].conversation.active).toBe(
+      previewTab(file.id)
+    )
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each(['open', 'collapsed'] as const)(
+    'keeps the saved %s state when replacing an expired tool with an unplaced file',
+    async (panelState) => {
+      const project = 'restore-unplaced-' + panelState
+      const file = createStoredFileItem()
+      openWorkspaceTab(project, previewTab('temporary'))
+      const state = toPersistedPreviewState({
+        ...usePreviewWorkbenchStore.getState(),
+        items: [file],
+        panelState
+      })
+      load.mockResolvedValueOnce({ revision: 1, state })
+      await act(async () => root.render(<PersistenceHarness projectId={project} />))
+      expect(usePreviewWorkbenchStore.getState().panelState).toBe(panelState)
+      expect(useWorkspaceTabs.getState().projects[project].preview.active).toBe(previewTab(file.id))
     }
   )
 

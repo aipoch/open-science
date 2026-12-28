@@ -1,0 +1,175 @@
+{
+  "darwin-arm64": [
+    {
+      "revision": "sensevoice-20240717-darwin-arm64-367e58fb61003551",
+      "assets": [
+        {
+          "file": "sherpa-onnx.node",
+          "sha256": "372d8059dbea360b484b5108f2fdbe07da3407a13d223abf0be5b4286374fc74",
+          "size": 680736,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/372d8059dbea360b484b5108f2fdbe07da3407a13d223abf0be5b4286374fc74/sherpa-onnx.node"
+        },
+        {
+          "file": "libonnxruntime.dylib",
+          "sha256": "055ee731fde48bd96be275386233356867f3e200da5f94b4a6427c75d9099445",
+          "size": 29176048,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/055ee731fde48bd96be275386233356867f3e200da5f94b4a6427c75d9099445/libonnxruntime.dylib"
+        },
+        {
+          "file": "libsherpa-onnx-c-api.dylib",
+          "sha256": "7a25ea35ba9f9cba1a002280fdadecc82be73f632d46a61a65bdba277e96ded6",
+          "size": 4255408,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/7a25ea35ba9f9cba1a002280fdadecc82be73f632d46a61a65bdba277e96ded6/libsherpa-onnx-c-api.dylib"
+        },
+        {
+          "file": "libsherpa-onnx-cxx-api.dylib",
+          "sha256": "58993c6c5528345165445c2c6e29137141a1998dc85a065bf6867cf9ca9c3587",
+          "size": 181376,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/58993c6c5528345165445c2c6e29137141a1998dc85a065bf6867cf9ca9c3587/libsherpa-onnx-cxx-api.dylib"
+        },
+        {
+          "file": "sherpa-license.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30/sherpa-license.txt"
+        },
+        {
+          "file": "onnx-license.txt",
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+          "size": 1073,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c/onnx-license.txt"
+        },
+        {
+          "file": "onnx-notices.txt",
+          "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+          "size": 325054,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2/onnx-notices.txt"
+        },
+        {
+          "file": "attribution.txt",
+          "sha256": "70eda055c2504b851a53032017c959c549e8e3dcd6bcc614e73877fc160bb379",
+          "size": 415,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-arm64/70eda055c2504b851a53032017c959c549e8e3dcd6bcc614e73877fc160bb379/attribution.txt"
+        }
+      ],
+      "minimumMacOS": "14.0"
+    }
+  ],
+  "darwin-x64": [
+    {
+      "revision": "sensevoice-20240717-darwin-x64-4d0a09d7bfaf727a",
+      "assets": [
+        {
+          "file": "sherpa-onnx.node",
+          "sha256": "0d1e484d041d8510854248a2c80b5a19a2bb1720a027fa1c9ec08eb3d7e6cc99",
+          "size": 692208,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/0d1e484d041d8510854248a2c80b5a19a2bb1720a027fa1c9ec08eb3d7e6cc99/sherpa-onnx.node"
+        },
+        {
+          "file": "libonnxruntime.dylib",
+          "sha256": "846770e17d7c74786cf1b29907cb5f1acc477eb753354b6ce41f64a633809ac7",
+          "size": 32315984,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/846770e17d7c74786cf1b29907cb5f1acc477eb753354b6ce41f64a633809ac7/libonnxruntime.dylib"
+        },
+        {
+          "file": "libsherpa-onnx-c-api.dylib",
+          "sha256": "03fcba8fd2f88a44f7884e750fa851fb2bd666f26d9bf90d7fc32028c46e43b9",
+          "size": 4596240,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/03fcba8fd2f88a44f7884e750fa851fb2bd666f26d9bf90d7fc32028c46e43b9/libsherpa-onnx-c-api.dylib"
+        },
+        {
+          "file": "libsherpa-onnx-cxx-api.dylib",
+          "sha256": "563ba5fa8591a63e5626771125c5896d45a2b42211555a81b7253506feba7566",
+          "size": 149344,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/563ba5fa8591a63e5626771125c5896d45a2b42211555a81b7253506feba7566/libsherpa-onnx-cxx-api.dylib"
+        },
+        {
+          "file": "sherpa-license.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30/sherpa-license.txt"
+        },
+        {
+          "file": "onnx-license.txt",
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+          "size": 1073,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c/onnx-license.txt"
+        },
+        {
+          "file": "onnx-notices.txt",
+          "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+          "size": 325054,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2/onnx-notices.txt"
+        },
+        {
+          "file": "attribution.txt",
+          "sha256": "70eda055c2504b851a53032017c959c549e8e3dcd6bcc614e73877fc160bb379",
+          "size": 415,
+          "url": "https://statics.aipoch.com/open-science/dictation/darwin-x64/70eda055c2504b851a53032017c959c549e8e3dcd6bcc614e73877fc160bb379/attribution.txt"
+        }
+      ],
+      "minimumMacOS": "15.0"
+    }
+  ],
+  "win32-x64": [
+    {
+      "revision": "sensevoice-20240717-win32-x64-c2a1747151ce2fd4",
+      "assets": [
+        {
+          "file": "sherpa-onnx.node",
+          "sha256": "30d19e6cb6490bd6992258d3e13acbee599ebc04810794ea13182fc90e30622a",
+          "size": 712960,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/30d19e6cb6490bd6992258d3e13acbee599ebc04810794ea13182fc90e30622a/sherpa-onnx.node"
+        },
+        {
+          "file": "sherpa-onnx-c-api.dll",
+          "sha256": "6787178b6986437eb0596e438010d6311a438964105b6c1ac65fda21d8380954",
+          "size": 4310272,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/6787178b6986437eb0596e438010d6311a438964105b6c1ac65fda21d8380954/sherpa-onnx-c-api.dll"
+        },
+        {
+          "file": "sherpa-onnx-cxx-api.dll",
+          "sha256": "c8b7d13f811cf2c1f52f467b45d9124d299f64a245e91d56a84781d75c5a3233",
+          "size": 279800,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/c8b7d13f811cf2c1f52f467b45d9124d299f64a245e91d56a84781d75c5a3233/sherpa-onnx-cxx-api.dll"
+        },
+        {
+          "file": "onnxruntime.dll",
+          "sha256": "17973fbed3f1fbedb8508f6dd38f8bd00fc7ca5827f1b11a568ffe11e61c671e",
+          "size": 17814784,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/17973fbed3f1fbedb8508f6dd38f8bd00fc7ca5827f1b11a568ffe11e61c671e/onnxruntime.dll"
+        },
+        {
+          "file": "onnxruntime_providers_shared.dll",
+          "sha256": "ac0d5081dc7e308122d226e82e699cf85a90dbbad8bea2694877526410ffc969",
+          "size": 120568,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/ac0d5081dc7e308122d226e82e699cf85a90dbbad8bea2694877526410ffc969/onnxruntime_providers_shared.dll"
+        },
+        {
+          "file": "sherpa-license.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "size": 11358,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30/sherpa-license.txt"
+        },
+        {
+          "file": "onnx-license.txt",
+          "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+          "size": 1073,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c/onnx-license.txt"
+        },
+        {
+          "file": "onnx-notices.txt",
+          "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
+          "size": 325054,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2/onnx-notices.txt"
+        },
+        {
+          "file": "attribution.txt",
+          "sha256": "89766b9df46f20bf94804c77594166789b4525370b897347697e56331aecb71c",
+          "size": 419,
+          "url": "https://statics.aipoch.com/open-science/dictation/win32-x64/89766b9df46f20bf94804c77594166789b4525370b897347697e56331aecb71c/attribution.txt"
+        }
+      ]
+    }
+  ]
+}

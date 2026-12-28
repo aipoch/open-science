@@ -95,24 +95,32 @@ it('never accepts App B after stop publication even when old authorization compl
   let releaseOldRead: (() => void) | undefined
   try {
     f.enabled = true
-    const exiting = a.quit({ deadlineAt: Date.now() + 4000 })
+    // A slow durable write can outlast the app-exit acknowledgement. This test exercises
+    // the post-publication interleaving, so order the client's fallback read after rename.
+    const reader = vi
+      .spyOn(lifetimeModule, 'readServiceLifetime')
+      .mockImplementationOnce(async (root) => {
+        await published.promise
+        return readServiceLifetime(root)
+      })
+    const exiting = a.quit()
     await published.promise
     await vi.waitFor(async () =>
       expect(await readServiceLifetime(configRoot)).toMatchObject({ stopping: true })
     )
     await expect(attach()).rejects.toThrow()
-    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce())
+    // app-exit may await its 2-second acknowledgement timeout while compensation is held.
+    // Vitest's default 1-second polling budget can expire before stop confirmation begins.
+    await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce(), { timeout: 5000 })
     const captured = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     releaseOldRead = release.resolve
-    const reader = vi
-      .spyOn(lifetimeModule, 'readServiceLifetime')
-      .mockImplementationOnce(async (root) => {
-        const oldIntent = await readServiceLifetime(root)
-        captured.resolve()
-        await release.promise
-        return oldIntent
-      })
+    reader.mockImplementationOnce(async (root) => {
+      const oldIntent = await readServiceLifetime(root)
+      captured.resolve()
+      await release.promise
+      return oldIntent
+    })
     const birth = vi.spyOn(birthModule, 'processBirthIdentity').mockReturnValue('fixture-birth')
     const alive = vi.spyOn(stopConfirmation, 'isRuntimeProcessAlive').mockReturnValue(true)
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
@@ -128,8 +136,9 @@ it('never accepts App B after stop publication even when old authorization compl
     await vi.waitFor(async () =>
       expect(await readServiceLifetime(configRoot)).toMatchObject({ stopping: false })
     )
+    // Rename makes the old record readable before the compensating write has settled.
+    await vi.waitFor(() => expect(() => lifetime.connect('b', 'socket-b')).toThrow('stopping'))
     await expect(attach()).rejects.toThrow()
-    expect(() => lifetime.connect('b', 'socket-b')).toThrow('stopping')
     await expect(lifetime.start()).rejects.toThrow('stopping')
     release.resolve()
     await denied

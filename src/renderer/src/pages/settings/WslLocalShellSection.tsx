@@ -1,4 +1,4 @@
-import { InlineNotice } from '@/components/ui/inline-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   CheckCircle2,
   CircleHelp,
@@ -13,7 +13,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Input } from '@/components/ui/input'
 import { resolveCustomizeProjectId } from '@/lib/last-opened-project'
@@ -117,7 +116,9 @@ const recoveryCopy = (
         'Open-Science could not safely record the installation. No new installation command was started.'
       )
     case 'wsl_network_mode_unsupported':
-      return t('Set WSL networkingMode to mirrored, shut down WSL, then check again.')
+      return t(
+        'WSL2 Bash requires Windows 11 22H2 or later with mirrored networking. On older Windows, use PowerShell. On supported Windows, enable mirrored networking and restart WSL, then check again.'
+      )
     case 'wsl_workspace_path_unsupported':
     case 'wsl_workspace_unreachable':
     case 'wsl_workspace_not_local':
@@ -129,7 +130,7 @@ const recoveryCopy = (
   }
 }
 
-const errorTone = (errorCode: string | undefined): 'amber' | 'red' => {
+const errorLevel = (errorCode: string | undefined): 'warning' | 'error' => {
   switch (errorCode) {
     case 'wsl_install_interrupted':
     case 'wsl_install_journal_unavailable':
@@ -140,9 +141,9 @@ const errorTone = (errorCode: string | undefined): 'amber' | 'red' => {
     case 'wsl_workspace_not_local':
     case 'wsl_workspace_not_ntfs':
     case 'wsl_workspace_volume_unavailable':
-      return 'red'
+      return 'error'
     default:
-      return 'amber'
+      return 'warning'
   }
 }
 
@@ -248,23 +249,43 @@ const StatusIndicator = ({
   if (busy) {
     return (
       <LoaderCircle
-        className="size-4 animate-spin text-status-info-foreground"
+        className="size-4 animate-spin text-status-info-foreground dark:text-status-info-dark-foreground"
         aria-hidden="true"
       />
     )
   }
   if (state === 'ready') {
-    return <CheckCircle2 className="size-4 text-status-success-foreground" aria-hidden="true" />
+    return (
+      <CheckCircle2
+        className="size-4 text-status-success-foreground dark:text-status-success-dark-foreground"
+        aria-hidden="true"
+      />
+    )
   }
-  return <CircleX className="size-4 text-status-failure-foreground" aria-hidden="true" />
+  return (
+    <CircleX
+      className="size-4 text-status-failure-foreground dark:text-status-failure-dark-foreground"
+      aria-hidden="true"
+    />
+  )
 }
 
 const ReadinessIndicator = ({ value }: { value: boolean | undefined }): React.JSX.Element => {
   if (value === true) {
-    return <CheckCircle2 className="size-4 text-status-success-foreground" aria-hidden="true" />
+    return (
+      <CheckCircle2
+        className="size-4 text-status-success-foreground dark:text-status-success-dark-foreground"
+        aria-hidden="true"
+      />
+    )
   }
   if (value === false) {
-    return <CircleX className="size-4 text-status-failure-foreground" aria-hidden="true" />
+    return (
+      <CircleX
+        className="size-4 text-status-failure-foreground dark:text-status-failure-dark-foreground"
+        aria-hidden="true"
+      />
+    )
   }
   return <CircleHelp className="size-4 text-muted-foreground" aria-hidden="true" />
 }
@@ -566,13 +587,13 @@ export const WslLocalShellSection = ({
               {t('Future Shell commands will use PowerShell.')}
             </div>
           ) : (
-            <ErrorNotice
-              icon={CircleX}
-              tone={
+            <Alert
+              level={
                 shellSwitchFailed || previewUnavailableReason === 'assets-unavailable'
-                  ? 'red'
-                  : 'amber'
+                  ? 'error'
+                  : 'warning'
               }
+              icon={CircleX}
               title={
                 shellSwitchFailed
                   ? t('Open-Science could not finish changing the Shell runtime.')
@@ -585,11 +606,13 @@ export const WslLocalShellSection = ({
                     )
                   : t('Switch to PowerShell to continue with Shell commands.')
               }
-              primaryButton={{
-                label: shellSwitchFailed ? t('Try switching again') : t('Switch to PowerShell'),
-                onClick: () => void switchToPowerShell(),
-                disabled: busy,
-                loading: busy
+              actions={{
+                primary: {
+                  label: shellSwitchFailed ? t('Try switching again') : t('Switch to PowerShell'),
+                  onClick: () => void switchToPowerShell(),
+                  disabled: busy,
+                  loading: busy
+                }
               }}
             />
           )}
@@ -626,10 +649,10 @@ export const WslLocalShellSection = ({
   if (awaitingManualCheck) {
     statusSurface = (
       <div className="flex justify-center">
-        <ErrorNotice
+        <Alert
+          level="info"
           role="status"
           icon={RefreshCw}
-          tone="teal"
           title={t('WSL2 status has not been checked yet.')}
           description={t(
             'Run a check when you want to refresh the available distributions and setup status.'
@@ -640,18 +663,23 @@ export const WslLocalShellSection = ({
   } else if (currentInstallFailure && !busy) {
     statusSurface = (
       <div className="flex justify-center">
-        <ErrorNotice
+        <Alert
+          level={currentInstallFailure === 'spawn-failed' ? 'error' : 'warning'}
           role="alert"
           icon={CircleX}
-          tone={currentInstallFailure === 'spawn-failed' ? 'red' : 'amber'}
           title={installFailureTitle(currentInstallFailure, t)}
           description={installFailureDescription(currentInstallFailure, t)}
-          errorCode={`${snapshot.errorCode ?? 'wsl_install_unknown'} / ${snapshot.operationReference}`}
-          diagnosticsLabel={t('Diagnostics')}
-          secondaryButton={{ label: t('Check again'), onClick: () => void probe() }}
-          primaryButton={{
-            label: t('Try installation again'),
-            onClick: () => void installWslPlatform()
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Diagnostics'),
+            text: `${snapshot.errorCode ?? 'wsl_install_unknown'} / ${snapshot.operationReference}`
+          }}
+          actions={{
+            primary: {
+              label: t('Try installation again'),
+              onClick: () => void installWslPlatform()
+            },
+            secondary: { label: t('Check again'), onClick: () => void probe() }
           }}
         />
       </div>
@@ -659,55 +687,66 @@ export const WslLocalShellSection = ({
   } else if (snapshot.state === 'not-installed' && !busy) {
     statusSurface = (
       <div className="flex justify-center">
-        <ErrorNotice
+        <Alert
+          level="warning"
           role="alert"
           icon={CircleX}
-          tone="amber"
           title={statusCopy(snapshot, t)}
           description={t(
             'Windows will ask for administrator approval. Open-Science installs only the WSL2 platform, without a distribution.'
           )}
-          errorCode={operationErrorReference(snapshot)}
-          diagnosticsLabel={t('Diagnostics')}
-          secondaryButton={{ label: t('Check again'), onClick: () => void probe() }}
-          primaryButton={{ label: t('Install WSL2'), onClick: () => void installWslPlatform() }}
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Diagnostics'),
+            text: operationErrorReference(snapshot)
+          }}
+          actions={{
+            primary: { label: t('Install WSL2'), onClick: () => void installWslPlatform() },
+            secondary: { label: t('Check again'), onClick: () => void probe() }
+          }}
         />
       </div>
     )
   } else if (snapshot.state === 'failed' && !busy) {
     statusSurface = (
       <div className="flex justify-center">
-        <ErrorNotice
+        <Alert
+          level={errorLevel(snapshot.errorCode)}
           role="alert"
           icon={CircleX}
-          tone={errorTone(snapshot.errorCode)}
           title={statusCopy(snapshot, t)}
           description={recoveryCopy(snapshot, t)}
-          errorCode={operationErrorReference(snapshot)}
-          diagnosticsLabel={t('Diagnostics')}
-          primaryButton={{ label: t('Check again'), onClick: () => void probe() }}
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Diagnostics'),
+            text: operationErrorReference(snapshot)
+          }}
+          actions={{ primary: { label: t('Check again'), onClick: () => void probe() } }}
         />
       </div>
     )
   } else if (snapshot.errorCode && !busy) {
     statusSurface = (
       <div className="flex justify-center">
-        <ErrorNotice
+        <Alert
+          level={errorLevel(snapshot.errorCode)}
           role="alert"
           icon={CircleX}
-          tone={errorTone(snapshot.errorCode)}
           title={statusCopy(snapshot, t)}
           description={recoveryCopy(snapshot, t)}
-          errorCode={operationErrorReference(snapshot)}
-          diagnosticsLabel={t('Diagnostics')}
-          primaryButton={
-            dependencyInstallAvailable
+          diagnostics={{
+            mode: 'disclosure',
+            label: t('Diagnostics'),
+            text: operationErrorReference(snapshot)
+          }}
+          actions={{
+            primary: dependencyInstallAvailable
               ? {
                   label: dependencyInstallLabel(snapshot.errorCode, t),
                   onClick: () => setConfirmDependencyInstall(true)
                 }
               : undefined
-          }
+          }}
         />
       </div>
     )
@@ -758,7 +797,10 @@ export const WslLocalShellSection = ({
         setupStatus?.operation.state === 'finished' &&
         setupStatus.operation.kind === 'install-platform' &&
         setupStatus.operation.outcome === 'completed' ? (
-          <p className="mt-3 text-sm text-status-success-foreground" role="status">
+          <p
+            className="mt-3 text-sm text-status-success-foreground dark:text-status-success-dark-foreground"
+            role="status"
+          >
             {t(
               'The WSL2 platform installation completed. Continue with the next setup step below.'
             )}
@@ -769,9 +811,15 @@ export const WslLocalShellSection = ({
         setupStatus?.operation.state === 'finished' &&
         setupStatus.operation.kind === 'install-platform' &&
         setupStatus.operation.outcome === 'restart-required' ? (
-          <InlineNotice level="warning" className="mt-3" role="status">
-            {t('Restart Windows before continuing. Returning here will start a fresh check.')}
-          </InlineNotice>
+          <Alert
+            level="warning"
+            variant="inline"
+            className="mt-3"
+            role="status"
+            description={t(
+              'Restart Windows before continuing. Returning here will start a fresh check.'
+            )}
+          />
         ) : null}
 
         {!busy && snapshot.state === 'distro-required' && snapshot.distros.length === 0 ? (
@@ -925,18 +973,19 @@ export const WslLocalShellSection = ({
 
         {!busy && shellSwitchFailed ? (
           <div className="mt-4 flex justify-center">
-            <ErrorNotice
+            <Alert
+              level="error"
               role="alert"
               icon={CircleX}
-              tone="red"
               title={t('Open-Science could not finish changing the Shell runtime.')}
               description={t(
                 'Restart Open-Science before running another Shell command, then try the switch again.'
               )}
-              diagnosticsLabel={t('Diagnostics')}
-              primaryButton={{
-                label: t('Try switching again'),
-                onClick: retryShellSwitch
+              actions={{
+                primary: {
+                  label: t('Try switching again'),
+                  onClick: retryShellSwitch
+                }
               }}
             />
           </div>
@@ -971,15 +1020,17 @@ export const WslLocalShellSection = ({
               </div>
             ) : null}
             {conversationError ? (
-              <ErrorNotice
+              <Alert
+                level="error"
                 role="alert"
                 icon={CircleX}
-                tone="red"
                 title={t('Open-Science could not prepare the WSL2 setup conversation.')}
                 description={t('Check the WSL2 status again, then retry the conversation setup.')}
-                primaryButton={{
-                  label: t('Try again'),
-                  onClick: () => void startSupportConversation()
+                actions={{
+                  primary: {
+                    label: t('Try again'),
+                    onClick: () => void startSupportConversation()
+                  }
                 }}
               />
             ) : null}

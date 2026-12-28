@@ -7,7 +7,7 @@ const { anonymousPairedNativeSubcaptions } = await import(
   pathToFileURL(resolve('test/fixtures/paired-native-subcaptions.mjs')).href
 )
 const { nativeCompleteFormCrop, nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> => {
   const a = f.args

@@ -10,7 +10,7 @@ type SourceLine = {
   fontSize: number
 }
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const line = (
   text: string,

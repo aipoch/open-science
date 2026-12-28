@@ -36,8 +36,7 @@ describe('SessionPersistenceAlert', () => {
     expect(
       container.querySelector('[data-testid="session-persistence-alert"]')?.className
     ).toContain('fixed')
-    expect(alert?.closest('section')?.className).toContain('bg-card')
-    expect(alert?.closest('section')?.className).toContain('border-border')
+    expect(alert?.closest('section')?.dataset.alertVariant).toBe('card')
     expect(container.querySelector('[data-testid="session-persistence-retry"]')).toBeNull()
   })
 
@@ -63,7 +62,7 @@ describe('SessionPersistenceAlert', () => {
     expect(
       container.querySelector('[data-testid="session-persistence-alert"]')?.className
     ).toContain('w-full')
-    expect(alert?.closest('section')?.className).toContain('border-border')
+    expect(alert?.closest('section')?.dataset.alertVariant).toBe('card')
     expect(alert?.className).not.toContain('fixed')
     expect(alert?.className).not.toContain('border-destructive/40')
     expect(retry?.dataset.slot).toBe('button')

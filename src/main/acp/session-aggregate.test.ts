@@ -46,6 +46,28 @@ describe('ACP session aggregate', () => {
     expect(aggregate.activeSession()).toBe(replacement)
   })
 
+  it.each<[string, string, Partial<AcpSessionAggregateAttachInput>]>([
+    ['fresh attachment reusing the ID', 'provider-1', {}],
+    ['different provider session', 'provider-2', { preservesProviderContext: true }],
+    ['different framework', 'provider-1', { preservesProviderContext: true, frameworkId: 'codex' }],
+    ['different backend', 'provider-1', { preservesProviderContext: true, backendId: 'backend-2' }]
+  ])('gives a %s a new provider context key', (_reason, sessionId, overrides) => {
+    const aggregate = new AcpSessionAggregate('app-session')
+    const first = attachInput('provider-1', { backendId: 'backend-1' })
+    aggregate.attach(first)
+    const previousKey = aggregate.providerContextKey(first.session)
+    expect(previousKey).toBeDefined()
+
+    aggregate.detachConnection()
+    expect(aggregate.providerContextKey(first.session)).toBeUndefined()
+    const next = attachInput(sessionId, { backendId: 'backend-1', ...overrides })
+    aggregate.attach(next)
+
+    const nextKey = aggregate.providerContextKey(next.session)
+    expect(nextKey).toBeDefined()
+    expect(nextKey).not.toBe(previousKey)
+  })
+
   it('keeps the Main-owned conversation Memory preference in the Session snapshot', () => {
     const aggregate = new AcpSessionAggregate('app-session')
 

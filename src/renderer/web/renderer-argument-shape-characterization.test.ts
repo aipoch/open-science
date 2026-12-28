@@ -59,6 +59,7 @@ type CapturedInvocation = {
 }
 
 const BROWSER_NATIVE_CALLABLE_PATHS = [
+  'artifacts.openInBrowser',
   'getRuntimeVersions',
   'saveBlobFile',
   'saveManagedFile',
@@ -189,11 +190,15 @@ beforeEach(async () => {
       if (!match) throw new Error(`Unexpected fetch: ${String(input)}`)
       const payload = JSON.parse(String(init?.body)) as { args: unknown[] }
       webInvocations.push({ channel: decodeURIComponent(match[1]), args: payload.args })
+      const result =
+        decodeURIComponent(match[1]) === 'specialist:marketplace-list'
+          ? { sources: [], specialists: [], failures: [] }
+          : null
       return new Response(
         JSON.stringify({
           protocolVersion: WEB_RPC_PROTOCOL_VERSION,
           ok: true,
-          result: null
+          result
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       )
@@ -277,6 +282,41 @@ describe('renderer argument-shape characterization', () => {
     )
   })
 
+  it.each([
+    [
+      'specialist.prepareMarketplaceInstall',
+      'specialist:marketplace-install-prepare',
+      {
+        sourceId: 'official',
+        specialistId: 'research',
+        version: '1.0.1',
+        selectedSkillIds: [],
+        selectedConnectorIds: []
+      }
+    ],
+    [
+      'specialist.installMarketplace',
+      'specialist:marketplace-install',
+      { candidateToken: 'candidate', confirmOverwrite: true }
+    ],
+    [
+      'specialist.cancelMarketplaceCandidate',
+      'specialist:marketplace-candidate-cancel',
+      { candidateToken: 'candidate' }
+    ],
+    ['specialist.previewDelete', 'specialist:delete-preview', { id: 'research' }],
+    [
+      'specialist.delete',
+      'specialist:delete',
+      { id: 'research', expectedRevision: 2, deleteSkillIds: [] }
+    ]
+  ])('preserves %s arguments across Electron and Web', async (path, channel, request) => {
+    const args = [request]
+    const expected = { channel, args }
+    expect(await invokeElectron(electronApi, String(path), args)).toEqual(expected)
+    expect(await invokeWeb(webApi, String(path), args)).toEqual(expected)
+  })
+
   it('loads the complete local Web callable surface from the real bootstrap', () => {
     const expectedPaths = [
       ...Object.entries(WEB_INVOKE_CHANNELS)
@@ -336,6 +376,22 @@ describe('renderer argument-shape characterization', () => {
         'settings.installSkillMarketplace',
         'settings:install-skill-marketplace',
         [{ snapshotId: 'a'.repeat(64), id: 'abstract-trimmer', expectedVersion: '1.0.0' }]
+      ],
+      ['settings.listSkillMarketplaceSources', 'settings:list-skill-marketplace-sources', []],
+      [
+        'settings.inspectSkillMarketplaceSource',
+        'settings:inspect-skill-marketplace-source',
+        [{ url: 'o/r' }]
+      ],
+      [
+        'settings.addSkillMarketplaceSource',
+        'settings:add-skill-marketplace-source',
+        [{ candidateToken: 'tok', name: 'Repo' }]
+      ],
+      [
+        'settings.removeSkillMarketplaceSource',
+        'settings:remove-skill-marketplace-source',
+        [{ sourceId: 'github-1' }]
       ]
     ] as const) {
       expect(await invokeElectron(electronApi, path, [...args])).toEqual({ channel, args })

@@ -1,3 +1,4 @@
+import { LOCAL_SERVICE_STOP_BUDGET_MS } from '../src/main/local-service-lifetime'
 import {
   captureFixtureProcess,
   captureFixtureService,
@@ -11,10 +12,10 @@ import { acquireRuntimeDirectorySync } from '../src/main/runtime-ownership'
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { expect, test } from '@playwright/test'
+import { expect, test, type TestInfo } from '@playwright/test'
 import { chromium, type Browser, type ElectronApplication } from 'playwright'
 import {
   closeElectronApplicationForCleanup,
@@ -155,7 +156,9 @@ for (const stalled of [false, true]) {
             { timeout: 10000 }
           )
           .toBe('stalled')
-        await expect.poll(() => desktop.exitCode, { timeout: 27000 }).toBe(0)
+        await expect
+          .poll(() => desktop.exitCode, { timeout: LOCAL_SERVICE_STOP_BUDGET_MS + 7_000 })
+          .toBe(0)
         const desktopExitObservedAt = Date.now()
         await expect.poll(() => server.exitCode !== null || server.signalCode !== null).toBe(true)
         const serviceExitObservedAt = Date.now()
@@ -165,7 +168,7 @@ for (const stalled of [false, true]) {
         )
         acquireRuntimeDirectorySync(roots.storageRoot).release()
         const lockReleasedAt = Date.now()
-        expect(lockReleasedAt - started).toBeLessThan(28000)
+        expect(lockReleasedAt - started).toBeLessThan(LOCAL_SERVICE_STOP_BUDGET_MS + 8_000)
         await testInfo.attach('stalled-native-relaunch-evidence', {
           body: JSON.stringify(
             {
@@ -262,6 +265,21 @@ for (const stalled of [false, true]) {
 
 // eslint-disable-next-line no-empty-pattern
 test('actual Electron relaunch starts a new Desktop and Runtime and reads the original Session', async ({}, testInfo) => {
+  await verifyNativeRelaunch(testInfo, 'migration')
+})
+
+for (const scenario of ['clean', 'retry'] as const) {
+  // eslint-disable-next-line no-empty-pattern
+  test(`Windows Quit and reopen starts a connected successor after ${scenario} save`, async ({}, testInfo) => {
+    test.skip(process.platform !== 'win32')
+    await verifyNativeRelaunch(testInfo, scenario)
+  })
+}
+
+async function verifyNativeRelaunch(
+  testInfo: TestInfo,
+  scenario: 'migration' | 'clean' | 'retry'
+): Promise<void> {
   test.skip(
     !['darwin', 'win32', 'linux'].includes(process.platform) ||
       Boolean(process.env.OPEN_SCIENCE_E2E_EXECUTABLE),
@@ -299,6 +317,13 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
   let launchStderr = ''
   let launchIdentity: unknown
   let completed = false
+  const requestQuit = async (pid: number): Promise<void> => {
+    const path = join(configRoot, 'fixture-quit-pid')
+    // The observer polls concurrently; publish complete JSON without a truncate/write window.
+    const temporary = `${path}.${randomUUID()}.tmp`
+    await writeFile(temporary, JSON.stringify({ pid, capability }))
+    await rename(temporary, path)
+  }
   const exited = (pid: number): boolean => {
     try {
       process.kill(pid, 0)
@@ -381,17 +406,56 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     const firstOwner = JSON.parse(await readFile(join(configRoot, 'runtime-owner.json'), 'utf8'))
     const firstService = await captureFixtureService(configRoot)
     if (firstService) capturedServices.push(firstService)
-    await page
-      .evaluate(
-        async (target) => {
-          const result = await window.api.storage.setDataRootAndRelaunch(target, true)
-          if (!result.ok) throw new Error(JSON.stringify(result))
-        },
-        join(root, 'new-data')
-      )
-      .catch((error) => {
-        if (!/closed|destroyed/.test(String(error))) throw error
-      })
+    if (scenario !== 'migration') {
+      for (let crash = 0; crash < 3; crash++) {
+        const service = await captureFixtureService(configRoot)
+        if (!service) throw new Error('Missing fixture service')
+        await cleanupFixtureService(service)
+        if (crash < 2) {
+          await expect
+            .poll(
+              async () => {
+                const state = await page.evaluate(() => window.api.desktopRuntime!.getState())
+                return (
+                  state.phase === 'connected' &&
+                  !!state.restartedGeneration &&
+                  state.generation !== service.generation
+                )
+              },
+              { timeout: 25_000 }
+            )
+            .toBe(true)
+        }
+      }
+      await expect
+        .poll(() => page.evaluate(() => window.api.desktopRuntime!.getState()))
+        .toMatchObject({ reason: 'crash-limit' })
+      if (scenario === 'retry') {
+        await page.evaluate(() => {
+          const remove = window.api.sessions.onFlushRequest!(({ requestId }) => {
+            remove()
+            window.api.sessions.sendFlushResponse!({ requestId, status: 'conflict' })
+          })
+        })
+      }
+      await page.getByRole('button', { name: 'Quit and reopen', exact: true }).click()
+      if (scenario === 'retry')
+        await page
+          .getByRole('alertdialog', { name: 'Saving is not finished' })
+          .getByRole('button', { name: 'Retry saving', exact: true })
+          .click()
+    } else
+      await page
+        .evaluate(
+          async (target) => {
+            const result = await window.api.storage.setDataRootAndRelaunch(target, true)
+            if (!result.ok) throw new Error(JSON.stringify(result))
+          },
+          join(root, 'new-data')
+        )
+        .catch((error) => {
+          if (!/closed|destroyed/.test(String(error))) throw error
+        })
     await expect.poll(() => firstDesktop.exitCode, { timeout: 25000 }).toBe(0)
     desktop = undefined
     await expect
@@ -429,6 +493,9 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     await expect
       .poll(() => page.evaluate(() => window.api?.databaseStartup.getState()), { timeout: 60000 })
       .toMatchObject({ phase: 'ready' })
+    await expect
+      .poll(() => page.evaluate(() => window.api.desktopRuntime!.getState()))
+      .toMatchObject({ phase: 'connected' })
     expect(
       await page.evaluate((identity) => window.api.sessions.loadOne(identity), identity)
     ).toMatchObject({
@@ -466,10 +533,7 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
       expect(entry.argv).toContain(`--user-data-dir=${profileRoot}`)
       if (process.platform === 'darwin') expect(entry.argv).toContain('--use-mock-keychain')
     }
-    await writeFile(
-      join(configRoot, 'fixture-quit-pid'),
-      JSON.stringify({ pid: successorPid, capability })
-    )
+    await requestQuit(successorPid!)
     await expect.poll(() => exited(successorPid!), { timeout: 25000 }).toBe(true)
     await expect.poll(() => exited(nextOwner.pid), { timeout: 10000 }).toBe(true)
     expect(JSON.parse(await readFile(join(configRoot, 'runtime-exit.json'), 'utf8'))).toMatchObject(
@@ -520,10 +584,7 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
         },
         async () => {
           if (successorPid && !exited(successorPid)) {
-            await writeFile(
-              join(configRoot, 'fixture-quit-pid'),
-              JSON.stringify({ pid: successorPid, capability })
-            )
+            await requestQuit(successorPid)
             await expect.poll(() => exited(successorPid!), { timeout: 25000 }).toBe(true)
           }
         },
@@ -538,4 +599,4 @@ test('actual Electron relaunch starts a new Desktop and Runtime and reads the or
     )
     if (completed) await removeTreeForCleanup(root)
   }
-})
+}

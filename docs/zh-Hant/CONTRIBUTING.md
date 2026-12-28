@@ -280,6 +280,6 @@ ci(review): unify automated AI reviews
 
 - `packages/` 收納獨立領域套件及原生輔助程式。隔離驗證會把宣告的 tarball 安裝到乾淨的使用端環境；預設連線安裝，`--offline` 需要完整快取。穩定版本提供五種獨立 CLI 壓縮檔；自動發布 npm 仍暫緩。
 
-- 必須提供全部八種翻譯：de、es、fr、zh-Hans、zh-Hant、ja、ko、ru。術語與 context 規則見 [AGENTS.md](../../AGENTS.md) 及[詞彙表](../i18n-glossary.md)。
+- 必須提供全部八種翻譯：de、es、fr、zh-Hans、zh-Hant、ja、ko、ru。術語與 context 規則見[詞彙表](../i18n-glossary.md)。
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

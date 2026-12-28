@@ -3,6 +3,7 @@ import { GripVertical } from 'lucide-react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 
 import { cn } from '@/lib/utils'
+import { hasActiveInlineModalInside, subscribeBlockingOverlays } from './overlay-layer'
 
 function ResizablePanelGroup({
   className,
@@ -21,22 +22,18 @@ function ResizablePanelGroup({
     // Document hit-testing bypasses inert and also sees inline modal content as part of this group.
     // Groups inside a modal remain usable; only its containing or isolated background groups stop.
     const syncModalBlocked = (): void =>
-      setIsModalBlocked(
-        element.closest('[inert]') !== null ||
-          element.querySelector('[aria-modal="true"]:not([data-state="closed"])') !== null
-      )
+      setIsModalBlocked(element.closest('[inert]') !== null || hasActiveInlineModalInside(element))
     const observer = new MutationObserver(syncModalBlocked)
-    observer.observe(element, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ['inert', 'aria-modal', 'data-state']
-    })
+    observer.observe(element, { attributes: true, attributeFilter: ['inert'] })
     for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
       observer.observe(ancestor, { attributes: true, attributeFilter: ['inert'] })
     }
+    const unsubscribeOverlays = subscribeBlockingOverlays(syncModalBlocked)
     syncModalBlocked()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      unsubscribeOverlays()
+    }
   }, [])
 
   return (

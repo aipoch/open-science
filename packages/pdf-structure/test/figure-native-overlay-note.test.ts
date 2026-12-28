@@ -4,13 +4,13 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { collectClosedFigureFrames } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { nativeOverlayDiagramLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-overlay-note.mjs')).href
+  pathToFileURL(resolve('resources/figure/overlay-note.mjs')).href
 )
 
 function overlayFigure(): ReturnType<typeof JSON.parse> {

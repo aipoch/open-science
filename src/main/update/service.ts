@@ -21,6 +21,13 @@ import { startDiagnosticOperation, type DiagnosticOperation } from '@aipoch/diag
 import type { Logger } from '@aipoch/diagnostics/node'
 import { createMacInstallationGuard } from '../mac-installation'
 import { downloadInstaller } from './downloader'
+import {
+  createFilePartialDownloadLedger,
+  forgetPartialDownload,
+  reclaimPartialDownloads,
+  recordPartialDownload,
+  type PartialDownloadLedger
+} from './partial-download-ledger'
 import { fetchManifest } from './manifest'
 import { canStartUpdateDownload, toAvailableUpdateStatus, type UpdateStrategy } from './strategy'
 import type { ApplicationEventMap } from '../application-events'
@@ -64,6 +71,9 @@ export type UpdateServiceDeps = {
   // prior session's <target>.part the FIRST time a target path is downloaded this session, so a restart
   // starts the installer download from scratch rather than resuming last session's fragment via Range.
   removeFile?: (path: string) => Promise<void>
+  // Persisted list of installer targets this application started. A later session removes the
+  // recorded <target>.part/.part.meta once that version is installed or superseded.
+  partialDownloadLedger?: PartialDownloadLedger
   log?: Logger
   translate?: NativeTranslator
 }
@@ -121,6 +131,7 @@ export class UpdateService implements UpdateStrategy {
   private readonly openPath: (path: string) => Promise<string>
   private readonly openExternal: (url: string) => Promise<void>
   private readonly removeFile: (path: string) => Promise<void>
+  private readonly partialDownloadLedger: PartialDownloadLedger
   private readonly log: Logger
   private readonly installationGuard: (interactive: boolean) => boolean
   private readonly translate: NativeTranslator
@@ -151,6 +162,11 @@ export class UpdateService implements UpdateStrategy {
     this.showItemInFolder = deps.showItemInFolder ?? ((path) => shell.showItemInFolder(path))
     this.inspectInstallerFile = deps.inspectInstallerFile ?? inspectInstallerFile
     this.removeFile = deps.removeFile ?? ((path) => rm(path, { force: true }))
+    this.partialDownloadLedger =
+      deps.partialDownloadLedger ??
+      createFilePartialDownloadLedger(() =>
+        join(app.getPath('userData'), 'update-partial-downloads.json')
+      )
     this.log = deps.log ?? NOOP_LOGGER
     this.translate = deps.translate ?? englishNativeTranslator
     this.installationGuard = deps.installationGuard ?? createMacInstallationGuard()
@@ -252,6 +268,7 @@ export class UpdateService implements UpdateStrategy {
       try {
         const manifest = await fetchManifest(this.manifestUrl, this.fetchImpl)
         const download = selectDownload(manifest, this.platform, this.arch) ?? undefined
+        await this.reclaimObsoletePartials(manifest.version)
         if (readyStatus) {
           // Another operation (for example apply() discovering a missing file) already moved the
           // lifecycle forward; this check no longer owns the snapshot it started from.
@@ -422,6 +439,14 @@ export class UpdateService implements UpdateStrategy {
           if (abort.signal.aborted) return
         }
 
+        const targetVersion = this.status.latest
+        if (targetVersion)
+          await recordPartialDownload(this.partialDownloadLedger, {
+            targetPath,
+            version: targetVersion
+          }).catch(() => undefined)
+        if (abort.signal.aborted) return
+
         this.setStatus({
           ...this.status,
           state: 'downloading',
@@ -449,6 +474,8 @@ export class UpdateService implements UpdateStrategy {
           },
           signal: abort.signal
         })
+        // The transfer renamed its partial into the installer; nothing remains to reclaim.
+        await forgetPartialDownload(this.partialDownloadLedger, targetPath).catch(() => undefined)
         if (abort.signal.aborted || this.downloadAbort !== abort) return
         const readyStatus: UpdateStatus = {
           ...this.status,
@@ -492,6 +519,20 @@ export class UpdateService implements UpdateStrategy {
       if (this.downloadGeneration === generation) this.downloadLifecycle = undefined
     }
     return this.status
+  }
+
+  // Removes only ledger-recorded partials of an installed or superseded version. Targets used this
+  // session keep their resumable partial. Best effort: never fails a check.
+  private async reclaimObsoletePartials(latestVersion: string): Promise<void> {
+    try {
+      await reclaimPartialDownloads(this.partialDownloadLedger, {
+        currentVersion: this.currentVersion,
+        latestVersion,
+        activeTargets: this.freshTargets
+      })
+    } catch (error) {
+      this.log.warn('update partial cleanup deferred', { error })
+    }
   }
 
   // Aborts the in-flight installer download and resets the status to 'available' so the UI leaves the

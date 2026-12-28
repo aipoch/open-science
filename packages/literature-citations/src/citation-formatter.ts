@@ -23,6 +23,7 @@ import {
   exportRisFields,
   importRisFields,
   normalizeBibtexEntry,
+  pubmedPublicationItemType,
   restoreBibtexPageFields
 } from './citation-exchange.js'
 import {
@@ -162,6 +163,15 @@ const nbibCreators = (
   return { creators, uncertain }
 }
 
+const missingPubmedTitle = 'PubMed record is missing a title.'
+
+export function hasTitlelessPubmedRecord(records: ParsedCitationRecords, pmid: string): boolean {
+  return (
+    records.format === 'nbib' &&
+    records.errors.some(({ preview, error }) => preview === pmid && error === missingPubmedTitle)
+  )
+}
+
 const parseNbib = (input: string): ParsedCitationRecords | undefined => {
   const records = parseNbibRecords(input)
   if (!records) return undefined
@@ -173,11 +183,11 @@ const parseNbib = (input: string): ParsedCitationRecords | undefined => {
     const title = nbibText(record, 'TI')
     const pmid = nbibText(record, 'PMID')
     if (!title) {
-      errors.push({ preview: pmid || 'PubMed record', error: 'PubMed record is missing a title.' })
+      errors.push({ preview: pmid || 'PubMed record', error: missingPubmedTitle })
       continue
     }
     const issuedText = nbibText(record, 'DP')
-    const publicationTypes = nbibValues(record, 'PT').map((value) => value.toLowerCase())
+    const publicationTypes = nbibValues(record, 'PT')
     const doi = [...nbibValues(record, 'LID'), ...nbibValues(record, 'AID')]
       .map((value) => /^(.*?)\s+\[doi\]$/iu.exec(value)?.[1]?.trim())
       .find(Boolean)
@@ -194,11 +204,7 @@ const parseNbib = (input: string): ParsedCitationRecords | undefined => {
     const authors = nbibCreators(record)
     warnings.push(authors.uncertain.length ? ['uncertain-author-name'] : [])
     items.push({
-      itemType: publicationTypes.includes('preprint')
-        ? 'preprint'
-        : publicationTypes.includes('review')
-          ? 'review'
-          : 'journalArticle',
+      itemType: pubmedPublicationItemType(publicationTypes),
       title,
       abstract: nbibText(record, 'AB'),
       issuedText,
@@ -264,7 +270,7 @@ const loadEngine = async (
         engine.loadStyle(id, content)
       } catch (error) {
         // A broken imported style must not disable the other citation and import workflows.
-        if (!id.startsWith('custom:')) throw error
+        if (!id.startsWith('custom:') && !id.startsWith('team:')) throw error
       }
     }),
     ...LITERATURE_CITATION_LOCALES.map(async (locale) =>
@@ -293,7 +299,9 @@ class LiteratureCitationFormatter {
       })
       this.enginePromise = loading
     }
-    return this.enginePromise
+    return this.enginePromise.then((engine) =>
+      revision === (this.styleLibrary?.revision ?? 0) ? engine : this.engine()
+    )
   }
 
   /** Style mutation and formatter refresh are one package operation. */

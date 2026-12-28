@@ -49,8 +49,7 @@ import { formatRelativeTime } from '@/lib/format-datetime'
 import { searchSessionTitles } from './global-search-catalog'
 import { SearchDetails } from './SearchDetails'
 import { SearchResultFilters } from './SearchResultFilters'
-import { ErrorNotice } from '@/components/error-notice'
-import { Notice } from '@/components/notice'
+import { Alert } from '@/components/ui/alert'
 import { useSearchSummaryCounts } from './use-search-summary-counts'
 import { SearchHighlight } from './SearchHighlight'
 import {
@@ -603,13 +602,9 @@ export const GlobalSearchDialog = ({
   )
   const canMention = useCallback((file: ProjectFileItem): boolean => {
     const nav = useNavigationStore.getState()
-    const session = useSessionStore
-      .getState()
-      .sessions.find((item) => item.id === useSessionStore.getState().selectedSessionId)
     return (
       nav.view === 'workspace' &&
       nav.activeProjectId === file.projectId &&
-      session?.projectId === file.projectId &&
       nav.artifactMentionAvailability?.projectId === file.projectId &&
       nav.artifactMentionAvailability.canMention
     )
@@ -664,6 +659,7 @@ export const GlobalSearchDialog = ({
   const mention = useCallback(
     async (file: ProjectFileItem): Promise<void> => {
       if (!canMention(file)) return
+      const target = useNavigationStore.getState().artifactMentionAvailability?.draftKey
       const version = ++actionVersion.current
       setActionError(undefined)
       try {
@@ -672,7 +668,12 @@ export const GlobalSearchDialog = ({
           projectId: file.projectId,
           fileId: file.sourceFileId
         })
-        if (actionVersion.current !== version || !canMention(file)) return
+        if (
+          actionVersion.current !== version ||
+          !canMention(file) ||
+          useNavigationStore.getState().artifactMentionAvailability?.draftKey !== target
+        )
+          return
         if (!response.ok) {
           setActionError(t('Could not resolve file version.'))
           return
@@ -684,16 +685,19 @@ export const GlobalSearchDialog = ({
           setActionError(t('The current file version is unavailable.'))
           return
         }
-        useNavigationStore.getState().requestArtifactMention({
-          ...file,
-          sourceVersionId: head.id,
-          checksum: head.checksum,
-          sessionId: response.value.sessionId,
-          name: response.value.displayName,
-          mimeType: head.contentType ?? file.mimeType,
-          size: head.sizeBytes,
-          sortAtMs: Date.parse(head.createdAt)
-        })
+        useNavigationStore.getState().requestArtifactMention(
+          {
+            ...file,
+            sourceVersionId: head.id,
+            checksum: head.checksum,
+            sessionId: response.value.sessionId,
+            name: response.value.displayName,
+            mimeType: head.contentType ?? file.mimeType,
+            size: head.sizeBytes,
+            sortAtMs: Date.parse(head.createdAt)
+          },
+          target
+        )
         close()
       } catch {
         if (actionVersion.current === version) setActionError(t('Could not resolve file version.'))
@@ -1061,20 +1065,20 @@ export const GlobalSearchDialog = ({
                 onScroll={scrollMore}
               >
                 {!isSessionPersistenceReady && (
-                  <Notice
-                    inline
-                    role="status"
+                  <Alert
                     level={onOpenRecovery ? 'warning' : 'info'}
+                    variant="inline"
+                    role="status"
                     className="px-4 py-3"
                     title={t('Search is partially unavailable')}
                     description={t(
                       'Messages, files and Library search are unavailable until saved conversations are ready. Projects and session titles may still appear.'
                     )}
-                    secondaryButton={
-                      onOpenRecovery
+                    actions={{
+                      secondary: onOpenRecovery
                         ? { label: t('Review recovery options'), onClick: onOpenRecovery }
                         : undefined
-                    }
+                    }}
                   />
                 )}
                 <div id={listboxId} role="listbox" aria-label={t('Search results')}>
@@ -1126,13 +1130,16 @@ export const GlobalSearchDialog = ({
                         )}
                         {group.error && (
                           <div className="search-result-notice">
-                            <ErrorNotice
-                              tone="amber"
+                            <Alert
+                              level="warning"
                               title={t('Could not load search results.')}
-                              secondaryButton={{
-                                label: t('Retry'),
-                                onClick: () => {
-                                  if (isRemoteCategory(key)) void load(key, group.items.length > 0)
+                              actions={{
+                                secondary: {
+                                  label: t('Retry'),
+                                  onClick: () => {
+                                    if (isRemoteCategory(key))
+                                      void load(key, group.items.length > 0)
+                                  }
                                 }
                               }}
                             />

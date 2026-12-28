@@ -7,10 +7,12 @@ import type {
   ReadManagedPreviewRangeRequest,
   ReleaseManagedPreviewRequest
 } from '../shared/preview-resources'
-import type { AcquireManagedPreviewOptions } from './managed-preview-resources'
+import type { AcquireManagedPreviewOptions, LocalPreviewFile } from './managed-preview-resources'
 type ManagedPreviewHandlers = {
+  getLocalFile?: (ownerId: number, resourceId: string) => LocalPreviewFile | undefined
   inspect: (
-    request: AcquireManagedPreviewRequest
+    request: AcquireManagedPreviewRequest,
+    ownerId?: number
   ) => Promise<AcquireManagedPreviewOptions['snapshot']>
   acquire: (
     ownerId: number,
@@ -27,6 +29,7 @@ type ManagedPreviewHandlers = {
 
 type OwnerTicket = { ownerId: number; ownershipKey: string; generation: number }
 type ManagedPreviewOwnerRegistry = {
+  getLocalFile?: (lease: ApplicationCallerLease, resourceId: string) => LocalPreviewFile | undefined
   acquire: (
     lease: ApplicationCallerLease,
     request: AcquireManagedPreviewRequest
@@ -95,7 +98,10 @@ export const buildManagedPreviewOwnerRegistry = (
     const ticket = register(lease)
     let resource: ManagedPreviewResource
     if (maxBytes !== undefined) {
-      const snapshot = await handlers.inspect(resourceRequest)
+      const snapshot =
+        resourceRequest.source === 'caseAttachment'
+          ? await handlers.inspect(resourceRequest, ticket.ownerId)
+          : await handlers.inspect(resourceRequest)
       if (!isActive(ticket, lease)) {
         throw new Error('Managed preview owner is no longer available.')
       }
@@ -121,7 +127,13 @@ export const buildManagedPreviewOwnerRegistry = (
   const release = (lease: ApplicationCallerLease, request: ReleaseManagedPreviewRequest): void =>
     handlers.release(register(lease).ownerId, request)
 
-  return { acquire, readRange, register, release }
+  return {
+    acquire,
+    readRange,
+    register,
+    release,
+    getLocalFile: (lease, id) => handlers.getLocalFile?.(register(lease).ownerId, id)
+  }
 }
 
 const createManagedPreviewOwnerRegistry = (

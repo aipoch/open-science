@@ -1,6 +1,6 @@
 /* Fixture builders preserve inferred mock signatures for behavioral assertions. */
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import type { TranslationCallerLease } from '../../src/ports.js'
+import type { TranslationCallerLease } from '../../src/contracts/ports.js'
 /** Test consumer: the package receives leases and never owns the host's registry. */
 export class TestCallerRegistry {
   private readonly active = new Map<string, { controller: AbortController; generation: number }>()

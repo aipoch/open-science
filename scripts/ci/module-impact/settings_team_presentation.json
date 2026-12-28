@@ -1,0 +1,20 @@
+{
+  "ownerPaths": [
+    "src/renderer/src/lib/team-model-pricing.ts",
+    "src/renderer/src/pages/settings/TeamPanel.tsx",
+    "src/renderer/src/pages/settings/TeamPanel.render.test.tsx",
+    "src/renderer/src/pages/settings/team-panel-view.ts"
+  ],
+  "interfacePaths": [
+    "src/renderer/src/lib/team-model-pricing.ts",
+    "src/renderer/src/pages/settings/TeamPanel.tsx"
+  ],
+  "consumerModules": ["settings_page_composition", "workspace_conversation"],
+  "testFiles": {
+    "owner": ["src/renderer/src/pages/settings/TeamPanel.render.test.tsx"],
+    "contract": [],
+    "consumer": ["src/renderer/src/pages/settings/SettingsPage.render.test.tsx"]
+  },
+  "capabilityOverlays": [],
+  "fallbackCapability": "renderer_view"
+}

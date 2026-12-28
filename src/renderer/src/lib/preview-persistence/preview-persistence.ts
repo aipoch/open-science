@@ -1,3 +1,10 @@
+import {
+  addMissingPreviewTabs,
+  panes,
+  tabId,
+  removeWorkspaceTab,
+  useWorkspaceTabs
+} from '../../stores/workspace-tabs-store'
 import { useEffect, useRef } from 'react'
 import {
   getDesktopRuntimeEpoch,
@@ -470,6 +477,10 @@ const toPersistedPreviewState = (state: PreviewStoreState): PersistedPreviewStat
       path: item.path,
       format: item.format,
       name: item.name,
+      ...(item.attachmentResource !== undefined
+        ? { attachmentResource: item.attachmentResource }
+        : {}),
+      ...(item.isPackageNote !== undefined ? { isPackageNote: item.isPackageNote } : {}),
       ...(item.mimeType ? { mimeType: item.mimeType } : {}),
       ...(item.size !== undefined ? { size: item.size } : {}),
       ...(item.mtimeMs !== undefined ? { mtimeMs: item.mtimeMs } : {}),
@@ -513,6 +524,10 @@ const toRestoredSlice = (
       // Re-evaluate the format from current name/MIME metadata, falling back to the stored result.
       format: currentFormat === 'unknown' ? (item.format as PreviewFileFormat) : currentFormat,
       name: item.name,
+      ...(item.attachmentResource !== undefined
+        ? { attachmentResource: item.attachmentResource }
+        : {}),
+      ...(item.isPackageNote !== undefined ? { isPackageNote: item.isPackageNote } : {}),
       ...(mimeType ? { mimeType } : {}),
       ...(upload?.size !== undefined || item.size !== undefined
         ? { size: upload?.size ?? item.size }
@@ -558,10 +573,40 @@ const toRestoredSlice = (
 
 const suppressedConflictRestoreSaves = new Set<string>()
 
-const applyPreviewRestore = (projectId: string, apply: () => boolean): boolean => {
+const applyPreviewRestore = (
+  projectId: string,
+  apply: () => boolean,
+  savedPanelState?: PersistedPreviewState['panelState']
+): boolean => {
   suppressedConflictRestoreSaves.add(projectId)
   try {
-    return apply()
+    if (!apply()) return false
+    const live = usePreviewWorkbenchStore.getState()
+    if (live.activeProjectId !== projectId) return false
+    const ids = new Set(live.items.map((item) => item.id))
+    useWorkspaceTabs.getState().update(projectId, (layout) => {
+      let next = layout
+      for (const pane of panes)
+        for (const key of layout[pane].tabs) {
+          if (key.startsWith('preview:') && !ids.has(tabId(key)))
+            next = removeWorkspaceTab(next, key)
+        }
+      return addMissingPreviewTabs(next, live.items, live.activeItemId)
+    })
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    // The persisted panel flag covers the entire workbench, including files moved
+    // left. Only a populated right pane should reserve width on automatic restore.
+    if (!layout.preview.active && live.panelState === 'open') {
+      live.syncPanelState('collapsed')
+    } else if (
+      layout.preview.active &&
+      !layout.preview.active.startsWith('preview:') &&
+      (layout.conversationCollapsed || savedPanelState === 'open') &&
+      live.panelState !== 'open'
+    ) {
+      live.syncPanelState('open')
+    }
+    return true
   } finally {
     suppressedConflictRestoreSaves.delete(projectId)
   }
@@ -579,7 +624,7 @@ const restorePreviewConflict = (projectId: string, snapshot: PreviewStateSnapsho
     projectId,
     snapshot ? toRestoredSlice(snapshot.state, projectSessions) : { items: [] },
     false,
-    (apply) => applyPreviewRestore(projectId, apply)
+    (apply) => applyPreviewRestore(projectId, apply, snapshot?.state.panelState)
   )
 }
 
@@ -635,13 +680,14 @@ export const usePreviewPersistence = (
       if (cancelled || recoveryEpoch !== getDesktopRuntimeEpoch()) return
 
       if (!previewSaveScheduler.acceptLoadedSnapshot(activeProjectId, loadGeneration, snapshot)) {
-        const currentStore = usePreviewWorkbenchStore.getState()
-        if (currentStore.activeProjectId === activeProjectId) return
         if (previewSaveScheduler.hasFailure(activeProjectId)) {
-          currentStore.activateProject(activeProjectId)
+          const currentStore = usePreviewWorkbenchStore.getState()
+          if (currentStore.activeProjectId !== activeProjectId)
+            currentStore.activateProject(activeProjectId)
           return
         }
 
+        // An already-active slice can still have tab placements that need startup reconciliation.
         await previewSaveScheduler.waitForIdle(activeProjectId)
         if (!cancelled) await loadLatest()
         return
@@ -657,7 +703,8 @@ export const usePreviewPersistence = (
           activeProjectId,
           snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined,
           false,
-          (apply) => !cancelled && applyPreviewRestore(activeProjectId, apply)
+          (apply) =>
+            !cancelled && applyPreviewRestore(activeProjectId, apply, snapshot?.state.panelState)
         )
     }
 

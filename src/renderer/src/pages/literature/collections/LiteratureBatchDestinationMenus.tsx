@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { ProjectPicker } from '@/components/ProjectPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 
 const SEARCH_THRESHOLD = 5
@@ -78,10 +78,12 @@ const LiteratureBatchDestinationMenus = ({
             <ChevronRight className="ml-auto size-3.5 opacity-60" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={moveBetweenCollections ? t('Move to collection') : t('Add to collection')}
           data-slot="literature-batch-collection-popover"
           {...collectionMenu.contentProps}
-          className="w-72 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+          className="w-72 p-1.5"
         >
           <div className="px-2 pb-1 pt-0.5 text-xs font-medium text-muted-foreground">
             {t('Collections')}
@@ -188,7 +190,7 @@ const LiteratureBatchDestinationMenus = ({
               </Button>
             )}
           </div>
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
       <Popover
         open={projectMenu.open}
@@ -210,11 +212,13 @@ const LiteratureBatchDestinationMenus = ({
             <ChevronRight className="ml-auto size-3.5 opacity-60" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Add to project')}
           data-slot="literature-batch-project-popover"
           {...projectMenu.contentProps}
           className={cn(
-            'max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-menu',
+            'max-w-[calc(100vw-2rem)] p-1.5',
             projectsLoaded && projects.length === 0 ? 'w-max' : 'w-72'
           )}
         >
@@ -261,7 +265,7 @@ const LiteratureBatchDestinationMenus = ({
               </Button>
             </PopoverClose>
           </div>
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     </>
   )

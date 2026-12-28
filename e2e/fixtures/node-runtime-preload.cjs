@@ -1,12 +1,27 @@
 'use strict'
 /* eslint-disable @typescript-eslint/no-require-imports -- Explicit source E2E preload. */
 const { join } = require('node:path')
-const { readFileSync } = require('node:fs')
+const { existsSync, readFileSync } = require('node:fs')
 const root = process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT
 if (!root) throw new Error('The Node runtime fixture requires an isolated source E2E profile.')
 if (process.versions.electron) {
   const { app } = require('electron')
   if (app.isPackaged) throw new Error('Source fixture cannot run packaged.')
+  if (process.env.OPEN_SCIENCE_E2E_NATIVE_FILE_REVEAL_PROBE === '1') {
+    // Install before application startup can bind shell methods. No native file manager or
+    // default application is launched by this opt-in source acceptance probe.
+    const { shell } = require('electron')
+    const probe = { revealed: [], opened: [] }
+    globalThis[Symbol.for('open-science.e2e.native-file-reveal')] = probe
+    shell.showItemInFolder = (path) => {
+      if (!existsSync(path)) throw new Error('Failed to reveal path')
+      probe.revealed.push(path)
+    }
+    shell.openPath = async (path) => {
+      probe.opened.push(path)
+      return existsSync(path) ? '' : 'Failed to open path'
+    }
+  }
   if (process.env.OPEN_SCIENCE_E2E_NO_FOCUS === '1') {
     const { BrowserWindow, dialog } = require('electron')
     BrowserWindow.prototype.show = () => {}
@@ -87,6 +102,45 @@ if (process.versions.electron) {
   require('./session-outcome-preload.cjs')
   if (process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) require('./use-case-download-preload.cjs')
   if (process.platform === 'darwin') require('./mock-node-credentials.cjs')
+  if (
+    process.platform === 'win32' &&
+    root.includes('open-science-electron-e2e-') &&
+    root === process.env.OPEN_SCIENCE_CONFIG_ROOT &&
+    root === process.env.OPEN_SCIENCE_STORAGE_ROOT
+  ) {
+    const Module = require('node:module')
+    const load = Module._load
+    const wrapped = new WeakSet()
+    const control = join(root, 'e2e-notebook-memory-sample.json')
+    Module._load = function (request, ...args) {
+      const binding = Reflect.apply(load, this, [request, ...args])
+      if (request !== '@aipoch/process-tree-native' || wrapped.has(binding)) return binding
+      const sample = binding.sampleWindowsResources
+      binding.sampleWindowsResources = async (includeProcesses, retained) => {
+        if (includeProcesses || retained.length || !existsSync(control))
+          return sample(includeProcesses, retained)
+        const { status, delayMs } = JSON.parse(readFileSync(control, 'utf8'))
+        const startedAt = Date.now()
+        if (delayMs) await require('node:timers/promises').setTimeout(delayMs)
+        const gibibyte = 1024 ** 3
+        return {
+          supported: true,
+          complete: status !== 'unavailable',
+          startedAt,
+          endedAt: Date.now(),
+          system: {
+            availableBytes: status === 'pressured' ? 128 * 1024 ** 2 : 8 * gibibyte,
+            totalPhysicalBytes: 16 * gibibyte,
+            commitLimitBytes: 20 * gibibyte,
+            committedBytes: 8 * gibibyte
+          },
+          processes: []
+        }
+      }
+      wrapped.add(binding)
+      return binding
+    }
+  }
   const fs = require('node:fs/promises')
   const statfs = fs.statfs
   fs.statfs = async (...args) => {

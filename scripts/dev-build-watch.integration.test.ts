@@ -34,8 +34,7 @@ it('watches real package edits, refreshes optimized CJS only after success and c
     await json('packages/core/tsconfig.dev.json', {
       compilerOptions: {
         target: 'ES2022',
-        module: 'CommonJS',
-        moduleResolution: 'Node',
+        module: 'Node20',
         types: [],
         declaration: true,
         composite: true,

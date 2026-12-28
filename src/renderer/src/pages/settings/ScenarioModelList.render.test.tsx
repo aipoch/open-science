@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { ScenarioModelList } from './ScenarioModelList'
 
 if (!Element.prototype.hasPointerCapture) {
@@ -13,11 +15,11 @@ if (!Element.prototype.hasPointerCapture) {
 }
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = (): void => undefined
 
-const renderList = (): Root => {
+const renderList = (onManageSpeech?: (target: 'local' | 'services') => void): Root => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  act(() => root.render(<ScenarioModelList />))
+  act(() => root.render(<ScenarioModelList onManageSpeech={onManageSpeech} />))
   return root
 }
 
@@ -27,6 +29,9 @@ const rowButton = (scenario: string): HTMLButtonElement | null =>
 
 describe('ScenarioModelList', () => {
   beforeEach(() => {
+    vi.stubGlobal('api', {
+      settings: { getImageModels: vi.fn(async () => ({ services: [], availableProviders: [] })) }
+    })
     useSettingsStore.setState({
       ...createInitialSettingsState(),
       agentFrameworkId: 'opencode',
@@ -41,12 +46,117 @@ describe('ScenarioModelList', () => {
       setSubagentModel: vi.fn(async () => undefined),
       setReviewerModel: vi.fn(async () => undefined),
       setSessionDetailsModel: vi.fn(async () => undefined),
-      setVisionModel: vi.fn(async () => undefined)
+      setVisionModel: vi.fn(async () => undefined),
+      setPromptOptimizationModel: vi.fn(async () => undefined)
     })
   })
 
   afterEach(() => {
     document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+  })
+
+  it.each([
+    [{ availability: 'notInstalled' }, 'Not installed'],
+    [{ availability: 'installing' }, 'Downloading…'],
+    [{ availability: 'ready' }, 'Installed'],
+    [{ availability: 'ready', updateAvailable: true }, 'Update available'],
+    [{ availability: 'error', error: 'download' }, 'Download failed'],
+    [{ availability: 'notInstalled', recommendedRevision: '' }, 'Unavailable'],
+    [null, 'Unavailable']
+  ] as const)('only checks local voice status on expansion (%j)', async (model, label) => {
+    const getSnapshot = vi.fn(async () => {
+      if (!model) throw Error('offline')
+      return { recommendedRevision: 'current', ...model }
+    })
+    const install = vi.fn()
+    const manage = vi.fn()
+    vi.stubGlobal('api', {
+      settings: { ...window.api.settings, getSpeechModels: async () => ({ services: [] }) },
+      localModels: { getSnapshot, install }
+    })
+    const root = renderList(manage)
+    await act(async () => {})
+    expect(getSnapshot).not.toHaveBeenCalled()
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(getSnapshot).toHaveBeenCalledExactlyOnceWith('research-narration')
+    await waitFor(() =>
+      expect(
+        document.querySelector('[aria-label="Default voice"] [role="status"]')?.textContent
+      ).toBe(label)
+    )
+    expect(document.body.textContent?.includes('Install before first use.')).toBe(
+      label === 'Not installed'
+    )
+    const link = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Manage local model')
+    )
+    link!.click()
+    expect(manage).toHaveBeenCalledWith('local')
+    expect(install).not.toHaveBeenCalled()
+    act(() => root.unmount())
+  })
+
+  it.each(['legacy', 'assistant', 'default'])(
+    'discloses only external AI answer routing (%s)',
+    async (target) => {
+      const binding = { serviceId: 'service', choiceId: 'voice' }
+      vi.stubGlobal('api', {
+        settings: {
+          ...window.api.settings,
+          getSpeechModels: async () => ({
+            services: [
+              {
+                id: 'service',
+                name: 'Voice lab',
+                configured: true,
+                choices: [{ id: 'voice', modelId: 'demo', voiceId: 'first', language: 'en' }]
+              }
+            ],
+            ...(target === 'legacy'
+              ? { binding }
+              : target === 'assistant'
+                ? { defaultBinding: null, assistantBinding: binding }
+                : { defaultBinding: binding, binding })
+          })
+        },
+        localModels: {
+          getSnapshot: async () => ({ availability: 'ready', recommendedRevision: 'current' })
+        }
+      })
+      const root = renderList(vi.fn())
+      await act(async () => rowButton('Text to speech')!.click())
+      expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain(
+        target === 'default' ? 'Voice lab' : 'Local Kokoro'
+      )
+      expect(document.body.textContent?.includes('Reading aloud sends the AI answer text')).toBe(
+        target !== 'legacy'
+      )
+      expect(document.querySelector('[aria-label="Research film voice"]')?.textContent).toContain(
+        target === 'legacy' ? 'Voice lab' : 'Same as default voice'
+      )
+      act(() => root.unmount())
+    }
+  )
+
+  it('does not fall back to Kokoro when an external binding is missing', async () => {
+    const getSnapshot = vi.fn()
+    vi.stubGlobal('api', {
+      settings: {
+        ...window.api.settings,
+        getSpeechModels: async () => ({
+          services: [],
+          defaultBinding: { serviceId: 'missing', choiceId: 'voice' }
+        })
+      },
+      localModels: { getSnapshot }
+    })
+    const root = renderList(vi.fn())
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(document.body.textContent).toContain('Check the speech service and API key')
+    expect(document.body.textContent).not.toContain('Manage local model')
+    expect(getSnapshot).not.toHaveBeenCalled()
+    act(() => root.unmount())
   })
 
   it('summarizes inherited, follow-active, and unconfigured scenarios without badges', () => {
@@ -61,10 +171,12 @@ describe('ScenarioModelList', () => {
     const subagentRow = rowButton('Subagent')
     const reviewerRow = rowButton('Reviewer')
     const visionRow = rowButton('Vision')
+    const promptOptimizationRow = rowButton('Prompt optimization')
     expect(sessionDetailsRow?.getAttribute('aria-expanded')).toBe('false')
     expect(subagentRow?.getAttribute('aria-expanded')).toBe('false')
     expect(reviewerRow?.getAttribute('aria-expanded')).toBe('false')
     expect(visionRow?.getAttribute('aria-expanded')).toBe('false')
+    expect(promptOptimizationRow?.getAttribute('aria-expanded')).toBe('false')
     expect(visionRow?.compareDocumentPosition(sessionDetailsRow!)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
@@ -78,18 +190,14 @@ describe('ScenarioModelList', () => {
       'Expand Subagent settings',
       'Expand Reviewer settings',
       'Expand Vision settings',
-      'Expand Session details settings'
+      'Expand Image generation settings',
+      'Expand Session details settings',
+      'Expand Prompt optimization settings'
     ])
 
     expect(sessionDetailsRow?.textContent).toContain('Same as main model')
-    expect(sessionDetailsRow?.textContent).toContain('Low')
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).toContain('bg-muted')
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).toContain(
-      'text-muted-foreground'
-    )
-    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')?.className).not.toContain(
-      'status-info'
-    )
+    expect(sessionDetailsRow?.textContent).not.toContain('Low')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
     expect(subagentRow?.textContent).toContain('Same as main model')
     expect(reviewerRow?.textContent).toContain('Follow main model')
     expect(visionRow?.textContent).toContain('Not configured')
@@ -374,6 +482,254 @@ describe('ScenarioModelList', () => {
     expect(subagentRow?.textContent).toContain('Unavailable')
     expect(subagentRow?.textContent).toContain('Provider B')
     expect(subagentRow?.textContent).not.toContain('provider-b')
+
+    act(() => root.unmount())
+  })
+
+  it('shows the muted effort badge on inherited Session details when an active main model supports effort', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'provider-a',
+      activeModel: 'model-a',
+      providers: [
+        {
+          id: 'provider-a',
+          type: 'custom',
+          name: 'Provider A',
+          apiEndpoints: ['chat-completions'],
+          model: 'model-a',
+          models: ['model-a'],
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('Low')
+    const badge = sessionDetailsRow?.querySelector('[data-slot="badge"]')
+    expect(badge?.className).toContain('bg-muted')
+    expect(badge?.className).toContain('text-muted-foreground')
+    expect(badge?.className).not.toContain('status-info')
+
+    act(() => root.unmount())
+  })
+
+  it('resolves effective model effort for an official provider without a saved provider.model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('None')
+    expect(sessionDetailsRow?.textContent).not.toContain('Low')
+
+    act(() => root.unmount())
+  })
+
+  it('shows Not supported badge on inherited Session details when the main model has no effort support', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'provider-a',
+      activeModel: 'model-a',
+      providers: [
+        {
+          id: 'provider-a',
+          type: 'custom',
+          name: 'Provider A',
+          apiEndpoints: ['chat-completions'],
+          model: 'model-a',
+          models: ['model-a'],
+          reasoningEffortPreset: 'unsupported',
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('Not supported')
+
+    act(() => root.unmount())
+  })
+
+  it('omits the effort badge and disables the effort select for unpinned Codex subscription inheritance', () => {
+    useSettingsStore.setState({
+      agentFrameworkId: 'codex',
+      agentFrameworks: [
+        {
+          id: 'codex',
+          displayName: 'Codex',
+          supportsSkills: true,
+          supportedApiTypes: ['responses']
+        }
+      ],
+      activeProviderId: 'builtin-codex-isolated',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'builtin-codex-isolated',
+          type: 'codex-isolated',
+          name: 'Codex subscription',
+          apiEndpoints: ['responses'],
+          models: ['gpt-5.6-sol'],
+          supportsImageInput: true,
+          hasKey: false,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+
+    act(() => root.unmount())
+  })
+
+  it('resolves inherited Session details effort against the first framework-compatible Team model', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only', 'team:chat-compat'],
+          modelProtocols: {
+            'team:responses-only': ['responses'],
+            'team:chat-compat': ['chat-completions']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            },
+            'team:chat-compat': {
+              reasoning_options: [{ type: 'effort', values: ['none', 'high'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.textContent).toContain('None')
+    expect(sessionDetailsRow?.textContent).not.toContain('High')
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(false)
+    expect(effort?.textContent).toContain('None')
+
+    act(() => root.unmount())
+  })
+
+  it('omits the effort badge and disables the effort select when no Team model is framework-compatible', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'team-provider',
+      activeModel: undefined,
+      providers: [
+        {
+          id: 'team-provider',
+          type: TEAM_PROVIDER_TYPE,
+          name: 'Team',
+          models: ['team:responses-only'],
+          modelProtocols: {
+            'team:responses-only': ['responses']
+          },
+          modelCapabilities: {
+            'team:responses-only': {
+              reasoning_options: [{ type: 'effort', values: ['high', 'max'] }]
+            }
+          },
+          supportsImageInput: false,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
+
+    act(() => root.unmount())
+  })
+
+  it('omits the effort badge and disables the effort select when the active model is stale', () => {
+    useSettingsStore.setState({
+      activeProviderId: 'deepseek',
+      activeModel: 'removed-model',
+      providers: [
+        {
+          id: 'deepseek',
+          type: 'official',
+          vendorId: 'deepseek',
+          name: 'DeepSeek',
+          apiEndpoints: ['chat-completions'],
+          models: ['deepseek-flash'],
+          supportsImageInput: true,
+          hasKey: true,
+          needsKey: false
+        }
+      ]
+    })
+    const root = renderList()
+
+    const sessionDetailsRow = rowButton('Session details')
+    expect(sessionDetailsRow?.textContent).toContain('Same as main model')
+    expect(sessionDetailsRow?.querySelector('[data-slot="badge"]')).toBeNull()
+
+    act(() => sessionDetailsRow?.click())
+    const effort = document.body.querySelector<HTMLButtonElement>(
+      '[aria-label="Session details model Reasoning effort"]'
+    )
+    expect(effort?.disabled).toBe(true)
+    expect(effort?.textContent).toContain('Same as main model')
 
     act(() => root.unmount())
   })

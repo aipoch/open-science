@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
+import { useNavigationStore } from '@/stores/navigation-store'
+import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import type { PreviewToolItem } from '@/stores/preview-workbench-contract'
@@ -15,7 +17,7 @@ import type { SessionDiscussionCapture } from './replay/replay-context'
 import { createPreviewFileItem } from './preview-file-item'
 import { SessionReplayProgressWriter } from './session-replay-progress-writer'
 import { SessionReplayEvidence } from './SessionReplayEvidence'
-import { SessionDiscussionDialog } from './SessionDiscussionDialog'
+import { openDiscussionDraft } from './workspace-session-actions'
 
 type Props = { item: PreviewToolItem; isActive?: boolean }
 type LoadedReplay = {
@@ -31,7 +33,6 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
   const [activated, setActivated] = useState(isActive)
   if (isActive && !activated) setActivated(true)
   const projectId = item.replaySourceProjectId ?? item.projectId ?? ''
-  const [discussionCapture, setDiscussionCapture] = useState<SessionDiscussionCapture>()
   const sourceSessionId = item.replaySourceSessionId ?? item.sessionId
   const expanded = usePreviewWorkbenchStore((state) => state.expandedToolItemId === item.id)
   const [loaded, setLoaded] = useState<LoadedReplay>()
@@ -64,11 +65,15 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
       (session) => session.projectId === projectId && session.id === sourceSessionId
     )
   )
+  const sourceProjectOpen = useProjectStore((state) =>
+    state.projects.some((project) => project.id === projectId && project.archivedAt === undefined)
+  )
   const [sourceObserved, setSourceObserved] = useState(sourcePresent)
   if (sourcePresent && !sourceObserved) setSourceObserved(true)
   const sourceUnavailable =
     (sourceObserved && !sourcePresent) ||
     sourceStatus === 'missing' ||
+    sourceStatus === 'deleted' ||
     sourceStatus === 'unreadable'
 
   useEffect(() => {
@@ -130,6 +135,14 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
     }
   }, [sourceUnavailable])
 
+  const backToConversation = useCallback((): void => {
+    useNavigationStore.getState().openSession(projectId, sourceSessionId, 'user', () => {
+      const previews = usePreviewWorkbenchStore.getState()
+      previews.setToolItemExpanded(null)
+      previews.collapsePanel()
+    })
+  }, [projectId, sourceSessionId])
+
   const retry = (): void => {
     setSourceObserved(sourcePresent)
     setLoaded(undefined)
@@ -140,8 +153,13 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
   }
 
   const askStep = (context: SessionDiscussionCapture): void => {
-    if (sourceUnavailable) return
-    setDiscussionCapture(context)
+    if (sourceUnavailable || !loaded?.document.source.packageOrigin) return
+    if (!openDiscussionDraft(context, true))
+      setSaveError(
+        t(
+          'Could not open the discussion. Check that the source project is available and try again.'
+        )
+      )
   }
 
   const openEvidence = (resource: ReplayResource | undefined, step: ReplayStep): void => {
@@ -209,10 +227,11 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
 
   if (error || sourceUnavailable)
     return (
-      <ErrorNotice
+      <Alert
+        level="warning"
         title={t('Could not load research replay')}
         description={error ?? t('The source research is unavailable.')}
-        primaryButton={{ label: t('Retry'), onClick: retry }}
+        actions={{ primary: { label: t('Retry'), onClick: retry } }}
       />
     )
   if (!loaded || loaded.attempt !== attempt)
@@ -224,29 +243,29 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
   const notebookUnavailable = loaded.document.issues.some(
     (issue) => issue.code === 'notebook-unavailable'
   )
+  const onBackToConversation =
+    sourcePresent && sourceProjectOpen && sourceStatus === 'available'
+      ? backToConversation
+      : undefined
   return (
     <div ref={surface} className="flex h-full min-h-0 flex-col">
       {notebookUnavailable ? (
-        <ErrorNotice
-          inline
-          tone="amber"
+        <Alert
+          level="warning"
+          variant="inline"
           description={t('Recorded Notebook details are unavailable.')}
-          primaryButton={{ label: t('Retry'), onClick: retry }}
-        />
-      ) : null}
-      {discussionCapture ? (
-        <SessionDiscussionDialog
-          context={discussionCapture}
-          onClose={() => setDiscussionCapture(undefined)}
+          actions={{ primary: { label: t('Retry'), onClick: retry } }}
         />
       ) : null}
       {saveError ? (
-        <ErrorNotice
-          tone="amber"
+        <Alert
+          level="warning"
           description={saveError}
-          primaryButton={
-            checkpointFailed ? { label: t('Retry'), onClick: loaded.writer.retry } : undefined
-          }
+          actions={{
+            primary: checkpointFailed
+              ? { label: t('Retry'), onClick: loaded.writer.retry }
+              : undefined
+          }}
         />
       ) : null}
       <div className={evidenceStep ? 'hidden' : 'min-h-0 flex-1'}>
@@ -259,8 +278,9 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
           initialView={loaded.view}
           active={isActive && !evidenceStep}
           onViewChange={notebookUnavailable ? undefined : loaded.writer.enqueue}
-          onAskStep={askStep}
+          onAskStep={loaded.document.source.packageOrigin ? askStep : undefined}
           onOpenEvidence={openEvidence}
+          onBackToConversation={onBackToConversation}
         />
       </div>
       {evidenceStep ? (
@@ -269,6 +289,7 @@ const SessionReplayContent = ({ item, isActive = true }: Props): React.JSX.Eleme
           step={evidenceStep}
           resources={loaded.document.resources}
           onBack={() => setEvidenceStep(undefined)}
+          onBackToConversation={onBackToConversation}
           onOpenResource={(resource) => openEvidence(resource, evidenceStep)}
         />
       ) : null}

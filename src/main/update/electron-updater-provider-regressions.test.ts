@@ -6,9 +6,10 @@ import { join } from 'node:path'
 import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import type { DownloadedUpdateHelper as SdkDownloadHelper } from 'electron-updater/out/DownloadedUpdateHelper'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   ElectronUpdaterStrategy,
+  type ElectronUpdaterDeps,
   type MinimalAutoUpdater,
   type MinimalCancellationToken
 } from './electron-updater-strategy'
@@ -36,6 +37,59 @@ const { NodeHttpExecutor } = requireRepo('builder-util/out/nodeHttpExecutor')
 const { ElectronHttpExecutor } = requireRepo('electron-updater/out/electronHttpExecutor')
 const { DownloadedUpdateHelper } = requireRepo('electron-updater/out/DownloadedUpdateHelper')
 const log = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
+// NodeHttpExecutor ignores NO_PROXY. Loopback fixtures must not use the host's proxy.
+beforeEach(() => {
+  vi.stubEnv('http_proxy', undefined)
+  vi.stubEnv('https_proxy', undefined)
+})
+afterEach(() => vi.unstubAllEnvs())
+it('falls back on a corrupt Windows patch and propagates cancellation without staging an installer', async () => {
+  const { applyWindowsDelta } = requireRepo('./build/windows-delta/apply.cjs')
+  const dir = await mkdtemp(join(tmpdir(), 'windows-delta-'))
+  try {
+    const oldFile = join(dir, 'old.exe')
+    await writeFile(oldFile, 'old')
+    const hash = (data: string): string => createHash('sha512').update(data).digest('base64')
+    const token = new CancellationToken()
+    const fetch = vi.fn(async () => new Response('corrupt'))
+    const destination = join(dir, 'pending.exe')
+    const options = {
+      fileInfo: {
+        url: new URL('https://cdn.example.test/releases/2.0.0/app-win-x64-setup.exe'),
+        info: {
+          size: 100,
+          sha512: hash('new'),
+          windowsDelta: {
+            format: 1,
+            from: '1.0.0',
+            sourceSha512: hash('old'),
+            sha512: hash('correct'),
+            size: 7,
+            oldViewSize: 8,
+            newViewSize: 8
+          }
+        }
+      },
+      from: '1.0.0',
+      target: '2.0.0',
+      oldFile,
+      destination,
+      token,
+      fetch,
+      logger: log,
+      executable: process.execPath
+    }
+    expect(await applyWindowsDelta(options)).toBe(false)
+    expect(fetch.mock.calls).toHaveLength(1)
+    token.cancel()
+    await expect(applyWindowsDelta(options)).rejects.toThrow()
+    expect(fetch.mock.calls).toHaveLength(1)
+    await expect(readFile(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 const offline = async (): Promise<never> => {
   throw new Error('No network in audit')
 }
@@ -54,7 +108,7 @@ const realCacheFixture = async (
   RealCacheSession & {
     bytes: Buffer
     packageRequests: () => number
-    freshSession: () => RealCacheSession
+    freshSession: (preference?: ElectronUpdaterDeps['downloadPreference']) => RealCacheSession
     corrupt: () => Promise<void>
     close: () => Promise<void>
   }
@@ -79,7 +133,9 @@ const realCacheFixture = async (
   if (!address || typeof address === 'string') throw new Error('Expected loopback server address')
   const config = join(directory, 'app-update.yml')
   await writeFile(config, 'updaterCacheDirName: sdk-regression\n')
-  const freshSession = (): RealCacheSession => {
+  const freshSession = (
+    downloadPreference?: ElectronUpdaterDeps['downloadPreference']
+  ): RealCacheSession => {
     const updater = new DebUpdater(undefined, {
       name: 'SdkCacheRegression',
       version: '0.26.0',
@@ -102,6 +158,7 @@ const realCacheFixture = async (
     const strategy = new ElectronUpdaterStrategy({
       updater,
       currentVersion: '0.26.0',
+      downloadPreference,
       platform: 'linux',
       broadcast: () => {},
       installationGuard: () => false,
@@ -117,7 +174,9 @@ const realCacheFixture = async (
   const session = freshSession()
   try {
     await session.strategy.check()
-    expect((await session.strategy.download()).state).toBe('ready')
+    const downloaded = await session.strategy.download()
+    expect(downloaded.error).toBeUndefined()
+    expect(downloaded.state).toBe('ready')
     expect(await session.strategy.getInstaller()).toMatchObject({ format: 'deb' })
     expect(session.helper()).toBeInstanceOf(DownloadedUpdateHelper)
   } catch (error) {
@@ -143,6 +202,31 @@ const realCacheFixture = async (
     }
   }
 }
+
+it('retries failed next-launch preparation using the verified SDK cache', async () => {
+  const fixture = await realCacheFixture()
+  try {
+    const stageForNextLaunch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Could not prepare the desktop update for next launch.'))
+      .mockResolvedValue(undefined)
+    const { strategy } = fixture.freshSession(
+      Promise.resolve({ enabled: true, setEnabled: vi.fn(), stageForNextLaunch })
+    )
+    await strategy.check()
+    expect(await strategy.downloadInBackground('0.27.0')).toMatchObject({
+      state: 'error',
+      latest: '0.27.0',
+      error: 'Could not prepare the desktop update for next launch.'
+    })
+    expect(await strategy.getInstaller()).toBeNull()
+    expect((await strategy.download()).state).toBe('ready')
+    expect(stageForNextLaunch).toHaveBeenCalledTimes(2)
+    expect(fixture.packageRequests()).toBe(1)
+  } finally {
+    await fixture.close()
+  }
+})
 
 it.each(['inspect', 'reveal'] as const)(
   'rechecks a modified same-process SDK cache after %s invalidates its installer',

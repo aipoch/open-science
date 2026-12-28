@@ -1,5 +1,10 @@
 // Ordered fragments keep the public registration order when capabilities interleave.
-import type { LocalModelCapability, LocalModelSnapshot } from '../local-models'
+import type {
+  DictationLanguage,
+  LocalModelCapability,
+  LocalModelSnapshot,
+  OcrLanguage
+} from '../local-models'
 
 import type { NotebookLanguage } from '../notebook-language-contract'
 
@@ -83,16 +88,35 @@ export const runtimeDescribeUsageContracts = {
 } as const
 
 export const localModelsGetSnapshotContracts = {
+  'localModels.prepareTranscription': callable<
+    (id: string, language: DictationLanguage) => Promise<void>
+  >()('local-models', ['local-models:prepare-transcription', LOCAL], { optionalMember: true }),
+  'localModels.transcribe': callable<
+    (
+      id: string,
+      pcmBase64: string,
+      language?: DictationLanguage,
+      mode?: 'preview'
+    ) => Promise<string>
+  >()('local-models', ['local-models:transcribe', LOCAL], { optionalMember: true }),
+  'localModels.cancelTranscription': callable<(id: string) => Promise<void>>()(
+    'local-models',
+    ['local-models:cancel-transcription', LOCAL],
+    { optionalMember: true }
+  ),
   'localModels.getSnapshot': callable<
     (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
-  >()('local-models', ['local-models:get-snapshot', LOCAL]),
+  >()('local-models', ['local-models:get-snapshot', WEB]),
   'localModels.install': callable<
-    (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
-  >()('local-models', ['local-models:install', LOCAL]),
+    (capability?: LocalModelCapability, attemptId?: string) => Promise<LocalModelSnapshot>
+  >()('local-models', ['local-models:install', WEB]),
   'localModels.cancel': callable<
     (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
-  >()('local-models', ['local-models:cancel', LOCAL]),
+  >()('local-models', ['local-models:cancel', WEB]),
   'localModels.remove': callable<
     (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
-  >()('local-models', ['local-models:remove', LOCAL])
+  >()('local-models', ['local-models:remove', WEB]),
+  'localModels.setOcrLanguages': callable<
+    (languages: readonly OcrLanguage[]) => Promise<LocalModelSnapshot>
+  >()('local-models', ['local-models:set-ocr-languages', WEB])
 } as const

@@ -1,8 +1,27 @@
 import { UserSkillRepository as Repository, type BundledSkill } from '@aipoch/skills'
 import type { SkillReleaseUpdateGuard } from '@aipoch/skills/document'
-import type { MarketplacePackage } from './package'
+import type { AnyMarketplacePackage } from './package'
 import type { SkillReleasePolicy } from '@aipoch/skills/sources'
+import {
+  OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID,
+  skillMarketplaceStableVersionPattern,
+  type SkillMarketplaceEntry
+} from '../../shared/skill-marketplace'
 import { marketplaceContentDigest, marketplaceReceiptSchema } from './package'
+import { subscribedSourceReleasePolicy } from './source-package'
+
+function compareStableMarketplaceVersions(offered: string, installed: string): boolean {
+  if (
+    !skillMarketplaceStableVersionPattern.test(offered) ||
+    !skillMarketplaceStableVersionPattern.test(installed)
+  ) {
+    return false
+  }
+  const left = offered.split('+')[0].split('.').map(BigInt)
+  const right = installed.split('+')[0].split('.').map(BigInt)
+  const different = left.findIndex((value, index) => value !== right[index])
+  return different >= 0 && left[different] > right[different]
+}
 
 // The historical receipt namespace and wire digest belong to this source, not the Skill repository.
 export const marketplaceReleasePolicy: SkillReleasePolicy = {
@@ -11,56 +30,72 @@ export const marketplaceReleasePolicy: SkillReleasePolicy = {
     marketplaceReceiptSchema.omit({ installedContentSha256: true }).parse(value),
   parseReceipt: (value) => marketplaceReceiptSchema.parse(value),
   contentDigest: marketplaceContentDigest,
-  isNewerVersion: (offered, installed) => {
-    const schema = marketplaceReceiptSchema.shape.version
-    if (!schema.safeParse(offered).success || !schema.safeParse(installed).success) return false
-    const left = offered.split('+')[0].split('.').map(BigInt)
-    const right = installed.split('+')[0].split('.').map(BigInt)
-    const different = left.findIndex((value, index) => value !== right[index])
-    return different >= 0 && left[different] > right[different]
-  },
+  isNewerVersion: compareStableMarketplaceVersions,
   diffLabel: 'Marketplace'
 }
 
-/** Adapts the official source to the repository without adding a filesystem writer. */
+export function policyForSkillMarketplaceEntry(
+  entry: Pick<SkillMarketplaceEntry, 'sourceId' | 'id' | 'remoteId' | 'sourceName'>
+): SkillReleasePolicy {
+  if (!entry.sourceId || entry.sourceId === OFFICIAL_SKILL_MARKETPLACE_SOURCE_ID) {
+    return marketplaceReleasePolicy
+  }
+  return subscribedSourceReleasePolicy(
+    entry.sourceId,
+    entry.remoteId ?? entry.id,
+    entry.sourceName ?? 'Marketplace'
+  )
+}
+
+/** Adapts the official and subscribed marketplace sources to the repository without adding a filesystem writer. */
 export class MarketplaceSkillRepository extends Repository {
   marketplaceInstallation(
     id: string,
     version: string,
     reservedNames: readonly string[],
-    localSkills?: readonly BundledSkill[]
+    localSkills?: readonly BundledSkill[],
+    policy: SkillReleasePolicy = marketplaceReleasePolicy
   ): ReturnType<Repository['releaseInstallation']> {
-    return this.releaseInstallation(
-      marketplaceReleasePolicy,
-      id,
-      version,
-      reservedNames,
-      localSkills
-    )
+    return this.releaseInstallation(policy, id, version, reservedNames, localSkills)
   }
   installMarketplace(
-    pkg: MarketplacePackage,
+    pkg: AnyMarketplacePackage,
     expectedVersion: string | null,
     reservedNames: readonly string[],
     updateToken?: string,
     impact?: SkillReleaseUpdateGuard,
-    withImpactLock?: <T>(operation: () => Promise<T>) => Promise<T>
+    withImpactLock?: <T>(operation: () => Promise<T>) => Promise<T>,
+    policy?: SkillReleasePolicy
   ): ReturnType<Repository['installRelease']> {
-    return this.installRelease(
-      marketplaceReleasePolicy,
-      pkg,
-      expectedVersion,
-      reservedNames,
-      updateToken,
-      impact,
-      withImpactLock
-    )
+    const resolvedPolicy =
+      policy ?? ('policy' in pkg && pkg.policy ? pkg.policy : marketplaceReleasePolicy)
+    const install = (value: AnyMarketplacePackage): ReturnType<Repository['installRelease']> =>
+      this.installRelease(
+        resolvedPolicy,
+        value,
+        expectedVersion,
+        reservedNames,
+        updateToken,
+        impact,
+        withImpactLock
+      )
+    return install(pkg).catch((error) => {
+      const legacyId = 'legacyId' in pkg.receipt ? pkg.receipt.legacyId : undefined
+      if (!(error instanceof Error) || !legacyId || updateToken !== undefined) throw error
+      return install({
+        ...pkg,
+        receipt: { ...pkg.receipt, id: legacyId, legacyId: undefined }
+      } as AnyMarketplacePackage)
+    })
   }
   previewMarketplaceUpdate(
-    pkg: MarketplacePackage,
+    pkg: AnyMarketplacePackage,
     reservedNames: readonly string[],
-    impact?: SkillReleaseUpdateGuard
+    impact?: SkillReleaseUpdateGuard,
+    policy?: SkillReleasePolicy
   ): ReturnType<Repository['previewReleaseUpdate']> {
-    return this.previewReleaseUpdate(marketplaceReleasePolicy, pkg, reservedNames, impact)
+    const resolvedPolicy =
+      policy ?? ('policy' in pkg && pkg.policy ? pkg.policy : marketplaceReleasePolicy)
+    return this.previewReleaseUpdate(resolvedPolicy, pkg, reservedNames, impact)
   }
 }

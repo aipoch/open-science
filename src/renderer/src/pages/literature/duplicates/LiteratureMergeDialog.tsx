@@ -12,7 +12,7 @@ import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import { Merge, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { fullCreatorLabel } from '../literature-item-display'
-import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { LiteratureAlert } from '../LiteratureAlert'
 import { mergeScalarFields } from './literature-merge'
 import { LiteratureMergeReview } from './LiteratureMergeReview'
 
@@ -74,7 +74,7 @@ export function LiteratureMergeDialog({
             </Dialog.Close>
           </div>
           <div className="relative min-h-0 max-h-[60vh] space-y-5 overflow-y-auto p-5">
-            {mergeError ? <LiteratureErrorNotice tone="amber" title={mergeError} /> : null}
+            {mergeError ? <LiteratureAlert level="warning" title={mergeError} /> : null}
             <LiteratureMergeReview
               entries={selectedItems}
               survivorId={mergeSurvivorId}

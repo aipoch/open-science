@@ -4,12 +4,12 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { refineTable, recoverRuledTable, recoverCaptionedRuledTables, hasTableEvidence } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const token = (text: string, x: number, y: number): object => ({
   text,
@@ -131,6 +131,21 @@ it.each([
     expect(f).toEqual(before)
     expect(
       recoverCaptionedRuledTables(f.items, f.rules, f.captions, 1, recovered, [], f.paint)
+    ).toEqual([])
+    const rawDetector = {
+      ...structuredClone(recovered[0]),
+      cells: [],
+      structure: {
+        objects: [
+          { label: 'table row', rect: [30, 50, 240, 64] },
+          { label: 'table row', rect: [30, 64, 240, 78] },
+          { label: 'table column', rect: [30, 50, 135, 104] },
+          { label: 'table column', rect: [135, 50, 240, 104] }
+        ]
+      }
+    }
+    expect(
+      recoverCaptionedRuledTables(f.items, f.rules, f.captions, 1, [rawDetector], [], f.paint)
     ).toEqual([])
     expect(
       recoverCaptionedRuledTables(

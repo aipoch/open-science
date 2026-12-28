@@ -4,6 +4,7 @@ it('recognizes ACP auth errors across transport wrappers without matching arbitr
   for (const text of [
     'Authentication required',
     'ApplicationCommandError: Authentication required',
+    "Error invoking remote method 'acp:resume-session': ApplicationCommandError: Authentication required",
     'Error: RequestError: Authentication required.',
     'Agent session resume failed: Authentication required',
     'Agent session resume failed: RequestError: Authentication required.'

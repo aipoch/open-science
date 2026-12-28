@@ -8,7 +8,7 @@ const { anonymousMissingGroupHeader: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-missing-group-header.mjs')).href
 )
 const { reviewNativeMissingGroupHeader: review } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-missing-group-header.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-missing-group-header.mjs')).href
 )
 
 it('pauses mapping for an omitted native parent band without reconstructing any cells', async () => {

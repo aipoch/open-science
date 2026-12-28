@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
 import type { AcpRuntimeEvent } from '../../shared/acp'
+import type { AgentFrameworkId } from '../../shared/settings'
 
 import { AcpSessionUpdateProjector } from './session-update-projector'
 
 type TestRouting = Readonly<{
-  framework?: 'claude-code' | 'codex' | 'opencode' | 'codebuddy'
+  framework?: AgentFrameworkId
   model?: string
   appSessionId?: string
   eventId: string
@@ -24,6 +25,7 @@ type TestProjector = Readonly<{
   beginGeneration: (root?: string) => void
   clearGeneration: () => void
   clearSession: (sessionId: string) => void
+  finishAssistantOutput: (sessionId: string) => readonly RecordedEffect[]
   dispose: () => void
   route: (notification: SessionNotification, routing: TestRouting) => readonly RecordedEffect[]
 }>
@@ -41,7 +43,9 @@ const createProjector = (
     notification: SessionNotification,
     context: Readonly<{ sessionId: string }>,
     providerToolCallId: string
-  ) => string = (_notification, _context, providerToolCallId) => providerToolCallId
+  ) => string = (_notification, _context, providerToolCallId) => providerToolCallId,
+  separateProviderNotices?: boolean,
+  webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
 ): TestProjector => {
   let routing: TestRouting = {
     eventId: 'event-route',
@@ -55,6 +59,8 @@ const createProjector = (
     effects.push(Object.freeze(effect))
   }
   const owner = new AcpSessionUpdateProjector({
+    separateProviderNotices,
+    webToolOperationFor,
     registry: {
       lookup: (sessionId) =>
         ({
@@ -114,6 +120,11 @@ const createProjector = (
     beginGeneration: (root?: string) => owner.beginGeneration(root),
     clearGeneration: () => owner.clearGeneration(),
     clearSession: (sessionId: string) => owner.clearSession(sessionId),
+    finishAssistantOutput: (sessionId: string) => {
+      effects = []
+      owner.finishAssistantOutput(sessionId)
+      return Object.freeze([...effects])
+    },
     dispose: () => owner.dispose(),
     route: (notification: SessionNotification, nextRouting: TestRouting) => {
       routing = nextRouting
@@ -128,6 +139,282 @@ const createProjector = (
 }
 
 describe('AcpSessionUpdateProjector', () => {
+  it('marks Web details as owned only after host route verification', () => {
+    const authorize = vi.fn((sessionId: string, identity: string) =>
+      sessionId === 'session' && identity === 'open-science-web/web_fetch'
+        ? ('fetch' as const)
+        : undefined
+    )
+    const projector = createProjector(undefined, true, undefined, undefined, authorize)
+    const notification: SessionNotification = {
+      sessionId: 'session',
+      update: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'invocation',
+        title: 'mcp__open_science_web__web_fetch',
+        kind: 'fetch',
+        status: 'pending',
+        _meta: { toolName: 'mcp__open_science_web__web_fetch' },
+        rawInput: { url: 'https://example.org' }
+      }
+    }
+    const routing: TestRouting = {
+      framework: 'open-science-agent',
+      eventId: 'web',
+      visible: true,
+      reconnectPending: false,
+      mcpServerNames: ['open-science-web']
+    }
+    expect(projector.route(notification, routing)).toContainEqual(
+      expect.objectContaining({
+        kind: 'visible-event',
+        event: expect.objectContaining({ appOwned: true, executionInvocationId: 'invocation' })
+      })
+    )
+    const cancelled: SessionNotification = {
+      sessionId: 'session',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'invocation',
+        status: 'failed',
+        _meta: { toolName: 'mcp__open_science_web__web_fetch', 'open-science/web-cancelled': true }
+      }
+    }
+    expect(projector.route(cancelled, routing)).toContainEqual(
+      expect.objectContaining({
+        kind: 'visible-event',
+        event: expect.objectContaining({ appOwned: true, toolDisposition: 'cancelled' })
+      })
+    )
+    expect(
+      projector
+        .route(cancelled, { ...routing, framework: 'claude-code' })
+        .find((effect) => effect.kind === 'visible-event')?.event
+    ).not.toHaveProperty('toolDisposition')
+    for (const framework of ['claude-code', 'opencode'] as const) {
+      const effects = projector.route(notification, { ...routing, framework })
+      expect(effects.find((effect) => effect.kind === 'visible-event')?.event).not.toHaveProperty(
+        'appOwned'
+      )
+    }
+    const effects = projector.route({ ...notification, sessionId: 'other' }, routing)
+    expect(effects.find((effect) => effect.kind === 'visible-event')?.event).not.toHaveProperty(
+      'appOwned'
+    )
+    projector.dispose()
+  })
+
+  it.each([undefined, false])(
+    'keeps normal chat hook notices visible before and after terminal flushing (opt-in: %s)',
+    (separateProviderNotices) => {
+      const projector = createProjector(undefined, true, undefined, separateProviderNotices)
+      const routing: TestRouting = {
+        framework: 'claude-code',
+        eventId: 'hook-notice',
+        visible: true,
+        reconnectPending: false,
+        mcpServerNames: []
+      }
+      const hookNotice = (text: string): SessionNotification => ({
+        sessionId: 'session-chat',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+          _meta: { 'open-science/provider-notice': { version: 1, level: 'info' } }
+        }
+      })
+      const before = projector.route(hookNotice('Hook blocked continuation'), routing)
+      expect(before.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+        { event: { kind: 'message', role: 'assistant', text: 'Hook blocked continuation' } }
+      ])
+      // The prompt composition invokes this same flush for stop/error events.
+      expect(projector.finishAssistantOutput('session-chat')).toEqual([])
+      const after = projector.route(hookNotice('Hook detail after end_turn'), {
+        ...routing,
+        eventId: 'late-hook-notice'
+      })
+      expect(after.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+        { event: { kind: 'message', role: 'assistant', text: 'Hook detail after end_turn' } }
+      ])
+      projector.clearSession('session-chat')
+      const next = projector.route(hookNotice('Hook detail in next turn'), {
+        ...routing,
+        eventId: 'next-hook-notice'
+      })
+      expect(next.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+        { event: { kind: 'message', role: 'assistant', text: 'Hook detail in next turn' } }
+      ])
+    }
+  )
+
+  it.each([undefined, false])(
+    'separates only unscoped Pi retries in normal chat and retains other notices (opt-in: %s)',
+    (separateProviderNotices) => {
+      const projector = createProjector(undefined, true, undefined, separateProviderNotices)
+      const routing: TestRouting = {
+        framework: 'pi',
+        eventId: 'pi-runtime',
+        visible: true,
+        reconnectPending: false,
+        mcpServerNames: []
+      }
+      const chunk = (
+        text: string,
+        meta?: Record<string, unknown>,
+        messageId?: string
+      ): SessionNotification => ({
+        sessionId: 'pi-session',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text },
+          ...(meta ? { _meta: meta } : {}),
+          ...(messageId ? { messageId } : {})
+        }
+      })
+      {
+        const effects = projector.route(
+          chunk('HTTP 503: runtime diagnostic', { pi: { notice: 'auto_retry' } }),
+          routing
+        )
+        expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(false)
+        expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+          {
+            event: {
+              kind: 'system',
+              level: 'warning',
+              status: 'provider-notice',
+              text: 'HTTP 503: runtime diagnostic'
+            }
+          }
+        ])
+      }
+      for (const notification of [
+        ...['info', 'warning', 'error'].flatMap((level) => [
+          chunk(`Extension notification ${level}`, {
+            pi: { notify: { level, message: `Extension notification ${level}` } }
+          }),
+          chunk(`Canonical runtime notification ${level}`, {
+            'open-science/provider-notice': { version: 1, level }
+          })
+        ]),
+        chunk('Extension notification default', {
+          pi: { notify: { level: 'info', message: 'Extension notification default' } }
+        }),
+        chunk('Partial model answer.'),
+        chunk('Retrying the request is appropriate.'),
+        chunk('Scoped model text.', { pi: { notice: 'auto_retry' } }, 'model-message'),
+        chunk('Unknown producer.', { pi: { notice: 'auto_retry', failure: 'fatal' } }),
+        chunk('Unscoped failure.', { pi: { notice: 'auto_retry' }, failure: true })
+      ]) {
+        const effects = projector.route(notification, routing)
+        expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(true)
+        expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+          {
+            event: {
+              kind: 'message',
+              role: 'assistant',
+              text:
+                notification.update.sessionUpdate === 'agent_message_chunk'
+                  ? notification.update.content.type === 'text'
+                    ? notification.update.content.text
+                    : ''
+                  : ''
+            }
+          }
+        ])
+      }
+      expect(projector.finishAssistantOutput('pi-session')).toEqual([])
+      projector.dispose()
+    }
+  )
+
+  it.each(['info', 'warning', 'error'] as const)(
+    'continues separating Pi %s notifications when opted in',
+    (level) => {
+      const projector = createProjector(undefined, true, undefined, true)
+      const effects = projector.route(
+        {
+          sessionId: 'pi-opt-in',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Extension notification' },
+            _meta: { pi: { notify: { level, message: 'Extension notification' } } }
+          }
+        },
+        {
+          framework: 'pi',
+          eventId: 'pi-notify',
+          visible: true,
+          reconnectPending: false,
+          mcpServerNames: []
+        }
+      )
+      expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(false)
+      expect(effects.filter((effect) => effect.kind === 'visible-event')).toMatchObject([
+        { event: { kind: 'system', status: 'provider-notice', level } }
+      ])
+      projector.dispose()
+    }
+  )
+
+  it.each(['codex', 'claude-code', 'pi'] as const)(
+    'publishes %s provider notices without observing them as assistant context when opted in',
+    (framework) => {
+      const projector = createProjector(undefined, true, undefined, true)
+      const routing: TestRouting = {
+        framework,
+        eventId: 'notice-event',
+        visible: true,
+        reconnectPending: false,
+        mcpServerNames: []
+      }
+      const notice: SessionNotification = {
+        sessionId: 'session-notice',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text:
+              framework === 'codex'
+                ? 'Warning: Falling back from WebSockets to HTTPS transport. request timed out\n\n'
+                : 'Adapter information'
+          },
+          ...(framework !== 'codex'
+            ? { _meta: { 'open-science/provider-notice': { version: 1, level: 'warning' } } }
+            : {})
+        }
+      }
+
+      const effects = projector.route(notice, routing)
+
+      expect(effects.some((effect) => effect.kind === 'context-observation')).toBe(false)
+      const published = effects.filter((effect) => effect.kind === 'visible-event')
+      expect(published).toHaveLength(1)
+      expect(published[0]?.event).toMatchObject({
+        kind: 'system',
+        level: 'warning',
+        status: 'provider-notice'
+      })
+      expect(published[0]?.event).not.toHaveProperty('role')
+      expect(published[0]?.event).not.toHaveProperty('raw')
+      const model = projector.route(
+        {
+          sessionId: 'session-notice',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '{"question":null}' }
+          }
+        },
+        { ...routing, eventId: 'model-event' }
+      )
+      expect(model).toMatchObject([
+        { kind: 'context-observation' },
+        { kind: 'context-refresh' },
+        { kind: 'visible-event', event: { kind: 'message', text: '{"question":null}' } }
+      ])
+    }
+  )
+
   it.each(['opencode', 'codebuddy'] as const)(
     'publishes pending %s text before hiding an app-owned user-choice tool',
     (framework) => {
@@ -887,49 +1174,52 @@ describe('AcpSessionUpdateProjector', () => {
     expect(effects.at(-1)).not.toHaveProperty('event.text')
   })
 
-  it('confirms a structured Codex compaction lifecycle before publishing completion', () => {
-    const projector = createProjector()
-    const notification: SessionNotification = {
-      sessionId: 'session-1',
-      update: {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: 'provider-compaction',
-        status: 'completed',
-        _meta: { contextCompaction: true }
-      }
-    }
-    const effects = projector.route(notification, {
-      framework: 'codex',
-      eventId: 'event-compaction',
-      visible: true,
-      reconnectPending: false,
-      mcpServerNames: []
-    })
-
-    expect(effects).toMatchObject([
-      { kind: 'context-observation' },
-      { kind: 'provider-compaction-completed', sessionId: 'session-1' },
-      { kind: 'context-refresh' },
-      {
-        kind: 'visible-event',
-        event: {
-          kind: 'compaction',
+  it.each(['codex', 'open-science-agent'] as const)(
+    'confirms a structured %s compaction lifecycle before publishing completion',
+    (framework) => {
+      const projector = createProjector()
+      const notification: SessionNotification = {
+        sessionId: 'session-1',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'provider-compaction',
           status: 'completed',
-          toolCallId: 'provider-compaction'
+          _meta: { contextCompaction: true }
         }
       }
-    ])
-
-    expect(
-      projector.route(notification, {
-        framework: 'codex',
-        eventId: 'event-replayed-compaction',
+      const effects = projector.route(notification, {
+        framework,
+        eventId: 'event-compaction',
         visible: true,
-        reconnectPending: true,
+        reconnectPending: false,
         mcpServerNames: []
       })
-    ).not.toContainEqual(expect.objectContaining({ kind: 'provider-compaction-completed' }))
-  })
+
+      expect(effects).toMatchObject([
+        { kind: 'context-observation' },
+        { kind: 'provider-compaction-completed', sessionId: 'session-1' },
+        { kind: 'context-refresh' },
+        {
+          kind: 'visible-event',
+          event: {
+            kind: 'compaction',
+            status: 'completed',
+            toolCallId: 'provider-compaction'
+          }
+        }
+      ])
+
+      expect(
+        projector.route(notification, {
+          framework,
+          eventId: 'event-replayed-compaction',
+          visible: true,
+          reconnectPending: true,
+          mcpServerNames: []
+        })
+      ).not.toContainEqual(expect.objectContaining({ kind: 'provider-compaction-completed' }))
+    }
+  )
 
   it('projects usage to context state without a visible event and suppresses stale reconnect usage', () => {
     const projector = createProjector()
@@ -1023,7 +1313,7 @@ describe('AcpSessionUpdateProjector', () => {
     ])
   })
 
-  it('projects CodeBuddy fullAccess mode onto the Full access profile', () => {
+  it('keeps Ask when CodeBuddy advertises fullAccess without user confirmation', () => {
     const projector = createProjector({
       selectedProfile: 'ask',
       effectiveProfile: 'ask',
@@ -1047,12 +1337,12 @@ describe('AcpSessionUpdateProjector', () => {
         }
       )
     ).toMatchObject([
-      { kind: 'live-profile', sessionId: 'session-1', selectedProfile: 'full' },
+      { kind: 'live-profile', sessionId: 'session-1', selectedProfile: 'ask' },
       {
         kind: 'current-mode',
         sessionId: 'session-1',
-        currentModeId: 'fullAccess',
-        selectedProfile: 'full'
+        currentModeId: 'default',
+        selectedProfile: 'ask'
       }
     ])
   })
@@ -1130,6 +1420,49 @@ describe('AcpSessionUpdateProjector', () => {
     expect(JSON.stringify(effects[2])).not.toContain('example.com')
     expect(JSON.stringify(effects[2])).not.toContain('do-not-log')
   })
+
+  it.each([
+    ['HTTP status client error (407 Proxy Authentication Required)', { httpStatus: 407 }],
+    ['connection refused (os error 10061)', { errorCode: 10061 }]
+  ] as const)(
+    'keeps the MCP startup failure beyond the log limit without the payload (%s)',
+    (cause, expected) => {
+      const effects = createProjector().route(
+        {
+          sessionId: 'session-1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'mcp_startup.open-science-skills.123',
+            status: 'failed',
+            content: [
+              {
+                type: 'content',
+                content: {
+                  type: 'text',
+                  text:
+                    '[codex-acp forwarded startup error] MCP startup failed: handshaking with MCP server failed: ' +
+                    'Transport'.repeat(40) +
+                    ' ' +
+                    cause +
+                    ' for url (http://localhost/?token=private)'
+                }
+              }
+            ]
+          }
+        },
+        {
+          framework: 'codex',
+          eventId: 'event',
+          visible: true,
+          reconnectPending: false,
+          mcpServerNames: []
+        }
+      )
+      expect(effects[2]).toMatchObject({ reason: 'MCP handshake failed.', ...expected })
+      expect(JSON.stringify(effects[2])).not.toContain('Transport')
+      expect(JSON.stringify(effects[2])).not.toContain('private')
+    }
+  )
 
   it('uses a safe Codex MCP validation diagnostic when content is absent', () => {
     const sensitiveResult = 'artifact contents: api_key=do-not-log'

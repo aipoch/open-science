@@ -1,5 +1,7 @@
 import * as acp from '@agentclientprotocol/sdk'
 import type { ClientConnection } from '@agentclientprotocol/sdk'
+import { randomUUID } from 'node:crypto'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 import type { AcpRuntimeEventInput, AcpStateSnapshot } from '../../shared/acp'
 import type { AcpAppContinuationOwner } from './app-continuation-owner'
@@ -10,13 +12,39 @@ import type { AcpPermissionContext } from './permission-context'
 import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpSessionCapabilityOwner } from './session-capability-owner'
 import type { AcpSessionInteractionOwner } from './session-interaction-owner'
-import type { AcpSessionRegistry, AcpSessionRegistryEntry } from './session-registry'
+import type {
+  SessionDeletionTarget,
+  AcpSessionRegistry,
+  AcpSessionRegistryEntry
+} from './session-registry'
 import type { AcpSessionUpdateProjector } from './session-update-projector'
 
 type SessionDeletedEvent = AcpRuntimeEventInput
 type OperationLease = <Result>(work: () => Promise<Result>) => Promise<Result>
 
+const log = createLogger('acp-session-deletion')
 const DEFAULT_PROVIDER_DELETE_TIMEOUT_MS = 5_000
+const CODEX_ARCHIVE_RETRY_MS = 250
+
+const isMissingCodexArchive = (error: unknown, providerSessionId: string): boolean =>
+  error instanceof acp.RequestError &&
+  error.code === -32603 &&
+  typeof error.data === 'object' &&
+  error.data !== null &&
+  'details' in error.data &&
+  error.data.details === `failed to archive session: thread ${providerSessionId} not found`
+
+type DeletionStage = (stage: string) => void
+
+const reportDeletion = (data: Readonly<Record<string, unknown>>, error?: unknown): void => {
+  try {
+    if (error !== undefined)
+      log.warn('session deletion failed', { ...data, ...diagnosticErrorFields(error) })
+    else log.info('session deletion phase', data)
+  } catch {
+    // Logging must not interrupt provider cleanup or hide its original failure.
+  }
+}
 
 class AcpProviderSessionDeletionTimeoutError extends Error {
   constructor() {
@@ -26,9 +54,10 @@ class AcpProviderSessionDeletionTimeoutError extends Error {
 }
 
 type AcpSessionDeletionWorkflowDependencies = Readonly<{
-  registry: Pick<AcpSessionRegistry, 'beginDelete' | 'lookup' | 'detach'>
+  registry: Pick<AcpSessionRegistry, 'beginDelete' | 'lookup' | 'detach' | 'clearPendingDeletion'>
   withOperation: OperationLease
   currentConnection: () => ClientConnection | undefined
+  currentGeneration: () => number
   supportsSessionDelete: () => boolean
   supportsSessionClose: () => boolean
   permission: Pick<AcpPermissionContext, 'cancelForSession' | 'clearSession'>
@@ -71,7 +100,7 @@ class AcpSessionDeletionWorkflow {
             await this.requestProviderDeletion(
               connection,
               acp.methods.agent.session.close,
-              providerSessionId
+              attachment
             )
           } else {
             await connection?.agent.notify(acp.methods.agent.session.cancel, {
@@ -84,16 +113,9 @@ class AcpSessionDeletionWorkflow {
           this.deps.elicitation.cancelForSession(appSessionId)
           this.deps.clearUserChoiceProvenanceForSession(appSessionId)
           this.deps.appContinuations.delete(appSessionId)
-          this.deps.permission.clearSession(appSessionId)
-          this.deps.interactions.supersedeCurrent(appSessionId)
-          this.deps.capabilities.revokeSession(appSessionId)
           this.deps.registry.detach(attachment, 'connection')
+          this.releaseRuntimeResources(appSessionId)
           attachment.session.dispose()
-          this.deps.promptContent.resetSession(appSessionId)
-          this.deps.releasePromptResourcesForSession(appSessionId)
-          this.deps.handoff.clearSession(appSessionId)
-          this.deps.contextUsage.deleteSession(appSessionId)
-          this.deps.projector.clearSession(appSessionId)
           this.deps.emitState()
         })
         .catch((error) => {
@@ -105,11 +127,35 @@ class AcpSessionDeletionWorkflow {
   }
 
   async delete(appSessionId: string): Promise<AcpStateSnapshot> {
-    // Begin synchronously before a reconnect/model barrier can delay the operation lease. This keeps
-    // same-ID startup blocked for the entire queued deletion, not only after provider work begins.
+    // Hold the deletion epoch through active-transition waits and protected provider cleanup.
     const deletion = this.deps.registry.beginDelete(appSessionId)
+    const operationId = randomUUID()
+    const started = Date.now()
+    let phase = 'started'
+    const reportStage: DeletionStage = (stage) => {
+      phase = stage
+      reportDeletion({
+        operationId,
+        sessionId: appSessionId,
+        generation: this.deps.currentGeneration(),
+        phase,
+        elapsedMs: Date.now() - started
+      })
+    }
+    reportStage('started')
     try {
-      return await this.deps.withOperation(() => this.deleteWithLease(appSessionId, deletion))
+      const snapshot = await this.deps.withOperation(() => {
+        reportStage('cleanup-admitted')
+        return this.deleteWithLease(appSessionId, deletion, reportStage)
+      })
+      reportStage('completed')
+      return snapshot
+    } catch (error) {
+      reportDeletion(
+        { operationId, sessionId: appSessionId, phase, elapsedMs: Date.now() - started },
+        error
+      )
+      throw error
     } finally {
       deletion.finish()
     }
@@ -117,8 +163,10 @@ class AcpSessionDeletionWorkflow {
 
   private async deleteWithLease(
     appSessionId: string,
-    deletion: ReturnType<AcpSessionRegistry['beginDelete']>
+    deletion: ReturnType<AcpSessionRegistry['beginDelete']>,
+    reportStage: DeletionStage
   ): Promise<AcpStateSnapshot> {
+    const generation = this.deps.currentGeneration()
     const target = this.deps.registry.lookup(appSessionId)
     const attachment = target?.attachment
 
@@ -126,20 +174,74 @@ class AcpSessionDeletionWorkflow {
     this.deps.clearUserChoiceProvenanceForSession(appSessionId)
     this.deps.elicitation.cancelForSession(appSessionId)
     this.deps.appContinuations.delete(appSessionId)
-    if (attachment) await this.deleteProviderSession(attachment.session.sessionId)
-
-    if (attachment) {
-      attachment.session.dispose()
-      this.deps.registry.detach(attachment, 'provider')
+    reportStage('target-interactions-cancelled')
+    if (generation !== this.deps.currentGeneration()) {
+      throw new Error('ACP Session deletion connection was superseded.')
+    }
+    const providerTarget = attachment ?? target?.pendingDeletion
+    if (target && providerTarget) {
+      const connection = this.deps.currentConnection()
+      const method = this.deps.supportsSessionDelete()
+        ? acp.methods.agent.session.delete
+        : this.deps.supportsSessionClose()
+          ? acp.methods.agent.session.close
+          : undefined
+      if (
+        target.pendingDeletion &&
+        (!connection || !method || target.pendingDeletion.connectionEpoch !== generation)
+      ) {
+        throw new Error('ACP Session archive retry requires the original provider connection.')
+      }
+      const connectionIsCurrent = (): boolean =>
+        generation === this.deps.currentGeneration() && connection === this.deps.currentConnection()
+      reportStage('provider-request-started')
+      try {
+        if (connection && method) {
+          await this.requestProviderDeletion(connection, method, providerTarget)
+        } else {
+          await connection?.agent.notify(acp.methods.agent.session.cancel, {
+            sessionId: providerTarget.providerSessionId
+          })
+        }
+        if (!connectionIsCurrent()) {
+          throw new Error('ACP Session deletion connection was superseded.')
+        }
+      } catch (error) {
+        // Codex closes the writer before archiving. Only the original connection can retry.
+        if (
+          attachment &&
+          connection &&
+          method &&
+          target.aggregate.snapshot().frameworkId === 'codex' &&
+          this.deps.registry.detach(
+            attachment,
+            connectionIsCurrent() ? { failedDeletionEpoch: generation } : 'connection'
+          )
+        ) {
+          this.publishFailedDetach(appSessionId, () => attachment.session.dispose())
+        }
+        throw error
+      }
+      if (target.pendingDeletion) this.deps.registry.clearPendingDeletion(target.pendingDeletion)
+      reportStage('provider-request-completed')
     }
 
-    // Forget durable setup authority only after provider deletion and a proven app identity. Recheck
-    // after the durable write so a stale captured generation cannot erase replacement-owned state.
-    if (!this.stillOwnsTarget(appSessionId, target)) {
-      deletion.finish(target)
-      return this.deps.getSnapshot()
+    // Provider teardown has committed. Local SDK or setup cleanup failures cannot
+    // restore the writer, and retries must not delete the provider thread again.
+    const detached = attachment && this.deps.registry.detach(attachment, 'provider')
+    try {
+      attachment?.session.dispose()
+      if (!this.stillOwnsTarget(appSessionId, target)) {
+        deletion.finish(target)
+        return this.deps.getSnapshot()
+      }
+      reportStage('setup-authority-cleanup')
+      await this.deps.capabilities.forgetSetupSession?.(appSessionId)
+    } catch (error) {
+      if (detached && this.stillOwnsTarget(appSessionId, target))
+        this.publishFailedDetach(appSessionId)
+      throw error
     }
-    await this.deps.capabilities.forgetSetupSession?.(appSessionId)
     // No await occurs between this ownership check and local cleanup. A stale captured generation
     // may dispose its own provider object, but cannot erase app-keyed state owned by a replacement.
     if (!this.stillOwnsTarget(appSessionId, target)) {
@@ -147,16 +249,10 @@ class AcpSessionDeletionWorkflow {
       return this.deps.getSnapshot()
     }
 
-    this.deps.permission.clearSession(appSessionId)
-    this.deps.interactions.supersedeCurrent(appSessionId)
-    this.deps.capabilities.revokeSession(appSessionId)
+    this.releaseRuntimeResources(appSessionId)
     const removal = deletion.finish(target)
-    this.deps.promptContent.resetSession(appSessionId)
-    this.deps.releasePromptResourcesForSession(appSessionId)
-    this.deps.handoff.clearSession(appSessionId)
-    this.deps.contextUsage.deleteSession(appSessionId)
-    this.deps.projector.clearSession(appSessionId)
 
+    reportStage('runtime-cleanup-completed')
     if (removal.wasActive) {
       this.deps.pushEvent({
         kind: 'system',
@@ -170,33 +266,46 @@ class AcpSessionDeletionWorkflow {
     return this.deps.getSnapshot()
   }
 
-  private async deleteProviderSession(providerSessionId: string): Promise<void> {
-    const connection = this.deps.currentConnection()
-    if (connection && this.deps.supportsSessionDelete()) {
-      await this.requestProviderDeletion(
-        connection,
-        acp.methods.agent.session.delete,
-        providerSessionId
-      )
-    } else if (connection && this.deps.supportsSessionClose()) {
-      await this.requestProviderDeletion(
-        connection,
-        acp.methods.agent.session.close,
-        providerSessionId
-      )
-    } else {
-      await connection?.agent.notify(acp.methods.agent.session.cancel, {
-        sessionId: providerSessionId
-      })
+  private publishFailedDetach(sessionId: string, dispose?: () => void): void {
+    // Keep independent cleanup steps running without masking the original error.
+    for (const cleanup of [
+      () => this.releaseRuntimeResources(sessionId),
+      dispose,
+      this.deps.emitState
+    ]) {
+      try {
+        cleanup?.()
+      } catch (error) {
+        reportDeletion({ sessionId, phase: 'failed-deletion-cleanup' }, error)
+      }
     }
+  }
+
+  private releaseRuntimeResources(appSessionId: string): void {
+    this.deps.permission.clearSession(appSessionId)
+    this.deps.interactions.supersedeCurrent(appSessionId)
+    this.deps.capabilities.revokeSession(appSessionId)
+    this.deps.promptContent.resetSession(appSessionId)
+    this.deps.releasePromptResourcesForSession(appSessionId)
+    this.deps.handoff.clearSession(appSessionId)
+    this.deps.contextUsage.deleteSession(appSessionId)
+    this.deps.projector.clearSession(appSessionId)
   }
 
   private async requestProviderDeletion(
     connection: ClientConnection,
     method: typeof acp.methods.agent.session.delete | typeof acp.methods.agent.session.close,
-    providerSessionId: string
+    attachment: SessionDeletionTarget
   ): Promise<void> {
+    const { appSessionId, providerSessionId } = attachment
     const cancellation = new AbortController()
+    const generation = this.deps.currentGeneration()
+    const send = (): Promise<unknown> =>
+      connection.agent.request(
+        method,
+        { sessionId: providerSessionId },
+        { cancellationSignal: cancellation.signal }
+      )
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
@@ -207,11 +316,27 @@ class AcpSessionDeletionWorkflow {
     })
     try {
       await Promise.race([
-        connection.agent.request(
-          method,
-          { sessionId: providerSessionId },
-          { cancellationSignal: cancellation.signal }
-        ),
+        send().catch(async (error: unknown) => {
+          // Codex closes the thread before archiving it. Immediate unload can make that
+          // first archive miss a persisted thread. Keep both attempts under one deadline.
+          if (
+            method !== acp.methods.agent.session.delete ||
+            !isMissingCodexArchive(error, providerSessionId) ||
+            this.deps.registry.lookup(appSessionId)?.aggregate.snapshot().frameworkId !== 'codex' ||
+            cancellation.signal.aborted
+          )
+            throw error
+          await new Promise((resolve) => setTimeout(resolve, CODEX_ARCHIVE_RETRY_MS))
+          const current = this.deps.registry.lookup(appSessionId)
+          if (
+            cancellation.signal.aborted ||
+            this.deps.currentGeneration() !== generation ||
+            this.deps.currentConnection() !== connection ||
+            (current?.attachment ?? current?.pendingDeletion) !== attachment
+          )
+            throw error
+          return send()
+        }),
         timeout
       ])
     } finally {

@@ -1,16 +1,19 @@
+import { PackageWebOmissions } from './PackageWebOmissions'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, FolderPlus, GalleryVerticalEnd, PackageOpen, Plus } from 'lucide-react'
+import { ArrowLeft, FolderPlus, GalleryVerticalEnd, Plus } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import { ProjectPicker } from '@/components/ProjectPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   dialogBodyClassName,
   dialogFooterClassName,
   dialogCancelButtonClassName,
   dialogFormInputClassName
 } from '@/components/ui/dialog-chrome'
+import { packageIntroductionFilename } from '../../../shared/package-attachment'
 import { PROJECT_NAME_MAX_LENGTH } from '../../../shared/projects'
 import { useProjectStore } from '@/stores/project-store'
 import {
@@ -21,12 +24,14 @@ import {
 
 export const PackageImportSelection = ({
   operation,
+  currentProjectId,
   notice,
   error,
   onCancel,
   onContinue
 }: {
   operation: PackageOperationSnapshot
+  currentProjectId?: string
   notice?: React.ReactNode
   error?: string
   onCancel: () => void
@@ -35,7 +40,7 @@ export const PackageImportSelection = ({
   const { t } = useTranslation()
   const { projects, loadProjects, loadError, isLoaded } = useProjectStore()
   const [search, setSearch] = useState('')
-  const [selected, setSelected] = useState('')
+  const [selected, setSelected] = useState(currentProjectId ?? '')
   const [name, setName] = useState('')
   const [creatingProject, setCreatingProject] = useState(false)
   const createFormId = useId()
@@ -53,7 +58,9 @@ export const PackageImportSelection = ({
     else if (wasCreating.current) createButtonRef.current?.focus()
     wasCreating.current = creatingProject
   }, [creatingProject])
-  const available = projects.filter((project) => project.archivedAt === undefined)
+  const available = projects
+    .filter((project) => project.archivedAt === undefined)
+    .sort((a, b) => Number(b.id === currentProjectId) - Number(a.id === currentProjectId))
   const selectedProject = available.find((project) => project.id === selected)
   const destination = projects.find((project) => project.id === operation.importTarget?.projectId)
   const create = async (): Promise<void> => {
@@ -71,16 +78,16 @@ export const PackageImportSelection = ({
   return (
     <>
       <div
-        data-package-body
+        data-workflow-body
         className={`${dialogBodyClassName} min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]`}
       >
-        <div data-package-content className="space-y-4">
+        <div data-workflow-content className="space-y-4">
           {notice}
           {preview ? (
             <>
               {preview.title ? (
                 <div className="flex items-center gap-3 rounded-lg bg-muted/50 p-4">
-                  <PackageOpen className="size-6 shrink-0 text-primary" aria-hidden="true" />
+                  <SciencePackageIcon className="size-6 shrink-0 text-primary" aria-hidden="true" />
                   <div className="min-w-0 space-y-1">
                     <p className="break-words text-sm font-medium">{preview.title}</p>
                     <p className="text-xs text-muted-foreground">{t('Read-only')}</p>
@@ -127,6 +134,23 @@ export const PackageImportSelection = ({
                   </dd>
                 </div>
               </dl>
+              {preview.packageAttachments ? (
+                <p className="text-sm">
+                  {t('{{count}} attachments, {{size}}', {
+                    count: preview.packageAttachments.count,
+                    size: formatPackageBytes(preview.packageAttachments.size),
+                    defaultValue_one: '{{count}} attachment, {{size}}'
+                  })}
+                  {preview.packageAttachments.hasReadme && (
+                    <code className="ml-2">
+                      {packageIntroductionFilename(
+                        preview.packageAttachments.introductionFormat ?? 'md'
+                      )}
+                    </code>
+                  )}
+                </p>
+              ) : null}
+              <PackageWebOmissions omissions={preview.webOmissions} />
               {preview.omissions.length ? (
                 <details className="border-t border-border pt-4 text-sm">
                   <summary className="w-fit cursor-pointer rounded-sm py-1 focus-visible:outline-2 focus-visible:outline-ring">
@@ -227,10 +251,10 @@ export const PackageImportSelection = ({
             </>
           )}
           {error || localError || loadError ? (
-            <ErrorNotice
-              inline
+            <Alert
+              level="warning"
+              variant="inline"
               role="alert"
-              tone="amber"
               description={error ?? localError ?? loadError}
             />
           ) : null}

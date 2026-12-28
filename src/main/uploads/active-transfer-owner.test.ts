@@ -37,6 +37,24 @@ afterEach(async () => {
 })
 
 describe('ActiveTransferOwner staging initialization', () => {
+  it('rejects package HTML introduction staging before opening any source or writing a transfer', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-active-transfer-'))
+    const owner = new ActiveTransferOwner(storageRoot)
+    const request = { transferId: 'pkg-operation-pending', name: 'Introduction.HTML', size: 1 }
+    await expect(owner.beginTransfer(request)).rejects.toThrow(
+      'HTML introductions must be submitted as text.'
+    )
+    await expect(
+      owner.stageLocalFile({ ...request, sourcePath: join(storageRoot, 'missing.html') })
+    ).rejects.toThrow('HTML introductions must be submitted as text.')
+    expect(await readdir(storageRoot)).toEqual([])
+    await expect(
+      owner.beginTransfer({ ...request, transferId: 'chat-html' })
+    ).resolves.toMatchObject({
+      totalBytes: request.size
+    })
+  })
+
   it.each(['same size', 'grow', 'shrink', 'restored mtime'])(
     'rejects a source rewrite (%s) during local import and removes staging',
     async (change) => {

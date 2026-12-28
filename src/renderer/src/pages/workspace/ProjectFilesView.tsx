@@ -1,5 +1,6 @@
+import { PackageAttachmentList } from './PackageAttachmentList'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 // Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
 import type { TFunction } from 'i18next'
 import { ChevronDown, LayoutGrid, List, Maximize2, Minimize2, Search, X } from 'lucide-react'
@@ -10,7 +11,6 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { errorDetail } from '@/lib/error-detail'
 import { relativeTimeParts, type RelativeTimeUnit } from '@/lib/format-relative-time'
 import { cn } from '@/lib/utils'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
@@ -41,6 +41,8 @@ import {
   type ProjectFilesViewMode
 } from './project-files-presentation-owner'
 import {
+  fileLoadMessage,
+  indexWarning,
   readPersistedProjectFilesFilter,
   useProjectFileInfiniteLoad,
   useProjectFilesQueryModel
@@ -48,13 +50,6 @@ import {
 import { FILE_PAGE_SIZE, type PageState } from './use-project-files-index'
 
 type FilePageLoadMode = 'manual' | 'scroll'
-type GrantedRootMutationKind = 'change' | 'remove'
-
-type GrantedRootMutationError = {
-  kind: GrantedRootMutationKind
-  detail?: string
-  retry: () => Promise<unknown>
-}
 
 // Keeps manual pagination recognizable without the outline competing with the surrounding file tiles.
 const loadMoreButtonClassName = 'bg-bg-200 text-text-100 hover:bg-bg-300 hover:text-text-000'
@@ -124,19 +119,20 @@ const PageLoadError = ({
   message,
   onRetry
 }: {
-  message: string
+  message?: string
   onRetry: () => void
-}): React.JSX.Element => {
+}): React.JSX.Element | null => {
   const { t } = useTranslation()
-  return (
+  return message ? (
     <div className="px-4 py-3">
-      <ErrorNotice
+      <Alert
+        level="warning"
         role="alert"
         description={message}
-        primaryButton={{ label: t('Retry'), onClick: onRetry }}
+        actions={{ primary: { label: t('Retry'), onClick: onRetry } }}
       />
     </div>
-  )
+  ) : null
 }
 
 // All mode uses a compact per-section button; category mode normally scroll-loads. Both modes share
@@ -197,6 +193,7 @@ const ProjectArtifactGroupSection = ({
   title,
   timestamp,
   page,
+  searching,
   loadMode,
   manualVisibleItemLimit,
   isCollapsed,
@@ -213,6 +210,7 @@ const ProjectArtifactGroupSection = ({
   title: string
   timestamp: number | undefined
   page: PageState<ProjectFileItem> | undefined
+  searching: boolean
   loadMode: FilePageLoadMode
   manualVisibleItemLimit: number
   isCollapsed: boolean
@@ -268,9 +266,7 @@ const ProjectArtifactGroupSection = ({
               onOpenInPanel={onOpenInPanel}
             />
           ) : null}
-          {page?.error ? (
-            <PageLoadError message={page.error} onRetry={() => void loadPage()} />
-          ) : null}
+          <PageLoadError message={fileLoadMessage(t, page, searching)} onRetry={loadPage} />
           <FilePageFooter
             page={page}
             mode={effectiveLoadMode}
@@ -306,6 +302,7 @@ const ProjectFilesViewContent = ({
   const [viewMode, setViewMode] = useState<ProjectFilesViewMode>('grid')
   const openFileDialog = usePreviewWorkbenchStore((state) => state.openFileDialog)
   const fileDialogCleanupState = useRef({ version: 0 })
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const cleanupState = fileDialogCleanupState.current
@@ -345,25 +342,6 @@ const ProjectFilesViewContent = ({
   // Granted folder the local browser is scoped to; undefined means the machine itself.
   const [selectedLocalRootId, setSelectedLocalRootId] = useState<string | undefined>(undefined)
   const [grantDialogOpen, setGrantDialogOpen] = useState(false)
-  const [grantedRootMutationError, setGrantedRootMutationError] =
-    useState<GrantedRootMutationError>()
-
-  const runGrantedRootMutation = (
-    kind: GrantedRootMutationKind,
-    mutation: () => Promise<unknown>
-  ): Promise<void> => {
-    setGrantedRootMutationError(undefined)
-    return mutation().then(
-      () => undefined,
-      (error: unknown) => {
-        setGrantedRootMutationError({
-          kind,
-          detail: errorDetail(error),
-          retry: mutation
-        })
-      }
-    )
-  }
 
   // Load the granted folders once so the filter menu can list them; localFs is absent outside
   // Electron, where the section just shows the machine entry and "Add folder…" stays inert. A
@@ -514,39 +492,19 @@ const ProjectFilesViewContent = ({
   const selectedLocalRoot = selectedLocalRootId
     ? grantedRoots.find((root) => root.id === selectedLocalRootId)
     : undefined
+  const warning = indexWarning(catalogIndex, t)
   const filesExpansionLabel = isFilesExpanded ? t('Exit full screen files') : t('Expand files')
-  const grantedRootMutationErrorTitle = grantedRootMutationError
-    ? grantedRootMutationError.kind === 'change'
-      ? t('Could not change folder access.')
-      : t('Could not remove folder access.')
-    : undefined
+  useEffect(() => {
+    if (!selectedLocalRootId) return
+    return useGrantedFoldersStore.subscribe(({ roots }) => {
+      if (roots.some((root) => root.id === selectedLocalRootId)) return
+      if (isLocalMode) handleBrowseLocal()
+      else setSelectedLocalRootId(undefined)
+    })
+  }, [handleBrowseLocal, isLocalMode, selectedLocalRootId])
 
   return (
     <div data-testid="files-view" className="flex h-full min-h-0 w-full flex-col bg-bg-10">
-      {grantedRootMutationError ? (
-        <div
-          className="m-2 shrink-0 max-h-[40%] overflow-y-auto"
-          data-testid="granted-root-error-toast"
-        >
-          <ErrorNotice
-            role="alert"
-            title={grantedRootMutationErrorTitle!}
-            description={grantedRootMutationError.detail}
-            primaryButton={{
-              label: t('Retry'),
-              onClick: () =>
-                void runGrantedRootMutation(
-                  grantedRootMutationError.kind,
-                  grantedRootMutationError.retry
-                )
-            }}
-            dismissButton={{
-              label: t('Close'),
-              onClick: () => setGrantedRootMutationError(undefined)
-            }}
-          />
-        </div>
-      ) : null}
       <div
         className={cn(
           'flex shrink-0 items-center justify-between gap-3 px-4 pb-2',
@@ -573,13 +531,12 @@ const ProjectFilesViewContent = ({
             !sessionOptionsIndex.groups.isLoading &&
             !sessionOptionsIndex.groups.error
           }
-          optionsLoadError={sessionOptionsIndex.groups.error}
+          optionsLoadError={Boolean(sessionOptionsIndex.groups.error)}
           onLoadMoreOptions={() => void sessionOptionsIndex.loadMoreGroups()}
           onBrowseRemoteHost={(providerId) => setBrowseProviderId(providerId)}
           onBrowseLocal={handleBrowseLocal}
           onAddFolder={() => setGrantDialogOpen(true)}
           onSelectGrantedRoot={handleSelectGrantedRoot}
-          onGrantedRootMutation={runGrantedRootMutation}
           localMachineName={localMachineName}
           isLocalSelected={isLocalMode}
           selectedLocalRootId={selectedLocalRoot?.id}
@@ -662,6 +619,7 @@ const ProjectFilesViewContent = ({
               aria-hidden="true"
             />
             <Input
+              ref={searchInputRef}
               type="search"
               aria-label={t('Search project files')}
               placeholder={t('Search artifacts...')}
@@ -679,9 +637,13 @@ const ProjectFilesViewContent = ({
                       variant="ghost"
                       size="icon-xs"
                       aria-label={t('Clear file search')}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 text-text-100 hover:bg-bg-200 hover:text-text-100"
+                      className="absolute inset-y-0 right-1 my-auto text-text-100 hover:bg-bg-200 hover:text-text-100"
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        // Restore focus before clearing unmounts this keyboard target.
+                        searchInputRef.current?.focus()
+                        setSearchQuery('')
+                      }}
                     >
                       <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
                     </Button>
@@ -702,32 +664,31 @@ const ProjectFilesViewContent = ({
           onEntryCountChange={setLocalEntryCount}
           requestedPath={localRequestedPath}
         />
+      ) : effectiveFilterId === 'package-attachments' ? (
+        <PackageAttachmentList {...queryModel.packageAttachments} />
       ) : (
         <div data-testid="project-files-scroll" className="min-h-0 flex-1 overflow-y-auto pb-4">
-          {!catalogIndex.overview.isIndexComplete ? (
+          {warning ? (
             <div className="mx-4 mb-2 flex items-center justify-between gap-3 border-l-2 border-status-warning-foreground/30 dark:border-status-warning-dark-foreground/30 px-3 py-2 text-[11px] text-text-200">
-              <span className="min-w-0 flex-1">
-                {catalogIndex.repairError ?? t('Some files could not be indexed yet.')}
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                aria-label={t('Retry indexing project files')}
-                disabled={catalogIndex.isRepairing}
-                onClick={() => void catalogIndex.repairIndex()}
-              >
-                {t(catalogIndex.isRepairing ? 'Retrying...' : 'Retry')}
-              </Button>
+              <span className="min-w-0 flex-1">{warning.message}</span>
+              {warning.button && (
+                <Button type="button" variant="outline" size="xs" {...warning.button} />
+              )}
             </div>
           ) : null}
-
-          {catalogIndex.overviewError ? (
-            <PageLoadError message={catalogIndex.overviewError} onRetry={catalogIndex.reload} />
-          ) : null}
-
-          {isSearchActive && isAllFilter && index.overviewError ? (
-            <PageLoadError message={index.overviewError} onRetry={index.reload} />
+          <PageLoadError
+            message={
+              warning?.checkingStatus
+                ? undefined
+                : fileLoadMessage(t, { error: catalogIndex.overviewError })
+            }
+            onRetry={catalogIndex.reloadOverview}
+          />
+          {isSearchActive && isAllFilter ? (
+            <PageLoadError
+              message={fileLoadMessage(t, { error: index.overviewError }, true)}
+              onRetry={index.reloadOverview}
+            />
           ) : null}
 
           {hasLoadedInitialPages &&
@@ -737,8 +698,10 @@ const ProjectFilesViewContent = ({
             <ProjectFilesEmptyState
               query={isSearchActive ? debouncedSearchQuery : undefined}
               onAction={() => {
-                if (isSearchActive) setSearchQuery('')
-                else {
+                if (isSearchActive) {
+                  searchInputRef.current?.focus()
+                  setSearchQuery('')
+                } else {
                   setToolItemExpanded(null)
                   requestAnimationFrame(() =>
                     window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
@@ -774,12 +737,10 @@ const ProjectFilesViewContent = ({
                     data-testid="upload-page-sentinel"
                     className="h-px"
                   />
-                  {index.uploads.error ? (
-                    <PageLoadError
-                      message={index.uploads.error}
-                      onRetry={() => void index.loadMoreUploads()}
-                    />
-                  ) : null}
+                  <PageLoadError
+                    message={fileLoadMessage(t, index.uploads, isSearchActive)}
+                    onRetry={index.loadMoreUploads}
+                  />
                   <FilePageFooter
                     page={index.uploads}
                     mode={isAllFilter || !supportsIntersectionObserver ? 'manual' : 'scroll'}
@@ -801,10 +762,10 @@ const ProjectFilesViewContent = ({
             </section>
           ) : null}
 
-          {isAllFilter && index.groups.error ? (
+          {isAllFilter ? (
             <PageLoadError
-              message={index.groups.error}
-              onRetry={() => void index.loadMoreGroups()}
+              message={fileLoadMessage(t, index.groups, isSearchActive)}
+              onRetry={index.loadMoreGroups}
             />
           ) : null}
 
@@ -822,6 +783,7 @@ const ProjectFilesViewContent = ({
                   title={getArtifactGroupTitle(group)}
                   timestamp={sessionById.get(group.sessionId)?.updatedAt}
                   page={index.artifactsBySession[group.sessionId]}
+                  searching={isSearchActive}
                   loadMode={isAllFilter ? 'manual' : 'scroll'}
                   manualVisibleItemLimit={
                     allVisibleItemLimits[`session:${group.sessionId}`] ?? FILE_PAGE_SIZE
@@ -876,7 +838,7 @@ const ProjectFilesViewContent = ({
       <GrantFolderAccessDialog
         open={grantDialogOpen}
         onOpenChange={setGrantDialogOpen}
-        onGranted={handleSelectGrantedRoot}
+        onGranted={({ root }) => handleSelectGrantedRoot(root)}
       />
     </div>
   )

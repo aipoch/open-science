@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { ActionMenuTarget, useActionMenu } from '@/components/action-menu'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -35,6 +35,7 @@ export function JournalColumnHeader({
   icon: Icon,
   direction,
   disabled,
+  readOnly = false,
   onSort,
   field,
   onSave,
@@ -45,6 +46,7 @@ export function JournalColumnHeader({
   icon: LucideIcon
   direction?: 'ascending' | 'descending'
   disabled: boolean
+  readOnly?: boolean
   onSort: (descending: boolean) => void
   field: JournalField
   onSave: (field: JournalField) => Promise<string | undefined>
@@ -53,6 +55,7 @@ export function JournalColumnHeader({
   const { t } = useTranslation()
   const { openMenu } = useActionMenu()
   const nameId = useId()
+  const formId = useId()
   const [draft, setDraft] = useState<JournalField>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -67,7 +70,7 @@ export function JournalColumnHeader({
     multiSelect: t('Multiple choices')
   }
   const save = async (): Promise<void> => {
-    if (!draft || saving || !draft.label.trim()) return
+    if (readOnly || !draft || saving || !draft.label.trim()) return
     setSaving(true)
     try {
       const message = await saveSnapshot.current({ ...draft, label: draft.label.trim() })
@@ -84,7 +87,7 @@ export function JournalColumnHeader({
     direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
   return (
     <Popover
-      open={Boolean(draft)}
+      open={!readOnly && Boolean(draft)}
       onOpenChange={(open) => {
         if (!open && !saving) setDraft(undefined)
       }}
@@ -114,6 +117,7 @@ export function JournalColumnHeader({
           ]}
           bindings={{
             edit: {
+              hidden: readOnly,
               disabled,
               execute: () => {
                 editingRequested.current = true
@@ -122,7 +126,7 @@ export function JournalColumnHeader({
                 saveSnapshot.current = onSave
               }
             },
-            hide: { disabled, execute: onHide },
+            hide: { hidden: readOnly, disabled, execute: onHide },
             ascending: { disabled, execute: () => onSort(false) },
             descending: { disabled, execute: () => onSort(true) }
           }}
@@ -166,9 +170,40 @@ export function JournalColumnHeader({
           </div>
         </ActionMenuTarget>
       </PopoverAnchor>
-      <PopoverContent
+      <PopoverPanel
         align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] space-y-4 rounded-xl border border-border bg-card p-4 text-sm text-foreground shadow-dialog"
+        className="w-80 max-w-[calc(100vw-2rem)]"
+        bodyClassName="p-4 text-sm"
+        footer={
+          draft && (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => setDraft(undefined)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                size="xs"
+                form={formId}
+                type="submit"
+                disabled={saving || !draft.label.trim()}
+                aria-busy={saving}
+              >
+                {saving ? (
+                  <LoaderCircle
+                    className="size-4 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                {saving ? t('Saving…') : t('Save')}
+              </Button>
+            </>
+          )
+        }
         aria-label={t('Edit column')}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -178,6 +213,7 @@ export function JournalColumnHeader({
       >
         {draft ? (
           <form
+            id={formId}
             className="space-y-4"
             onSubmit={(event) => {
               event.preventDefault()
@@ -235,28 +271,9 @@ export function JournalColumnHeader({
                 {error}
               </p>
             ) : null}
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={saving}
-                onClick={() => setDraft(undefined)}
-              >
-                {t('Cancel')}
-              </Button>
-              <Button type="submit" disabled={saving || !draft.label.trim()} aria-busy={saving}>
-                {saving ? (
-                  <LoaderCircle
-                    className="size-4 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : null}
-                {saving ? t('Saving…') : t('Save')}
-              </Button>
-            </div>
           </form>
         ) : null}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

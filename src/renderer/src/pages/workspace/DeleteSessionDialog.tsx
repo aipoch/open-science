@@ -15,6 +15,7 @@ import {
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
+import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
 
 type DeleteSessionDialogProps = {
@@ -22,13 +23,13 @@ type DeleteSessionDialogProps = {
   projectName?: string
   canDelete: boolean
   isDeleting?: boolean
-  error?: 'runtime' | 'persistence' | 'unknown'
+  error?: 'runtime' | 'detached' | 'persistence' | 'unknown'
   onCancel: () => void
   onConfirmDelete: () => void
 }
 
 const deleteDialogConfirmButtonClassName =
-  'border-transparent bg-danger-000 text-white hover:bg-danger-000/90 hover:text-white'
+  'border-transparent bg-danger-000 text-danger-foreground hover:bg-danger-000/90 hover:text-danger-foreground'
 
 // Destructive deletion requires confirmation before the session is removed from memory.
 const DeleteSessionDialog = ({
@@ -41,7 +42,30 @@ const DeleteSessionDialog = ({
   onConfirmDelete
 }: DeleteSessionDialogProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const errorMessage =
+    error &&
+    {
+      unknown: t('Could not confirm the deletion result. Please try again.'),
+      persistence: t(
+        "The agent was stopped, but Open-Science couldn't delete the saved Session. The Session, draft, and attachments were kept. Please try again."
+      ),
+      detached: t(
+        'The Session was not deleted. Your messages are still available. You can retry or cancel.'
+      ),
+      runtime: t(
+        "Open-Science couldn't stop the agent for this Session. The Session was not deleted. Please try again."
+      )
+    }[error]
   const dialogSession = useRetainedDialogValue(session)
+  const childCount = useSessionStore((state) =>
+    dialogSession
+      ? state.sessions.filter(
+          (child) =>
+            child.parentSessionId === dialogSession.id &&
+            child.projectId === dialogSession.projectId
+        ).length
+      : 0
+  )
   const dialogProjectName = useRetainedDialogValue(session ? (projectName ?? '') : undefined)
 
   return (
@@ -92,6 +116,18 @@ const DeleteSessionDialog = ({
                       'This will permanently delete "{{title}}". Artifacts created in this session will remain in the project. Messages and execution evidence attached to those Artifacts will remain available in Provenance. Files in its working folder are not deleted. This action cannot be undone.',
                       { title: dialogSession?.title ?? '' }
                     )}
+                {childCount > 0 && (
+                  <p className="mt-2">
+                    {t(
+                      '{{count}} child discussions will become ordinary conversations. Their messages and references will be kept.',
+                      {
+                        count: childCount,
+                        defaultValue_one:
+                          '{{count}} child discussion will become an ordinary conversation. Its messages and references will be kept.'
+                      }
+                    )}
+                  </p>
+                )}
                 {dialogSession?.packageOrigin || dialogSession?.id.startsWith('import-') ? (
                   <p className="mt-2">
                     {t(
@@ -108,15 +144,7 @@ const DeleteSessionDialog = ({
             ) : null}
             {error ? (
               <p className="mt-3 text-sm text-destructive" role="alert">
-                {error === 'unknown'
-                  ? t('Could not confirm the deletion result. Please try again.')
-                  : error === 'persistence'
-                    ? t(
-                        "The agent was stopped, but Open-Science couldn't delete the saved Session. The Session, draft, and attachments were kept. Please try again."
-                      )
-                    : t(
-                        "Open-Science couldn't stop the agent for this Session. The Session was not deleted. Please try again."
-                      )}
+                {errorMessage}
               </p>
             ) : null}
           </div>

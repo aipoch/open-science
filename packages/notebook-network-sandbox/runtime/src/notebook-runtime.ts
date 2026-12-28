@@ -1,6 +1,6 @@
 import { NETWORK_APPROVAL_REQUIRED, NETWORK_POLICY_BLOCKED } from './gateway/recovery-context.js'
 import { constants } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { access, mkdir } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 
@@ -27,11 +27,14 @@ import {
   installWindowsAppContainer,
   setWindowsRuntimeAccess as setWindowsRuntimeAccessImpl,
   getWindowsRuntimeAccess as getWindowsRuntimeAccessImpl,
+  preflightWindowsFilesystem as preflightWindowsFilesystemImpl,
   readAppContainerStatus,
   removeWindowsAppContainer,
   windowsLaunch,
   windowsSupervisedLaunch,
   windowsStandardLaunch,
+  type WindowsAclPreflightRequest,
+  type WindowsAclPreflightResult,
   type WindowsShell,
   type WindowsRuntimeVerification
 } from './platform/windows-appcontainer.js'
@@ -45,6 +48,8 @@ import {
 type SandboxDependencyCheck = Readonly<{ warnings: string[]; errors: string[] }>
 
 type NetworkRuntimeConfig = Readonly<{
+  mode?: 'relaxed' | 'strict'
+  strictWhitelist?: readonly import('../../src/network-address.js').StrictNetworkRule[]
   trustedPrivateDestinations?: readonly TrustedPrivateDestination[]
   allowedDomains: readonly string[]
   askDomains?: readonly string[]
@@ -58,6 +63,10 @@ type NetworkRuntimeConfig = Readonly<{
 }>
 
 type NetworkAskCallback = (request: {
+  protocol?: 'http' | 'https'
+  addresses?: readonly string[]
+  reason?: string
+  policyAllowed?: boolean
   host: string
   port: number
   commandId?: string
@@ -101,6 +110,7 @@ const cleanupComplete = (result: SandboxCleanupResult): boolean =>
 
 type NetworkWrapRequest = Readonly<{
   target?: NotebookSandboxTarget
+  windowsProcessKind?: 'shell' | 'kernel'
   command: string
   executable?: string
   args?: readonly string[]
@@ -122,9 +132,12 @@ type NetworkWrapRequest = Readonly<{
 }>
 
 type RuntimeContext = {
+  windowsShell?: boolean
+  appContainerTrustFile?: boolean
   filesystem: FilesystemLayout
   gateway?: CommandGateway
   releasePlatform?: (reason: SandboxCleanupReason) => Promise<boolean | void | SandboxCleanupResult>
+  releaseProcessTreeProof?: () => Promise<void>
   platformOwnsProcesses?: boolean
   independentCommandAdmission?: boolean
   executionActive: boolean
@@ -138,7 +151,7 @@ let approval: NetworkAskCallback | undefined
 let destinationPolicy: DestinationPolicy | undefined
 let windowsProtectedGatewayPort: number | undefined
 const commandContexts = new Map<string, RuntimeContext>()
-const finishing = new Set<Promise<unknown>>()
+const finishing = new Map<Promise<unknown>, RuntimeContext>()
 const violations = new ViolationLog()
 // Settings mutations and the final spawn check run in this owner process. A revision change
 // invalidates prepared R launches, including a cancelled/failed mutation (the state may have changed).
@@ -171,6 +184,8 @@ const parentSettings = (config: NetworkRuntimeConfig): ParentProxySettings | und
 
 const buildPolicy = (config: NetworkRuntimeConfig): DestinationPolicy =>
   new DestinationPolicy({
+    mode: config.mode,
+    strictWhitelist: config.strictWhitelist,
     trustedPrivateDestinations: config.trustedPrivateDestinations,
     allowedDomains: config.allowedDomains,
     askDomains: config.askDomains,
@@ -183,7 +198,8 @@ const decide = async (
   host: string,
   port: number,
   purpose: 'probe' | 'block' = 'block',
-  connectionAlive?: () => boolean
+  connectionAlive?: () => boolean,
+  protocol: 'http' | 'https' = 'https'
 ): Promise<GatewayDecision> => {
   const context = commandContexts.get(commandId)
   const epoch = context?.epoch
@@ -199,9 +215,10 @@ const decide = async (
     violations.record(commandId, `deny network-outbound ${host}:${port} (policy unavailable)`)
     return { allowed: false, message: NETWORK_POLICY_BLOCKED }
   }
-  const verdict = await policy.inspect(host, port)
+  const verdict = await policy.inspect(host, port, protocol)
   if (!current()) return expired
-  if (verdict.kind === 'allow') return { allowed: true, address: verdict.address }
+  if (verdict.kind === 'allow' && !verdict.addresses)
+    return { allowed: true, address: verdict.address }
   if (verdict.kind === 'deny') {
     violations.record(commandId, `deny network-outbound ${host}:${port} (${verdict.reason})`)
     return {
@@ -213,7 +230,15 @@ const decide = async (
   try {
     allowed =
       (await approval?.({
-        host: verdict.host,
+        protocol,
+        host: verdict.host ?? host,
+        ...(verdict.addresses
+          ? {
+              addresses: verdict.addresses,
+              policyAllowed: verdict.kind === 'allow',
+              reason: verdict.kind === 'ask' ? verdict.reason : undefined
+            }
+          : {}),
         port,
         commandId,
         purpose,
@@ -225,8 +250,12 @@ const decide = async (
   if (!current()) return expired
   if (allowed) return { allowed: true, address: verdict.address }
   if (purpose === 'probe')
-    return { allowed: false, source: verdict.source, address: verdict.address }
-  violations.record(commandId, `deny network-outbound ${verdict.host}:${port} (not approved)`)
+    return {
+      allowed: false,
+      source: verdict.kind === 'ask' ? verdict.source : 'explicit',
+      address: verdict.address
+    }
+  violations.record(commandId, `deny network-outbound ${host}:${port} (not approved)`)
   return {
     allowed: false,
     message: NETWORK_APPROVAL_REQUIRED
@@ -271,12 +300,25 @@ const wrap = async (
 ): Promise<{
   argv: string[]
   env: NodeJS.ProcessEnv
+  processTreeProof?: Readonly<{
+    path: string
+    token: string
+    requestPath: string
+  }>
+  restrictFolderWrites?: (path: string) => Promise<boolean>
   confirmProcessTreeTermination?: () => Promise<boolean>
   requestProcessTreeTermination?: () => Promise<boolean>
   confirmProcessState?: () => Promise<SandboxProcessState>
   beginSpawn?: () => Readonly<{ started: () => void; notStarted: () => void }>
+  memoryProbe?: import('./platform/wsl2-isolation.js').Wsl2Launch['memoryProbe']
 }> => {
-  if (finishing.size > 0) await Promise.allSettled([...finishing])
+  if (finishing.size > 0) {
+    // Windows Jobs and gateway credentials belong to one command, even on a shared listener.
+    const pending = [...finishing]
+      .filter(([, context]) => !(request.windowsProcessKind === 'kernel' && context.windowsShell))
+      .map(([task]) => task)
+    await Promise.allSettled(pending)
+  }
   const config = runtimeConfig
   if (!config) throw new Error('Notebook process runtime is not initialized.')
   const target = request.target ?? { kind: 'native' }
@@ -296,8 +338,8 @@ const wrap = async (
       throw new Error('Notebook WSL2 sandbox target requires a Windows host.')
     }
     const gateway = await CommandGateway.open({
-      decide: (host, port, purpose, canResume) =>
-        decide(request.commandId, host, port, purpose, canResume),
+      decide: (host, port, purpose, canResume, protocol) =>
+        decide(request.commandId, host, port, purpose, canResume, protocol),
       credentials,
       ...(request.localRpcSocketPath ? { localRpcSocketPath: request.localRpcSocketPath } : {}),
       parentProxy: parentSettings(config)
@@ -332,7 +374,12 @@ const wrap = async (
         executionActive: false,
         epoch: 0
       })
-      return { argv: launch.argv, env: launch.env, beginSpawn: launch.beginSpawn }
+      return {
+        argv: launch.argv,
+        env: launch.env,
+        beginSpawn: launch.beginSpawn,
+        memoryProbe: launch.memoryProbe
+      }
     } catch (error) {
       if (commandContexts.has(request.commandId)) {
         const cleanup = await cleanupAfterCommand(request.commandId, 'spawn-failed', {
@@ -367,6 +414,7 @@ const wrap = async (
   const env = { ...request.env, ...(trustBundle ? clientTrustEnvironment(trustBundle.path) : {}) }
   let gateway: CommandGateway | undefined
   const context: RuntimeContext = {
+    windowsShell: request.windowsProcessKind === 'shell',
     filesystem,
     executionActive: false,
     epoch: 0,
@@ -393,6 +441,9 @@ const wrap = async (
     const credentials = {
       username: `notebook-${request.commandId}`,
       password: randomBytes(32).toString('base64url')
+    }
+    if (process.platform === 'win32' && config.windowsOwnershipRoot) {
+      await mkdir(config.windowsOwnershipRoot, { recursive: true, mode: 0o700 })
     }
     let assertWindowsSpawnAdmission: (() => void) | undefined
     let windowsGatewayPort = windowsProtectedGatewayPort
@@ -437,8 +488,8 @@ const wrap = async (
       }
     }
     gateway = await CommandGateway.open({
-      decide: (host, port, purpose, canResume) =>
-        decide(request.commandId, host, port, purpose, canResume),
+      decide: (host, port, purpose, canResume, protocol) =>
+        decide(request.commandId, host, port, purpose, canResume, protocol),
       ...(certificateAuthority
         ? {
             inspection: {
@@ -519,25 +570,31 @@ const wrap = async (
       // Standard mode has no AppContainer, but opted-in process trees still need reliable
       // process-tree ownership so a normal leader exit cannot poison the next cleanup attempt.
       if (!windowsGatewayPort && request.superviseProcessTree) {
+        const launch = windowsSupervisedLaunch({
+          ...launchRequest,
+          cwd: request.cwd,
+          hostPath: config.windowsHostPath,
+          ownershipRoot: config.windowsOwnershipRoot
+        })
+        context.releaseProcessTreeProof = launch.releaseProcessTreeProof
         return {
-          ...windowsSupervisedLaunch({
-            ...launchRequest,
-            cwd: request.cwd,
-            hostPath: config.windowsHostPath
-          }),
+          ...launch,
           ...spawnAdmission
         }
       }
       if (!windowsGatewayPort) return { ...windowsStandardLaunch(launchRequest), ...spawnAdmission }
+      const launch = windowsLaunch({
+        ...launchRequest,
+        cwd: request.cwd,
+        filesystem,
+        hostPath: config.windowsHostPath,
+        installationId: config.installationId,
+        ownershipRoot: config.windowsOwnershipRoot
+      })
+      context.appContainerTrustFile = Boolean(trustBundle)
+      context.releaseProcessTreeProof = launch.releaseProcessTreeProof
       return {
-        ...windowsLaunch({
-          ...launchRequest,
-          cwd: request.cwd,
-          filesystem,
-          hostPath: config.windowsHostPath,
-          installationId: config.installationId,
-          ownershipRoot: config.windowsOwnershipRoot
-        }),
+        ...launch,
         ...spawnAdmission
       }
     }
@@ -567,10 +624,16 @@ const closeContext = async (
   context.executionActive = false
   context.epoch += 1
   context.certificateAuthority?.dispose()
+  // The native owner rebuilds ACLs for every active lease on each launch. Removing a
+  // live Shell's read-only trust file would break that rebuild for unrelated kernels.
+  const retainTrustFile =
+    context.windowsShell &&
+    context.appContainerTrustFile &&
+    processStateForOutcome(processOutcome) === 'termination-unknown'
   const [network, temporaryResources, trustBundle] = await Promise.allSettled([
     context.gateway?.close(),
     context.releasePlatform?.(reason),
-    context.trustBundle?.cleanup()
+    retainTrustFile ? undefined : context.trustBundle?.cleanup()
   ])
   const platformResult =
     temporaryResources.status === 'fulfilled' ? temporaryResources.value : false
@@ -584,9 +647,15 @@ const closeContext = async (
         }
   const processState =
     platformCleanup.processState ??
+    processOutcome.processState ??
     (context.platformOwnsProcesses && platformCleanup.processesTerminated
-      ? (processOutcome.processState ?? 'started-and-reaped')
-      : processOutcome.processState)
+      ? 'started-and-reaped'
+      : context.releaseProcessTreeProof && processOutcome.processesTerminated
+        ? 'started-and-reaped'
+        : undefined)
+  const [processTreeProof] = await Promise.allSettled([
+    processState !== 'termination-unknown' ? context.releaseProcessTreeProof?.() : undefined
+  ])
   const callerProcessesTerminated = processStateForOutcome(processOutcome) !== 'termination-unknown'
   const processesTerminated = context.platformOwnsProcesses
     ? platformCleanup.processesTerminated
@@ -596,12 +665,16 @@ const closeContext = async (
     ...(processState !== undefined ? { processState } : {}),
     networkClosed: network.status === 'fulfilled' && platformCleanup.networkClosed,
     temporaryResourcesRemoved:
-      platformCleanup.temporaryResourcesRemoved && trustBundle.status === 'fulfilled',
+      !retainTrustFile &&
+      platformCleanup.temporaryResourcesRemoved &&
+      trustBundle.status === 'fulfilled' &&
+      processTreeProof.status === 'fulfilled',
     ...(context.independentCommandAdmission &&
     network.status === 'fulfilled' &&
     platformCleanup.networkClosed &&
     platformCleanup.temporaryResourcesRemoved &&
-    trustBundle.status === 'fulfilled'
+    trustBundle.status === 'fulfilled' &&
+    processTreeProof.status === 'fulfilled'
       ? { admission: 'independent-command-allowed' as const }
       : {})
   }
@@ -630,7 +703,7 @@ const cleanupAfterCommand = async (
       return result
     })
     .finally(() => finishing.delete(task))
-  finishing.add(task)
+  finishing.set(task, context)
   return task
 }
 
@@ -656,7 +729,7 @@ const updateConfig = (config: NetworkRuntimeConfig): void => {
 const reset = async (): Promise<void> => {
   const active = [...commandContexts.entries()]
   await Promise.all([
-    ...finishing,
+    ...finishing.keys(),
     ...active.map(([id, context]) =>
       closeContext(context, 'cancel', { processesTerminated: false }).then((result) => {
         const complete = context.platformOwnsProcesses
@@ -754,6 +827,19 @@ const setWindowsRuntimeAccess = (
     )
   )
 
+const preflightWindowsFilesystem = (
+  config: NetworkRuntimeConfig,
+  request: WindowsAclPreflightRequest,
+  signal?: AbortSignal
+): Promise<WindowsAclPreflightResult> =>
+  preflightWindowsFilesystemImpl(
+    config.windowsHostPath,
+    config.installationId,
+    config.windowsOwnershipRoot,
+    request,
+    signal
+  )
+
 const NotebookNetworkRuntime = {
   initialize,
   wrap,
@@ -778,6 +864,7 @@ const NotebookNetworkRuntime = {
   resetCommandConnections,
   cleanupAfterCommand,
   refreshWindowsProtection,
+  preflightWindowsFilesystem,
   reset
 } as const
 
@@ -787,6 +874,7 @@ export {
   removeWindows,
   setWindowsRuntimeAccess,
   getWindowsRuntimeAccess,
+  preflightWindowsFilesystem,
   isWindowsProtectionConfigured,
   statusForPlatform
 }
@@ -796,5 +884,7 @@ export type {
   NetworkWrapRequest,
   SandboxDependencyCheck,
   WindowsShell,
+  WindowsAclPreflightRequest,
+  WindowsAclPreflightResult,
   WindowsRuntimeVerification
 }

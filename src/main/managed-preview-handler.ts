@@ -1,24 +1,28 @@
+import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
 import { open } from 'node:fs/promises'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../shared/preview-resources'
 import type { ManagedPreviewResources } from './managed-preview-resources'
 
 // Render self-contained HTML while denying network access, navigation, forms, and embedded objects.
-const HTML_PREVIEW_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline' blob: data:",
-  "style-src 'unsafe-inline'",
-  'img-src data: blob:',
-  'font-src data:',
-  'media-src data: blob:',
-  'worker-src blob:',
-  "connect-src 'none'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'"
-].join('; ')
+const htmlPreviewPolicy = (introduction: boolean): string =>
+  [
+    "default-src 'none'",
+    "script-src 'unsafe-inline' blob: data:",
+    introduction ? "style-src 'unsafe-inline' blob:" : "style-src 'unsafe-inline'",
+    'img-src data: blob:',
+    introduction ? 'font-src data: blob:' : 'font-src data:',
+    'media-src data: blob:',
+    introduction ? "worker-src 'none'" : 'worker-src blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'"
+  ].join('; ')
 
 type FetchManagedFile = (filePath: string, request: Request) => Promise<Response>
 type ManagedPreviewProtocolOptions = {
+  isolatedDesktopOrigin?: boolean
   isResourceAllowed?: (resourceId: string) => boolean
 }
 
@@ -71,12 +75,15 @@ const createStrictFileResponse = async (
   >,
   request: Request
 ): Promise<Response> => {
+  const signal = resource.signal
+    ? AbortSignal.any([resource.signal, request.signal])
+    : request.signal
   let closed = false
   let onAbort: (() => void) | undefined
   const closeHandle = async (): Promise<void> => {
     if (closed) return
     closed = true
-    if (onAbort) request.signal.removeEventListener('abort', onAbort)
+    if (onAbort) signal.removeEventListener('abort', onAbort)
     await resource.fileHandle.close()
   }
   let canceled = false
@@ -114,19 +121,17 @@ const createStrictFileResponse = async (
       start: (controller) => {
         // An abandoned response may never be consumed or receive a stream cancel callback.
         onAbort = () => {
-          controller.error(
-            request.signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
-          )
+          controller.error(signal.reason ?? new DOMException('Preview read aborted', 'AbortError'))
           void cancelReading().catch(() => undefined)
         }
-        request.signal.addEventListener('abort', onAbort, { once: true })
-        if (request.signal.aborted) onAbort()
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (signal.aborted) onAbort()
       },
       pull: (controller) => {
         reading = (async () => {
           try {
-            if (request.signal.aborted) {
-              throw request.signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
+            if (signal.aborted) {
+              throw signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
             }
             const length = Math.min(64 * 1024, range.end - position + 1)
             const buffer = new Uint8Array(length)
@@ -175,15 +180,17 @@ const createManagedPreviewProtocolHandler = (
   resources: ManagedPreviewResources,
   fetchFile: FetchManagedFile = fetchManagedFile,
   options: ManagedPreviewProtocolOptions = {}
-): ((request: Request) => Promise<Response>) => {
-  return async (request) => {
+): ((request: Request, remote?: boolean) => Promise<Response>) => {
+  return async (request, remote) => {
     let fileResponse: Response | undefined
     try {
       const url = new URL(request.url)
       if (options.isResourceAllowed && !options.isResourceAllowed(url.hostname)) {
         throw new Error('Managed preview resource is not assigned to this session.')
       }
-      const resource = await resources.resolveProtocolResource(url.hostname)
+      const resource = remote
+        ? await resources.resolveProtocolResource(url.hostname, true)
+        : await resources.resolveProtocolResource(url.hostname)
       fileResponse =
         'fileHandle' in resource
           ? await createStrictFileResponse(resource, request)
@@ -191,13 +198,36 @@ const createManagedPreviewProtocolHandler = (
       const headers = new Headers(fileResponse.headers)
 
       // Preserve the streaming body and byte-range status while enforcing app-owned headers.
+      headers.delete(scenePreviewHeader)
       headers.set('content-type', resource.mimeType)
+      if ('introductionDownload' in resource && resource.introductionDownload)
+        headers.set('content-disposition', 'attachment; filename="introduction.html"')
       headers.set('cache-control', 'no-store')
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')
-      if (resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html') {
-        headers.set('content-security-policy', HTML_PREVIEW_CSP)
-      }
+      const sandbox =
+        !options.isolatedDesktopOrigin ||
+        ('sandboxedAttachment' in resource && resource.sandboxedAttachment)
+      const html = resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'
+      if (html) {
+        const introduction = 'draftFrame' in resource && !!resource.draftFrame
+        const policy = resource.sceneFilmPlayer
+          ? scenePlayerPolicy
+          : htmlPreviewPolicy(introduction)
+        if (introduction) {
+          headers.set('referrer-policy', 'no-referrer')
+          headers.set('x-dns-prefetch-control', 'off')
+          headers.set('connection-allowlist', '()')
+        }
+        headers.set(
+          'content-security-policy',
+          sandbox ? policy + '; sandbox allow-scripts' : policy
+        )
+        // The HTTP sandbox also isolates direct visits. The desktop proxy translates this marker
+        // only when serving the verified bytes on their dedicated custom-protocol origin.
+        if (resource.sceneFilmPlayer && !options.isolatedDesktopOrigin)
+          headers.set(scenePreviewHeader, '1')
+      } else if (sandbox) headers.set('content-security-policy', "default-src 'none'; sandbox")
 
       return new Response(fileResponse.body, {
         status: fileResponse.status,

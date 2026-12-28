@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { nativeCompleteAxisFigure } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-complete-axis-ownership.mjs')).href
+  pathToFileURL(resolve('resources/figure/complete-axis-ownership.mjs')).href
 )
 type Input = ReturnType<typeof JSON.parse>
 const input = (): Input => {
@@ -245,7 +245,7 @@ it('keeps the complete triangular native array while removing the upper prose ba
 })
 
 const { nativeCompletedAxisPanels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-complete-axis-ownership.mjs')).href
+  pathToFileURL(resolve('resources/figure/complete-axis-ownership.mjs')).href
 )
 function axisPlate(triangle = false): Input {
   const caption = triangle

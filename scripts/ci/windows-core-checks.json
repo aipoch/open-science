@@ -17,9 +17,9 @@
   },
   "windows_runtime": {
     "tests": [
+      "scripts/electron-app-fixture.test.ts",
       "scripts/windows-dev-notebook-host.integration.test.ts",
       "scripts/ci/run-windows-browser-diagnostics.test.ts",
-      "scripts/electron-app-fixture.test.ts",
       "scripts/windows-updater-certification.test.ts",
       "build/packaging.test.ts",
       "scripts/windows-update-handoff-uninstall.test.ts",
@@ -38,13 +38,28 @@
       "src/main/update/installation-reboot-recovery.test.ts",
       "src/main/delegation/acp-execution.test.ts",
       "src/main/delegation/production-framework-runtime.test.ts",
+      "src/main/settings/codex-harness-auth.test.ts",
       "src/main/acp/specialist-switch-recovery.integration.test.ts",
       "src/main/file-save.test.ts",
       "src/main/bounded-file-io.test.ts",
+      "src/main/storage/notebook-cache-maintenance.test.ts",
+      "src/main/notebook/notebook-workload-cache.test.ts",
+      "src/main/update/post-update-reclamation.test.ts",
+      "src/main/storage/usage.test.ts",
+      "src/main/artifacts/repository.rollback.test.ts",
+      "src/main/managed-file-versions/version-file-operator.test.ts",
+      "src/main/user-file-publisher.test.ts",
+      "src/main/database/storage-maintenance.test.ts",
       "src/main/managed-preview-resources.test.ts",
       "src/main/managed-preview-ipc.test.ts",
       "src/main/managed-preview-protocol.test.ts",
       "src/main/notebook/file-evidence-publication.integration.test.ts",
+      "src/main/notebook/resource-release.windows.integration.test.ts",
+      "src/main/notebook/memory-admission.windows.integration.test.ts",
+      "src/main/notebook/python-lifecycle.windows.integration.test.ts",
+      "src/main/composition/session-package-lifecycle.integration.test.ts",
+      "src/main/notebook/host-mcp.integration.test.ts",
+      "src/main/notebook/host-compute.integration.test.ts",
       "src/main/compute/compute-submission-evidence-recovery.integration.test.ts",
       "packages/specialists/src/repository.test.ts",
       "packages/environment/src/micromamba-cache-powershell.test.ts",
@@ -54,6 +69,9 @@
       "src/main/desktop-runtime-recovery.test.ts",
       "src/main/desktop-runtime-stop-deadline.integration.test.ts",
       "src/main/update/installation-occupancy.test.ts",
+      "src/main/update/installation-file-occupancy.integration.test.ts",
+      "src/main/update/windows-recovery-identity.integration.test.ts",
+      "src/main/update/windows-signature-verification.test.ts",
       "src/main/verified-service-stop.test.ts",
       "packages/open-science/runtime-control.test.ts",
       "src/main/local-service-stop-intent.integration.test.ts"
@@ -97,7 +115,10 @@
     "paths": ["src/main/notebook/"]
   },
   "windows_sandbox": {
-    "tests": ["packages/notebook-network-sandbox/src/windows-notebook-runtime.integration.test.ts"],
+    "tests": [
+      "packages/notebook-network-sandbox/src/windows-notebook-runtime.integration.test.ts",
+      "src/main/notebook/kernel-startup-retry.integration.test.ts"
+    ],
     "paths": [
       "packages/notebook-network-sandbox/",
       "packages/process-tree-native/",

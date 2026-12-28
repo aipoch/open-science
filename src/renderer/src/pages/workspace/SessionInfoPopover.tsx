@@ -6,11 +6,12 @@ import { ChevronDown, GitBranch, Pencil, Pin } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { isHiddenControlMessage } from '../../../../shared/session-persistence'
 
 type SessionInfoPopoverProps = {
+  canTogglePin?: boolean
   onTogglePin?: (session: ChatSession) => void
   session: ChatSession
   sourceSession?: Pick<ChatSession, 'id' | 'title' | 'number'>
@@ -20,6 +21,7 @@ type SessionInfoPopoverProps = {
 
 const SessionInfoPopover = ({
   session,
+  canTogglePin = true,
   sourceSession,
   onOpenSession,
   onEdit,
@@ -59,12 +61,13 @@ const SessionInfoPopover = ({
           <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         align="start"
         sideOffset={8}
         collisionPadding={12}
         aria-labelledby={headingId}
-        className="w-[min(360px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border border-border bg-popover p-0 text-sm text-popover-foreground shadow-menu"
+        className="w-[min(360px,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0 text-sm"
         onCloseAutoFocus={(event) => {
           if (handingOffFocus.current) {
             event.preventDefault()
@@ -86,21 +89,23 @@ const SessionInfoPopover = ({
                 #{session.number}
               </span>
             ) : null}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="-mr-2 size-8 shrink-0 text-muted-foreground transition-none max-md:size-11"
-              aria-label={t(session.pinned ? 'Unpin' : 'Pin')}
-              title={t(session.pinned ? 'Unpin' : 'Pin')}
-              aria-pressed={session.pinned === true}
-              disabled={!onTogglePin || session.isPending}
-              onClick={() => onTogglePin?.(session)}
-            >
-              <Pin
-                className={`size-4 ${session.pinned ? 'fill-current text-foreground' : ''}`}
-                aria-hidden="true"
-              />
-            </Button>
+            {canTogglePin ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="-mr-2 size-8 shrink-0 text-muted-foreground transition-none max-md:size-11"
+                aria-label={t(session.pinned ? 'Unpin' : 'Pin')}
+                title={t(session.pinned ? 'Unpin' : 'Pin')}
+                aria-pressed={session.pinned === true}
+                disabled={!onTogglePin || session.isPending}
+                onClick={() => onTogglePin?.(session)}
+              >
+                <Pin
+                  className={`size-4 ${session.pinned ? 'fill-current text-foreground' : ''}`}
+                  aria-hidden="true"
+                />
+              </Button>
+            ) : null}
           </div>
           {session.description ? (
             <p className="mt-1.5 line-clamp-2 break-words text-sm leading-5 text-muted-foreground">
@@ -207,7 +212,7 @@ const SessionInfoPopover = ({
             {t('Edit session')}
           </Button>
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

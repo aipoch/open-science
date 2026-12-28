@@ -14,7 +14,7 @@ import type {
   MessageQueueError,
   MessageQueueItem
 } from './composer-contract'
-import { docToArtifactRefs } from './composer/composer-doc'
+import { docToMessageParts } from './composer/composer-doc'
 import { MESSAGE_QUEUE_ANNOUNCEMENTS } from './workspace-message-queue-announcement'
 import {
   WorkspaceMessageQueueOwner,
@@ -134,8 +134,7 @@ const queueSessionIsSendable = (
   !session.conversationGraphSyncBlocked &&
   !session.compacting &&
   session.specialistBindingPending !== true &&
-  !options.isBarrierInFlight(session.id) &&
-  !options.isSideChatOpen(session.id)
+  !options.isBarrierInFlight(session.id)
 
 const queueItemIsBusy = (item: MessageQueueItem): boolean =>
   item.phase === 'sending' || item.phase === 'interrupting'
@@ -145,7 +144,10 @@ const queuedItemHasPayload = (item: MessageQueueItem): boolean =>
   item.attachmentCount > 0 ||
   (item.snapshot?.annotations?.length ?? 0) > 0 ||
   item.forcedSkillIds.length > 0 ||
-  Boolean(item.snapshot && docToArtifactRefs(item.snapshot.doc).length > 0) ||
+  Boolean(
+    item.snapshot &&
+    docToMessageParts(item.snapshot.doc).some((part) => part.type !== 'text' || part.text.trim())
+  ) ||
   Boolean(item.snapshot?.pdfContext)
 
 const isQueueLiveTurn = (session: ChatSession | undefined): boolean =>
@@ -177,7 +179,7 @@ const enqueueQueuedMessage = (
   setComposerError: (error: string | null) => void,
   admission: MessageQueueAdmission
 ): boolean => {
-  const { session, snapshot, ...intent } = admission
+  const { session, snapshot, notebookSubmission, ...intent } = admission
   const identity = activeBranchIdentity(session)
   if (!identity) {
     setComposerError('Wait for the active message branch to finish loading, then try again.')
@@ -194,6 +196,7 @@ const enqueueQueuedMessage = (
   }
   const item: MessageQueueItem = {
     kind: 'user',
+    notebookSubmission: restored ? undefined : notebookSubmission,
     agentFrameworkId: session.agentFrameworkId,
     id: owner.createQueueItemId(),
     sessionId: session.id,

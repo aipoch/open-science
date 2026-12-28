@@ -1,3 +1,6 @@
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../shared/agent-framework-id'
+import { recoverableConversationPrompt } from '../../../shared/conversation-recovery'
+import { discussionParentForFirstMessage } from '../../../shared/replay-reference'
 import type { StoreApi } from 'zustand'
 import {
   activateConversationBranch,
@@ -8,10 +11,19 @@ import {
   resolveActiveConversationMessages
 } from '../../../shared/conversation-graph'
 import { DEFAULT_PERMISSION_PROFILE } from '../../../shared/permission-profiles'
-import { createSessionBranchSource } from '../../../shared/session-branch-source'
+import {
+  createLocalBranchId,
+  createSessionBranchSource
+} from '../../../shared/session-branch-source'
 import { applySessionConversationCommands } from '../../../shared/session-conversation-command'
-import { normalizeDelegationPolicy } from '../../../shared/session-persistence'
+import {
+  resolveTurnOutcome,
+  setTurnOutcome,
+  normalizeDelegationPolicy
+} from '../../../shared/session-persistence'
+import { i18next } from '../i18n'
 import { sessionExportLocked, usePackageOperationStore } from './package-operation-store'
+import { resolvePendingBindingBaseline } from './session-actionability'
 import {
   captureSessionConversationIntents,
   pendingSessionConversationCommands
@@ -74,7 +86,7 @@ export const createSessionMessageGraphOwner = <
     promptMessageId,
     update,
     contextReset,
-    preparationId
+    preparation
   ) => {
     let prepared: { runtimeSegmentId?: string } | undefined
     set((state) => {
@@ -84,15 +96,21 @@ export const createSessionMessageGraphOwner = <
         if (
           session.id !== sessionId ||
           prompt?.role !== 'user' ||
-          session.resumeRecovery?.promptMessageId !== promptMessageId ||
+          !recoverableConversationPrompt(session, promptMessageId) ||
           (session.activeRun && session.activeRun.promptMessageId !== promptMessageId)
         ) {
           return session
         }
 
-        const previousSegment = session.conversationGraph?.runtimeSegments
-          .filter((segment) => segment.agentFrameId === session.conversationGraph?.activeFrameId)
-          .at(-1)
+        // Freeze legacy error evidence before the optimistic running state hides its fallback.
+        const previousOutcome = resolveTurnOutcome(session, promptMessageId)
+        const recovered =
+          previousOutcome && !prompt.turnOutcome
+            ? setTurnOutcome(session, promptMessageId, previousOutcome)
+            : session
+        const previousSegment = session.conversationGraph?.runtimeSegments.findLast(
+          (segment) => segment.agentFrameId === session.conversationGraph?.activeFrameId
+        )
         const now = Math.max(
           Date.now(),
           (session.runtimeTranscriptLastRun?.startedAt ?? 0) + 1,
@@ -100,22 +118,34 @@ export const createSessionMessageGraphOwner = <
         )
         const withProvider = {
           ...session,
+          messages: recovered.messages,
+          conversationGraph: recovered.conversationGraph,
           agentFrameworkId: update?.agentFrameworkId ?? session.agentFrameworkId,
           agentBackendId: update?.agentBackendId ?? session.agentBackendId,
           providerSessionId: update?.providerSessionId ?? session.providerSessionId,
           providerContinuityToken:
             update === undefined ? session.providerContinuityToken : update.providerContinuityToken
         }
-        const isRetryingPreparedContext = contextReset && session.pendingHistoryReplay !== undefined
+        // A terminal projection can open a segment locally without registering it in Main.
+        // Only the preparation receipt can confirm that a pending replay may reuse that segment.
+        const durableGraph = preparation?.authority.conversationGraph
+        const durableSegment = durableGraph?.runtimeSegments.findLast(
+          (segment) => segment.agentFrameId === durableGraph.activeFrameId
+        )
+        const canReuseSegment =
+          preparation?.authority.pendingHistoryReplay !== undefined &&
+          previousSegment !== undefined &&
+          previousSegment.id === durableSegment?.id &&
+          previousSegment.agentFrameId === durableSegment.agentFrameId
         const conversationGraph = contextReset
           ? synchronizeSessionGraph(
               withProvider,
               withProvider.messages,
               now,
-              withProvider.agentFrameworkId ?? 'claude-code',
+              withProvider.agentFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID,
               withProvider.agentBackendId,
               withProvider.agentModel,
-              !isRetryingPreparedContext
+              !canReuseSegment
             )
           : withProvider.conversationGraph
         const runtimeSegmentId = conversationGraph?.runtimeSegments
@@ -130,7 +160,7 @@ export const createSessionMessageGraphOwner = <
           awaitingFirstAgentOutput: true,
           agentStatus: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           pendingHistoryReplay: contextReset
             ? (session.pendingHistoryReplay ?? {
                 kind: 'before-message',
@@ -148,7 +178,7 @@ export const createSessionMessageGraphOwner = <
         before,
         sessions.find((session) => session.id === sessionId),
         'resume-run',
-        preparationId
+        preparation?.id
       )
       return { sessions } as Partial<State>
     })
@@ -166,7 +196,7 @@ export const createSessionMessageGraphOwner = <
           session,
           session.messages,
           now,
-          session.agentFrameworkId ?? 'claude-code',
+          session.agentFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID,
           session.agentBackendId,
           session.agentModel,
           true
@@ -350,7 +380,7 @@ export const createSessionMessageGraphOwner = <
                   resumeRecovery: undefined,
                   agentStatus: undefined,
                   error: undefined,
-                  errorReportable: undefined,
+                  failure: undefined,
                   compacting: undefined,
                   messages: session.messages.map((message) =>
                     message.id === existingMessage.id
@@ -433,7 +463,7 @@ export const createSessionMessageGraphOwner = <
                 ...sessionDetails.prepareExistingSessionDetails(existingSession, userMessage),
                 agentStatus: undefined,
                 error: undefined,
-                errorReportable: undefined,
+                failure: undefined,
                 compacting: undefined,
                 messages: nextMessages,
                 pendingContextReplayMessageId: replayPromptIndex >= 0 ? userMessage.id : undefined,
@@ -441,7 +471,7 @@ export const createSessionMessageGraphOwner = <
                   session,
                   nextMessages,
                   now,
-                  agentFrameworkId ?? session.agentFrameworkId ?? 'claude-code',
+                  agentFrameworkId ?? session.agentFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID,
                   normalizedAgentBackendId ?? session.agentBackendId,
                   normalizedAgentModel
                 ),
@@ -466,7 +496,11 @@ export const createSessionMessageGraphOwner = <
       const newSession: ChatSession = {
         id: sessionId,
         projectId: projectId ?? '',
+        parentSessionId: isPending
+          ? discussionParentForFirstMessage(projectId, annotations)
+          : undefined,
         isPending: isPending ? true : undefined,
+        firstPromptDraft: isPending ? true : undefined,
         delegationPolicyAuthorityPending:
           isPending && delegationPolicy !== undefined ? true : undefined,
         ...sessionDetails.prepareNewRootSessionDetails(
@@ -499,7 +533,7 @@ export const createSessionMessageGraphOwner = <
         newSession,
         newSession.messages,
         now,
-        agentFrameworkId ?? 'claude-code',
+        agentFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID,
         normalizedAgentBackendId,
         normalizedAgentModel
       )
@@ -519,6 +553,7 @@ export const createSessionMessageGraphOwner = <
       isPending: true
     }),
   branchInNewSession: ({
+    messageId,
     sourceSessionId,
     sourceMessageId,
     content,
@@ -559,12 +594,12 @@ export const createSessionMessageGraphOwner = <
     } = snapshot
 
     const now = Date.now()
-    const sessionId = createPendingSessionId()
+    const sessionId = sourceMessage ? createLocalBranchId() : createPendingSessionId()
     const userMessage = sourceMessage
       ? undefined
       : {
           ...buildUserMessage({
-            id: createMessageId(),
+            id: messageId ?? createMessageId(),
             content: trimmedContent,
             uploads,
             parts,
@@ -590,6 +625,7 @@ export const createSessionMessageGraphOwner = <
       projectId: source.projectId,
       branchSource: createSessionBranchSource(source, sourceMessage?.id),
       isPending: true,
+      firstPromptDraft: userMessage ? true : undefined,
       delegationPolicyAuthorityPending: true,
       title: sourceMessage
         ? source.title
@@ -637,7 +673,7 @@ export const createSessionMessageGraphOwner = <
       newSession,
       messages,
       now,
-      normalizedFrameworkId ?? 'claude-code',
+      normalizedFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID,
       normalizedAgentBackendId,
       normalizedAgentModel
     )
@@ -672,7 +708,9 @@ export const createSessionMessageGraphOwner = <
       ...pendingSession,
       id: sessionId,
       isPending: false,
+      pendingRetryable: undefined,
       pendingBindingSessionId: undefined,
+      pendingDiagnosticSessionId: undefined,
       ...(pendingSession.conversationGraph
         ? {
             conversationGraph: rebindConversationGraphSessionId(
@@ -699,15 +737,23 @@ export const createSessionMessageGraphOwner = <
       wslSetup,
       updatedAt: Date.now()
     }
+    // Validate the snapshot before publishing any intents. A catalog row has no history.
+    const existingAuthority = state.sessions.find((candidate) => candidate.id === sessionId)
+    let baseline = preparationBaseline
+    if (baseline && existingAuthority) {
+      const decision = resolvePendingBindingBaseline(existingAuthority, baseline)
+      if (decision === 'mismatch' || decision === 'reload-newer')
+        throw new Error(i18next.t('Session changed during prompt preparation.'))
+      if (decision === 'use-existing') baseline = toPersistedSession(existingAuthority)
+    }
     // Publish tagged append/start intent before the newly bound Session becomes savable.
     captureSessionConversationIntents(preparationBaseline, boundSession, 'start-run', preparationId)
     // Main's seed/prepare notification can hydrate the durable identity before createSession binds
     // this pending one. Apply our exact submission intents to that latest authority, preserving
     // concurrent history and metadata, then publish one canonical Session identity.
-    const existingAuthority = state.sessions.find((candidate) => candidate.id === sessionId)
-    if (preparationBaseline) {
+    if (baseline) {
       const authority = applySessionConversationCommands(
-        existingAuthority ? toPersistedSession(existingAuthority) : preparationBaseline,
+        baseline,
         pendingSessionConversationCommands(sessionId)
       )
       boundSession = {
@@ -850,7 +896,7 @@ export const createSessionMessageGraphOwner = <
           activeRun: undefined,
           agentStatus: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           interrupted: undefined,
           branchContextResetRequired: true,
           pendingContextReplayMessageId: removed.some(
@@ -977,7 +1023,7 @@ export const createSessionMessageGraphOwner = <
           status: 'idle',
           activeRun: undefined,
           error: undefined,
-          errorReportable: undefined,
+          failure: undefined,
           branchContextResetRequired: true,
           filesRevision: (session.filesRevision ?? 0) + 1,
           updatedAt: Date.now()

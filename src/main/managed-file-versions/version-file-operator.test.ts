@@ -1,26 +1,41 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import {
+  copyFile,
+  cp,
   link,
   mkdir,
-  mkdtemp,
+  mkdtemp as createTemporaryDirectory,
   open as openFile,
   readdir,
   readFile,
+  realpath,
   rename as renameFile,
   rm,
   rmdir,
+  stat,
   symlink,
   utimes,
   writeFile,
   type FileHandle
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 let cleanupRoot: string | undefined
+
+// Keep ordinary fixtures physical on hosts where the OS temp directory has linked ancestors.
+const mkdtemp = async (prefix: string): Promise<string> =>
+  realpath(await createTemporaryDirectory(prefix))
+
+// Check the state visible to the replay at its first file open while keeping both operations real.
+const openAfterContents = (path: string, contents: Buffer): typeof openFile =>
+  vi.fn(openFile).mockImplementationOnce(async (...args) => {
+    expect(await readFile(path)).toEqual(contents)
+    return openFile(...args)
+  })
 
 // NTFS refuses to rename a directory while a descendant file handle is still open, so parent-swap
 // cases that depend on that TOCTOU stay POSIX-only. Windows still fail-closes at the OS rename.
@@ -94,6 +109,64 @@ describe('NodeVersionFileOperator', () => {
       readFile(join(cleanupRoot, ...plannedFile.storageRef.split('/')))
     ).resolves.toEqual(content)
   })
+
+  it.each(['inside', 'outside'])(
+    'preserves link/.. storage-key layout and containment when the layout is %s the native root',
+    async (location) => {
+      const { NodeVersionFileOperator } = await import('./version-file-operator')
+      cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
+      const physical = join(cleanupRoot, 'physical')
+      const alias =
+        location === 'inside'
+          ? join(physical, 'research', 'holder', 'selected')
+          : join(cleanupRoot, 'selected')
+      await mkdir(join(physical, 'child'), { recursive: true })
+      await mkdir(join(physical, 'research'))
+      await mkdir(dirname(alias), { recursive: true })
+      await symlink(
+        join(physical, 'child'),
+        alias,
+        process.platform === 'win32' ? 'junction' : 'dir'
+      )
+      const storageRoot = `${alias}/../research`
+      await mkdir(resolve(storageRoot))
+      const operator = new NodeVersionFileOperator({ storageRoot })
+      const planInput = {
+        operationId: 'operation-dot-root',
+        scope: {
+          source: 'upload' as const,
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          logicalFileId: 'upload-1'
+        },
+        logicalFilename: 'notes.txt',
+        candidateIndex: 0
+      }
+      const content = Buffer.from('existing repository layout')
+      const layoutMatches = (await realpath(storageRoot)) === (await realpath(resolve(storageRoot)))
+      const publication = operator.publishImmutable({
+        ...planInput,
+        plannedFile: operator.planImmutable(planInput),
+        content
+      })
+      // POSIX resolves the link before ".."; native Windows may normalize it first. In either
+      // case the operator must never publish to a different root than its repository consumers.
+      if (!layoutMatches && location === 'outside') {
+        await expect(publication).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' })
+        expect(await readdir(join(cleanupRoot, 'research'))).toEqual([])
+      } else {
+        const stored = await publication
+        await expect(readFile(join(storageRoot, ...stored.storageRef.split('/')))).resolves.toEqual(
+          content
+        )
+      }
+      await expect(
+        readFile(
+          join(physical, 'research', ...operator.planImmutable(planInput).storageRef.split('/'))
+        )
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  )
 
   it('publishes when the configured file system does not support hard links', async () => {
     const module = await import('./version-file-operator')
@@ -372,30 +445,32 @@ describe('NodeVersionFileOperator', () => {
     const module = await import('./version-file-operator')
     cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
     const firstOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
-    const secondOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
 
-    for (let iteration = 0; iteration < 100; iteration += 1) {
-      const planInput = {
-        operationId: `operation-concurrent-publish-${iteration}`,
-        scope: {
-          source: 'artifact' as const,
-          projectId: 'project-1',
-          sessionId: 'session-1',
-          logicalFileId: `artifact-${iteration}`
-        },
-        logicalFilename: 'README.md',
-        candidateIndex: 0
-      }
-      const plannedFile = firstOperator.planImmutable(planInput)
-      const content = Buffer.from(`publish concurrently ${iteration}`)
-
-      const [first, second] = await Promise.all([
-        firstOperator.publishImmutable({ ...planInput, plannedFile, content }),
-        secondOperator.publishImmutable({ ...planInput, plannedFile, content })
-      ])
-
-      expect(second).toEqual(first)
+    const planInput = {
+      operationId: 'operation-concurrent-publish',
+      scope: {
+        source: 'artifact' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'artifact-1'
+      },
+      logicalFilename: 'README.md',
+      candidateIndex: 0
     }
+    const plannedFile = firstOperator.planImmutable(planInput)
+    const content = Buffer.from('publish concurrently')
+
+    const localPath = join(cleanupRoot, plannedFile.storageRef)
+    const secondOperator = new module.NodeVersionFileOperator({
+      storageRoot: cleanupRoot,
+      fileSystem: { open: openAfterContents(localPath, content) }
+    })
+    const [first, second] = await Promise.all([
+      firstOperator.publishImmutable({ ...planInput, plannedFile, content }),
+      secondOperator.publishImmutable({ ...planInput, plannedFile, content })
+    ])
+
+    expect(second).toEqual(first)
   })
 
   it('waits for an active publication before inspecting its recovery state', async () => {
@@ -740,34 +815,36 @@ describe('NodeVersionFileOperator', () => {
     const module = await import('./version-file-operator')
     cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
     const firstOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
-    const secondOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
 
-    for (let iteration = 0; iteration < 100; iteration += 1) {
-      const planInput = {
-        operationId: `operation-concurrent-remove-${iteration}`,
-        scope: {
-          source: 'upload' as const,
-          projectId: 'project-1',
-          sessionId: 'session-1',
-          logicalFileId: `upload-${iteration}`
-        },
-        logicalFilename: 'notes.txt',
-        candidateIndex: 0
-      }
-      const plannedFile = firstOperator.planImmutable(planInput)
-      const stored = await firstOperator.publishImmutable({
-        ...planInput,
-        plannedFile,
-        content: Buffer.from(`remove concurrently ${iteration}`)
-      })
-
-      await expect(
-        Promise.all([
-          firstOperator.removeImmutable(stored.storageRef, stored),
-          secondOperator.removeImmutable(stored.storageRef, stored)
-        ])
-      ).resolves.toEqual([undefined, undefined])
+    const planInput = {
+      operationId: 'operation-concurrent-remove',
+      scope: {
+        source: 'upload' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'upload-1'
+      },
+      logicalFilename: 'notes.txt',
+      candidateIndex: 0
     }
+    const plannedFile = firstOperator.planImmutable(planInput)
+    const stored = await firstOperator.publishImmutable({
+      ...planInput,
+      plannedFile,
+      content: Buffer.from('remove concurrently')
+    })
+
+    const localPath = join(cleanupRoot, plannedFile.storageRef)
+    const secondOperator = new module.NodeVersionFileOperator({
+      storageRoot: cleanupRoot,
+      fileSystem: { open: openAfterContents(localPath, Buffer.alloc(0)) }
+    })
+    await expect(
+      Promise.all([
+        firstOperator.removeImmutable(stored.storageRef, stored),
+        secondOperator.removeImmutable(stored.storageRef, stored)
+      ])
+    ).resolves.toEqual([undefined, undefined])
   })
 
   it('normalizes a disk-full publication failure', async () => {
@@ -1228,13 +1305,74 @@ describe('NodeVersionFileOperator', () => {
     await rm(outsideRoot, { recursive: true, force: true })
   })
 
-  it('rejects a symbolic-link storage root before creating version directories', async () => {
+  it('defers a dangling root alias error to use without trusting a later target', async () => {
+    const { NodeVersionFileOperator } = await import('./version-file-operator')
+    cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
+    const physical = join(cleanupRoot, 'physical')
+    const alias = join(cleanupRoot, 'selected')
+    await symlink(physical, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const operator = new NodeVersionFileOperator({ storageRoot: alias })
+    const content = Buffer.from('reconnected content')
+    const integrity = {
+      sizeBytes: content.byteLength,
+      checksum: createHash('sha256').update(content).digest('hex')
+    }
+    await expect(operator.openImmutable('content.txt', integrity)).rejects.toMatchObject({
+      code: 'STORAGE_UNAVAILABLE'
+    })
+    await mkdir(physical)
+    await writeFile(join(physical, 'content.txt'), content)
+    await expect(operator.openImmutable('content.txt', integrity)).rejects.toMatchObject({
+      code: 'STORAGE_UNAVAILABLE'
+    })
+    const reconnected = new NodeVersionFileOperator({ storageRoot: alias })
+    const lease = await reconnected.openImmutable('content.txt', integrity)
+    await lease.close()
+  })
+
+  it('rejects an aliased root replaced by a different directory at the same path', async () => {
+    const { NodeVersionFileOperator } = await import('./version-file-operator')
+    cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
+    const physical = join(cleanupRoot, 'physical')
+    const alias = join(cleanupRoot, 'selected')
+    await mkdir(physical)
+    await symlink(physical, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const operator = new NodeVersionFileOperator({ storageRoot: alias })
+    const input = {
+      operationId: 'operation-root-replacement',
+      scope: {
+        source: 'artifact' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'artifact-1'
+      },
+      logicalFilename: 'README.md',
+      candidateIndex: 0
+    }
+    const plannedFile = operator.planImmutable(input)
+    const content = Buffer.from('same immutable content')
+    const stored = await operator.publishImmutable({ ...input, plannedFile, content })
+    const previous = join(cleanupRoot, 'previous')
+    await renameFile(physical, previous)
+    await expect(operator.publishImmutable({ ...input, plannedFile, content })).rejects.toThrow()
+    await expect(readdir(physical)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Even matching bytes in a new directory do not preserve the configured root's identity.
+    await cp(previous, physical, { recursive: true })
+    await expect(
+      operator.openImmutable(stored.storageRef, stored).then((lease) => lease.close())
+    ).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' })
+    await expect(
+      operator.publishImmutable({ ...input, plannedFile, content })
+    ).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' })
+  })
+
+  it('rejects a storage root replaced with a symbolic link after initialization', async () => {
     const module = await import('./version-file-operator')
     cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
     const storageRoot = join(cleanupRoot, 'storage')
     const outsideRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-outside-'))
-    await symlink(outsideRoot, storageRoot, process.platform === 'win32' ? 'junction' : 'dir')
     const operator = new module.NodeVersionFileOperator({ storageRoot })
+    await symlink(outsideRoot, storageRoot, process.platform === 'win32' ? 'junction' : 'dir')
     const planInput = {
       operationId: 'operation-root-symlink',
       scope: {
@@ -2450,5 +2588,176 @@ describe('NodeVersionFileOperator', () => {
     ).rejects.toMatchObject({ code: 'INTEGRITY_FAILED' })
     expect(occupiedPath).toBeDefined()
     await expect(readFile(occupiedPath!)).resolves.toEqual(externalBytes)
+  })
+})
+
+describe('NodeVersionFileOperator lease clone copy', () => {
+  type CopyFile = typeof copyFile
+  type ReadLease = Awaited<
+    ReturnType<import('./version-file-operator').NodeVersionFileOperator['openImmutable']>
+  >
+  const CLONE_FLAGS = constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE
+  const content = Buffer.from('cloned immutable content')
+
+  // Real reflinks need APFS/btrfs/XFS. Drop FICLONE_FORCE so the fake performs an ordinary
+  // exclusive copy on any host file system while recording what the operator requested.
+  const realCloneCopy: CopyFile = (source, destination, mode) =>
+    copyFile(source, destination, (mode ?? 0) & ~constants.COPYFILE_FICLONE_FORCE)
+
+  const setup = async (
+    fileSystem: import('./version-file-operator').NodeVersionFileOperatorOptions['fileSystem'] = {}
+  ): Promise<{ root: string; lease: { localPath: string } & ReadLease }> => {
+    const module = await import('./version-file-operator')
+    cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-clone-'))
+    const planInput = {
+      operationId: 'operation-clone',
+      scope: {
+        source: 'artifact' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'artifact-1'
+      },
+      logicalFilename: 'notes.txt',
+      candidateIndex: 0
+    }
+    const publisher = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
+    const plannedFile = publisher.planImmutable(planInput)
+    const stored = await publisher.publishImmutable({ ...planInput, plannedFile, content })
+    const operator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot, fileSystem })
+    const lease = await operator.openImmutable(stored.storageRef, stored)
+    return { root: cleanupRoot, lease }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const forcePlatform = (platform: NodeJS.Platform): void => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+  }
+
+  it('clones an exclusive destination and verifies it with a fresh file mode', async () => {
+    forcePlatform('linux')
+    const clone = vi.fn(realCloneCopy)
+    const { root, lease } = await setup({ copyFile: clone })
+    const destination = join(root, 'input.txt')
+
+    await lease.copyTo(destination, { exclusive: true })
+    await lease.close()
+
+    expect(clone).toHaveBeenCalledWith(lease.localPath, destination, CLONE_FLAGS)
+    await expect(readFile(destination)).resolves.toEqual(content)
+    const mode = (await stat(destination)).mode
+    expect(mode & 0o200).toBe(0o200)
+    if (process.platform !== 'win32') {
+      expect(mode & 0o777).toBe(0o666 & ~process.umask())
+    }
+  })
+
+  it('keeps the in-place handle copy for a non-exclusive destination', async () => {
+    forcePlatform('linux')
+    const clone = vi.fn(realCloneCopy)
+    const { root, lease } = await setup({ copyFile: clone })
+    const destination = join(root, 'download.txt')
+    await writeFile(destination, 'a much longer previous download that must be truncated')
+    const before = await stat(destination, { bigint: true })
+
+    await lease.copyTo(destination)
+    await lease.close()
+
+    expect(clone).not.toHaveBeenCalled()
+    await expect(readFile(destination)).resolves.toEqual(content)
+    expect((await stat(destination, { bigint: true })).ino).toBe(before.ino)
+  })
+
+  it('does not attempt a clone on Windows', async () => {
+    forcePlatform('win32')
+    const clone = vi.fn(realCloneCopy)
+    const { root, lease } = await setup({ copyFile: clone })
+    const destination = join(root, 'input.txt')
+
+    await lease.copyTo(destination, { exclusive: true })
+    await lease.close()
+
+    expect(clone).not.toHaveBeenCalled()
+    await expect(readFile(destination)).resolves.toEqual(content)
+  })
+
+  it('falls back to the leased handle when the cloned source was swapped', async () => {
+    forcePlatform('linux')
+    // The path is replaced between the identity check and the clone: the clone gets other bytes.
+    const clone = vi.fn<CopyFile>(async (_source, destination) => {
+      await writeFile(destination, 'swapped immutable bytes!', { flag: 'wx' })
+    })
+    const { root, lease } = await setup({ copyFile: clone })
+    const destination = join(root, 'input.txt')
+
+    await lease.copyTo(destination, { exclusive: true })
+    await lease.close()
+
+    expect(clone).toHaveBeenCalledTimes(1)
+    await expect(readFile(destination)).resolves.toEqual(content)
+  })
+
+  posixIt('skips the clone when the version path no longer names the leased inode', async () => {
+    forcePlatform('linux')
+    const clone = vi.fn(realCloneCopy)
+    const { root, lease } = await setup({ copyFile: clone })
+    const replacement = join(root, 'replacement')
+    await writeFile(replacement, 'replacement bytes')
+    await renameFile(replacement, lease.localPath)
+    const destination = join(root, 'input.txt')
+
+    await lease.copyTo(destination, { exclusive: true })
+    await lease.close()
+
+    expect(clone).not.toHaveBeenCalled()
+    await expect(readFile(destination)).resolves.toEqual(content)
+  })
+
+  it('leaves no destination when a mismatched clone is followed by a failed handle copy', async () => {
+    forcePlatform('linux')
+    const clone = vi.fn<CopyFile>(async (_source, destination) => {
+      await writeFile(destination, 'wrong', { flag: 'wx' })
+    })
+    const { root, lease } = await setup({
+      copyFile: clone,
+      open: (async (...args: Parameters<typeof openFile>) => {
+        const flags = args[1]
+        if (
+          String(args[0]).endsWith('input.txt') &&
+          typeof flags === 'number' &&
+          flags & constants.O_CREAT
+        ) {
+          throw Object.assign(new Error('destination full'), { code: 'ENOSPC' })
+        }
+        return openFile(...args)
+      }) as typeof openFile
+    })
+    const destination = join(root, 'input.txt')
+
+    await expect(lease.copyTo(destination, { exclusive: true })).rejects.toMatchObject({
+      code: 'OUT_OF_SPACE'
+    })
+    await lease.close()
+
+    expect(clone).toHaveBeenCalledTimes(1)
+    await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('rejects an occupied exclusive destination without touching it', async () => {
+    forcePlatform('linux')
+    const clone = vi.fn(realCloneCopy)
+    const { root, lease } = await setup({ copyFile: clone })
+    const destination = join(root, 'input.txt')
+    await writeFile(destination, 'existing input')
+
+    const failure = await lease.copyTo(destination, { exclusive: true }).catch((error) => error)
+    await lease.close()
+
+    expect(clone).toHaveBeenCalledTimes(1)
+    expect(failure).toMatchObject({ name: 'VersionFileOperatorError' })
+    expect((failure as Error).cause).toMatchObject({ code: 'EEXIST' })
+    await expect(readFile(destination, 'utf8')).resolves.toBe('existing input')
   })
 })

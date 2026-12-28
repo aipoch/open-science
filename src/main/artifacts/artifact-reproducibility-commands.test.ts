@@ -4,9 +4,12 @@ import type {
   ArtifactReproducibilityCheckRequest,
   ArtifactReproducibilityCheckState
 } from '../../shared/artifact-reproducibility'
-import { createCallerContext } from '../caller-context'
+import { createCallerContext, type CallerContext } from '../caller-context'
 import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
-import { createApplicationCommandRouter } from '../application-command-router'
+import {
+  createApplicationCommandRouter,
+  type ApplicationInvocation
+} from '../application-command-router'
 import {
   dataContentApplicationCommands,
   registerDataContentApplicationCommands,
@@ -69,8 +72,15 @@ function setup(
     reproducibility: commands
   } as DataContentApplicationCommandDependencies)
   const leases = new ApplicationCallerLeaseRegistry()
-  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-  const caller = (surface: 'electron' | 'web' = 'electron') => {
+  const caller = (
+    surface: 'electron' | 'web' = 'electron',
+    authority: Partial<
+      Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin' | 'isAuthorizationCurrent'>
+    > = {}
+  ): ReturnType<ApplicationCallerLeaseRegistry['acquire']> & {
+    clientId: string
+    invocation: ApplicationInvocation<readonly [ArtifactReproducibilityCheckRequest]>
+  } => {
     const clientId = randomUUID()
     const context = createCallerContext({
       clientId,
@@ -79,7 +89,8 @@ function setup(
       surface,
       location: 'local',
       principalKind: 'human',
-      actionOrigin: 'human'
+      actionOrigin: 'human',
+      ...authority
     })
     const lease = leases.acquire(context)
     return {
@@ -92,6 +103,58 @@ function setup(
 }
 
 describe('shared reproducibility command ownership', () => {
+  it.each(['automation', 'agent-session'] as const)(
+    'does not let a %s caller create new execution authority through either start command',
+    async (principalKind) => {
+      const value = setup()
+      const caller = value.caller('electron', { principalKind, actionOrigin: principalKind })
+      await expect(
+        value.router.dispatcher.invoke(
+          dataContentApplicationCommands.reproducibilityStart,
+          caller.invocation
+        )
+      ).rejects.toThrow('requires a current human caller')
+      await expect(
+        value.router.dispatcher.invoke(
+          dataContentApplicationCommands.reproducibilitySessionCommand,
+          {
+            ...caller.invocation,
+            args: [
+              {
+                projectId: request.projectId,
+                appSessionId: request.appSessionId,
+                action: 'start',
+                batchId: 'batch'
+              }
+            ]
+          }
+        )
+      ).rejects.toThrow('requires a current human caller')
+      expect(value.owner.start).not.toHaveBeenCalled()
+      expect(value.owner.sessionCommand).not.toHaveBeenCalled()
+      value.router.dispose()
+      value.leases.dispose()
+    }
+  )
+
+  it('rechecks human authorization after session admission before minting an execution intent', async () => {
+    let authorized = true
+    const value = setup((_request, work) => {
+      authorized = false
+      return work()
+    })
+    const caller = value.caller('electron', { isAuthorizationCurrent: () => authorized })
+    await expect(
+      value.router.dispatcher.invoke(
+        dataContentApplicationCommands.reproducibilityStart,
+        caller.invocation
+      )
+    ).rejects.toThrow('requires a current human caller')
+    expect(value.owner.start).not.toHaveBeenCalled()
+    value.router.dispose()
+    value.leases.dispose()
+  })
+
   it('gives each live Node document one distinct owner and cancels only its work on release', async () => {
     const value = setup()
     const first = value.caller(),
@@ -148,26 +211,37 @@ describe('shared reproducibility command ownership', () => {
     value.router.dispose()
   })
 
-  it('does not grant browser callers desktop checks or export dialogs', async () => {
+  it('allows local browser reproducibility and browser exports while keeping remote callers blocked', async () => {
     const value = setup()
     const caller = value.caller('web')
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityStart,
+      caller.invocation
+    )
+    expect(value.owner.start).toHaveBeenCalledOnce()
+    expect(value.report).not.toHaveBeenCalled()
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityGetCheck,
+      caller.invocation
+    )
+    expect(value.owner.getCheck).toHaveBeenCalledWith(request, value.owner.start.mock.calls[0][1])
+    const remote = value.caller('web', { location: 'remote' })
     await expect(
       value.router.dispatcher.invoke(
         dataContentApplicationCommands.reproducibilityStart,
-        caller.invocation
+        remote.invocation
       )
-    ).rejects.toThrow('desktop app')
-    await expect(
-      value.router.dispatcher.invoke(
-        dataContentApplicationCommands.reproducibilityExportEnvironmentLock,
-        {
-          ...caller.invocation,
-          args: [{ ...request, lockChecksum: 'a'.repeat(64) }]
-        }
-      )
-    ).rejects.toThrow('desktop app')
-    expect(value.owner.start).not.toHaveBeenCalled()
-    expect(value.dependencies.exportEnvironmentLock).not.toHaveBeenCalled()
+    ).rejects.toThrow('on the local app')
+    const exportRequest = { ...request, lockChecksum: 'a'.repeat(64) }
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityExportEnvironmentLock,
+      { ...caller.invocation, args: [exportRequest] }
+    )
+    expect(value.dependencies.exportEnvironmentLock).toHaveBeenCalledExactlyOnceWith(
+      caller.clientId,
+      exportRequest,
+      { browserDownload: true }
+    )
     value.router.dispose()
     value.leases.dispose()
   })
@@ -185,7 +259,8 @@ describe('shared reproducibility command ownership', () => {
     )
     expect(value.dependencies.exportEnvironmentLock).toHaveBeenCalledExactlyOnceWith(
       caller.clientId,
-      input
+      input,
+      { browserDownload: false }
     )
     value.router.dispose()
     value.leases.dispose()

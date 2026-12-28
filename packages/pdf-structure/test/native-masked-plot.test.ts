@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeMaskedPlotBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-masked-plot.mjs')).href
+  pathToFileURL(resolve('resources/figure/masked-plot.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- infer anonymous geometry
 function fixture() {

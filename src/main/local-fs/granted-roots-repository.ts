@@ -36,6 +36,23 @@ const toRoot = (row: PrismaGrantedLocalRoot): GrantedLocalRoot => ({
 // repository is a plain table wrapper.
 class GrantedLocalRootsRepository {
   private migration: Promise<void> | undefined
+  private revision = 0
+  private pendingWrites = 0
+
+  get launchRevision(): number | undefined {
+    return this.pendingWrites === 0 ? this.revision : undefined
+  }
+
+  private async write<T>(operation: () => Promise<T>): Promise<T> {
+    this.pendingWrites++
+    try {
+      const result = await operation()
+      this.revision++
+      return result
+    } finally {
+      this.pendingWrites--
+    }
+  }
 
   constructor(
     private readonly getClient: GrantedLocalRootClientProvider,
@@ -121,11 +138,13 @@ class GrantedLocalRootsRepository {
   async upsertByPath(root: GrantedLocalRoot): Promise<GrantedLocalRoot> {
     await this.migrateLegacy()
     const client = await this.getClient()
-    const row = await client.grantedLocalRoot.upsert({
-      where: { path: root.path },
-      create: { id: root.id, path: root.path, name: root.name, access: root.access },
-      update: { access: root.access, name: root.name }
-    })
+    const row = await this.write(() =>
+      client.grantedLocalRoot.upsert({
+        where: { path: root.path },
+        create: { id: root.id, path: root.path, name: root.name, access: root.access },
+        update: { access: root.access, name: root.name }
+      })
+    )
 
     return toRoot(row)
   }
@@ -136,7 +155,7 @@ class GrantedLocalRootsRepository {
     await this.migrateLegacy()
     const client = await this.getClient()
 
-    await client.grantedLocalRoot.update({ where: { id }, data: { access } })
+    await this.write(() => client.grantedLocalRoot.update({ where: { id }, data: { access } }))
   }
 
   // Revokes one granted root. deleteMany keeps a repeated remove of the same id a no-op.
@@ -144,7 +163,7 @@ class GrantedLocalRootsRepository {
     await this.migrateLegacy()
     const client = await this.getClient()
 
-    await client.grantedLocalRoot.deleteMany({ where: { id } })
+    await this.write(() => client.grantedLocalRoot.deleteMany({ where: { id } }))
   }
 }
 

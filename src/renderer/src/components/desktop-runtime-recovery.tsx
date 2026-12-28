@@ -1,7 +1,8 @@
+import { desktopRecoveryLayer } from '@/components/ui/overlay-layer'
 import { useEffect, useRef, useState } from 'react'
 import { Unplug, LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import {
   useDesktopRuntimeRecoveryStore,
   waitForDesktopSessionRecovery,
@@ -14,7 +15,10 @@ import { useSessionJobStore } from '@/stores/session-job-store'
 import { flushComposerDrafts } from '@/pages/workspace/composer-draft-storage'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
+import * as Dialog from '@/components/ui/dialog'
+import { dialogOverlayClassName, dialogPanelClassName } from '@/components/ui/dialog-chrome'
 import { Button } from '@/components/ui/button'
+import { isDesktopRuntimeRecoveryFailed } from '../../../shared/desktop-runtime-recovery'
 
 /** Keeps the application mounted: recovery must never discard editors or composer drafts. */
 export function DesktopRuntimeRecovery({
@@ -50,7 +54,8 @@ export function DesktopRuntimeRecovery({
         )
       }
       if (next.phase !== 'connected') flushComposerDrafts()
-      useDesktopRuntimeRecoveryStore.setState(next)
+      // Each event is a complete snapshot. A retry can omit the previous failure and diagnostics.
+      useDesktopRuntimeRecoveryStore.setState(next, true)
     }
     let receivedEvent = false
     const remove = api.onStateChanged((next) => {
@@ -117,10 +122,6 @@ export function DesktopRuntimeRecovery({
           .map(({ id, projectId }) => ({ id, projectId }))
       )
     }
-    // Restore only a focus lost to disabling a service control. Do not override user navigation.
-    if (document.activeElement === document.body && previousFocus.current?.isConnected)
-      previousFocus.current.focus()
-    previousFocus.current = null
   }, [state.phase, state.restartedGeneration])
   if (state.closing && updating) return null
   if (
@@ -132,80 +133,54 @@ export function DesktopRuntimeRecovery({
     return null
   const busy = state.phase === 'reconnecting' || state.phase === 'reconciling'
   const connected = state.phase === 'connected'
+  const failed = isDesktopRuntimeRecoveryFailed(state)
+  const quit = {
+    label: t('Quit', { context: 'verb', ns: 'common' }),
+    onClick: () => {
+      void window.api.desktopRuntime?.quit()
+    }
+  }
   const title = state.shutdownProgress
     ? t('Closing Open-Science…')
     : connected
       ? interrupted.length
-        ? t('Local service restarted')
+        ? t('Connection restored')
         : t('Diagnostics')
-      : state.reason === 'crash-limit'
-        ? t('Local service keeps stopping')
-        : state.reason === 'recovery-timeout'
-          ? t('Unable to restore the local service connection')
-          : state.reason === 'service-stopped'
-            ? t('Local service stopped')
-            : busy && state.reason === 'process-exited'
-              ? t('Restarting local service…')
-              : busy
-                ? t('Restoring local service connection…')
-                : t('Local service connection lost')
-  return (
-    <div
-      className="fixed bottom-4 right-4 z-50 w-[min(520px,calc(100vw-2rem))] rounded-lg border bg-background p-4 shadow-lg"
-      data-testid="local-service-recovery"
-    >
-      <ErrorNotice
-        inline
-        icon={busy || state.shutdownProgress ? LoaderCircle : Unplug}
-        iconClassName={
-          busy || state.shutdownProgress ? 'animate-spin motion-reduce:animate-none' : undefined
-        }
-        tone={
-          state.reason === 'crash-limit' || state.reason === 'recovery-timeout' ? 'red' : 'amber'
-        }
-        role="status"
-        title={title}
-        description={
-          state.shutdownProgress
-            ? t('Saving changes and closing the app…')
-            : connected
-              ? interrupted.length
-                ? t('Some tasks were interrupted. Open them to resume.')
-                : undefined
-              : state.reason === 'crash-limit'
-                ? t(
-                    'Automatic recovery has paused. Your drafts, projects and saved records are kept. You can retry now.'
-                  )
-                : state.reason === 'service-stopped'
-                  ? t(
-                      'Your windows and drafts are kept. The local service will not restart automatically. Reconnect to check task status.'
-                    )
-                  : t(
-                      'Your local drafts remain open. Submitted operations may have completed; they will not be retried.'
-                    )
-        }
-        dismissButton={
-          connected && !state.shutdownProgress
-            ? {
-                label: t('Dismiss'),
-                onClick: () => {
-                  setInterrupted([])
-                  setDiagnosticResult(undefined)
-                }
-              }
-            : undefined
-        }
-        secondaryButton={
-          !connected && !state.shutdownProgress
-            ? {
-                label: t('Quit', { context: 'verb', ns: 'common' }),
-                onClick: () => {
-                  void window.api.desktopRuntime?.quit()
-                }
-              }
-            : undefined
-        }
-        primaryButton={
+      : busy
+        ? t('Reconnecting…')
+        : failed
+          ? t('Could not reconnect')
+          : t('Connection lost')
+  const notice = (
+    <Alert
+      level={failed ? 'error' : 'warning'}
+      variant="inline"
+      icon={busy || state.shutdownProgress ? LoaderCircle : Unplug}
+      iconClassName={
+        busy || state.shutdownProgress ? 'animate-spin motion-reduce:animate-none' : undefined
+      }
+      role="status"
+      title={title}
+      description={
+        state.shutdownProgress
+          ? t('Saving changes and closing the app…')
+          : failed
+            ? t('Quit and reopen Open-Science.')
+            : connected && interrupted.length
+              ? t('Some tasks were interrupted. Open them to resume.')
+              : undefined
+      }
+      dismissLabel={t('Dismiss')}
+      onDismiss={
+        connected && !state.shutdownProgress
+          ? () => {
+              setInterrupted([])
+              setDiagnosticResult(undefined)
+            }
+          : undefined
+      }
+      actions={{
+        primary:
           connected && interrupted.length && !state.shutdownProgress
             ? {
                 label: t('View task'),
@@ -214,50 +189,99 @@ export function DesktopRuntimeRecovery({
                   useNavigationStore.getState().openSession(session.projectId, session.id, 'user')
                 }
               }
-            : !connected && !busy && !state.shutdownProgress
+            : failed && !state.shutdownProgress
               ? {
-                  label: t('Retry'),
+                  label: t('Quit and reopen'),
                   onClick: () => {
-                    void window.api.desktopRuntime?.reconnect()
+                    void window.api.desktopRuntime?.quitAndReopen()
                   }
                 }
-              : undefined
-        }
+              : !connected && !busy && !state.shutdownProgress
+                ? {
+                    label: t('Retry'),
+                    onClick: () => {
+                      void window.api.desktopRuntime?.reconnect()
+                    }
+                  }
+                : undefined,
+        secondary: !connected && !busy && !failed && !state.shutdownProgress ? quit : undefined
+      }}
+    >
+      {!connected && !busy && !state.shutdownProgress ? (
+        <details className="mt-3 text-sm">
+          <summary>{t('Diagnostics')}</summary>
+          <pre className="my-2 max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">
+            {state.diagnostics ??
+              JSON.stringify(
+                { phase: state.phase, reason: state.reason, epoch: state.epoch },
+                null,
+                2
+              )}
+          </pre>
+          <Button
+            variant="outline"
+            onClick={() => {
+              try {
+                saveDiagnostics(state.diagnostics ?? JSON.stringify(state, null, 2))
+                setDiagnosticResult('downloaded')
+              } catch {
+                setDiagnosticResult('failed')
+              }
+            }}
+          >
+            {t('Save diagnostics')}
+          </Button>
+        </details>
+      ) : null}
+      {!busy && diagnosticResult ? (
+        <p className="mt-2 text-sm">
+          {diagnosticResult === 'downloaded'
+            ? t('Diagnostics download started.')
+            : t('Could not save diagnostics.')}
+        </p>
+      ) : null}
+    </Alert>
+  )
+  // Quit owns its confirmation dialog while closing. Connected notifications stay non-modal.
+  if (connected || state.closing) {
+    return (
+      <div
+        className="fixed bottom-4 right-4 z-50 w-[min(520px,calc(100vw-2rem))] rounded-lg border bg-background p-4 shadow-lg"
+        data-testid="local-service-recovery"
       >
-        {!connected && !state.shutdownProgress ? (
-          <details className="mt-3 text-sm">
-            <summary>{t('Diagnostics')}</summary>
-            <pre className="my-2 max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs">
-              {state.diagnostics ??
-                JSON.stringify(
-                  { phase: state.phase, reason: state.reason, epoch: state.epoch },
-                  null,
-                  2
-                )}
-            </pre>
-            <Button
-              variant="outline"
-              onClick={() => {
-                try {
-                  saveDiagnostics(state.diagnostics ?? JSON.stringify(state, null, 2))
-                  setDiagnosticResult('downloaded')
-                } catch {
-                  setDiagnosticResult('failed')
-                }
-              }}
-            >
-              {t('Save diagnostics')}
-            </Button>
-          </details>
-        ) : null}
-        {diagnosticResult ? (
-          <p className="mt-2 text-sm">
-            {diagnosticResult === 'downloaded'
-              ? t('Diagnostics download started.')
-              : t('Could not save diagnostics.')}
-          </p>
-        ) : null}
-      </ErrorNotice>
-    </div>
+        {notice}
+      </div>
+    )
+  }
+  return (
+    <Dialog.Root open layer={desktopRecoveryLayer}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={dialogOverlayClassName} />
+        <Dialog.Content
+          className={dialogPanelClassName('w-[min(520px,calc(100vw-2rem))]')}
+          data-testid="local-service-recovery"
+          aria-describedby={undefined}
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onKeyDown={(event) => event.stopPropagation()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault()
+            // A planned shutdown may have kept an update or quit dialog active until now.
+            const focused = document.activeElement
+            if (focused instanceof HTMLElement && focused !== document.body)
+              previousFocus.current = focused
+            if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            if (useDesktopRuntimeRecoveryStore.getState().phase !== 'connected') return
+            if (previousFocus.current?.isConnected) previousFocus.current.focus()
+            previousFocus.current = null
+          }}
+        >
+          <Dialog.Title hidden>{title}</Dialog.Title>
+          {notice}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

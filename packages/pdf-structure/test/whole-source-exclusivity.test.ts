@@ -9,9 +9,9 @@ const {
   nativeTableSourceConflicts: conflicts,
   reviewNativeTableSources: earlyReview,
   reviewFinalNativeTableSources: review
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/source-integrity.mjs')).href)
 const { attachMeasuredTableSourceSegments: attachSegments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
 const marker = 'native-whole-source-claimed-by-multiple-cells'
 

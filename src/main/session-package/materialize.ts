@@ -3,11 +3,11 @@ import type { BigIntStats, Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { SessionPackageInventoryEntry } from '../../shared/session-package'
 import { resolveStorageKey } from '../artifacts/provenance-storage'
-import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
+import { copyFileWithinBudget, digestFileWithinBudget, type FileDigest } from '../bounded-file-io'
 import { assertWithinResourceBudget } from '../resource-budget'
-import { packageCapacityChecker } from './capacity'
+import { packageCapacityChecker, packageDiskReserveBytes } from './capacity'
 
-// Only immutable execution blobs may share an inode. Working files and metadata are rewritten.
+// Identify immutable execution blobs that can share a destination inode.
 const blobIdentity = (entry: SessionPackageInventoryEntry): string | undefined => {
   const match =
     /^(?:execution-file-evidence\/([^/]+)\/(?:[^/]+\/(?:frames\/[^/]+\/)?activity-[^/]+\/)?|(?:notebook-file-evidence|file-evidence)\/([^/]+)\/(?:[^/]+\/(?:frames\/[^/]+\/)?run-[^/]+\/)?)blobs\/sha256-([a-f0-9]{64})$/.exec(
@@ -25,19 +25,21 @@ const sameFile = (actual: Stats, expected: Stats): boolean =>
   actual.size === expected.size &&
   actual.mtimeMs === expected.mtimeMs
 
-// One instance per private materialization root; sharing never reaches into its source archive.
+// A private destination may also share canonical immutable upload versions with its source tree.
 export const createPackageMaterializer = async (
   sourceDirectory: string,
   destinationRoot: string,
   entries: readonly SessionPackageInventoryEntry[],
   signal?: AbortSignal,
-  isolatedStorageKeys: readonly string[] = []
+  isolatedStorageKeys: readonly string[] = [],
+  sharedSourceKeys: ReadonlySet<string> = new Set(),
+  verifiedFiles?: ReadonlyMap<string, { identity: string; checksum: string }>
 ): Promise<
   (
     entry: SessionPackageInventoryEntry,
     targetKey?: string,
     onProgress?: (bytes: number) => void
-  ) => Promise<void>
+  ) => Promise<FileDigest>
 > => {
   // Native records may bind metadata to noncanonical blob-shaped paths; import rewrites them.
   const isolated = new Set(isolatedStorageKeys)
@@ -47,12 +49,13 @@ export const createPackageMaterializer = async (
   let allocatedBudget = 0
   for (const entry of entries) {
     const identity = identityOf(entry)
-    if (!identity || !groups.has(identity)) allocatedBudget += entry.sizeBytes
+    if (!sharedSourceKeys.has(entry.storageKey!) && (!identity || !groups.has(identity)))
+      allocatedBudget += entry.sizeBytes
     if (identity) groups.add(identity)
   }
   signal?.throwIfAborted()
   await mkdir(destinationRoot, { recursive: true })
-  const checkCapacity = await packageCapacityChecker(destinationRoot)
+  const checkCapacity = await packageCapacityChecker(destinationRoot, packageDiskReserveBytes)
   checkCapacity(allocatedBudget)
   const verifyContent = createPackageContentVerifier()
   const copies = new Map<string, { path: string; stats: Stats }>()
@@ -65,16 +68,29 @@ export const createPackageMaterializer = async (
     await mkdir(dirname(target), { recursive: true })
     let created = false
     try {
-      if (existing) {
+      const shareSource = sharedSourceKeys.has(entry.storageKey!)
+      if (existing || shareSource) {
         // Legacy packages may have separate source objects advertising the same digest.
-        const digest = await verifyContent(source, entry.sizeBytes, signal)
+        const seed = existing ?? { path: source, stats: await lstat(source) }
+        const verified = shareSource && verifiedFiles?.get(entry.path)
+        const info = verified && (await lstat(source, { bigint: true }))
+        const digest =
+          verified &&
+          info &&
+          info.isFile() &&
+          process.platform !== 'win32' &&
+          info.ino > 0n &&
+          verified.identity === fileIdentity(info) &&
+          verified.checksum === entry.checksum
+            ? { sizeBytes: Number(info.size), checksum: verified.checksum }
+            : await verifyContent(source, entry.sizeBytes, signal)
         if (digest.checksum !== entry.checksum || digest.sizeBytes !== entry.sizeBytes)
           throw new Error('Session package content checksum mismatch.')
-        if (!sameFile(await lstat(existing.path), existing.stats))
+        if (!sameFile(await lstat(seed.path), seed.stats))
           throw new Error('Session package materialized content changed.')
         signal?.throwIfAborted()
         try {
-          await link(existing.path, target)
+          await link(seed.path, target)
           created = true
         } catch (error) {
           if (
@@ -88,12 +104,12 @@ export const createPackageMaterializer = async (
           checkCapacity(allocatedBudget)
         }
         if (created) {
-          if (!sameFile(await lstat(target), existing.stats))
+          if (!sameFile(await lstat(target), seed.stats))
             throw new Error('Session package materialized content changed.')
           signal?.throwIfAborted()
           onProgress?.(entry.sizeBytes)
           signal?.throwIfAborted()
-          return
+          return digest
         }
       }
       const digest = await copyFileWithinBudget(source, target, entry.sizeBytes, signal, onProgress)
@@ -102,6 +118,7 @@ export const createPackageMaterializer = async (
         throw new Error('Session package content checksum mismatch.')
       signal?.throwIfAborted()
       if (identity) copies.set(identity, { path: target, stats: await lstat(target) })
+      return digest
     } catch (error) {
       if (created) await rm(target, { force: true })
       throw error
@@ -109,7 +126,7 @@ export const createPackageMaterializer = async (
   }
 }
 
-const observation = (stat: BigIntStats): string =>
+export const fileIdentity = (stat: BigIntStats): string =>
   `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 
 // On non-Windows platforms, reuse reads only within one validation pass, including hardlink
@@ -122,7 +139,7 @@ export const createPackageContentVerifier = (): typeof digestFileWithinBudget =>
     signal?.throwIfAborted()
     if (!before.isFile()) throw new Error('Session package content is not a regular file.')
     assertWithinResourceBudget('file', Number(before.size), maxBytes)
-    const key = observation(before)
+    const key = fileIdentity(before)
     // Windows can report the same identity, size and timestamps after a same-size write.
     // Without a usable inode identity, other filesystems cannot establish shared bytes either.
     const reusable = process.platform !== 'win32' && before.ino > 0n
@@ -131,7 +148,7 @@ export const createPackageContentVerifier = (): typeof digestFileWithinBudget =>
     const digest = await digestFileWithinBudget(path, maxBytes, signal)
     const after = await lstat(path, { bigint: true })
     signal?.throwIfAborted()
-    if (!after.isFile() || observation(after) !== key || BigInt(digest.sizeBytes) !== after.size)
+    if (!after.isFile() || fileIdentity(after) !== key || BigInt(digest.sizeBytes) !== after.size)
       throw new Error('Session package content changed during validation.')
     if (reusable) verified.set(key, digest)
     return digest

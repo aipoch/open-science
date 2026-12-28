@@ -1,3 +1,4 @@
+import { readNativeEvidence } from '../artifacts/execution-evidence-log'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { createHash } from 'node:crypto'
 import {
@@ -9,6 +10,7 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -17,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   beginComputeJobFileEvidence,
+  closeResidentEvidenceWorker,
   publishComputeJobFileEvidence,
   reconcileComputeJobFileEvidence,
   runEvidenceWorker,
@@ -76,7 +79,12 @@ const publish = async (sessionId: string, jobId: string): Promise<Job> => {
 }
 
 const readEvidence = async (job: Job): Promise<Buffer> =>
-  readFile(join(storageRoot, job.file_evidence!.storageKey!))
+  readNativeEvidence(
+    storageRoot,
+    job.file_evidence!.storageKey!,
+    job.file_evidence!.checksum!,
+    64 * 1024 ** 2
+  )
 
 const expectSharedBlob = async (job: Job): Promise<void> => {
   const sidecar = JSON.parse((await readEvidence(job)).toString()) as {
@@ -102,6 +110,35 @@ afterEach(async () => {
 })
 
 describe('Compute evidence Project batch recovery with the real worker', () => {
+  it('rechecks a view changed between preflight and settlement', async () => {
+    await setup()
+    const first = await publish('session-a', 'job-first')
+    await reconcileComputeJobFileEvidence(storageRoot, [first])
+    const second = await publish('session-a', 'job-second')
+    const directory = join(sessionRoot('session-a'), '.shadow-evidence')
+    const log = join(directory, 'log.jsonl')
+    const original = await readFile(log, 'utf8')
+    const { post } = JSON.parse(original.split('\t')[0])
+    const view = join(directory, 'views', post)
+    const bytes = await readFile(view)
+    await writeFile(view, Buffer.alloc(bytes.length, 32))
+    await expect(reconcileComputeJobFileEvidence(storageRoot, [first, second])).rejects.toThrow()
+    expect(await readFile(log, 'utf8')).toBe(original)
+    await writeFile(view, bytes)
+    await reconcileComputeJobFileEvidence(storageRoot, [first, second])
+    await expectSharedBlob(second)
+  })
+
+  it('rejects a same-size rewrite of a previously verified pool object', async () => {
+    await setup()
+    await begin('session-a', 'job-original')
+    await begin('session-b', 'job-verified')
+    const name = 'sha256-' + createHash('sha256').update(sharedBytes).digest('hex')
+    const path = join(storageRoot, 'execution-file-evidence', projectId, 'blobs', name)
+    await writeFile(path, sharedBytes.toUpperCase())
+    await expect(begin('session-c', 'job-damaged')).rejects.toThrow(/blob checksum mismatch/)
+  })
+
   it('retains committed, live, and Notebook evidence while reclaiming abandoned captures across Sessions', async () => {
     await setup()
     const committed = await publish('session-committed', 'job-committed')
@@ -109,6 +146,13 @@ describe('Compute evidence Project batch recovery with the real worker', () => {
     await begin('session-orphan', 'job-orphan')
     await writeFile(join(storageRoot, 'input.csv'), 'uncommitted orphan bytes')
     await publish('session-uncommitted', 'job-uncommitted')
+    const orphanName =
+      'sha256-' + createHash('sha256').update('uncommitted orphan bytes').digest('hex')
+    await utimes(
+      join(storageRoot, 'execution-file-evidence', projectId, 'blobs', orphanName),
+      new Date(0),
+      new Date(0)
+    )
     await writeFile(join(storageRoot, 'input.csv'), sharedBytes)
     const cancelled = await begin('session-cancelled', 'job-cancelled')
     cancelled.cancellation_status = 'cancelled'
@@ -318,6 +362,11 @@ describe('Compute evidence Project batch recovery with the real worker', () => {
       const orphan = await publish('session-later', 'job-orphan')
       const blobRoot = join(storageRoot, 'execution-file-evidence', projectId, 'blobs')
       expect(await readdir(blobRoot)).toHaveLength(2)
+      await utimes(
+        join(blobRoot, 'sha256-' + createHash('sha256').update('orphan-only bytes').digest('hex')),
+        new Date(0),
+        new Date(0)
+      )
       const committedBytes = await readEvidence(committed)
       const preload = join(storageRoot, 'crash-preload.cjs')
       const marker = join(storageRoot, 'crash-reached.txt')
@@ -325,9 +374,10 @@ describe('Compute evidence Project batch recovery with the real worker', () => {
       await writeFile(
         preload,
         `const fs = require('node:fs');
+const { basename } = require('node:path');
 const original = fs.rmSync;
 fs.rmSync = function (path, options) {
-  if (String(path) === 'receipt-job-orphan.json') {
+  if (basename(String(path)) === 'receipt-job-orphan.json') {
     if (${JSON.stringify(exitPoint)} === 'after') original.call(this, path, options);
     fs.writeFileSync(${JSON.stringify(marker)}, 'interrupted receipt removal');
     process.exit(91);
@@ -336,6 +386,8 @@ fs.rmSync = function (path, options) {
 };\n`
       )
       const originalNodeOptions = process.env.NODE_OPTIONS
+      // The resident worker predates the preload; the next request must start a new process.
+      await closeResidentEvidenceWorker()
       vi.stubEnv(
         'NODE_OPTIONS',
         `${originalNodeOptions ?? ''} --require ${JSON.stringify(preload)}`
@@ -344,6 +396,7 @@ fs.rmSync = function (path, options) {
         await expect(reconcileComputeJobFileEvidence(storageRoot, [committed])).rejects.toThrow()
       } finally {
         vi.unstubAllEnvs()
+        await closeResidentEvidenceWorker()
       }
       expect(await readFile(marker, 'utf8')).toBe('interrupted receipt removal')
       expect(await readdir(sessionRoot(committed.session_id))).not.toContain(

@@ -2,14 +2,12 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNumberedMatrix } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-numbered-matrix.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/numbered-matrix.mjs')).href
 )
 const { recoverWrappedProportionGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-proportion-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-proportion-grid.mjs')).href
 )
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
@@ -284,7 +282,7 @@ it.each([
   ['repeated-count-sections', 'recoverRepeatedCountSections']
 ])('declines native header recovery without its rule evidence: %s', async (name, fn) => {
   const module = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const x = load(name)
   expect(module[fn](x.table, x.tokens, x.captions, [])).toBeUndefined()
@@ -301,7 +299,7 @@ it.each([
 })
 it('rejects missing narrative separators rather than merging adjacent grade instructions', async () => {
   const { recoverRuledNarrativeGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
   )
   const x = load('ruled-narrative-instructions')
   const anemia = x.tokens.find((i: { text: string }) => i.text === 'Anemia')

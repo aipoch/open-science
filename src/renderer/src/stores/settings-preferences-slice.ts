@@ -6,6 +6,7 @@ import type { PermissionProfileId } from '../../../shared/permission-profiles'
 import type {
   AppIconVariant,
   ProjectFilesFilterPreference,
+  PromptOptimizationModelConfiguration,
   ReviewerModelConfiguration,
   SessionDetailsModelConfiguration,
   SetNotebookNetworkRequest,
@@ -29,6 +30,8 @@ type SettingsPreferencesState = {
   notebookNetwork: NotebookNetworkSettings
   reasoningEffort: ReasoningEffort
   reviewerModel?: ReviewerModelConfiguration
+  promptOptimizationModel?: PromptOptimizationModelConfiguration
+  promptOptimizationModelPending?: boolean
   reviewerModelPending?: boolean
   sessionDetailsModel?: SessionDetailsModelConfiguration
   sessionDetailsModelPending?: boolean
@@ -60,6 +63,7 @@ export type SettingsPreferencesActions = {
   setNotebookFolderRestrictionEnabled: (enabled: boolean) => Promise<void>
   setReasoningEffort: (effort: ReasoningEffort) => Promise<void>
   setReviewerModel: (configuration: ReviewerModelConfiguration) => Promise<void>
+  setPromptOptimizationModel: (configuration: PromptOptimizationModelConfiguration) => Promise<void>
   setSessionDetailsModel: (configuration: SessionDetailsModelConfiguration) => Promise<void>
   setSubagentModel: (configuration: SubagentModelConfiguration) => Promise<void>
   setVisionModel: (configuration: VisionModelConfiguration | undefined) => Promise<void>
@@ -68,6 +72,7 @@ export type SettingsPreferencesActions = {
   setConversationSkillImportEnabled: (enabled: boolean) => Promise<void>
   setClosePreference: (preference: CloseActionPreference | undefined) => Promise<void>
   setAppIconVariant: (variant: AppIconVariant) => Promise<void>
+  flushProjectFilesFilter: () => Promise<void>
   setProjectFilesFilter: (filter: ProjectFilesFilterPreference | undefined) => Promise<void>
   setDefaultPermissionProfile: (profile: PermissionProfileId) => Promise<void>
 
@@ -77,7 +82,9 @@ export type SettingsPreferencesActions = {
   setNotebookNetwork: (
     settings: NotebookNetworkSettings,
     baseAllowedDomains?: readonly string[],
-    baseTrustedPrivateDestinations?: NotebookNetworkSettings['trustedPrivateDestinations']
+    baseTrustedPrivateDestinations?: NotebookNetworkSettings['trustedPrivateDestinations'],
+    revokeNetworkGrantIds?: readonly string[],
+    baseline?: NotebookNetworkSettings
   ) => Promise<NotebookNetworkSettings>
 }
 
@@ -99,6 +106,8 @@ type SettingsPreferencesCommands = Pick<
       Window['api']['settings'],
       | 'getSettings'
       | 'setReviewerModel'
+      | 'setPromptOptimizationModel'
+      | 'setPromptOptimizationModel'
       | 'setSessionDetailsModel'
       | 'setSubagentModel'
       | 'setVisionModel'
@@ -255,6 +264,33 @@ export const createSettingsPreferencesSlice = ({
       }
     },
 
+    setPromptOptimizationModel: async (configuration) => {
+      const write = writeCoordinator.begin('promptOptimizationModel')
+      setState({ promptOptimizationModelPending: true })
+      try {
+        const snapshot = await getCommands().setPromptOptimizationModel!({ configuration })
+        if (!write.isCurrent()) return
+        reconcileSnapshot(snapshot)
+        write.succeed()
+      } catch (error) {
+        write.fail('prompt-optimization-model')
+        console.error('Failed to set Prompt optimization model', error)
+        const refresh = getCommands().getSettings
+        if (refresh) {
+          try {
+            reconcileSnapshot(await refresh())
+          } catch (refreshError) {
+            console.error(
+              'Failed to refresh Settings after rejected Prompt optimization model',
+              refreshError
+            )
+          }
+        }
+      } finally {
+        if (write.isCurrent()) setState({ promptOptimizationModelPending: false })
+      }
+    },
+
     setSubagentModel: async (configuration) => {
       const write = writeCoordinator.begin('subagentModel')
       setState({ subagentModelPending: true })
@@ -363,14 +399,25 @@ export const createSettingsPreferencesSlice = ({
         'Failed to set app icon variant'
       ),
 
-    setProjectFilesFilter: (filter) =>
-      runOptimisticWrite(
+    flushProjectFilesFilter: writeCoordinator.flushProjectFilesFilter,
+    setProjectFilesFilter: async (filter) => {
+      const current = getState().projectFilesFilter
+      if (
+        filter?.sourceMode === 'local' &&
+        filter.localRootId &&
+        current?.sourceMode === 'local' &&
+        current.localRootId === filter.localRootId &&
+        !writeCoordinator.hasPending('projectFilesFilter')
+      )
+        return
+      await runOptimisticWrite(
         'projectFilesFilter',
         'projectFilesFilter',
         filter,
         () => getCommands().setProjectFilesFilter({ filter }),
         'Failed to set project files filter'
-      ),
+      )
+    },
 
     setDefaultPermissionProfile: (profile) =>
       runOptimisticWrite(
@@ -400,12 +447,22 @@ export const createSettingsPreferencesSlice = ({
     setNotebookNetwork: async (
       notebookNetwork,
       baseAllowedDomains,
-      baseTrustedPrivateDestinations
+      baseTrustedPrivateDestinations,
+      revokeNetworkGrantIds,
+      baseline
     ) => {
       const command = getCommands().setNotebookNetwork
       if (!command) throw new Error('Notebook network settings are unavailable.')
       const request: SetNotebookNetworkRequest = {
         ...notebookNetwork,
+        ...(baseline
+          ? {
+              baseMode: baseline.mode ?? 'relaxed',
+              baseStrictWhitelist: baseline.strictWhitelist ?? [],
+              baseStrictWhitelistGroups: baseline.strictWhitelistGroups ?? []
+            }
+          : {}),
+        ...(revokeNetworkGrantIds ? { revokeNetworkGrantIds } : {}),
         ...(baseTrustedPrivateDestinations === undefined ? {} : { baseTrustedPrivateDestinations }),
         ...(baseAllowedDomains === undefined ? {} : { baseAllowedDomains })
       }

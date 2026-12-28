@@ -22,7 +22,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function setup(): Promise<{
+async function setup(collection?: { channel: string; result: unknown }): Promise<{
   server: Awaited<ReturnType<typeof startWebHttpServer>>
   events: ApplicationEventHub
   session: PersistedChatSession
@@ -63,9 +63,9 @@ async function setup(): Promise<{
   const session = decoded.session
   const events = new ApplicationEventHub()
   const dispatcher = {
-    commandNames: () => ['sessions:load-one'],
+    commandNames: () => [collection?.channel ?? 'sessions:load-one'],
     rejectedCommandNames: () => [],
-    invoke: async () => session
+    invoke: async () => collection?.result ?? session
   }
   const server = await startWebHttpServer({
     host: '127.0.0.1',
@@ -170,6 +170,52 @@ it.each(['legacy', 'replay'] as const)(
         JSON.stringify(projectedSession) ===
           JSON.stringify({ session, originClientId: 'main:runtime-transcript' })
       ).toBe(true)
+  }
+)
+
+it('retains a projected update for reconnect without encoding a legacy broadcast', async () => {
+  const { server, events, session } = await setup()
+  const bootstrap = await fetch(
+    `http://127.0.0.1:${server.port}/api/bootstrap?token=test-token`
+  ).then((response) => response.json())
+  let reads = 0
+  const observed = {
+    ...session,
+    get title() {
+      reads++
+      return session.title
+    }
+  }
+  events.publish('session:updated', { session: observed, originClientId: 'test' })
+  expect(reads).toBe(1)
+
+  const cursor = bootstrap.eventStream
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${server.port}/events?token=test-token&client=payload-test&eventProtocol=${WEB_EVENT_STREAM_PROTOCOL_VERSION}&stream=${cursor.streamId}&after=${cursor.latestSequence}`
+  )
+  cleanups.push(() => socket.terminate())
+  const [message] = await once(socket, 'message')
+  expect(JSON.parse(message.toString())).toMatchObject({
+    kind: 'event',
+    channel: 'session:updated',
+    payload: { kind: 'session-invalidation', sessionId: session.id, projectId: session.projectId }
+  })
+  expect(reads).toBe(1)
+})
+
+it.each(['sessions:list', 'sessions:load-all'])(
+  'loads %s when only the combined response exceeds the HTTP RPC budget',
+  async (channel) => {
+    const sessions =
+      channel === 'sessions:list'
+        ? Array.from({ length: 65_536 }, (_, id) => ({ id: String(id), title: '文'.repeat(80) }))
+        : ['0', '1'].map((id) => ({ id, messages: [{ content: '文'.repeat(3 * 1024 * 1024) }] }))
+    const result = { sessions, manifest: { version: 1, lastSessionId: '1' } }
+    const expected = JSON.stringify(result)
+    expect(Buffer.byteLength(expected)).toBeGreaterThan(16 * 1024 * 1024)
+    const { server } = await setup({ channel, result })
+    const load = await clientFor(server)
+    expect(JSON.stringify(await load(channel, [])) === expected).toBe(true)
   }
 )
 

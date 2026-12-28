@@ -9,7 +9,7 @@ const {
   nativeSourceDuplicateTableIndices,
   isNativeRepeatedAuthorContactPanel,
   recoverNativeCenteredTableCaption
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/evidence.mjs')).href)
 type NativeToken = {
   text: string
   rect: number[]

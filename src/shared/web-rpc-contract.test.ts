@@ -15,6 +15,28 @@ import {
 } from './web-rpc-contract'
 
 describe('Web RPC contract', () => {
+  it('accepts source diagnostics only for metadata lookup errors', () => {
+    const parameters = { failures: [{ source: 'europe-pmc', reason: 'rate-limit' }] }
+    const response = (code: string, details: unknown): unknown => ({
+      protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+      ok: false,
+      error: { code, message: 'Reference metadata lookup failed.', parameters: details }
+    })
+    for (const code of [
+      'literature-metadata-lookup-failed',
+      'literature-metadata-temporarily-unavailable'
+    ]) {
+      const payload = response(code, parameters)
+      expect(webRpcResponseSchema.parse(payload)).toEqual(payload)
+      expect(webRpcResponseSchema.safeParse(response(code, { macro: 'unexpected' })).success).toBe(
+        false
+      )
+    }
+    expect(webRpcResponseSchema.safeParse(response('command-failed', parameters)).success).toBe(
+      false
+    )
+  })
+
   it('classifies every preload invoke channel into the positive allowlist or explicit exclusions', () => {
     const preloadChannels = [...new Set(Object.values(WEB_INVOKE_CHANNELS))].sort()
     const classifiedChannels = [
@@ -49,19 +71,37 @@ describe('Web RPC contract', () => {
 
     expect(invokePaths.filter((path) => path.startsWith('specialist.'))).toEqual([
       'specialist.abortPackageUpload',
+      'specialist.addMarketplaceSource',
       'specialist.beginPackageUpload',
+      'specialist.cancelHandoff',
+      'specialist.cancelMarketplaceCandidate',
       'specialist.cancelPackage',
+      'specialist.create',
+      'specialist.delete',
+      'specialist.duplicate',
+      'specialist.exportSpecialist',
+      'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
+      'specialist.inspectGitHubMarketplaceSource',
+      'specialist.installMarketplace',
       'specialist.installPackage',
       'specialist.list',
       'specialist.listMarketplace',
+      'specialist.prepareMarketplaceInstall',
+      'specialist.previewDelete',
+      'specialist.previewExport',
       'specialist.previewPackageUpload',
+      'specialist.removeMarketplaceSource',
+      'specialist.resolveSessionSpecialist',
+      'specialist.retryHandoff',
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update'
     ])
     expect(eventPaths.filter((path) => path.startsWith('specialist.'))).toEqual([
-      'specialist.onCatalogChanged'
+      'specialist.onCatalogChanged',
+      'specialist.onHandoffLifecycleEvent'
     ])
 
     expect(invokePaths.filter((path) => path.startsWith('permissions.'))).toEqual([
@@ -85,21 +125,30 @@ describe('Web RPC contract', () => {
     expect(WEB_EVENT_CHANNELS['permissions.onChanged']).toBe('permissions:changed')
 
     expect(invokePaths.filter((path) => path.startsWith('compute.'))).toEqual([
+      'compute.accountStatus',
       'compute.bookmarksGet',
       'compute.bookmarksSet',
+      'compute.cancelAccountConnection',
       'compute.changeAuthentication',
       'compute.concurrencySet',
+      'compute.connectAccount',
       'compute.create',
+      'compute.createHostedTarget',
+      'compute.createKubernetesTarget',
+      'compute.createModalTarget',
       'compute.createPassword',
+      'compute.createRayTarget',
       'compute.delete',
       'compute.deletionStatus',
       'compute.detailsGet',
       'compute.detailsSave',
+      'compute.disconnectAccount',
       'compute.download',
       'compute.enabledHostsGet',
       'compute.enabledHostsSet',
       'compute.executionModeSet',
       'compute.get',
+      'compute.getComputePythonRuntime',
       'compute.hostEnabledSet',
       'compute.hostSelectedSet',
       'compute.jobsCancel',
@@ -111,8 +160,15 @@ describe('Web RPC contract', () => {
       'compute.jobsTransitionAnalysis',
       'compute.list',
       'compute.listDir',
+      'compute.listHostedTargets',
+      'compute.listKubernetesTargets',
+      'compute.listModalTargets',
+      'compute.listRayTargets',
+      'compute.listRayTokens',
       'compute.passwordCapability',
       'compute.probe',
+      'compute.readOutputPreview',
+      'compute.removeRayToken',
       'compute.replayApproval',
       'compute.replayPendingApprovals',
       'compute.resetPassword',
@@ -120,7 +176,12 @@ describe('Web RPC contract', () => {
       'compute.revealInFolder',
       'compute.scratchClear',
       'compute.scratchSet',
-      'compute.sshConfigAliases'
+      'compute.selectComputePythonRuntime',
+      'compute.setRayToken',
+      'compute.sshConfigAliases',
+      'compute.updateTarget',
+      'compute.useLocalAccount',
+      'compute.verifyTarget'
     ])
     expect(
       invokePaths
@@ -142,6 +203,7 @@ describe('Web RPC contract', () => {
     expect(invokePaths.filter((path) => path.startsWith('notebook.'))).toEqual([
       'notebook.abortCodeCell',
       'notebook.appendCodeCell',
+      'notebook.backgroundTasks',
       'notebook.beginCodeCell',
       'notebook.cancelBackgroundRun',
       'notebook.execute',
@@ -149,15 +211,24 @@ describe('Web RPC contract', () => {
       'notebook.exportIpynbAll',
       'notebook.finishCodeCell',
       'notebook.getBackgroundRun',
+      'notebook.getMemoryPolicyState',
+      'notebook.getProcessMonitor',
       'notebook.getProjectActivity',
+      'notebook.getProjectResources',
       'notebook.getReference',
+      'notebook.getResourceRelease',
       'notebook.inspectNamespace',
       'notebook.readInputPreview',
+      'notebook.releaseSessionResources',
       'notebook.restart',
+      'notebook.retryResourceRelease',
       'notebook.runCell',
+      'notebook.runEvidence',
+      'notebook.runFigure',
       'notebook.runIndex',
       'notebook.shutdown',
-      'notebook.state'
+      'notebook.state',
+      'notebook.terminateMonitoredProcess'
     ])
     expect(invokePaths.filter((path) => path.startsWith('notebookEnv.'))).toEqual([
       'notebookEnv.cancel',
@@ -182,7 +253,10 @@ describe('Web RPC contract', () => {
     ])
     expect(eventPaths.filter((path) => path.startsWith('notebook.'))).toEqual([
       'notebook.onAvailable',
-      'notebook.onChanged'
+      'notebook.onChanged',
+      'notebook.onExecutionRefused',
+      'notebook.onMemoryPolicyChanged',
+      'notebook.onMemoryRejected'
     ])
     // This generated mapping remains dormant for Web: production publishes environment progress
     // directly to Electron BrowserWindows and never adds it to ApplicationEventMap.

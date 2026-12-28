@@ -2,8 +2,8 @@ import { expect } from '@playwright/test'
 import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { RUNTIME_LOCK_FILE } from '../../src/main/runtime-ownership'
-import { test } from '../fixtures/electron-app'
-import { createProject, openRecentSession, sendPrompt } from './helpers'
+import { test as baseTest } from '../fixtures/electron-app'
+import { createProject, openRecentSession, sendPrompt, sendReviewedPrompt } from './helpers'
 
 const captureLifecycleEvidence = async (
   page: Parameters<typeof sendPrompt>[0],
@@ -17,49 +17,38 @@ const captureLifecycleEvidence = async (
 const controlledWindowsFixtureAvailable =
   process.platform === 'win32' && Boolean(process.env.OPEN_SCIENCE_E2E_MICROMAMBA_EVENTS)
 
-// Controlled mutations still run through the production protected Windows launcher.
-test.beforeEach(async ({ app }) => {
-  if (!controlledWindowsFixtureAvailable) return
-  test.setTimeout(180_000)
-  await app.completeOnboarding()
-  const page = await app.configureFakeAgent()
-  expect(await page.evaluate(() => window.api.settings.installNotebookNetwork())).toMatchObject({
-    kind: 'ready'
-  })
-})
-
-test.afterEach(async ({ app }) => {
-  if (!controlledWindowsFixtureAvailable) return
-  expect(await app.page.evaluate(() => window.api.settings.removeNotebookNetwork())).toMatchObject({
-    kind: 'setupRequired'
-  })
-})
-
-const sendReviewedPrompt = async (
-  page: Parameters<typeof sendPrompt>[0],
-  prompt: string,
-  reply: string,
-  commands: string[],
-  timeout: number
-): Promise<void> => {
-  await Promise.all([
-    sendPrompt(page, prompt, reply, timeout),
-    (async () => {
-      const review = page.getByRole('group', {
-        name: 'Permission request: Review potentially destructive code',
-        exact: true
-      })
-      let previousCode: string | undefined
-      for (const command of commands) {
-        await expect(review).toContainText(command)
-        const code = review.getByTestId('tool-code-block')
-        if (previousCode) await expect(code).not.toHaveText(previousCode)
-        previousCode = await code.innerText()
-        await review.getByRole('button', { name: 'Allow', exact: true }).click()
+// Native sandbox provisioning has its own budget; it must not consume the mutation deadline.
+const test = baseTest.extend<{ controlledSandbox: void }>({
+  controlledSandbox: [
+    async ({ app }, runTest) => {
+      if (!controlledWindowsFixtureAvailable) {
+        await runTest()
+        return
       }
-    })()
-  ])
-}
+      await app.completeOnboarding()
+      const page = await app.configureFakeAgent()
+      expect(await page.evaluate(() => window.api.settings.installNotebookNetwork())).toMatchObject(
+        {
+          kind: 'ready'
+        }
+      )
+      try {
+        await runTest()
+      } finally {
+        expect(
+          await app.page.evaluate(() => window.api.settings.removeNotebookNetwork())
+        ).toMatchObject({
+          kind: 'setupRequired'
+        })
+      }
+    },
+    { auto: true, timeout: 180_000 }
+  ]
+})
+
+test.beforeEach(() => {
+  if (controlledWindowsFixtureAvailable) test.setTimeout(180_000)
+})
 
 test('executes Windows REPL cells and recovers Shell after an interpreter exit', async ({
   app
@@ -83,12 +72,15 @@ test('installs global npm tools through the app and reuses them across Sessions 
   test.setTimeout(240_000)
   await app.completeOnboarding()
   let page = await app.configureFakeAgent()
+  // Windows .cmd shims prompt separately from the Node fixture code.
+  const npmApprovals = process.platform === 'win32' ? ['npm.cmd pack', 'npm.cmd install'] : []
+  const toolApproval = process.platform === 'win32' ? ['os-npm-app-fixture.cmd'] : []
   await createProject(page, 'Npm installation')
   await sendReviewedPrompt(
     page,
     'Verify application npm global install.',
     'Application npm install verified',
-    ['node -e "eval(Buffer.from('],
+    ['node -e "eval(Buffer.from(', ...npmApprovals, ...toolApproval],
     90_000
   )
   await page.getByRole('button', { name: 'All projects', exact: true }).click()
@@ -97,16 +89,17 @@ test('installs global npm tools through the app and reuses them across Sessions 
     page,
     'Verify application npm shared tool and local install.',
     'Application npm local verified',
-    ['node -e "eval(Buffer.from(', 'node -e "eval(Buffer.from('],
+    ['node -e "eval(Buffer.from(', ...npmApprovals, 'node -e "eval(Buffer.from(', ...toolApproval],
     90_000
   )
   await captureLifecycleEvidence(page, 'npm-across-sessions.png')
   page = await app.restart()
   await openRecentSession(page, 'Verify application npm shared tool and local install.')
-  await sendPrompt(
+  await sendReviewedPrompt(
     page,
     'Verify application npm tool after restart.',
     'Application npm restart verified',
+    toolApproval,
     90_000
   )
   await captureLifecycleEvidence(page, 'npm-after-app-restart.png')
@@ -152,10 +145,11 @@ test('installs global npm tools through the app and reuses them across Sessions 
   expect(discarded).toEqual({ ok: true })
   // The runtime ownership inode must survive discard; all copied data must be gone.
   expect(await readdir(staged.dataRoot)).toEqual([RUNTIME_LOCK_FILE])
-  await sendPrompt(
+  await sendReviewedPrompt(
     page,
     'Verify application npm tool after restart.',
     'Application npm restart verified',
+    toolApproval,
     90_000
   )
 })

@@ -1,4 +1,17 @@
 import type { CslItem, CslName } from './csl.js'
+import type { BibliographicRecord } from './contracts.js'
+
+// PubMed XML and NBIB PT fields share publication types; a preprint may also be a review.
+export const pubmedPublicationItemType = (
+  publicationTypes: readonly string[]
+): BibliographicRecord['itemType'] => {
+  const types = publicationTypes.map((value) => value.trim().toLowerCase())
+  return types.includes('preprint')
+    ? 'preprint'
+    : types.includes('review')
+      ? 'review'
+      : 'journalArticle'
+}
 
 type BibtexFieldValues = Readonly<Record<string, string>>
 
@@ -174,7 +187,7 @@ export const importRisFields = (
   const literalNames: { tag: string; index: number; literal: string }[] = []
   const editorTag = entry.type === 'book' ? 'A3' : 'A2'
   for (const line of input.split(/\r?\n/u)) {
-    const match = /^[ \t]*([A-Z0-9]{2})[ \t]+-[ \t]*(.*)$/u.exec(line)
+    const match = /^[ \t]*([A-Z0-9]{2})[ \t]+-(.*)$/u.exec(line)
     if (!match) continue
     const [, tag, raw] = match
     if (tag === 'ER') break

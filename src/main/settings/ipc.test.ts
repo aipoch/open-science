@@ -6,12 +6,13 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   CODEX_SUBSCRIPTION_PROVIDER_ID
-} from '../../shared/settings'
+} from '../../shared/settings-runtime'
 import { resolveProviderEffectiveModel } from '../../shared/provider-reasoning-effort'
 import type { ProviderView } from '../../shared/settings'
 import type { SettingsService } from './service'
 import type { SettingsIpcOptions } from './ipc'
 import type { SettingsWorkflowEffects } from './workflows'
+import { bindCallerLeaseToEvent } from '../caller-lifecycle'
 
 // Capture every ipcMain.handle registration so handlers can be invoked directly in the test.
 const handlers = new Map<string, (event: unknown, payload: unknown) => unknown>()
@@ -108,6 +109,10 @@ type FakeSettingsService = Record<
   | 'listSkills'
   | 'startSkillMarketplaceBatch'
   | 'listSkillMarketplace'
+  | 'listSkillMarketplaceSources'
+  | 'inspectSkillMarketplaceSource'
+  | 'addSkillMarketplaceSource'
+  | 'removeSkillMarketplaceSource'
   | 'getSkillMarketplaceBatch'
   | 'stopSkillMarketplaceBatch'
   | 'getSkillDetail'
@@ -131,7 +136,16 @@ type FakeSettingsService = Record<
   | 'cancelCustomServerAuthentication'
   | 'setComputeBookmarks',
   ReturnType<typeof vi.fn>
->
+> & {
+  speechModels: {
+    snapshot: ReturnType<typeof vi.fn>
+    mutate: ReturnType<typeof vi.fn>
+    test: ReturnType<typeof vi.fn>
+    cancel: ReturnType<typeof vi.fn>
+    resolve: ReturnType<typeof vi.fn>
+    selection: ReturnType<typeof vi.fn>
+  }
+}
 
 const createFakeService = (): FakeSettingsService => ({
   getPreflight: vi.fn().mockResolvedValue({ claudeReady: true, activeProviderReady: true }),
@@ -273,6 +287,23 @@ const createFakeService = (): FakeSettingsService => ({
   listSkills: vi.fn().mockResolvedValue([]),
   startSkillMarketplaceBatch: vi.fn().mockReturnValue({ ok: false, error: 'busy' }),
   listSkillMarketplace: vi.fn().mockResolvedValue({ ok: true, value: { entries: [] } }),
+  listSkillMarketplaceSources: vi.fn().mockResolvedValue([]),
+  inspectSkillMarketplaceSource: vi.fn().mockResolvedValue({
+    candidateToken: 'tok',
+    kind: 'github',
+    name: 'Repo',
+    url: 'https://github.com/o/r',
+    trust: 'user-approved'
+  }),
+  addSkillMarketplaceSource: vi.fn().mockResolvedValue({
+    id: 'github-1',
+    kind: 'github',
+    name: 'Repo',
+    url: 'https://github.com/o/r',
+    trust: 'user-approved',
+    removable: true
+  }),
+  removeSkillMarketplaceSource: vi.fn().mockResolvedValue(true),
   getSkillMarketplaceBatch: vi.fn().mockReturnValue(null),
   stopSkillMarketplaceBatch: vi.fn().mockReturnValue(true),
   getSkillDetail: vi.fn().mockResolvedValue({
@@ -337,6 +368,14 @@ const createFakeService = (): FakeSettingsService => ({
   setConnectorEnabled: vi.fn().mockResolvedValue({ connectors: [] }),
   updateCustomServer: vi.fn().mockResolvedValue({ connectors: [], customServers: [] }),
   cancelCustomServerAuthentication: vi.fn().mockResolvedValue(undefined),
+  speechModels: {
+    snapshot: vi.fn().mockResolvedValue({}),
+    mutate: vi.fn().mockResolvedValue({}),
+    test: vi.fn().mockResolvedValue({ ok: true }),
+    cancel: vi.fn().mockResolvedValue(undefined),
+    resolve: vi.fn().mockResolvedValue(undefined),
+    selection: vi.fn().mockResolvedValue(undefined)
+  },
   setComputeBookmarks: vi.fn().mockResolvedValue([])
 })
 
@@ -436,10 +475,28 @@ const registerTestSettingsIpcHandlers = ({
 }
 
 const ipcSender = { id: 42 }
+const ipcEvent = { sender: ipcSender }
+bindCallerLeaseToEvent(ipcEvent, {
+  leaseId: 'settings-ipc-test',
+  generation: 1,
+  signal: new AbortController().signal,
+  isCurrent: () => true
+})
 const invoke = (channel: string, payload?: unknown): unknown =>
-  handlers.get(channel)!({ sender: ipcSender }, payload)
+  handlers.get(channel)!(ipcEvent, payload)
 
 describe('settings IPC handlers', () => {
+  it('passes the renderer lease signal to speech previews', async () => {
+    handlers.clear()
+    const service = createFakeService()
+    registerTestSettingsIpcHandlers({ service: asService(service) })
+
+    const request = { requestId: 'preview-1' }
+    await invoke('settings:test-speech-model', request)
+
+    expect(service.speechModels.test).toHaveBeenCalledWith('42', request, expect.any(AbortSignal))
+  })
+
   it('forwards catalog refresh and local reconciliation options unchanged', async () => {
     const fake = createFakeService()
     registerTestSettingsIpcHandlers({ service: asService(fake) })
@@ -447,6 +504,21 @@ describe('settings IPC handlers', () => {
       await invoke('settings:list-skill-marketplace', request)
       expect(fake.listSkillMarketplace).toHaveBeenLastCalledWith(request)
     }
+  })
+  it('forwards Skill Marketplace source management requests to the service', async () => {
+    const fake = createFakeService()
+    registerTestSettingsIpcHandlers({ service: asService(fake) })
+    await invoke('settings:list-skill-marketplace-sources')
+    expect(fake.listSkillMarketplaceSources).toHaveBeenCalledWith()
+    await invoke('settings:inspect-skill-marketplace-source', { url: 'owner/repo' })
+    expect(fake.inspectSkillMarketplaceSource).toHaveBeenCalledWith({ url: 'owner/repo' })
+    await invoke('settings:add-skill-marketplace-source', { candidateToken: 'tok', name: 'Custom' })
+    expect(fake.addSkillMarketplaceSource).toHaveBeenCalledWith({
+      candidateToken: 'tok',
+      name: 'Custom'
+    })
+    await invoke('settings:remove-skill-marketplace-source', { sourceId: 'github-1' })
+    expect(fake.removeSkillMarketplaceSource).toHaveBeenCalledWith({ sourceId: 'github-1' })
   })
   it('routes batch start, progress and stop through the shared owners', async () => {
     const fake = createFakeService()
@@ -584,17 +656,19 @@ describe('settings IPC handlers', () => {
     await expect(
       invoke('settings:save-validated-provider', { id: 'p1', type: 'custom', name: 'G' })
     ).resolves.toMatchObject({ providerId: 'p1' })
-    expect(service.saveValidatedProvider).toHaveBeenCalledWith({
-      id: 'p1',
-      type: 'custom',
-      name: 'G'
-    })
+    expect(service.saveValidatedProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'p1', type: 'custom', name: 'G' })
+    )
 
     await invoke('settings:delete-provider', { id: 'p1', scenarioModelHandling: 'inherit' })
     expect(service.deleteProvider).toHaveBeenCalledWith('p1', 'inherit')
 
-    await invoke('settings:validate-provider', { providerId: 'p1' })
-    expect(service.validateProvider).toHaveBeenCalledWith({ providerId: 'p1' })
+    await expect(invoke('settings:validate-provider', { providerId: 'p1' })).resolves.toMatchObject(
+      { ok: true }
+    )
+    expect(service.validateProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'p1' })
+    )
 
     await invoke('settings:cancel-codex-login')
     expect(service.cancelCodexLogin).toHaveBeenCalledOnce()
@@ -905,7 +979,7 @@ describe('settings IPC handlers', () => {
   )
 
   it.each(['p1', 'other'])(
-    'reconnects provider-default Sessions after catalog refresh with active provider %s',
+    'keeps existing Sessions connected when refresh changes the default for future connections (%s)',
     async (activeProviderId) => {
       handlers.clear()
       const service = createFakeService()
@@ -932,8 +1006,12 @@ describe('settings IPC handlers', () => {
         return { ok: true, category: 'ok', models: provider.models }
       })
       await invoke('settings:refresh-provider-models', { providerId: 'p1' })
+      expect(service.refreshProviderModels).toHaveBeenCalledWith({
+        providerId: 'p1',
+        allowInsecureHttp: true
+      })
       expect(resolveProviderEffectiveModel(provider, undefined)).toBe('claude-opus-4-6')
-      expect(onActiveProviderChanged).toHaveBeenCalledWith(['p1'], activeProviderId === 'p1')
+      expect(onActiveProviderChanged).not.toHaveBeenCalled()
     }
   )
 

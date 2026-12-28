@@ -5,21 +5,21 @@ const { anonymousIsolatedForm } = await import(
   pathToFileURL(resolve('test/fixtures/isolated-form-figure.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeIsolatedFormFigureCrop, nativeIsolatedFormPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-isolated-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/isolated-form.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { createCanvas } = await import('@napi-rs/canvas')
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { getInitialPdfCropRaster } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+  pathToFileURL(resolve('resources/shared/crop.mjs')).href
 )
 it('owns the complete isolated Form with its transparent paint while excluding the independent running header', () => {
   const f = anonymousIsolatedForm(),

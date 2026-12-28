@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { expect, it, vi } from 'vitest'
-import { PdfTranslationUsageRecorder } from '../src/usage.js'
-import type { TranslationUsageRepository } from '../src/usage-storage.js'
-import type { TranslationWriteAdmission } from '../src/ports.js'
+import { PdfTranslationUsageRecorder } from '../src/storage/usage.js'
+import type { TranslationUsageRepository } from '../src/storage/usage-storage.js'
+import type { TranslationWriteAdmission } from '../src/contracts/ports.js'
 
 const context = {
   runId: 'run',

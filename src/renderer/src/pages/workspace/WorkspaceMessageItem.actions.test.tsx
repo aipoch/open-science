@@ -93,6 +93,9 @@ const renderItem = async (
     >['onPreviewMentionArtifact']
     canBranchInNewSession?: boolean
     onBranchInNewSession?: (messageId: string) => void
+    reading?: boolean
+    readError?: boolean
+    onReadAloud?: (messageId: string, content: string, retry?: boolean) => void
     subsequentTurns?: number
     revisionNavigation?: {
       index: number
@@ -121,6 +124,9 @@ const renderItem = async (
         onEditAnnotationTargetChange={options.onEditAnnotationTargetChange}
         canBranchInNewSession={options.canBranchInNewSession}
         onBranchInNewSession={options.onBranchInNewSession}
+        reading={options.reading}
+        readError={options.readError}
+        onReadAloud={options.onReadAloud}
         subsequentTurns={options.subsequentTurns ?? 0}
         revisionNavigation={options.revisionNavigation}
         reviewerCorrectionState={options.reviewerCorrectionState}
@@ -175,6 +181,28 @@ const getDialogButton = (label: string): HTMLButtonElement => {
 const click = async (element: HTMLElement): Promise<void> => {
   await act(async () => {
     element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+}
+
+const renderSendRecoveryItem = async (
+  message: ChatMessage,
+  recoveryProps: Pick<
+    React.ComponentProps<typeof WorkspaceMessageItem>,
+    'sending' | 'sendRecovery' | 'canRetrySend' | 'onRetrySend' | 'onReportSendError'
+  >
+): Promise<void> => {
+  await act(async () => {
+    root.render(
+      <WorkspaceMessageItem
+        message={message}
+        projectId="project-1"
+        onPreviewArtifact={noop}
+        onPreviewUploadAttachment={noop}
+        onOpenSkillMention={noop}
+        onPreviewMentionArtifact={noop}
+        {...recoveryProps}
+      />
+    )
   })
 }
 
@@ -246,6 +274,91 @@ afterEach(() => {
   notifyResize = undefined
   if (originalResizeObserver) globalThis.ResizeObserver = originalResizeObserver
   else delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
+})
+
+it('keeps failures beside the original attachments and separates retry from diagnostics', async () => {
+  const message = createMessage({
+    uploads: [
+      {
+        id: 'upload-1',
+        sessionId: 'session-1',
+        name: 'notes.txt',
+        originalName: 'notes.txt',
+        mimeType: 'text/plain',
+        size: 42
+      }
+    ]
+  })
+  const failure = {
+    kind: 'prepare-transaction-expired' as const,
+    sessionId: 'session-1',
+    promptMessageId: message.id,
+    messageBranchId: 'branch-1',
+    retryToken: 'private-retry-token',
+    detail: 'The preparation transaction expired.'
+  }
+  const onRetrySend = vi.fn(async () => {})
+  const onReportSendError = vi.fn()
+  const recovery = { projectId: 'project-1', failure, status: 'failed' as const }
+  const renderFailure = (canRetrySend: boolean): Promise<void> =>
+    renderSendRecoveryItem(message, {
+      sendRecovery: recovery,
+      canRetrySend,
+      onRetrySend,
+      onReportSendError
+    })
+  const getFailure = (): HTMLDetailsElement | null =>
+    container.querySelector<HTMLDetailsElement>('[data-slot="message-send-failure"]')
+  const getDetails = (): HTMLDetailsElement | null | undefined =>
+    getFailure()?.querySelector<HTMLDetailsElement>('details')
+  const footer = (): HTMLElement | null =>
+    container.querySelector('[data-slot="user-message-footer"]')
+
+  await renderFailure(true)
+  const originalBubble = container.querySelector('[data-slot="user-message-bubble"]')
+  const originalTime = footer()?.querySelector('time')?.dateTime
+  expect(originalBubble?.textContent).toContain('notes.txt')
+  expect(footer()?.textContent).not.toContain('Sent')
+  expect(getFailure()?.open).toBe(true)
+  expect(getFailure()?.textContent).toContain('An unexpected application error occurred')
+  expect(getFailure()?.textContent).toContain(
+    'Report this error with its diagnostics to help us investigate.'
+  )
+  expect(getDetails()?.open).toBe(false)
+  expect(getDetails()?.contains(getButton('Copy error'))).toBe(true)
+  expect(getDetails()?.contains(getButton('Report error'))).toBe(true)
+  expect(getDetails()?.contains(getButton('Retry'))).toBe(false)
+  await click(getDetails()!.querySelector('summary')!)
+  expect(getDetails()?.open).toBe(true)
+  await click(getButton('Copy error'))
+  expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining(failure.detail))
+  expect(writeText.mock.lastCall?.[0]).not.toContain(failure.retryToken)
+  await click(getButton('Report error'))
+  expect(onReportSendError).toHaveBeenCalledWith(expect.stringContaining(failure.detail))
+
+  getButton('Retry').focus()
+  await click(getButton('Retry'))
+  expect(onRetrySend).toHaveBeenCalledExactlyOnceWith(message.id)
+  expect(document.activeElement).toBe(footer())
+
+  await renderSendRecoveryItem(message, {
+    sending: true,
+    sendRecovery: { ...recovery, status: 'retrying' }
+  })
+  expect(container.querySelector('[data-slot="user-message-bubble"]')).toBe(originalBubble)
+  expect(footer()?.textContent).toContain('Sending…')
+  expect(getFailure()).toBeNull()
+  await renderFailure(true)
+  expect(document.activeElement).toBe(getButton('Retry'))
+  expect(getDetails()?.open).toBe(false)
+  expect(footer()?.querySelector('time')?.dateTime).toBe(originalTime)
+
+  await renderFailure(false)
+  expect(getFailure()?.open).toBe(false)
+  expect(getFailure()?.querySelector('[data-notice-action="retry"]')).toBeNull()
+  await renderSendRecoveryItem(message, {})
+  expect(getFailure()).toBeNull()
+  expect(footer()?.textContent).toContain('Sent')
 })
 
 describe('WorkspaceMessageItem user message actions', () => {
@@ -746,34 +859,50 @@ describe('WorkspaceMessageItem user message actions', () => {
   it('keeps short user message content fully visible without an expand control', async () => {
     await renderItem(createMessage({ content: 'Short prompt' }))
 
-    const content = container.querySelector<HTMLElement>('[data-slot="user-message-content"]')
+    const content = container.querySelector<HTMLElement>('[data-slot="user-message-content"]')!
     const measurement = container.querySelector<HTMLElement>(
       '[data-slot="user-message-measurement"]'
-    )
-    if (!content || !measurement) throw new Error('user message content not found')
+    )!
     measurement.style.lineHeight = '20px'
     Object.defineProperty(measurement, 'scrollHeight', { configurable: true, value: 240 })
     act(() => notifyResize?.())
 
     expect(container.querySelector('[aria-label="Show more"]')).toBeNull()
     expect(content.classList.contains('max-h-[12.5lh]')).toBe(false)
+    expect(content.classList.contains('overflow-hidden')).toBe(false)
   })
 
-  it('defers skipped row measurements and preserves expansion until rendering resumes', async () => {
-    await renderItem(createMessage({ content: 'Long prompt line\n'.repeat(13) }))
+  it('caps the initial height and preserves expansion while row measurements are deferred', async () => {
+    const checkVisibility = vi.fn(() => false)
+    const prototype = HTMLElement.prototype
+    const original = Object.getOwnPropertyDescriptor(prototype, 'checkVisibility')
+    Object.defineProperty(prototype, 'checkVisibility', {
+      configurable: true,
+      value: checkVisibility
+    })
+    try {
+      await renderItem(createMessage({ content: 'Long prompt line\n'.repeat(13) }))
+    } finally {
+      if (original) Object.defineProperty(prototype, 'checkVisibility', original)
+      else Reflect.deleteProperty(prototype, 'checkVisibility')
+    }
+    const content = container.querySelector<HTMLElement>('[data-slot="user-message-content"]')!
+    expect(content.classList.contains('max-h-[12.5lh]')).toBe(true)
+    expect(content.classList.contains('overflow-hidden')).toBe(true)
+
     const measurement = container.querySelector<HTMLElement>(
       '[data-slot="user-message-measurement"]'
     )!
     measurement.style.lineHeight = '20px'
     const readHeight = vi.fn(() => 260)
     Object.defineProperty(measurement, 'scrollHeight', { get: readHeight })
-    const checkVisibility = vi.fn(() => false)
     measurement.checkVisibility = checkVisibility
 
     act(() => notifyResize?.())
     expect(checkVisibility).toHaveBeenCalledWith({ contentVisibilityAuto: true })
     expect(readHeight).not.toHaveBeenCalled()
     expect(container.querySelector('[aria-label="Show more"]')).toBeNull()
+    expect(content.classList.contains('max-h-[12.5lh]')).toBe(true)
 
     checkVisibility.mockReturnValue(true)
     act(() => notifyResize?.())
@@ -1040,6 +1169,40 @@ describe('WorkspaceMessageItem user message actions', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows read aloud for a completed assistant message and forwards the message content', async () => {
+    const onReadAloud = vi.fn()
+    await renderItem(
+      createMessage({
+        id: 'assistant-message',
+        role: 'agent',
+        content: 'Read this answer.',
+        completedAt: 1710000001000
+      }),
+      { onReadAloud }
+    )
+
+    expect(getButton('Read aloud')).not.toBeNull()
+    await click(getButton('Read aloud'))
+    expect(onReadAloud).toHaveBeenCalledWith('assistant-message', 'Read this answer.')
+  })
+
+  it('retries failed read aloud with one click', async () => {
+    const onReadAloud = vi.fn()
+    await renderItem(
+      createMessage({
+        id: 'assistant-message',
+        role: 'agent',
+        content: 'Read this answer.',
+        completedAt: 1710000001000
+      }),
+      { onReadAloud, reading: true, readError: true }
+    )
+
+    expect(getButton('Read aloud')).not.toBeNull()
+    await click(getButton('Read aloud'))
+    expect(onReadAloud).toHaveBeenCalledWith('assistant-message', 'Read this answer.', true)
   })
 
   it('keeps the editor closed while the run has not settled', async () => {

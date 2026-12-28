@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const { recoverNativeNumberedDefinitionFooter } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-note-blocks.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/note-blocks.mjs')).href
 )
 type NativeLine = {
   text: string

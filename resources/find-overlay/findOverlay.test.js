@@ -142,6 +142,14 @@ describe('createFindOverlay', () => {
     expect(overlayHtml).toContain('@media (prefers-reduced-motion: reduce)')
     expect(overlayHtml).toContain("matchMedia?.('(prefers-color-scheme: dark)')")
     expect(overlayHtml.indexOf('matchMedia?.')).toBeLessThan(overlayHtml.indexOf('<style>'))
+    expect(overlayHtml).toMatch(/\.bar\s*\{[^}]*border:\s*1px solid var\(--border\)/s)
+    expect(overlayHtml).toMatch(/\.bar\s*\{[^}]*border-radius:\s*10px/s)
+    expect(overlayHtml).toContain('.input-wrap:has(input:focus-visible)')
+
+    const markup = new DOMParser().parseFromString(overlayHtml, 'text/html')
+    const inputWrap = markup.querySelector('.input-wrap')
+    expect(inputWrap?.querySelector('svg.icon')).not.toBeNull()
+    expect(inputWrap?.querySelector('input#find-overlay-query')).not.toBeNull()
   })
 
   it('on show: focuses input and restores remembered query, searching with requestId 1', () => {

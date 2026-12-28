@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { waitFor } from '@testing-library/react'
-import { act, StrictMode } from 'react'
+import { fireEvent, waitFor, within } from '@testing-library/react'
+import { act, StrictMode, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -24,6 +24,7 @@ import {
 } from '@/stores/session-store'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
 import type { ProjectFileItem, ProjectFilesChangedEvent } from '../../../../shared/project-files'
+import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
 import {
   createUploadVersionReference,
   getUploadedAttachmentName,
@@ -233,6 +234,7 @@ describe('ProjectFilesView', () => {
   let container: HTMLDivElement
   let root: Root
   let projectFilesChangedListener: ((event: ProjectFilesChangedEvent) => void) | undefined
+  const projectFilesChangedSubscribers = new Set<(event: ProjectFilesChangedEvent) => void>()
 
   beforeEach(() => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
@@ -241,6 +243,7 @@ describe('ProjectFilesView', () => {
       setProjectFilesFilter: vi.fn()
     } as unknown as typeof useSettingsStore extends { getState: () => infer S } ? S : never)
     projectFilesChangedListener = undefined
+    projectFilesChangedSubscribers.clear()
     container = document.createElement('div')
     document.body.appendChild(container)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(createCachedImageFetchResponse()))
@@ -374,8 +377,12 @@ describe('ProjectFilesView', () => {
       }),
       repairIndex: vi.fn().mockResolvedValue(undefined),
       onChanged: vi.fn((listener) => {
-        projectFilesChangedListener = listener
-        return () => undefined
+        projectFilesChangedSubscribers.add(listener)
+        projectFilesChangedListener = (event) =>
+          projectFilesChangedSubscribers.forEach((subscriber) => subscriber(event))
+        return () => {
+          projectFilesChangedSubscribers.delete(listener)
+        }
       })
     }
     // The view lists only the active project's files; test sessions use the 'default' projectId.
@@ -583,6 +590,137 @@ describe('ProjectFilesView', () => {
         search: { filenameContains: 'timeline' }
       })
     )
+  })
+
+  it('counts only the package attachments shown by the file search', async () => {
+    window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
+      list: vi.fn<Window['api']['packageAttachments']['list']>().mockResolvedValue([
+        {
+          title: 'Imported session',
+          readOnly: true,
+          index: {
+            schemaVersion: 1,
+            projectId: 'default',
+            sessionId: 'session-1',
+            revision: 1,
+            categories: [],
+            files: ['notes.md', 'results.csv'].map((name, index) => ({
+              id: `att_${index + 1}`,
+              name,
+              originalName: name,
+              categoryId: null,
+              size: 12,
+              sha256: 'a'.repeat(64),
+              mimeType: 'text/plain',
+              addedAt: '2026-01-01T00:00:00Z'
+            }))
+          }
+        }
+      ]),
+      read: vi.fn(),
+      delete: vi.fn(),
+      stageForChat: vi.fn()
+    }
+    await renderView([createSession({})])
+    await act(async () =>
+      clickDropdownTrigger(container.querySelector('[aria-label="Filter project files"]'))
+    )
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-filter-id="package-attachments"]')?.click()
+    )
+    expect(container.textContent).toContain('2 files')
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search project files"]')!
+    const setValue = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value'
+    )!.set!
+    await act(async () => {
+      setValue.call(search, ' NOTES ')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('notes.md')
+    expect(container.textContent).not.toContain('results.csv')
+    expect(container.textContent).toContain('1 file')
+    await act(async () => {
+      setValue.call(search, 'no such attachment')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('No results found')
+  })
+
+  it('opens each copy’s attachment menu and confirms deletion for the writable session', async () => {
+    const { PackageAttachmentList } = await import('./PackageAttachmentList')
+    const group = (
+      sessionId: string,
+      title: string,
+      readOnly: boolean
+    ): PackageAttachmentGroup => ({
+      title,
+      readOnly,
+      index: {
+        schemaVersion: 1,
+        projectId: 'default',
+        sessionId,
+        revision: 1,
+        categories: [],
+        files: [
+          {
+            id: 'att_shared',
+            name: 'notes.txt',
+            originalName: 'notes.txt',
+            categoryId: null,
+            size: 1,
+            sha256: 'a'.repeat(64),
+            mimeType: 'text/plain',
+            addedAt: '2026-01-01T00:00:00Z'
+          }
+        ]
+      }
+    })
+    const deferred = Promise.withResolvers<void>()
+    const remove = vi.fn(() => deferred.promise)
+    const refresh = vi.fn()
+    window.api.packageAttachments = {
+      preparePreview: vi.fn().mockResolvedValue({ status: 'file' }),
+      list: vi.fn(),
+      read: vi.fn(),
+      delete: remove,
+      stageForChat: vi.fn()
+    }
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <PackageAttachmentList
+          groups={[group('import', 'Imported', true), group('copy', 'Writable copy', false)]}
+          refresh={refresh}
+        />
+      )
+    )
+    const [first, second] = within(container).getAllByRole('button', { name: 'notes.txt' })
+    const ui = within(document.body)
+    await act(async () => fireEvent.contextMenu(first))
+    expect(ui.getByRole('menuitem', { name: 'Preview' })).toBeDefined()
+    expect(ui.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
+    await act(async () => fireEvent.keyDown(ui.getByRole('menu'), { key: 'Escape' }))
+    await act(async () => fireEvent.contextMenu(second))
+    await act(async () => ui.getByRole('menuitem', { name: 'Delete' }).click())
+    const prompt = within(ui.getByRole('alertdialog', { name: 'Remove “notes.txt”?' }))
+    const confirm = prompt.getByRole('button', { name: 'Delete' })
+    await act(async () => {
+      confirm.click()
+      confirm.click()
+    })
+    expect(remove).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'default',
+      sessionId: 'copy',
+      attachmentId: 'att_shared',
+      expectedSha256: 'a'.repeat(64)
+    })
+    await act(async () => deferred.resolve())
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('mirrors the repository ASCII-only case folding in search results', async () => {
@@ -913,13 +1051,37 @@ describe('ProjectFilesView', () => {
     expect(clearButton?.className).not.toContain('hover:text-text-000')
     expect(clearButton?.className).toContain('focus-visible:keyboard-focus')
     expect(clearButton?.className).not.toContain('focus-visible:ring-2')
+    expect(clearButton?.className).toContain('inset-y-0')
+    expect(clearButton?.className).toContain('my-auto')
+    expect(clearButton?.className).not.toContain('-translate-y-1/2')
 
     await act(async () => clearButton?.focus())
     expect(document.body.textContent).toContain('Clear file search')
 
-    await act(async () => clearButton?.click())
+    const mouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      search?.focus()
+      clearButton?.dispatchEvent(mouseDown)
+      clearButton?.click()
+    })
+    expect(mouseDown.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(search)
     expect(search?.value).toBe('')
     expect(container.querySelector('[aria-label="Clear file search"]')).toBeNull()
+
+    await act(async () => {
+      setter?.call(search, 'query')
+      search?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const keyboardClearButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Clear file search"]'
+    )
+    await act(async () => keyboardClearButton?.focus())
+    expect(document.activeElement).toBe(keyboardClearButton)
+    await act(async () => keyboardClearButton?.click())
+    expect(search?.value).toBe('')
+    expect(container.querySelector('[aria-label="Clear file search"]')).toBeNull()
+    expect(document.activeElement).toBe(search)
   })
 
   it('does not read thumbnail bytes for files updated while list view is active', async () => {
@@ -1025,9 +1187,15 @@ describe('ProjectFilesView', () => {
     expect(countLabel?.textContent).toBe('1 file')
   })
 
-  it('shows an actionable incomplete-index state instead of an empty state', async () => {
+  it('checks an uncertain repair without submitting it again', async () => {
     await renderView([])
-    const repairIndex = vi.fn().mockResolvedValue(undefined)
+    const repairIndex = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'project-files:repair-index': DesktopRuntimeDisconnectedError: connection closed"
+        )
+      )
     Object.assign(window.api.projectFiles, { repairIndex })
     vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
       totalCount: 0,
@@ -1064,19 +1232,40 @@ describe('ProjectFilesView', () => {
       await Promise.resolve()
     })
     expect(repairIndex).toHaveBeenCalledWith({ projectId: 'default' })
+    expect(container.textContent).toContain('Reconnect to check whether indexing finished.')
+    const check = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Check index status'
+    )!
+    const overview = vi.mocked(window.api.projectFiles.getOverview)
+    overview.mockRejectedValueOnce(new Error('command-failed'))
+    await act(async () => check.click())
+    expect(container.textContent).toContain('Could not check the file index status.')
+    overview.mockResolvedValueOnce({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: true
+    })
+    await act(async () => check.click())
+    expect(container.textContent).not.toContain('Check index status')
+    expect(repairIndex).toHaveBeenCalledTimes(1)
   })
 
-  it('wraps and announces a long file loading error while keeping retry available', async () => {
-    const message =
-      'Could not load project files because the remote catalog returned a detailed error that must remain readable on narrow screens.'
+  it('announces the failed read and keeps the command detail out of the alert', async () => {
+    const message = 'Error invoking remote method: ApplicationCommandError: command-failed'
 
     await renderView([], false, () => {
       vi.mocked(window.api.projectFiles.getOverview).mockRejectedValue(new Error(message))
     })
 
     await vi.waitFor(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not load project files'
+      )
     })
+    expect(container.textContent).not.toContain(message)
+    expect(container.textContent).not.toContain('Reconnect')
 
     const alert = container.querySelector<HTMLElement>('[role="alert"]')
     const errorText = alert?.querySelector('p')
@@ -1675,7 +1864,7 @@ describe('ProjectFilesView', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
-    expect(container.textContent).toContain('Upload page unavailable')
+    expect(container.textContent).toContain('Could not load project files')
     const retry = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent === 'Retry'
     )
@@ -1687,8 +1876,48 @@ describe('ProjectFilesView', () => {
     })
 
     expect(attempts).toBe(2)
-    expect(container.textContent).not.toContain('Upload page unavailable')
+    expect(container.textContent).not.toContain('Could not load project files')
     expect(container.textContent).toContain('retry.txt')
+  })
+
+  it('keeps search hits and retries the same continuation after a disconnect', async () => {
+    const first = createUpload({ originalName: 'report.csv' })
+    const fixture = [createSession({ messages: [createMessage({ uploads: [first] })] })]
+    const item = projectFileFixturesFromSessions(fixture).uploadFiles[0]
+    await renderView(fixture)
+    const list = vi.mocked(window.api.projectFiles.listFiles)
+    list
+      .mockResolvedValueOnce({ items: [item], totalCount: 2, nextCursor: 'next-hit' })
+      .mockRejectedValueOnce({ code: 'desktop-runtime-disconnected', message: 'read interrupted' })
+      .mockResolvedValueOnce({
+        items: [{ ...item, id: 'second', name: 'report-2.csv' }],
+        totalCount: 2
+      })
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        search,
+        'report'
+      )
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await vi.waitFor(() =>
+      expect(container.querySelector('[aria-label="Load more uploaded files"]')).not.toBeNull()
+    )
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Load more uploaded files"]')!.click()
+    )
+    expect(container.textContent).toContain('Could not load more search results.')
+    expect(container.textContent).toContain('Reconnect to the local service and try again.')
+    expect(container.textContent).toContain('report.csv')
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry'
+    )!
+    await act(async () => retry.click())
+    const tail = list.mock.calls.slice(-2).map(([request]) => request)
+    expect(tail[0]).toMatchObject({ cursor: 'next-hit', search: { filenameContains: 'report' } })
+    expect(tail[1]).toEqual(tail[0])
+    expect(container.textContent).toContain('report-2.csv')
   })
 
   it('opens a filter menu with a "this computer" entry', async () => {
@@ -2975,14 +3204,14 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       fileId: 'artifact-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
     expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
       source: 'upload',
       projectId: 'default',
       fileId: 'upload-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
     expect(
       vi
@@ -3071,7 +3300,7 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       fileId: 'artifact-1',
       mimeType: 'image/png',
-      imagePreview: true
+      imagePreview: 'thumbnail'
     })
   })
 
@@ -3156,6 +3385,7 @@ describe('ProjectFilesView', () => {
       projectId: 'default',
       sessionId: 'session-1',
       fileId: 'artifact-csv',
+      versionId: 'artifact-csv',
       maxBytes: 32768,
       encoding: 'utf8'
     })
@@ -3197,6 +3427,56 @@ describe('ProjectFilesView', () => {
 
     // The existence probe rejected with ENOENT, so the tile carries the "Missing" tag.
     expect(container.textContent).toContain('Missing')
+  })
+
+  it('refreshes file previews when only the selected version changes', async () => {
+    const { useProjectFilePreviewReader, useProjectFilePreviews } =
+      await import('./project-files-preview-owner')
+    const file: ProjectFileItem = {
+      id: 'artifact:diagram',
+      source: 'artifact',
+      sourceFileId: 'diagram',
+      sourceVersionId: 'version-1',
+      projectId: 'default',
+      sessionId: 'session-1',
+      name: 'diagram.treefile',
+      path: '/workspace/diagram.treefile',
+      mimeType: 'text/plain',
+      size: 100,
+      mtimeMs: 1710000000000,
+      sortAtMs: 1710000000000
+    }
+    vi.mocked(window.api.artifacts.readPreview)
+      .mockResolvedValueOnce({
+        content: 'first version',
+        encoding: 'utf8',
+        size: 100,
+        truncated: false
+      })
+      .mockResolvedValueOnce({
+        content: 'second version',
+        encoding: 'utf8',
+        size: 100,
+        truncated: false
+      })
+    const Preview = ({ files }: { files: ProjectFileItem[] }): ReactElement => {
+      const reader = useProjectFilePreviewReader()
+      const previews = useProjectFilePreviews(files, reader)
+      return <span>{previews.get(file.id)?.content}</span>
+    }
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(<Preview files={[file]} />)
+    })
+    await waitFor(() => expect(container.textContent).toBe('first version'))
+    await act(async () => {
+      root.render(<Preview files={[{ ...file, sourceVersionId: 'version-2' }]} />)
+    })
+    await waitFor(() => expect(container.textContent).toBe('second version'))
+    expect(window.api.artifacts.readPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({ fileId: 'diagram', versionId: 'version-2' })
+    )
   })
 
   it('keeps previews for every currently rendered file beyond the hidden cache limit', async () => {
@@ -4473,14 +4753,6 @@ describe('ProjectFilesView — granted local folders', () => {
   const rootMutationConfirmation = (): Element | null =>
     document.body.querySelector('[data-testid="granted-root-mutation-confirmation"]')
 
-  const confirmRootMutation = async (): Promise<void> => {
-    await clickElement(rootMutationConfirmation()?.querySelector('button:last-of-type'))
-  }
-
-  const cancelRootMutation = async (): Promise<void> => {
-    await clickElement(rootMutationConfirmation()?.querySelector('button:first-of-type'))
-  }
-
   // Radix's submenu trigger opens on pointermove only when pointerType is 'mouse' (whenMouse
   // guard); jsdom has no PointerEvent, so forge one from a MouseEvent.
   const hoverElement = async (element: Element | null | undefined): Promise<void> => {
@@ -4498,8 +4770,9 @@ describe('ProjectFilesView — granted local folders', () => {
 
     const row = document.body.querySelector('[data-testid="granted-root-root-1"]')
     expect(row?.textContent).toContain('Projects')
-    expect(row?.textContent).toContain('/Users/roxi/Projects')
-    expect(row?.textContent).toContain('ro')
+    expect(row?.textContent).not.toContain('/Users/roxi/Projects')
+    expect(row?.querySelector('[title="/Users/roxi/Projects"]')).not.toBeNull()
+    expect(row?.textContent).toContain('Read-only')
 
     const addItem = document.body.querySelector('[data-testid="add-local-folder"]')
     expect(addItem?.textContent).toContain('Add folder…')
@@ -4507,64 +4780,169 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.textContent).not.toContain('Soon')
   })
 
-  it('offers Allow writes and Remove access in the manage submenu', async () => {
+  it('shows the shared mode and revokes access in one action without a stop dialog', async () => {
     await renderFilesView()
     await openFilterMenu()
 
-    // The row itself is the trigger: hovering it opens the manage submenu.
-    const row = document.body.querySelector('[data-testid="granted-root-root-1"]')
-    await hoverElement(row)
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
     await vi.waitFor(
       () => {
-        expect(document.body.textContent).toContain('Allow writes')
+        expect(document.body.textContent).toContain('Read & write')
       },
       { timeout: 1000 }
     )
-    expect(document.body.textContent).toContain('Remove access')
+    expect(document.body.textContent).toContain('Revoke access')
+    expect(document.body.textContent).toContain('Shared across all sessions')
 
     await clickElement(
       document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
     )
-    expect(rootMutationConfirmation()?.textContent).toContain(
-      'Changing Notebook file access will stop active Notebook kernels.'
-    )
-    await confirmRootMutation()
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(rootMutationConfirmation()).toBeNull()
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      id: 'root-1',
+      access: 'rw',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
     expect(useGrantedFoldersStore.getState().roots[0]?.access).toBe('rw')
+    expect(
+      document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
+    ).toBeNull()
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Revoke access'))
 
-    // The toggle flips to "Make read-only" once the root is rw.
-    await openFilterMenu()
-    const rowAgain = document.body.querySelector('[data-testid="granted-root-root-1"]')
-    await hoverElement(rowAgain)
-    await vi.waitFor(
-      () => {
-        expect(document.body.textContent).toContain('Make read-only')
-      },
-      { timeout: 1000 }
-    )
-
+    expect(
+      document.body
+        .querySelector('[data-testid="granted-root-allow-writes-root-1"]')
+        ?.getAttribute('aria-checked')
+    ).toBe('true')
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
-    await confirmRootMutation()
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(rootMutationConfirmation()).toBeNull()
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'rw' }
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
+    expect(document.body.textContent).toContain('Removed shared access to Projects.')
+    expect(document.body.textContent).toContain('Shared across all sessions')
   })
 
-  it('keeps granted-root access unchanged when the kernel-stop confirmation is cancelled', async () => {
+  it('lists only affected session titles on demand and resets the list when details close', async () => {
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      { ...grantedRoot, writeRestriction: { unverifiedSessionIds: ['writer', 'missing-id'] } }
+    ])
+    await renderFilesView()
+    const { useSessionStore } = await import('@/stores/session-store')
+    await act(async () => {
+      useSessionStore.setState({
+        sessions: [
+          createSession({ id: 'writer', title: 'Results analysis' }),
+          createSession({ id: 'other', title: 'Unrelated research' })
+        ]
+      })
+    })
+    await openFilterMenu()
+    const row = document.body.querySelector('[data-testid="granted-root-root-1"]')!
+    const details = row.querySelector('[data-testid="folder-access-details-root-1"]')
+    expect(row.textContent).not.toContain('View affected sessions')
+    await clickElement(details)
+    const sessions = row.querySelector('[role="menuitem"][aria-expanded="false"]')
+    expect(sessions?.textContent).toContain('View affected sessions (2)')
+    expect(row.textContent).not.toContain('Results analysis')
+    await clickElement(sessions)
+    expect(sessions?.getAttribute('aria-expanded')).toBe('true')
+    expect(Array.from(row.querySelectorAll('li'), (item) => item.textContent)).toEqual([
+      'Results analysis',
+      'Untitled conversation'
+    ])
+    expect(row.textContent).not.toContain('missing-id')
+    expect(row.textContent).not.toContain('Unrelated research')
+    await clickElement(details)
+    await clickElement(details)
+    expect(row.textContent).not.toContain('Results analysis')
+    expect(setGrantedRootAccess).not.toHaveBeenCalled()
+  })
+
+  it('points WSL guest folder warnings and help to running commands', async () => {
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      {
+        ...grantedRoot,
+        path: String.raw`\\wsl$\Debian\home\data`,
+        notebookAccess: 'wsl',
+        wslAccess: 'startup',
+        writeRestriction: { unverifiedSessionIds: ['guest-session'] }
+      }
+    ])
     await renderFilesView()
     await openFilterMenu()
-    await hoverElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    const details = document.body.querySelector('[data-testid="folder-access-details-root-1"]')
+    expect(details?.getAttribute('aria-expanded')).toBe('false')
+    expect(document.body.textContent).not.toContain('Running WSL2 commands may still create')
+    await clickElement(details)
+    expect(details?.getAttribute('aria-expanded')).toBe('true')
+    expect(document.body.textContent).toContain('Running WSL2 commands may still create')
+    expect(document.body.textContent).not.toContain('guest-session')
+    expect(document.body.textContent).toContain('View affected sessions (1)')
+    expect(document.body.textContent).not.toContain('Untitled conversation')
+    expect(setGrantedRootAccess).not.toHaveBeenCalled()
+    await clickElement(details)
+    expect(document.body.textContent).not.toContain('Running WSL2 commands may still create')
+    expect(document.body.textContent).not.toContain('Restart each affected Notebook')
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
+    const selector = '[aria-label="Help for Read-only"]'
+    await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+    await clickElement(document.body.querySelector(selector))
+    const help = document.body.querySelector('[role="tooltip"]')?.textContent
+    expect(help).toContain('New WSL2 commands receive read-only access')
+    expect(help).not.toContain('Notebook')
+  })
+
+  it('explains actual write access in the read-only help without changing the grant', async () => {
+    vi.mocked(window.api.localFs.listGrantedRoots).mockResolvedValue([
+      { ...grantedRoot, notebookAccess: 'standard', wslAccess: 'startup' }
+    ])
+    await renderFilesView()
+    await openFilterMenu()
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
+    const selector = '[aria-label="Help for Read-only"]'
+    await vi.waitFor(() => expect(document.body.querySelector(selector)).not.toBeNull())
+    await clickElement(document.body.querySelector(selector))
+    const help = document.body.querySelector('[role="tooltip"]')?.textContent
+    expect(help).toContain('system account may still allow reading and writing.')
+    expect(help).toContain('Running WSL2 commands may still create, modify or delete files')
+    expect(help).not.toContain('New Notebooks can only read')
+    expect(setGrantedRootAccess).not.toHaveBeenCalled()
+  })
+
+  it('shows help and keeps the menu open without resubmitting the current permission', async () => {
+    await renderFilesView()
+    await openFilterMenu()
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
 
     await vi.waitFor(() => {
       expect(
         document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
       ).not.toBeNull()
     })
-    await clickElement(
-      document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
+    const help = document.body.querySelector<HTMLElement>('[aria-label="Help for Revoke access"]')
+    expect(help).not.toBeNull()
+    await clickElement(help)
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'Files stay on disk.'
     )
-    await cancelRootMutation()
+    await act(async () => {
+      help?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      )
+    })
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+    const current = document.body.querySelector(
+      '[data-testid="granted-root-make-read-only-root-1"]'
+    )
+    expect(current?.getAttribute('aria-checked')).toBe('true')
+    await clickElement(current)
 
     expect(setGrantedRootAccess).not.toHaveBeenCalled()
+    expect(removeGrantedRoot).not.toHaveBeenCalled()
     expect(useGrantedFoldersStore.getState().roots[0]?.access).toBe('ro')
   })
 
@@ -4572,7 +4950,7 @@ describe('ProjectFilesView — granted local folders', () => {
     setGrantedRootAccess.mockRejectedValueOnce({ message: 'database unavailable' })
     await renderFilesView()
     await openFilterMenu()
-    await hoverElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
 
     await waitFor(() => {
       expect(
@@ -4582,8 +4960,11 @@ describe('ProjectFilesView — granted local folders', () => {
     await clickElement(
       document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
     )
-    await confirmRootMutation()
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      id: 'root-1',
+      access: 'rw',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4608,7 +4989,7 @@ describe('ProjectFilesView — granted local folders', () => {
     removeGrantedRoot.mockRejectedValueOnce(new Error('database unavailable'))
     await renderFilesView()
     await openFilterMenu()
-    await hoverElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
 
     await waitFor(() => {
       expect(
@@ -4616,8 +4997,10 @@ describe('ProjectFilesView — granted local folders', () => {
       ).not.toBeNull()
     })
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
-    await confirmRootMutation()
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({
+      id: 'root-1',
+      expected: { id: 'root-1', path: grantedRoot.path, access: 'ro' }
+    })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4638,17 +5021,18 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).toBeNull()
   })
 
-  it('opens the manage submenu when the row itself is hovered', async () => {
+  it('opens the manage submenu from the ellipsis independently of folder selection', async () => {
     await renderFilesView()
     await openFilterMenu()
 
     const row = document.body.querySelector('[data-testid="granted-root-root-1"]')
     await hoverElement(row)
 
-    // The submenu opens after the hover-intent delay, without touching the manage button.
+    expect(document.body.textContent).not.toContain('Revoke access')
+    await hoverElement(document.body.querySelector('[data-testid="granted-root-manage-root-1"]'))
     await vi.waitFor(
       () => {
-        expect(document.body.textContent).toContain('Allow writes')
+        expect(document.body.textContent).toContain('Read & write')
       },
       { timeout: 1000 }
     )
@@ -4658,12 +5042,30 @@ describe('ProjectFilesView — granted local folders', () => {
     await renderFilesView()
     await openFilterMenu()
 
-    await clickElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    await clickElement(
+      document.body.querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
+    )
 
     expect(container.querySelector('[aria-label="Local file browser"]')).not.toBeNull()
     expect(listDir).toHaveBeenCalledWith('/Users/roxi/Projects')
     const address = container.querySelector<HTMLInputElement>('[aria-label="Directory path"]')
     expect(address?.value).toBe('/Users/roxi/Projects')
+  })
+
+  it('clears a removed folder selection and goes home when another surface revokes it', async () => {
+    await renderFilesView()
+    await openFilterMenu()
+    await clickElement(
+      document.querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
+    )
+    await act(async () => {
+      useGrantedFoldersStore.setState({ roots: [] })
+      await flushEffects()
+    })
+    expect(container.querySelector<HTMLInputElement>('[aria-label="Directory path"]')?.value).toBe(
+      '/Users/roxi'
+    )
+    expect(filterButton()?.textContent).toContain('TychoStation')
   })
 
   it('grants a folder through the dialog and browses it', async () => {
@@ -4685,13 +5087,15 @@ describe('ProjectFilesView — granted local folders', () => {
 
     await clickElement(document.body.querySelector('[data-testid="grant-access-folder-Projects"]'))
     await clickElement(document.body.querySelector('[data-testid="grant-access-grant"]'))
-    await clickElement(
-      document.body
-        .querySelector('[data-testid="grant-folder-access-confirmation"]')
-        ?.querySelector('button:last-of-type')
-    )
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: '/Users/roxi/Projects', access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      path: '/Users/roxi/Projects',
+      access: 'ro',
+      expected: null
+    })
+    expect(filterButton()?.textContent).toContain('Projects')
+    expect(container.textContent).not.toContain('Granted access to Projects')
+    expect(container.textContent).not.toContain('Running Notebook processes')
     // Dialog closed; the new root is selected in the local browser.
     expect(document.body.textContent).not.toContain('Grant folder access')
     expect(container.querySelector('[aria-label="Local file browser"]')).not.toBeNull()
@@ -4711,7 +5115,9 @@ describe('ProjectFilesView — granted local folders', () => {
   it('regression: returns to Home when selecting the machine after a granted folder', async () => {
     await renderFilesView()
     await openFilterMenu()
-    await clickElement(document.querySelector('[data-testid="granted-root-root-1"]'))
+    await clickElement(
+      document.querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
+    )
     expect(listDir).toHaveBeenCalledWith('/Users/roxi/Projects')
     listDir.mockClear()
     await openFilterMenu()
@@ -4728,12 +5134,16 @@ describe('ProjectFilesView — granted local folders', () => {
     useGrantedFoldersStore.setState({ roots: [grantedRoot, other], loaded: true })
     await renderFilesView()
     await openFilterMenu()
-    await clickElement(document.querySelector('[data-testid="granted-root-root-1"]'))
+    await clickElement(
+      document.querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
+    )
     await openFilterMenu()
     await clickElement(machineRow())
     listDir.mockClear()
     await openFilterMenu()
-    await clickElement(document.querySelector('[data-testid="granted-root-root-2"]'))
+    await clickElement(
+      document.querySelector('[data-testid="granted-root-root-2"] [role="menuitemradio"]')
+    )
     expect(filterButton()?.textContent).toContain('Results')
     expect(listDir).toHaveBeenCalledWith(other.path)
     expect(container.querySelector<HTMLInputElement>('[aria-label="Directory path"]')?.value).toBe(
@@ -4750,7 +5160,9 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.querySelector('[data-testid="granted-root-check-root-1"]')).toBeNull()
 
     // Picking the folder checks its row, unchecks the machine, and persists the choice.
-    await clickElement(document.body.querySelector('[data-testid="granted-root-root-1"]'))
+    await clickElement(
+      document.body.querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
+    )
     expect(setProjectFilesFilter).toHaveBeenLastCalledWith({
       sourceMode: 'local',
       localRootId: 'root-1'
@@ -4758,7 +5170,9 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(filterButton()?.textContent).toContain('Projects')
 
     await openFilterMenu()
-    const rootRow = document.body.querySelector('[data-testid="granted-root-root-1"]')
+    const rootRow = document.body.querySelector(
+      '[data-testid="granted-root-root-1"] [role="menuitemradio"]'
+    )
     expect(rootRow?.getAttribute('aria-checked')).toBe('true')
     expect(document.body.querySelector('[data-testid="granted-root-check-root-1"]')).not.toBeNull()
     expect(machineRow()?.getAttribute('aria-checked')).toBe('false')
@@ -4773,7 +5187,7 @@ describe('ProjectFilesView — granted local folders', () => {
     expect(document.body.querySelector('[data-testid="granted-root-check-root-1"]')).toBeNull()
     expect(
       document.body
-        .querySelector('[data-testid="granted-root-root-1"]')
+        .querySelector('[data-testid="granted-root-root-1"] [role="menuitemradio"]')
         ?.getAttribute('aria-checked')
     ).toBe('false')
 

@@ -29,6 +29,7 @@ import { netFetchStandard } from '../network-fetch'
 import { UserSkillSpecialistPackageAdapter } from '@aipoch/skills'
 import { SpecialistService } from '../specialist/service'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
+import { ResponsesReasoningReplayStore } from '../settings/responses-reasoning-replay-store'
 import { initializeDataLocation } from '../storage/initialize-location'
 import { probeWindowsVolume } from '../wsl/windows-volume-probe'
 import { FileWslSetupOperationJournal } from '../wsl/wsl-setup-operation-journal'
@@ -73,9 +74,6 @@ export async function composeSettingsBootstrap({
   notebookPolicyLifecycle: {
     current?: Pick<NotebookRuntimeService, 'shutdownAll'>
   }
-  shutdownNotebooksBeforePolicyChange: (
-    trigger: 'ca-bundle' | 'granted-roots'
-  ) => Promise<{ reaped: boolean }>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
   settingsService: SettingsService
   settingsSnapshotCommits: SettingsSnapshotCommitOwner
@@ -158,7 +156,7 @@ export async function composeSettingsBootstrap({
   } = {}
   const notebookPolicyLog = createLogger('notebook:policy')
   const shutdownNotebooksBeforePolicyChange = async (
-    trigger: 'ca-bundle' | 'granted-roots'
+    trigger: 'ca-bundle'
   ): Promise<{ reaped: boolean }> => {
     const operation = startDiagnosticOperation(notebookPolicyLog, {
       operation: 'notebook-policy-shutdown',
@@ -206,6 +204,10 @@ export async function composeSettingsBootstrap({
         return (await service.getPackageMirror()).caBundle
       },
       getGrantedLocalRoots: async () => grantedRootsRepositoryRef.current?.list() ?? [],
+      grantedRootsRevision: () => grantedRootsRepositoryRef.current?.launchRevision,
+      recordStatus: (projectId, sessionId, recordId) =>
+        getRuntimeRef().current?.networkApprovalRecordStatus(projectId, sessionId, recordId) ??
+        Promise.resolve(undefined),
       hasFullAccess: (sessionId) => getRuntimeRef().current?.hasFullAccess(sessionId) ?? false,
       subscribeFullAccess: (sessionId, listener) =>
         getRuntimeRef().current?.subscribeFullAccess(sessionId, listener) ?? (() => {}),
@@ -218,12 +220,15 @@ export async function composeSettingsBootstrap({
         sessionId,
         hostname,
         port,
+        protocol,
         runtime,
         reason,
         allowOnce,
         projectId,
         executionId,
         commandFingerprint,
+        evidence,
+        onOnceGrant,
         canResume,
         signal
       }) => {
@@ -234,14 +239,17 @@ export async function composeSettingsBootstrap({
           .requestAppPermission({
             sessionId,
             title: `Connect to ${hostname}?`,
-            ...(executionId && commandFingerprint && runtime === 'bash'
+            onNetworkAddressesApproved: onOnceGrant,
+            ...(executionId && commandFingerprint && runtime
               ? {
                   networkApproval: {
                     projectId,
                     executionId,
                     commandFingerprint,
+                    ...(evidence ? { evidence } : {}),
                     hostname,
                     port: port ?? 443,
+                    protocol,
                     runtime
                   },
                   canResume
@@ -250,6 +258,7 @@ export async function composeSettingsBootstrap({
             rawInput: {
               notebookNetworkApproval: {
                 hostname,
+                ...(protocol === undefined ? {} : { protocol }),
                 ...(port === undefined ? {} : { port }),
                 ...(runtime === undefined ? {} : { runtime }),
                 ...(reason === undefined ? {} : { reason })
@@ -277,6 +286,7 @@ export async function composeSettingsBootstrap({
             signal
           })
           .catch(() => undefined)
+        if (selected === 'retry-required') return 'retryRequired'
         return selected === 'always-allow'
           ? 'alwaysAllow'
           : selected === 'allow-once'
@@ -303,6 +313,7 @@ export async function composeSettingsBootstrap({
   const settingsService = await modules.add(undefined, () => {
     const capability = new SettingsService({
       repository: settingsRepository,
+      reasoningReplayStore: () => new ResponsesReasoningReplayStore(resolveDataRoot()),
       onProviderHealthChanged: async () => {
         await settingsSnapshotCommits.projectAfter(Promise.resolve())
       },
@@ -361,7 +372,10 @@ export async function composeSettingsBootstrap({
           await mkdir(resolveDataRoot(), { recursive: true })
       },
       resolveCodexProxyEnvironment: () =>
-        Promise.resolve(networkProxyRuntime.getChildProcessProxyEnvironment())
+        Promise.resolve(networkProxyRuntime.getChildProcessProxyEnvironment()),
+      onTeamStateChanged: async () => {
+        await settingsSnapshotCommits.projectAfter(Promise.resolve())
+      }
     })
     return {
       name: 'settings-service',
@@ -371,11 +385,15 @@ export async function composeSettingsBootstrap({
       disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
     }
   })
+  await settingsService.initializeCodexAutoFallbackMigration()
   settingsServiceRef.current = settingsService
   const settingsSnapshotCommits = new SettingsSnapshotCommitOwner(
     settingsService,
     applicationEvents
   )
+  // Team restore is fire-and-forget: a locked keychain or an offline Team server must never delay
+  // application startup. The owner publishes its own status through onTeamStateChanged when done.
+  void settingsService.initializeTeam()
   const resolveSessionAgentTarget: SessionAgentTargetResolver = async (source) =>
     resolveValidatedSessionAgentTarget(source, await settingsService.getSettingsView())
   const resolveDefaultSessionAgentTarget = async (): Promise<AcpSessionAgentTarget> => {
@@ -398,7 +416,6 @@ export async function composeSettingsBootstrap({
     networkProxyRuntime,
     grantedRootsRepositoryRef,
     notebookPolicyLifecycle,
-    shutdownNotebooksBeforePolicyChange,
     notebookNetworkSandbox,
     settingsService,
     settingsSnapshotCommits,

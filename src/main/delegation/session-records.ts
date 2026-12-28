@@ -1,5 +1,9 @@
 import type { AgentFrameworkId } from '../../shared/settings'
 import type { ArtifactFile } from '../../shared/artifacts'
+import type {
+  DelegatedQuestionDraft,
+  DelegatedQuestionTaskResponse
+} from '../../shared/delegated-work-contract'
 import type { JsonValue, StructuredOutputEvidence } from './structured-output'
 import type {
   DelegatedWorkAttemptRecord,
@@ -83,6 +87,7 @@ type AdmitQuestionInput = Readonly<{
 }>
 
 type UpdateQuestionDraftInput = Readonly<{
+  expectedDraft: DelegatedQuestionDraft
   expectedRevision: number
   requestId: string
   draftAnswers: readonly DelegatedQuestionAnswer[]
@@ -102,6 +107,8 @@ type ConfirmQuestionInput = Readonly<{
   executionModel: ResolvedSubagentModelSnapshot
   startedAt: number
   initiatingTurnMessageId: string
+  taskResponse?: DelegatedQuestionTaskResponse
+  assertTaskCurrent?: () => void
 }>
 
 type AttemptAgentEvent =

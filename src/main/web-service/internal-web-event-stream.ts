@@ -13,6 +13,14 @@ type InternalWebEvent = Readonly<{
   payload: unknown
 }>
 
+// Streams with the same projection can reuse the serialized payload.
+export function serializeWebEventPayload(event: InternalWebEvent): string {
+  const json = JSON.stringify(event.payload ?? null) ?? 'null'
+  if (event.channel !== 'session:created' && event.channel !== 'session:updated') return json
+  const projected = projectSessionEventPayload(event, Buffer.byteLength(json))
+  return projected === event.payload ? json : JSON.stringify(projected)
+}
+
 type InternalWebEventStreamOptions = Readonly<{
   streamId?: string
   maxFrames?: number
@@ -56,16 +64,16 @@ class InternalWebEventStream {
     }
   }
 
-  publish(event: InternalWebEvent): string {
+  publish(event: InternalWebEvent, payloadJson = serializeWebEventPayload(event)): string {
     const sequence = ++this.#latestSequence
-    const serialized = JSON.stringify({
+    const header = JSON.stringify({
       kind: 'event',
       protocolVersion: WEB_EVENT_STREAM_PROTOCOL_VERSION,
       streamId: this.#streamId,
       sequence,
-      channel: event.channel,
-      payload: projectSessionEventPayload(event) ?? null
+      channel: event.channel
     })
+    const serialized = `${header.slice(0, -1)},"payload":${payloadJson}}`
     const bytes = Buffer.byteLength(serialized)
 
     if (bytes > this.#maxBytes || this.#maxFrames === 0) {

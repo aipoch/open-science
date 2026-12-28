@@ -7,13 +7,13 @@ const { anonymousNativeFractionCell } = await import(
   pathToFileURL(resolve('test/fixtures/open-native-fraction-cell.mjs')).href
 )
 const { reviewFinalNativeTableSources } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 
 // One native fraction; its numerator and denominator were assigned separate rows.

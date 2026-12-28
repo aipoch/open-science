@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { hasNativeLiteralColumnConflict, hasNativeMeasuredHeadingAmbiguity } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-column-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/column-conflicts.mjs')).href
 )
 type Data = ReturnType<typeof JSON.parse>
 const font = (text: string, x: number, width: number, baseline = 20): Data => ({

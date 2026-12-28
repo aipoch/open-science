@@ -55,6 +55,7 @@ export async function composeAgentActivation({
       catalog: { list: () => settingsBootstrap.settingsService.listUserSkills() },
       onCatalogChanged: async () => {
         await settingsBootstrap.settingsService.registeredHelperCatalog().refresh()
+        settingsBootstrap.settingsService.handleLocalSkillsChangedForTeamNotifications()
         broadcastToRenderers('skills:catalog-changed', undefined)
         await agentRuntime.runtime.requestSkillsReload()
       }

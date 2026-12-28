@@ -487,7 +487,7 @@ describe('Artifact reproducibility verification export', () => {
     expect(strFromU8(archive['report.md']!)).toContain('source installation')
   })
 
-  it('reloads and validates the selected receipt before saving', async () => {
+  it('reloads and validates the selected receipt before saving or browser download', async () => {
     const { receipt: value, log } = receiptWithCheckLog()
     const writeArchive = vi.fn<(path: string, bytes: Uint8Array) => Promise<void>>(
       async () => undefined
@@ -529,6 +529,18 @@ describe('Artifact reproducibility verification export', () => {
       },
       value.receiptChecksum
     )
+    const browserResult = await exporter.export(undefined, request(value), {
+      browserDownload: true
+    })
+    expect(browserResult).toMatchObject({
+      saved: false,
+      suggestedName: expect.stringMatching(/\.zip$/u),
+      mimeType: 'application/zip'
+    })
+    expect(
+      unzipSync(Buffer.from(browserResult.dataBase64!, 'base64'))['verification-receipt.json']
+    ).toBeDefined()
+    expect(showSaveDialog).toHaveBeenCalledOnce()
     expect(readCheckLog).toHaveBeenCalledWith({
       projectId: 'project-1',
       appSessionId: 'session-1',
@@ -907,6 +919,18 @@ describe('Artifact Environment lock export', () => {
       '/exports/environment-lock.zip',
       expect.any(Uint8Array)
     )
+    const browserResult = await exporter.exportEnvironmentLock(undefined, environmentLockRequest, {
+      browserDownload: true
+    })
+    expect(browserResult).toMatchObject({
+      saved: false,
+      suggestedName: `environment-lock-${environmentLockChecksum}.zip`,
+      mimeType: 'application/zip'
+    })
+    expect(
+      unzipSync(Buffer.from(browserResult.dataBase64!, 'base64'))['environment-lock.json']
+    ).toBeDefined()
+    expect(showSaveDialog).toHaveBeenCalledOnce()
   })
 
   it('rejects unreferenced and modified locks before showing the save dialog', async () => {
@@ -942,7 +966,7 @@ describe('Artifact Environment lock export', () => {
     expect(showSaveDialog).not.toHaveBeenCalled()
   })
 
-  it('imports a complete validated bundle into a checksum-named environment', async () => {
+  it('imports a complete validated bundle through native and browser file paths', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'environment-lock-import-'))
     const archivePath = join(directory, 'environment-lock.zip')
     writeFileSync(
@@ -973,6 +997,29 @@ describe('Artifact Environment lock export', () => {
         kernelKind: 'python',
         lock: condaOnlyEnvironmentLock
       })
+      const archive = buildEnvironmentLockArchive(
+        condaOnlyEnvironmentLock,
+        condaOnlyEnvironmentLockContents
+      )
+      await expect(
+        exporter.importEnvironmentLock(
+          undefined,
+          { projectId: 'project-2', archiveBase64: Buffer.from(archive).toString('base64') },
+          { browserUpload: true }
+        )
+      ).resolves.toMatchObject({
+        imported: true,
+        environmentName: `repro-${condaOnlyEnvironmentLockChecksum.slice(0, 12)}`
+      })
+      await expect(
+        exporter.importEnvironmentLock(
+          undefined,
+          { archiveBase64: 'not-base64' },
+          {
+            browserUpload: true
+          }
+        )
+      ).rejects.toThrow('safe import limit')
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

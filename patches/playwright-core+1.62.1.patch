@@ -1,0 +1,12 @@
+diff --git a/node_modules/playwright-core/lib/coreBundle.js b/node_modules/playwright-core/lib/coreBundle.js
+--- a/node_modules/playwright-core/lib/coreBundle.js
++++ b/node_modules/playwright-core/lib/coreBundle.js
+@@ -34604,6 +34604,8 @@
+   "packages/playwright-core/src/server/chromium/chromiumSwitches.ts"() {
+     "use strict";
+     disabledFeatures = [
++      // crbug.com/572515601: Windows loopback connections can fail with WSAENOBUFS.
++      ...(process.platform === "win32" && process.env.OPEN_SCIENCE_WINDOWS_BROWSER_FIXTURE === "1" ? ["TcpPortRandomizationWin"] : []),
+       // See https://github.com/microsoft/playwright/issues/14047
+       "AvoidUnnecessaryBeforeUnloadCheckSync",
+       // See https://github.com/microsoft/playwright/issues/38568

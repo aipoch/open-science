@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { ErrorNotice } from '@/components/error-notice'
+import { Alert } from '@/components/ui/alert'
 import { useStorageInfoStore } from '@/stores/storage-info-store'
 import {
   dialogOverlayClassName,
@@ -81,7 +81,7 @@ export const PdfParsingCacheAction = (): React.JSX.Element => {
         {clearStatus}
       </p>
       {error ? (
-        <ErrorNotice inline title={t('PDF extraction is unavailable')} tone="amber" />
+        <Alert level="warning" variant="inline" title={t('PDF extraction is unavailable')} />
       ) : null}
     </div>
   )

@@ -1,0 +1,51 @@
+{
+  "ownerPaths": [
+    "packages/research-sources/LICENSE",
+    "packages/research-sources/README.md",
+    "packages/research-sources/package.json",
+    "packages/research-sources/src/errors.test.ts",
+    "packages/research-sources/src/errors.ts",
+    "packages/research-sources/src/pubmed.test.ts",
+    "packages/research-sources/src/pubmed.ts",
+    "packages/research-sources/test/packed-runtime.mjs",
+    "packages/research-sources/tsc.cjs",
+    "packages/research-sources/tsconfig.dev.json",
+    "packages/research-sources/tsconfig.json",
+    "packages/research-sources/tsconfig.test.json",
+    "packages/research-sources/vitest.config.ts",
+    "packages/research-sources/src/http.ts",
+    "packages/research-sources/src/abortable-delay.ts",
+    "packages/research-sources/src/request-policy.ts"
+  ],
+  "interfacePaths": [
+    "packages/research-sources/src/pubmed.ts",
+    "packages/research-sources/src/errors.ts",
+    "packages/research-sources/src/http.ts"
+  ],
+  "consumerModules": [
+    "connector_builtins",
+    "main_connectors",
+    "desktop_composition",
+    "main_literature",
+    "settings_record_contracts",
+    "connector_core"
+  ],
+  "testFiles": {
+    "owner": [
+      "packages/research-sources/src/pubmed.test.ts",
+      "packages/research-sources/src/errors.test.ts"
+    ],
+    "contract": [
+      "packages/connector-builtins/src/pubmed.test.ts",
+      "packages/connector-core/src/engine.test.ts",
+      "packages/connector-core/src/request-policy.test.ts"
+    ],
+    "consumer": [
+      "src/main/composition/connector-application.test.ts",
+      "src/main/composition/research-sources.test.ts",
+      "src/main/literature/source-search.test.ts"
+    ]
+  },
+  "capabilityOverlays": [],
+  "fallbackCapability": "main_runtime"
+}

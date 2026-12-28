@@ -1,3 +1,4 @@
+import type { TeamSkillsRequest, TeamSkillsResponse, TeamSkillsResult } from '../team-skills'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type {
   SavedSkillSource,
@@ -5,17 +6,22 @@ import type {
   RemoveSkillSourceRequest
 } from '../skill-sources'
 import type {
+  AddSkillMarketplaceSourceRequest,
+  InspectSkillMarketplaceSourceRequest,
+  RemoveSkillMarketplaceSourceRequest,
   SkillMarketplaceCatalog,
   SkillMarketplaceCatalogRequest,
   SkillMarketplaceBatch,
   SkillMarketplaceBatchRequest,
   SkillMarketplaceBatchStartResult,
+  SkillMarketplaceDetail,
   SkillMarketplaceDetailRequest,
   SkillMarketplaceInstallRequest,
   SkillMarketplaceInstallResult,
-  SkillMarketplaceResult
+  SkillMarketplaceResult,
+  SkillMarketplaceSourceCandidate,
+  SkillMarketplaceSourceView
 } from '../skill-marketplace'
-import type { SkillMarketplaceDetail } from '../skill-marketplace'
 
 import type {
   SetConversationSkillImportEnabledRequest,
@@ -51,8 +57,8 @@ import type { AgentHomeSkillView, SkillBundlePreviewResult } from '@aipoch/skill
 
 import {
   callable,
-  ELECTRON,
-  MAPPED_ELECTRON,
+  LOCAL,
+  LOCAL_METHOD,
   type AcpListener,
   type RemoveListener,
   EVENT
@@ -75,11 +81,30 @@ export const settingsDeleteSkillContracts = {
 export const settingsExportSkillContracts = {
   'settings.exportSkill': callable<(request: ExportSkillRequest) => Promise<ExportSkillResult>>()(
     'settings',
-    ['settings:export-skill', ELECTRON]
+    ['settings:export-skill', LOCAL]
   )
 } as const
 
 export const settingsListSkillMarketplaceContracts = {
+  'settings.organizationSkill': callable<
+    <Action extends TeamSkillsRequest>(
+      request: Action,
+      connection: string
+    ) => Promise<TeamSkillsResult<TeamSkillsResponse[Action['action']]>>
+  >()('settings', ['settings:organization-skill', LOCAL_METHOD], { optionalMember: true }),
+  'settings.listSkillMarketplaceSources': callable<() => Promise<SkillMarketplaceSourceView[]>>()(
+    'settings',
+    ['settings:list-skill-marketplace-sources']
+  ),
+  'settings.inspectSkillMarketplaceSource': callable<
+    (request: InspectSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceCandidate>
+  >()('settings', ['settings:inspect-skill-marketplace-source', LOCAL_METHOD]),
+  'settings.addSkillMarketplaceSource': callable<
+    (request: AddSkillMarketplaceSourceRequest) => Promise<SkillMarketplaceSourceView>
+  >()('settings', ['settings:add-skill-marketplace-source', LOCAL_METHOD]),
+  'settings.removeSkillMarketplaceSource': callable<
+    (request: RemoveSkillMarketplaceSourceRequest) => Promise<boolean>
+  >()('settings', ['settings:remove-skill-marketplace-source', LOCAL_METHOD]),
   'settings.listSkillMarketplace': callable<
     (
       request?: SkillMarketplaceCatalogRequest
@@ -108,10 +133,10 @@ export const settingsListSkillMarketplaceContracts = {
   ]),
   'settings.resolveSkillDocument': callable<
     (request: ResolveSkillDocumentRequest) => Promise<ResolvedSkillDocument | null>
-  >()('settings', ['settings:resolve-skill-document', ELECTRON]),
+  >()('settings', ['settings:resolve-skill-document', LOCAL_METHOD]),
   'settings.importAgentHomeSkills': callable<
     (request: ImportAgentHomeSkillsRequest) => Promise<ImportAgentHomeSkillsResult>
-  >()('settings', ['settings:import-agent-home-skills', MAPPED_ELECTRON]),
+  >()('settings', ['settings:import-agent-home-skills', LOCAL_METHOD]),
   'settings.importSkill': callable<(request: ImportSkillRequest) => Promise<ImportSkillResult>>()(
     'settings',
     ['settings:import-skill']
@@ -127,7 +152,7 @@ export const settingsListSkillMarketplaceContracts = {
 export const settingsListAgentHomeSkillsContracts = {
   'settings.listAgentHomeSkills': callable<() => Promise<AgentHomeSkillView[]>>()('settings', [
     'settings:list-agent-home-skills',
-    MAPPED_ELECTRON
+    LOCAL_METHOD
   ])
 } as const
 
@@ -149,7 +174,7 @@ export const settingsOnSkillCatalogChangedContracts = {
   >()('settings', ['skills:conversation-import-settled', EVENT]),
   'settings.previewAgentHomeSkill': callable<
     (request: PreviewAgentHomeSkillRequest) => Promise<SkillImportPreviewContent>
-  >()('settings', ['settings:preview-agent-home-skill'])
+  >()('settings', ['settings:preview-agent-home-skill', LOCAL_METHOD])
 } as const
 
 export const settingsPreviewGitHubSkillContracts = {
