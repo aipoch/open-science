@@ -283,7 +283,7 @@ index 30a62b9..71bec74 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..30362e6 100644
+index 02d3607..3997799 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,9 @@ const seriesDashArray = (series) => {
@@ -330,7 +330,7 @@ index 02d3607..30362e6 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,12 +199,16 @@ const createPlot = (chart) => {
+@@ -189,12 +199,18 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -342,13 +342,15 @@ index 02d3607..30362e6 100644
          const y = plot.bottom - ratio * plot.height;
          const value = domain.min + ratio * domain.span;
 +        const formatCode = chart.valueAxisFormatCode || '';
++        const percentFormat = formatCode.split(';')[0];
++        const percentDecimals = percentFormat.match(/[.,]([0#]+)%/)?.[1].length || 0;
 +        const formattedValue = /%/.test(formatCode)
-+            ? `${(value * 100).toFixed(formatCode.includes('.0') ? 1 : 0)}%`
++            ? `${(value * 100).toFixed(percentDecimals)}%`
 +            : Number.isInteger(value) ? `${value}` : value.toFixed(1);
          svg.appendChild(svgElement(documentRef, 'line', {
              x1: plot.left,
              y1: y,
-@@ -203,7 +217,7 @@ const drawValueGrid = (documentRef, svg, plot, domain) => {
+@@ -203,7 +219,7 @@ const drawValueGrid = (documentRef, svg, plot, domain) => {
              stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
              'stroke-width': 1
          }));
@@ -357,7 +359,7 @@ index 02d3607..30362e6 100644
              anchor: 'end',
              size: 10
          }));
-@@ -235,17 +249,24 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,17 +251,24 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -387,7 +389,7 @@ index 02d3607..30362e6 100644
              const valueY = plot.bottom - ((value - domain.min) / domain.span) * plot.height;
              const x = plot.left + valueIndex * groupWidth + groupWidth * 0.12 + seriesIndex * slotWidth;
              const y = Math.min(zeroY, valueY);
-@@ -254,7 +275,7 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
+@@ -254,7 +277,7 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
                  y,
                  width: Math.max(1, slotWidth - 2),
                  height: Math.max(1, Math.abs(zeroY - valueY)),
@@ -396,7 +398,7 @@ index 02d3607..30362e6 100644
                  rx: 1
              });
              const title = svgElement(documentRef, 'title');
-@@ -263,30 +284,39 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
+@@ -263,30 +286,39 @@ const drawColumnChart = (documentRef, svg, chart, plot) => {
              svg.appendChild(rect);
          });
      });
@@ -452,7 +454,7 @@ index 02d3607..30362e6 100644
              const valueX = plot.left + ((value - domain.min) / domain.span) * plot.width;
              const y = plot.top + valueIndex * groupHeight + groupHeight * 0.12 + seriesIndex * slotHeight;
              svg.appendChild(svgElement(documentRef, 'rect', {
-@@ -294,69 +324,118 @@ const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
+@@ -294,55 +326,45 @@ const drawHorizontalBarChart = (documentRef, svg, chart, plot) => {
                  y,
                  width: Math.max(1, Math.abs(valueX - zeroX)),
                  height: Math.max(1, slotHeight - 2),
@@ -468,134 +470,168 @@ index 02d3607..30362e6 100644
 -            size: 10
 -        }));
 -    });
+-};
+-const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+-    const domain = valueDomain(chart);
+-    const count = Math.max(chart.series.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
+-    const step = count > 1 ? plot.width / (count - 1) : plot.width;
+-    drawValueGrid(documentRef, svg, plot, domain);
+-    chart.series.forEach((series, seriesIndex) => {
+-        const pointIndexes = extremaPointIndexes(series.values, Math.max(64, Math.floor(plot.width * MAX_LINE_POINTS_PER_PIXEL)));
+-        const points = pointIndexes.map((index) => {
+-            var _a, _b;
+-            const value = series.values[index];
+-            const sourceIndex = (_b = (_a = series.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
+-            return {
+-                x: plot.left + (count > 1 ? sourceIndex * step : plot.width / 2),
+-                y: plot.bottom - ((value - domain.min) / domain.span) * plot.height
+-            };
 +    if (options.drawLabels !== false) {
 +        categories.forEach((category, index) => {
 +            svg.appendChild(svgText(documentRef, category, plot.left - 8, plot.top + (index + 0.5) * groupHeight + 4, {
 +                anchor: 'end',
 +                size: 10
 +            }));
-+        });
+         });
+-        if (!points.length) {
 +    }
- };
--const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
++};
++const drawLineSegments = (documentRef, svg, chart, series, color, points, fillArea, baseline) => {
++    const dashArray = seriesDashArray(series);
++    let segment = [];
++    const drawSegment = () => {
++        if (!segment.length) {
+             return;
+         }
+-        const pathData = points
++        const pathData = segment
+             .map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`)
+             .join(' ');
+-        if (fillArea && points.length > 1) {
++        if (fillArea && segment.length > 1) {
++            const firstBaseline = baseline(segment[0]);
++            const lastBaseline = baseline(segment[segment.length - 1]);
+             svg.appendChild(svgElement(documentRef, 'path', {
+-                d: `${pathData} L${points[points.length - 1].x},${plot.bottom} L${points[0].x},${plot.bottom} Z`,
+-                fill: seriesColor(series, seriesIndex),
++                d: `${pathData} L${lastBaseline.x},${lastBaseline.y} L${firstBaseline.x},${firstBaseline.y} Z`,
++                fill: color,
+                 opacity: 0.2
+             }));
+         }
+-        const color = seriesColor(series, seriesIndex);
+-        const dashArray = seriesDashArray(series);
+         if (showsSeriesLine(chart, series)) {
+             svg.appendChild(svgElement(documentRef, 'path', {
+                 class: 'excel-chart-series-line',
+                 'data-source-point-count': series.sourcePointCount || series.values.length,
+                 'data-transferred-point-count': series.values.length,
+-                'data-rendered-point-count': points.length,
++                'data-rendered-point-count': segment.length,
+                 d: pathData,
+                 fill: 'none',
+                 stroke: color,
+@@ -353,10 +375,129 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+             }));
+         }
+         if (showsSeriesMarker(chart, series)) {
+-            points.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
++            segment.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
++        }
++        segment = [];
++    };
++    points.forEach((point) => {
++        if (!point) {
++            drawSegment();
++            return;
+         }
++        segment.push(point);
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    drawSegment();
++};
 +const drawLineChart = (documentRef, svg, chart, plot, fillArea, options = {}) => {
-     const domain = valueDomain(chart);
--    const count = Math.max(chart.series.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
++    const domain = valueDomain(chart);
 +    const seriesList = options.series || chart.series;
 +    const count = Math.max(categoryLabels(chart).length, chart.series.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), seriesList.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
-     const step = count > 1 ? plot.width / (count - 1) : plot.width;
--    drawValueGrid(documentRef, svg, plot, domain);
--    chart.series.forEach((series, seriesIndex) => {
++    const step = count > 1 ? plot.width / (count - 1) : plot.width;
 +    if (options.drawGrid !== false) {
 +        drawValueGrid(documentRef, svg, chart, plot, domain);
 +    }
 +    seriesList.forEach((series, seriesIndex) => {
 +        const colorIndex = chart.series.indexOf(series);
-         const pointIndexes = extremaPointIndexes(series.values, Math.max(64, Math.floor(plot.width * MAX_LINE_POINTS_PER_PIXEL)));
-         const points = pointIndexes.map((index) => {
-             var _a, _b;
-             const value = series.values[index];
++        const pointIndexes = extremaPointIndexes(series.values, Math.max(64, Math.floor(plot.width * MAX_LINE_POINTS_PER_PIXEL)));
++        const points = pointIndexes.map((index) => {
++            var _a, _b;
++            const value = series.values[index];
 +            if (!Number.isFinite(value)) {
 +                return undefined;
 +            }
-             const sourceIndex = (_b = (_a = series.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-             return {
-                 x: plot.left + (count > 1 ? sourceIndex * step : plot.width / 2),
-                 y: plot.bottom - ((value - domain.min) / domain.span) * plot.height
-             };
-         });
--        if (!points.length) {
-+        if (!points.some(Boolean)) {
-             return;
-         }
--        const pathData = points
--            .map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`)
--            .join(' ');
--        if (fillArea && points.length > 1) {
--            svg.appendChild(svgElement(documentRef, 'path', {
--                d: `${pathData} L${points[points.length - 1].x},${plot.bottom} L${points[0].x},${plot.bottom} Z`,
--                fill: seriesColor(series, seriesIndex),
--                opacity: 0.2
--            }));
--        }
--        const color = seriesColor(series, seriesIndex);
-+        const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex);
-         const dashArray = seriesDashArray(series);
--        if (showsSeriesLine(chart, series)) {
--            svg.appendChild(svgElement(documentRef, 'path', {
--                class: 'excel-chart-series-line',
--                'data-source-point-count': series.sourcePointCount || series.values.length,
--                'data-transferred-point-count': series.values.length,
--                'data-rendered-point-count': points.length,
--                d: pathData,
--                fill: 'none',
--                stroke: color,
--                'stroke-width': seriesStrokeWidth(series),
--                ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
--                'stroke-linejoin': 'round',
--                'stroke-linecap': 'round'
--            }));
--        }
--        if (showsSeriesMarker(chart, series)) {
--            points.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
--        }
-+        let segment = [];
-+        const drawSegment = () => {
-+            if (!segment.length) {
-+                return;
-+            }
-+            const pathData = segment
-+                .map((point, index) => `${index ? 'L' : 'M'}${point.x},${point.y}`)
-+                .join(' ');
-+            if (fillArea && segment.length > 1) {
-+                svg.appendChild(svgElement(documentRef, 'path', {
-+                    d: `${pathData} L${segment[segment.length - 1].x},${plot.bottom} L${segment[0].x},${plot.bottom} Z`,
-+                    fill: color,
-+                    opacity: 0.2
-+                }));
-+            }
-+            if (showsSeriesLine(chart, series)) {
-+                svg.appendChild(svgElement(documentRef, 'path', {
-+                    class: 'excel-chart-series-line',
-+                    'data-source-point-count': series.sourcePointCount || series.values.length,
-+                    'data-transferred-point-count': series.values.length,
-+                    'data-rendered-point-count': segment.length,
-+                    d: pathData,
-+                    fill: 'none',
-+                    stroke: color,
-+                    'stroke-width': seriesStrokeWidth(series),
-+                    ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
-+                    'stroke-linejoin': 'round',
-+                    'stroke-linecap': 'round'
-+                }));
-+            }
-+            if (showsSeriesMarker(chart, series)) {
-+                segment.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
-+            }
-+            segment = [];
-+        };
-+        points.forEach((point) => {
-+            if (!point) {
-+                drawSegment();
-+                return;
-+            }
-+            segment.push(point);
++            const sourceIndex = (_b = (_a = series.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
++            return {
++                x: plot.left + (count > 1 ? sourceIndex * step : plot.width / 2),
++                y: plot.bottom - ((value - domain.min) / domain.span) * plot.height
++            };
 +        });
-+        drawSegment();
++        if (!points.some(Boolean)) {
++            return;
++        }
++        const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex);
++        drawLineSegments(documentRef, svg, chart, series, color, points, fillArea, (point) => ({
++            x: point.x,
++            y: plot.bottom
++        }));
 +    });
 +    if (options.drawLabels !== false) {
 +        drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    }
 +};
++const drawHorizontalLineChart = (documentRef, svg, chart, plot, options = {}) => {
++    const domain = valueDomain(chart);
++    const seriesList = options.series || chart.series;
++    const categories = categoryLabels(chart);
++    const count = Math.max(categories.length, chart.series.reduce((pointCount, series) => Math.max(pointCount, series.sourcePointCount || series.values.length), 0), 1);
++    const groupHeight = plot.height / count;
++    const baseline = plot.left + ((baselineValue(domain) - domain.min) / domain.span) * plot.width;
++    seriesList.forEach((series, seriesIndex) => {
++        const colorIndex = chart.series.indexOf(series);
++        const pointIndexes = extremaPointIndexes(series.values, Math.max(64, Math.floor(plot.height * MAX_LINE_POINTS_PER_PIXEL)));
++        const points = pointIndexes.map((index) => {
++            var _a, _b;
++            const value = series.values[index];
++            if (!Number.isFinite(value)) {
++                return undefined;
++            }
++            const sourceIndex = (_b = (_a = series.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
++            return {
++                x: plot.left + ((value - domain.min) / domain.span) * plot.width,
++                y: plot.top + (sourceIndex + 0.5) * groupHeight
++            };
++        });
++        if (!points.some(Boolean)) {
++            return;
++        }
++        const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex);
++        drawLineSegments(documentRef, svg, chart, series, color, points, seriesChartType(chart, series) === 'area', (point) => ({
++            x: baseline,
++            y: point.y
++        }));
++    });
++};
 +const drawMixedBarLineChart = (documentRef, svg, chart, plot) => {
 +    const barSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'bar');
 +    const lineSeries = chart.series.filter((series) => isLineChartType(seriesChartType(chart, series)));
++    const horizontal = barSeries.some((series) => (series.barDirection || chart.barDirection) === 'bar');
 +    drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart));
-+    if (barSeries.some((series) => (series.barDirection || chart.barDirection) === 'bar')) {
++    if (horizontal) {
 +        drawHorizontalBarChart(documentRef, svg, chart, plot, {
 +            series: barSeries,
 +            drawGrid: false,
-+            drawLabels: false
++            drawLabels: true
++        });
++        drawHorizontalLineChart(documentRef, svg, chart, plot, {
++            series: lineSeries,
++            drawGrid: false
 +        });
 +    }
 +    else {
@@ -604,16 +640,30 @@ index 02d3607..30362e6 100644
 +            drawGrid: false,
 +            drawLabels: false
 +        });
++        const areaSeries = lineSeries.filter((series) => seriesChartType(chart, series) === 'area');
++        const regularLineSeries = lineSeries.filter((series) => seriesChartType(chart, series) !== 'area');
++        if (regularLineSeries.length) {
++            drawLineChart(documentRef, svg, chart, plot, false, {
++                series: regularLineSeries,
++                drawGrid: false,
++                drawLabels: !areaSeries.length
++            });
++        }
++        if (areaSeries.length) {
++            drawLineChart(documentRef, svg, chart, plot, true, {
++                series: areaSeries,
++                drawGrid: false,
++                drawLabels: true
++            });
++        }
++        if (!regularLineSeries.length && !areaSeries.length) {
++            drawCategoryLabels(documentRef, svg, chart, plot, true);
++        }
 +    }
-+    drawLineChart(documentRef, svg, chart, plot, false, {
-+        series: lineSeries,
-+        drawGrid: false
-     });
--    drawCategoryLabels(documentRef, svg, chart, plot, true);
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +459,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +521,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -630,7 +680,7 @@ index 02d3607..30362e6 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +478,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +540,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -648,7 +698,7 @@ index 02d3607..30362e6 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +497,26 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +559,26 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -680,7 +730,7 @@ index 02d3607..30362e6 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,7 +543,7 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,7 +605,7 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -689,7 +739,7 @@ index 02d3607..30362e6 100644
          svg.appendChild(svgText(documentRef, label, x + 18, y, { size: 10 }));
      });
  };
-@@ -473,30 +579,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +641,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
@@ -752,22 +802,38 @@ index 02d3607..30362e6 100644
      if (chart.categoryAxisTitle && chart.type !== 'pie' && chart.type !== 'doughnut') {
          svg.appendChild(svgText(documentRef, chart.categoryAxisTitle, plot.left + plot.width / 2, 324, {
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
-index d22dea2..1e2d710 100644
+index d22dea2..f6fdaa5 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
-@@ -1,18 +1,22 @@
+@@ -1,18 +1,37 @@
  export const MAX_TRANSFERRED_LINE_CHART_POINTS = 4096;
 -export const extremaPointIndexes = (values, maxPoints) => {
-+const sampleRangeIndexes = (values, start, end, maxPoints) => {
-+    const length = end - start;
-     const pointLimit = Math.max(2, Math.floor(maxPoints));
+-    const pointLimit = Math.max(2, Math.floor(maxPoints));
 -    if (values.length <= pointLimit) {
 -        return values.map((_, index) => index);
++const evenlySpaced = (values, count) => {
++    if (count <= 0 || !values.length) {
++        return [];
++    }
++    if (count >= values.length) {
++        return [...values];
++    }
++    if (count === 1) {
++        return [values[Math.floor((values.length - 1) / 2)]];
++    }
++    return Array.from({ length: count }, (_, index) => values[Math.round((index * (values.length - 1)) / (count - 1))]);
++};
++const sampleRangeIndexes = (values, start, end, maxPoints) => {
++    const length = end - start;
++    const pointLimit = Math.max(1, Math.floor(maxPoints));
 +    if (length <= 0) {
 +        return [];
 +    }
 +    if (length <= pointLimit) {
 +        return Array.from({ length }, (_, offset) => start + offset);
++    }
++    if (pointLimit === 1) {
++        return [start + Math.floor((length - 1) / 2)];
      }
      const bucketCount = Math.max(1, Math.floor((pointLimit - 2) / 2));
 -    const bucketSize = (values.length - 2) / bucketCount;
@@ -788,16 +854,18 @@ index d22dea2..1e2d710 100644
              if (values[index] < values[minIndex]) {
                  minIndex = index;
              }
-@@ -27,6 +31,56 @@ export const extremaPointIndexes = (values, maxPoints) => {
+@@ -27,6 +46,58 @@ export const extremaPointIndexes = (values, maxPoints) => {
              result.push(maxIndex, minIndex);
          }
      }
 -    result.push(values.length - 1);
+-    return Array.from(new Set(result));
 +    result.push(end - 1);
-     return Array.from(new Set(result));
- };
++    const unique = Array.from(new Set(result));
++    return unique.length <= pointLimit ? unique : evenlySpaced(unique, pointLimit);
++};
 +export const extremaPointIndexes = (values, maxPoints) => {
-+    const pointLimit = Math.max(2, Math.floor(maxPoints));
++    const pointLimit = Math.max(1, Math.floor(maxPoints));
 +    if (values.length <= pointLimit) {
 +        return values.map((_, index) => index);
 +    }
@@ -822,30 +890,31 @@ index d22dea2..1e2d710 100644
 +    if (rangeStart < values.length) {
 +        finiteRanges.push([rangeStart, values.length]);
 +    }
-+    if (!gapIndexes.length) {
-+        return sampleRangeIndexes(values, 0, values.length, pointLimit);
-+    }
++    const gapBudget = Math.min(gapIndexes.length, Math.max(1, Math.floor(pointLimit / 4)));
++    const selectedGaps = evenlySpaced(gapIndexes, gapBudget);
 +    if (!finiteRanges.length) {
-+        return gapIndexes;
++        return selectedGaps;
 +    }
-+    if (gapIndexes.length + finiteRanges.length * 2 > pointLimit) {
-+        return values.map((_, index) => index);
++    const finiteBudget = pointLimit - selectedGaps.length;
++    if (finiteBudget <= 0) {
++        return selectedGaps;
 +    }
-+    const finiteCount = finiteRanges.reduce((total, [start, end]) => total + end - start, 0);
-+    const finiteBudget = pointLimit - gapIndexes.length;
++    const selectedRangeIndexes = evenlySpaced(finiteRanges.map((_, index) => index), Math.min(finiteRanges.length, finiteBudget));
++    const selectedRanges = selectedRangeIndexes.map((index) => finiteRanges[index]);
++    const finiteCount = selectedRanges.reduce((total, [start, end]) => total + end - start, 0);
 +    const result = [];
 +    let remainingBudget = finiteBudget;
-+    finiteRanges.forEach(([start, end], rangeIndex) => {
-+        const remainingRanges = finiteRanges.length - rangeIndex - 1;
-+        const minimumForRemaining = remainingRanges * 2;
-+        const desired = Math.max(2, Math.round((finiteBudget * (end - start)) / finiteCount));
++    selectedRanges.forEach(([start, end], rangeIndex) => {
++        const remainingRanges = selectedRanges.length - rangeIndex - 1;
++        const minimumForRemaining = remainingRanges;
++        const desired = Math.max(1, Math.round((finiteBudget * (end - start)) / finiteCount));
 +        const allocation = Math.min(end - start, desired, Math.max(1, remainingBudget - minimumForRemaining));
 +        result.push(...sampleRangeIndexes(values, start, end, allocation));
 +        remainingBudget -= allocation;
 +    });
-+    result.push(...gapIndexes);
-+    return Array.from(new Set(result)).sort((left, right) => left - right);
-+};
++    result.push(...selectedGaps);
++    return Array.from(new Set(result)).sort((left, right) => left - right).slice(0, pointLimit);
+ };
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
 index e9f2179..4cbb185 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js

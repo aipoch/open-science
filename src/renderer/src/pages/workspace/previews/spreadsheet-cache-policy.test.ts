@@ -509,6 +509,73 @@ describe('spreadsheet chart fidelity', () => {
     }
   })
 
+  it('uses category rows for horizontal mixed line series and preserves area fills', () => {
+    const horizontal = renderSpreadsheetChart(document, {
+      id: 'horizontal-mixed',
+      type: 'bar',
+      barDirection: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        {
+          name: 'Bars',
+          chartType: 'bar',
+          barDirection: 'bar',
+          categories: ['A', 'B'],
+          values: [1, 4]
+        },
+        { name: 'Line', chartType: 'line', categories: ['A', 'B'], values: [2, 3] }
+      ]
+    })
+    const path = horizontal.querySelector('.excel-chart-series-line')?.getAttribute('d') || ''
+    const points = [...path.matchAll(/[ML]([\d.]+),([\d.]+)/g)].map((match) => [
+      Number(match[1]),
+      Number(match[2])
+    ])
+    expect(points.map(([, y]) => y)).toEqual([99.5, 250.5])
+
+    const area = renderSpreadsheetChart(document, {
+      id: 'mixed-area',
+      type: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Bars', chartType: 'bar', categories: ['A', 'B'], values: [1, 4] },
+        { name: 'Area', chartType: 'area', categories: ['A', 'B'], values: [2, 3] }
+      ]
+    })
+    expect(area.querySelectorAll('path[opacity="0.2"]')).toHaveLength(1)
+  })
+
+  it('formats percentage axes with the precision requested by Excel', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'percentage-axis',
+      type: 'line',
+      valueAxisFormatCode: '0.00%',
+      valueAxisMin: 0,
+      valueAxisMax: 1,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Rate', categories: ['A', 'B'], values: [0.25, 0.75] }]
+    })
+    expect(chart.textContent).toContain('20.00%')
+  })
+
   it('samples large lines while retaining a missing-point break', () => {
     const values = Array.from({ length: 10_000 }, (_, index) =>
       index === 5_000 ? Number.NaN : index
@@ -516,5 +583,10 @@ describe('spreadsheet chart fidelity', () => {
     const indexes = extremaPointIndexes(values, 100)
     expect(indexes.length).toBeLessThanOrEqual(100)
     expect(indexes).toContain(5_000)
+
+    const denseMissing = Array.from({ length: 10_000 }, (_, index) =>
+      index % 3 === 0 ? Number.NaN : index
+    )
+    expect(extremaPointIndexes(denseMissing, 100).length).toBeLessThanOrEqual(100)
   })
 })
