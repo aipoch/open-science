@@ -549,10 +549,19 @@ for (const inject of [false, true]) {
         pending.push({ receipt: owner.recordSpawned(intent, { pid: child.pid! }), proof })
       }
       page = await app.restart()
+      // A dead supervisor cannot answer a termination request. Wait for both recovery decisions.
+      const receiptIds = pending.map(({ receipt }) => receipt.receiptId)
+      await expect
+        .poll(async () => {
+          const log = await app.captureMainLog('folder-kernel-recovery.log')
+          const lines = (await readFile(log, 'utf8')).split(/\r?\n/u)
+          return receiptIds.every((id) =>
+            lines.some((line) => line.includes(id) && line.includes('unverified-process'))
+          )
+        })
+        .toBe(true)
       for (const { proof } of pending) {
-        await expect
-          .poll(() => readFile(proof.requestPath, 'utf8').catch(() => ''))
-          .toBe(proof.token)
+        await expect(readFile(proof.requestPath)).rejects.toMatchObject({ code: 'ENOENT' })
       }
     }
     await createProject(page, 'Folder access')

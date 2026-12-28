@@ -15,6 +15,8 @@ import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
 
+import type { PackageRetryTarget } from '../../../../shared/acp'
+import { PackageRecoveryProvider } from './PackageRecovery'
 import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
@@ -691,6 +693,13 @@ const ConversationPanel = ({
     },
     [onSetComposerError, onUpdateAnnotationNote]
   )
+  const [packageDraft, setPackageDraft] =
+    useState<Parameters<typeof submitDraft>[0]['packageDraft']>()
+  if (
+    packageDraft &&
+    (packageDraft.sessionId !== activeSession?.id || packageDraft.text !== docToText(draftDoc))
+  )
+    setPackageDraft(undefined)
   const onValidatedDraftDocChange = (
     nextDoc: Parameters<typeof onDraftDocChange>[0],
     caret?: Parameters<typeof onDraftDocChange>[1],
@@ -807,7 +816,11 @@ const ConversationPanel = ({
   const onReconfigureChooseOther = specialist.actions.chooseOtherSpecialist
   const onReconfigureUseNone = specialist.actions.useMainAgent
   const submitOptimizedDraft: typeof submitDraft = (options) => {
-    submitDraft({ ...options, onAccepted: promptOptimization.sent })
+    submitDraft({
+      ...options,
+      packageDraft,
+      onAccepted: promptOptimization.sent
+    })
   }
   const onSendMessage = (forcedSkillIds: string[]): void => submitOptimizedDraft({ forcedSkillIds })
   const onPlanFirst = (forcedSkillIds: string[]): void =>
@@ -2100,7 +2113,7 @@ const ConversationPanel = ({
     )
   }
 
-  const renderTranscript = (): React.JSX.Element => (
+  const renderMessages = (): React.JSX.Element => (
     <ScheduleCardsProvider
       projectId={activeSession?.projectId}
       sessionId={activeSession?.id}
@@ -2158,6 +2171,47 @@ const ConversationPanel = ({
       </WorkspaceMessageEditStateProvider>
     </ScheduleCardsProvider>
   )
+
+  const renderTranscript = (): React.JSX.Element => {
+    const canPrepare =
+      canEditDraft &&
+      actionability?.actions.startTurn.allowed &&
+      !persistenceBlocked &&
+      !specialistSwitchInFlight &&
+      !notebookStopBlocked &&
+      !dictating &&
+      !ordinaryComposerBlocked &&
+      !rootTurnBusy &&
+      !authenticationRequired &&
+      !isStopping &&
+      !isResuming &&
+      !historyLoading &&
+      runtimePhase === 'connected' &&
+      !attachments.length &&
+      !attachmentTransfers.length &&
+      !annotations.length &&
+      !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+    const recovery =
+      activeSession && !isImported && !isRemoteWebSurface()
+        ? {
+            session: {
+              projectId: activeSession.projectId,
+              sessionId: activeSession.id,
+              workspaceCwd: notebookReference?.workspaceCwd ?? activeSession.cwd ?? ''
+            },
+            prepare: canPrepare
+              ? (text: string, instructions: string, target: PackageRetryTarget) => {
+                  setPackageDraft({ sessionId: activeSession.id, text, instructions, target })
+                  startResearchFromTranscript(text)
+                }
+              : undefined,
+            exportDiagnostics: sessionTools.exportDiagnostics
+              ? () => sessionTools.exportDiagnostics?.(activeSession)
+              : undefined
+          }
+        : undefined
+    return <PackageRecoveryProvider value={recovery}>{renderMessages()}</PackageRecoveryProvider>
+  }
 
   return (
     <>

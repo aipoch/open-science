@@ -34,6 +34,7 @@ import {
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
 import { condaRLibraryReadRoot, kernelExecutableReadRoot } from './kernel-executable-read-root'
 import { diagnoseKernelExit } from './kernel-exit-diagnostics'
+import { readWindowsJobScope } from './kernel-process-recovery.windows'
 import { prepareReplCellBindings, type ReplCellBindings } from './repl-cell-bindings'
 import { prepareShellNpmEnvironment } from './shell-npm-environment'
 import {
@@ -1459,6 +1460,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
           })
         : undefined
     const ownerToken = this.processLifecycle?.createOwnerToken()
+    const jobScope = this.platform === 'win32' && ownerToken ? readWindowsJobScope() : undefined
     const spawnEnv = this.buildEnv(
       kind,
       request,
@@ -1794,7 +1796,8 @@ class NotebookKernelExecutor implements NotebookExecutor {
         },
         ownerToken,
         sandboxed?.processTreeProof,
-        this.platform === 'win32'
+        this.platform === 'win32',
+        jobScope ? await jobScope : undefined
       )
     }
     const kernelExecutable = sandboxed?.executable ?? invocation.executable

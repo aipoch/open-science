@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import type { AuthorizedDirectoriesDelivery } from '../local-fs/authorized-directories'
 import type { EffectiveSpecialistSkills } from '@aipoch/specialists'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -402,6 +403,7 @@ export type AcpRuntimeNotebookOptions = {
     scope: NotebookExecutionIntentScope,
     promptId: string
   ) => NotebookExecutionIntent | undefined
+  blocksPackageRecovery?: import('../notebook/local-rpc-server').NotebookLocalRpcServer['blocksPackageRecovery']
   authorizeRuntimeBindingAdmission?: import('../notebook/local-rpc-server').NotebookLocalRpcServer['authorizeRuntimeBindingAdmission']
   canOwnRuntimeBindingDecision?: import('../notebook/runtime-service').NotebookRuntimeService['canOwnRuntimeBindingDecision']
   projectId: string
@@ -430,6 +432,7 @@ export type AcpRuntimeNotebookOptions = {
   setArtifactTurnBinding?: (
     sessionId: string,
     binding: {
+      packageState?: PackageTurnState
       ownerExecutionId: string
       projectId: string
       provenanceContext: import('../../shared/notebook').NotebookRunProvenanceContext

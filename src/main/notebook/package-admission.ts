@@ -117,6 +117,22 @@ const refusal = (
   }
 })
 
+const checkRetryTarget = (
+  request: InstallRequest,
+  target: RuntimeTargetReceipt
+): NotebookPackageRefusal | undefined => {
+  if (
+    request.expectedRuntimeId === undefined ||
+    (target.selection !== 'unresolved' && target.runtimeId === request.expectedRuntimeId)
+  )
+    return
+  const blocked = refusal(
+    'Package retry target changed. Recheck the environment before retrying.',
+    target
+  )
+  return { ...blocked, result: { ...blocked.result, installerStarted: false } }
+}
+
 /** Owns package target resolution and every fail-closed decision before mutation may begin. */
 class NotebookPackageAdmissionOwner {
   constructor(private readonly options: NotebookPackageAdmissionOwnerOptions) {}
@@ -139,6 +155,8 @@ class NotebookPackageAdmissionOwner {
     }
 
     const { binding, environmentName, receipt } = resolution
+    const mismatch = checkRetryTarget(request, receipt)
+    if (mismatch) return mismatch
     const runtimeRoot = this.options.runtimeRoot
     const repair = this.options.repairPolicy.requirement(request.language, environmentName, binding)
     const repairRefusal = this.protectedRepairRefusal(
@@ -308,6 +326,11 @@ class NotebookPackageAdmissionOwner {
   async recheckAuthorization(
     target: NotebookPackageAdmittedTarget
   ): Promise<NotebookPackageRefusal | undefined> {
+    if (target.request.expectedRuntimeId !== undefined) {
+      const current = await this.resolveTarget(target.request)
+      const mismatch = checkRetryTarget(target.request, current.receipt)
+      if (mismatch) return mismatch
+    }
     if (target.binding?.source !== 'external') return undefined
     const current = await this.options.resolveRuntimeEnablement(target.request.language)
     const id = target.binding.runtimeId

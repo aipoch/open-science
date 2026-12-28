@@ -235,8 +235,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // and environment listing retain their existing RPC methods and Auto classifications.
         // The credential tool requests a desktop decision. It accepts no secret value and cannot
         // run code. Foreground execution still checks each selected name against live grants.
+        // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
+        // Only the compact result exposes installer state, reason and verification failure stage.
         'notebook/mcp-server.ts':
-          '828c9008ed05f9170bebeac144f5af7ea2ac329af575375f61296da5edf53dbc',
+          '22a2b3233274115f2e5b3ed9ac9623d879cd008de8d1aaef2f40b1f79f3b4b0a',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

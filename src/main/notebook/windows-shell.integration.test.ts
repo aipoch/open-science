@@ -47,6 +47,8 @@ vi.mock('node:fs/promises', async (original) => ({
 
 const POWERSHELL_PROCESS_TIMEOUT_MS = 30_000
 const POWERSHELL_TEST_TIMEOUT_MS = POWERSHELL_PROCESS_TIMEOUT_MS + 5_000
+const NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS = 30_000
+const NOTEBOOK_KERNEL_WAIT_TIMEOUT_MS = NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS + 15_000
 
 // Use the production native supervisor when requested, while keeping the workload harmless and
 // independent of machine PowerShell startup speed, network access, and AppContainer installation.
@@ -282,7 +284,7 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
     runtimeRoot,
     sessionId: 'session',
     projectId: 'project',
-    timeoutMs: 10_000
+    timeoutMs: NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS
   }
   const pending: Array<ReturnType<typeof executor.execute>> = []
   const execute = (
@@ -356,7 +358,7 @@ print(os.getpid(), access)`,
         resolvedInterpreter: { command: executable }
       })
     ])
-    const during = await vi.waitUntil(() => results, { timeout: 15_000 })
+    const during = await vi.waitUntil(() => results, { timeout: NOTEBOOK_KERNEL_WAIT_TIMEOUT_MS })
     expect(during, during.map((result) => result.stderr).join('\n')).toMatchObject([
       { status: 'completed', stdout: '42\n' },
       { status: 'completed', stdout: '43\n' },

@@ -381,6 +381,7 @@ class EnvironmentPackageMutationOwner<
               installResult = {
                 ...installResult,
                 ok: false,
+                failureStage: 'verification',
                 error: inventoryFailure
                   ? `Package installation could not be verified in the target runtime: ${packages}. ` +
                     'The installer exited successfully, but the environment inventory refresh failed.'

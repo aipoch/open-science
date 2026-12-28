@@ -1,3 +1,4 @@
+import type { PackageTurnState } from './package-turn-state'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import type { AcpPermissionRequest } from '../../shared/acp'
@@ -5176,6 +5177,155 @@ describe('notebook local RPC server', () => {
     ).resolves.toEqual({ path: '/managed/groups.csv' })
     expect(firstResolve).toHaveBeenCalledTimes(1)
     expect(secondResolve).not.toHaveBeenCalled()
+  })
+
+  it('stops package replay and kernel reset only for the refused language and turn', async () => {
+    const root = await createStorageRoot()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root)
+    })
+    const install = vi.spyOn(service, 'managePackages').mockResolvedValue({
+      ok: false,
+      log: '',
+      needsRestart: false,
+      reason: 'kernel_cleanup_unverified',
+      installerStarted: false
+    })
+    const server = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
+    const bind = (ownerExecutionId: string, packageState: PackageTurnState = {}): void =>
+      server.setArtifactTurnBinding('session-1', {
+        packageState,
+        ownerExecutionId,
+        projectId: 'default-project',
+        provenanceContext: {
+          rootFrameId: 'root-frame-session-1',
+          agentFrameId: 'root-frame-session-1',
+          messageBranchId: 'branch-1',
+          runtimeSegmentId: 'runtime-1',
+          promptMessageId: ownerExecutionId
+        }
+      })
+    const call = (method: string, params = {}): Promise<Response> =>
+      fetch(connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          method,
+          params: { sessionId: 'session-1', workspaceCwd: root, ...params }
+        })
+      })
+    const request = { language: 'python', packages: ['boltons'] }
+    try {
+      const firstState = {}
+      bind('first', firstState)
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      install.mockImplementationOnce(async () => {
+        await pending
+        return {
+          ok: false,
+          log: '',
+          needsRestart: false,
+          installerStarted: false,
+          reason: 'kernel_cleanup_unverified',
+          target: {
+            language: 'python',
+            selection: 'implicit-default',
+            runtimeSource: 'managed',
+            runtimeId: 'python',
+            label: 'Python',
+            environmentName: 'default-python'
+          }
+        }
+      })
+      const first = call('managePackages', request)
+      await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
+      try {
+        expect((await call('managePackages', request)).status).toBe(409)
+      } finally {
+        finish()
+      }
+      expect((await first).status).toBe(200)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'analysis'
+        })
+      ).toBe(false)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'python'
+        })
+      ).toBe(true)
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'notebook_restart', {})).toBe(true)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', { kernel: 'repl' })
+      ).toBe(false)
+      expect(server.blocksPackageRecovery('session-2', 'notebook_restart', {})).toBe(false)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', request)).toBe(true)
+      expect((await call('restart')).status).toBe(409)
+      expect((await call('shutdown')).status).toBe(409)
+      expect(install).toHaveBeenCalledOnce()
+      install.mockResolvedValue({
+        ok: false,
+        log: '',
+        needsRestart: false,
+        error: 'package missing'
+      })
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('first', firstState)
+      install.mockClear()
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(install).not.toHaveBeenCalled()
+      await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('second')
+      install.mockResolvedValue({ ok: true, log: '', needsRestart: false, method: 'pip' })
+      const retry = { ...request, usePip: true }
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'install' })).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(200)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', retry)).status).toBe(409)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'uninstall' })).status).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(409)
+      expect(
+        (await call('managePackages', { ...retry, packages: ['boltons==25.0.0'] })).status
+      ).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'second')
+      bind('third', { packageRetryTarget: { language: 'python', runtimeId: 'confirmed' } })
+      expect((await call('managePackages', { ...retry, language: 'r' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, expectedRuntimeId: 'other' })).status).toBe(
+        200
+      )
+      expect(install.mock.calls.at(-1)?.[0].expectedRuntimeId).toBe('confirmed')
+    } finally {
+      await server.close()
+    }
   })
 
   it('dispatches managePackages to the runtime service', async () => {

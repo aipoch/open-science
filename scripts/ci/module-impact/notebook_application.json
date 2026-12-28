@@ -60,6 +60,7 @@
     "src/main/notebook/local-rpc-server.test.ts",
     "src/main/notebook/kernel-degraded-recovery.mcp.integration.test.ts",
     "src/main/notebook/local-rpc-server.ts",
+    "src/main/notebook/package-turn-state.ts",
     "src/main/notebook/local-rpc-server.user-input.test.ts",
     "src/main/notebook/local-rpc-server.view-image.test.ts",
     "src/main/notebook/local-rpc-server.wsl-setup.test.ts",

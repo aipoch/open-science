@@ -33,7 +33,22 @@ Do not use inspection as a mandatory preflight for every install. For a clear mi
 
 ## Restart the kernel after an install when told to
 
-`manage_packages` returns a compact result with `ok`, `needsRestart`, the installer `method`, the target receipt, verified `packageChanges`, and an actionable `error` on failure. A requested package change reports `installed`, `updated`, `unchanged`, or `removed` plus its observed before/after version when available. `unchanged` means only that distribution metadata in the reported target did not change; it does not prove the current Kernel can import the module. When importability or the loaded version matters, use `notebook_execute` to import the package and inspect its version. When `needsRestart` is `true` (always true for R, because the running kernel holds the old library state), call `notebook_restart` before you `import` or `library()`-load the new package, then re-run the cell. For Python, a fresh `import` usually sees the new package without a restart; if an earlier failed import was cached, restart and retry.
+`manage_packages` returns a compact result with `ok`, `needsRestart`, the installer `method`, the target receipt, verified `packageChanges`, and an actionable `error` on failure. A requested package change reports `installed`, `updated`, `unchanged`, or `removed` plus its observed before/after version when available. `unchanged` means only that distribution metadata in the reported target did not change; it does not prove the current Kernel can import the module. When importability or the loaded version matters, use `notebook_execute` to import the package and inspect its version. When `needsRestart` is `true` (after an R installation, because the running kernel holds the old library state), call `notebook_restart` before you `import` or `library()`-load the new package, then re-run the cell. After a Python installation, a fresh `import` usually sees the new package without a restart; if an earlier failed import was cached, restart and retry.
+
+## If the kernel check blocks installation
+
+For `ok:false`, `installerStarted:false`, `needsRestart:false` and one of the reasons below, stop. Explain in the user's language why **installation has not started**. Use the package name, requested version and environment label. Keep the reply short. Omit internal reason codes, tool names, raw results, runtime IDs and paths unless the user asks for diagnostics. Suggest Recheck in the package card or a new request.
+
+- `kernel_cleanup_unverified` or `kernel_record_unreadable` means the runtime cannot confirm release or read the process record. Avoid claiming another session is active. Treat the legacy error alone, “Notebook processes using this environment could not be stopped.”, as unverified.
+- `kernel_in_use` confirms a conflict. Share task details only with verified ownership and permission to view them.
+
+Do not call `notebook_restart` or `notebook_shutdown` to clear this refusal. Preserve the kernel and variables. Keep the requested package, version, runtime and channel. Never try the fallback package or bypass the check through Shell. Wait for a new user request to recheck, even after a verified change such as task completion. Never replay a refused or cancelled install in the background.
+
+For example, if the user asks to check two packages and prioritize the first missing one, request only that install. On unverified cleanup, reply along these lines using the actual inspection and target receipt.
+
+> Both boltons and more-itertools are missing from default-python. I couldn't verify whether an earlier task released the environment, so installation has not started for boltons 24.0.0. I kept your kernel and variables intact. You can ask me to recheck.
+
+Report an installer failure or verification failure at its actual stage. Follow explicit user requests for kernel operations separately.
 
 ## Never install any other way
 
