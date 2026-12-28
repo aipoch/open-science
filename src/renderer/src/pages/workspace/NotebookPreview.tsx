@@ -303,7 +303,13 @@ const NotebookRunCell = memo(function NotebookRunCell({
       />
       <NotebookCodeBlock
         code={run.script}
-        language={kind === 'repl' ? 'javascript' : kind}
+        language={
+          kind === 'repl'
+            ? 'javascript'
+            : kind === 'bash' && run.shellRuntime?.kind === 'powershell'
+              ? 'powershell'
+              : kind
+        }
         highlightLine={errorLine}
         deferHighlight
       />

@@ -44,6 +44,7 @@ describe('highlightMermaidSource', () => {
     await vi.waitFor(() => expect(apply).toHaveBeenCalled())
 
     expect(apply).toHaveBeenCalledWith({
+      tokens: tokensResult('graph').tokens,
       html: lineSpan(tokenSpan('graph', '#0550ae')),
       bg: '#ffffff',
       fg: '#1f2328'
@@ -77,6 +78,7 @@ describe('highlightMermaidSource', () => {
     highlightMermaidSource('graph TD; highlight-cache', second)
 
     expect(second).toHaveBeenCalledWith({
+      tokens: tokensResult('cached').tokens,
       html: lineSpan(tokenSpan('cached', '#0550ae')),
       bg: '#ffffff',
       fg: '#1f2328'

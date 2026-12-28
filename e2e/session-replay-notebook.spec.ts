@@ -77,15 +77,24 @@ test('asks about a standalone Notebook input and restores its exact step offset 
     await expect(page.getByTestId('replay-panel')).toBeVisible()
   }
   await open()
+  // Hidden material panes intentionally do not mount interactive code viewers.
+  const panel = page.getByTestId('replay-panel')
+  if (!(await panel.getByRole('region', { name: 'Research materials' }).isVisible()))
+    await panel.getByRole('button', { name: 'Notebook', exact: true }).click()
   await expect
     .poll(() =>
       page
-        .locator('[data-replay-notebook-run="standalone-run"] [data-testid="source-code-token"]')
+        .locator(
+          '[data-replay-notebook-run="standalone-run"] .cm-line, [data-replay-notebook-run="standalone-run"] .cm-line span'
+        )
         .count()
     )
     .toBeGreaterThan(0)
+  await expect(panel.locator('.cm-line span').first()).toBeAttached()
   const tokenColors = await page
-    .locator('[data-replay-notebook-run="standalone-run"] [data-testid="source-code-token"]')
+    .locator(
+      '[data-replay-notebook-run="standalone-run"] .cm-line, [data-replay-notebook-run="standalone-run"] .cm-line span'
+    )
     .evaluateAll((elements) => [
       ...new Set(elements.map((element) => getComputedStyle(element).color))
     ])

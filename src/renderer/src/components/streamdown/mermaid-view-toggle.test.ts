@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { noteText } from '@/components/source-editor/test-helpers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { initI18n, i18next } from '@/i18n'
@@ -284,4 +285,20 @@ describe('installMermaidViewToggle', () => {
     expect(body.querySelector('[data-mermaid-source-view]')).toBeNull()
     expect(diagram?.style.display).toBe('')
   })
+})
+
+it('mounts the source reader for the current diagram only and disposes it on detach', async () => {
+  rememberMermaidSource('current', SOURCE)
+  const { block, actions, body } = createMermaidBlock('current')
+  await flushMutations()
+  const button = findToggle(actions)!
+  button.click()
+  await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy(), { timeout: 4000 })
+  expect(noteText(body.querySelector<HTMLElement>('.cm-content')!)).toBe(SOURCE)
+  button.click()
+  expect(body.querySelector('.cm-content')).toBeNull()
+  button.click()
+  await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy())
+  block.remove()
+  await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeNull())
 })

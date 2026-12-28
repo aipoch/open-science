@@ -263,6 +263,12 @@
     "Wait for the application handoff to finish before transferring research.": "Espere a que finalice la transferencia de la aplicación antes de transferir datos de investigación."
   },
   "renderer": {
+    "Syntax error": "Error de sintaxis",
+    "Find on this page": "Buscar en esta página",
+    "Find in document": "Buscar en el documento",
+    "Go to line": "Ir a la línea",
+    "Replace": "Reemplazar",
+    "No matches found": "No se encontraron coincidencias",
     "Fetching models…": "Obteniendo modelos…",
     "Could not fetch the model list.": "No se pudo obtener la lista de modelos.",
     "You can still add models manually.": "Puede seguir añadiendo modelos manualmente.",

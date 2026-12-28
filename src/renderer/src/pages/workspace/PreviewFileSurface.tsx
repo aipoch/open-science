@@ -1,3 +1,5 @@
+import { MarkdownDraft } from '@/components/source-editor/MarkdownDraft'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
@@ -1608,9 +1610,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const beginEdit = (): void => {
       if (!managedInspect?.canEdit || managedInspect.text === undefined) return
       pendingSaveRef.current = undefined
-      setDraft(managedInspect.text)
+      // Inspection preserves physical line endings. The editor and dirty check both use LF.
+      const text = managedInspect.text.replace(/\r\n?/g, '\n')
+      setDraft(text)
       setEditBaseline({
-        text: managedInspect.text,
+        text,
         expectedHeadVersionId: managedInspect.headVersionId,
         basedOnVersionId: managedInspect.selectedVersionId,
         item: contentItem
@@ -2305,15 +2309,24 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                           />
                         </div>
                       ) : (
-                        <textarea
+                        <MarkdownDraft
                           autoFocus
-                          aria-label={t('Edit {{name}} source', {
-                            name: resolvedPreviewItem.name
-                          })}
-                          className="min-h-0 flex-1 resize-none bg-bg-000 p-4 font-mono text-sm leading-6 text-text-000 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          diagnostics
+                          documentId={JSON.stringify([
+                            managedIdentity?.projectId,
+                            managedIdentity?.fileId,
+                            editBaseline?.basedOnVersionId
+                          ])}
+                          language={sourceLanguage(resolvedPreviewItem.name)}
+                          contentAttributes={{
+                            'aria-label': t('Edit {{name}} source', {
+                              name: resolvedPreviewItem.name
+                            })
+                          }}
+                          allowMedia={!resolvedPreviewItem.attachmentMember}
                           readOnly={saving}
                           value={draft}
-                          onChange={(event) => setDraft(event.target.value)}
+                          onChange={setDraft}
                         />
                       )}
                       {pptxNewerHead && canRebasePptx && !editError ? (

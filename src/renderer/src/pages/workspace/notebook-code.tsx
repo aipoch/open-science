@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { VisibleSource } from '@/components/source-editor/VisibleSource'
+import { useId, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -16,6 +17,7 @@ const NotebookCodeBlock = ({
   deferHighlight?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
+  const id = useId()
   const [copied, setCopied] = useState(false)
 
   const copyCode = (): void => {
@@ -44,21 +46,29 @@ const NotebookCodeBlock = ({
           )}
         </span>
       </button>
-      <div className="scrollbar-auto-hide overflow-auto">
-        <pre className="m-0 w-max min-w-full p-4 font-mono text-[13px] leading-[1.5]">
-          <code>
-            <HighlightedCodeLines
-              code={code}
-              language={language}
-              highlightLine={highlightLine}
-              deferHighlight={deferHighlight}
-              rowClassName="flex min-w-max"
-              lineNumberClassName="inline-block pr-4"
-              contentClassName="min-w-0 flex-1 whitespace-pre break-normal"
-            />
-          </code>
-        </pre>
-      </div>
+      <VisibleSource
+        documentId={id}
+        value={code}
+        language={language}
+        label={t('Code')}
+        errorLine={highlightLine}
+      >
+        <div className="scrollbar-auto-hide h-full overflow-auto">
+          <pre className="m-0 w-max min-w-full p-4 font-mono text-[13px] leading-[1.5]">
+            <code>
+              <HighlightedCodeLines
+                code={code}
+                language={language}
+                highlightLine={highlightLine}
+                deferHighlight={deferHighlight}
+                rowClassName="flex min-w-max"
+                lineNumberClassName="inline-block pr-4"
+                contentClassName="min-w-0 flex-1 whitespace-pre break-normal"
+              />
+            </code>
+          </pre>
+        </div>
+      </VisibleSource>
     </div>
   )
 }

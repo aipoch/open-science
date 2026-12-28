@@ -366,7 +366,10 @@ const PdbPreviewViewer = ({
   )
 }
 
-export const PdbPreviewRenderer = ({ item }: PreviewFileRendererProps): React.JSX.Element => {
+export const PdbPreviewRenderer = ({
+  item,
+  presentation
+}: PreviewFileRendererProps): React.JSX.Element => {
   const { t } = useTranslation()
   const state = usePreviewFileContent(item)
 
@@ -383,7 +386,15 @@ export const PdbPreviewRenderer = ({ item }: PreviewFileRendererProps): React.JS
   }
 
   if (state.preview.truncated || state.pagination.pageNumber > 1) {
-    return <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+    return (
+      <SourcePreviewContent
+        item={item}
+        presentation={presentation}
+        fixedColumns
+        content={state.preview.content}
+        pagination={state.pagination}
+      />
+    )
   }
 
   return <PdbPreviewViewer content={state.preview.content} name={item.name} />

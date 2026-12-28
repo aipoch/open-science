@@ -1,3 +1,4 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
 import { literatureOpenCitationsModeSchema } from '@aipoch/literature-discovery/contracts'
 import { getExternalLiteratureUrl } from './literature-item-display'
 import { z } from 'zod'
@@ -118,13 +119,13 @@ const SourceRecord = ({
           {t('Stored metadata')}
         </summary>
         {expanded ? (
-          <pre
-            tabIndex={0}
-            aria-label={t('Stored metadata')}
-            className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {JSON.stringify(source.rawMetadata, null, 2)}
-          </pre>
+          <SourceReader
+            documentId="LiteratureSources"
+            language="json"
+            className="mt-2 h-64 text-xs"
+            value={JSON.stringify(source.rawMetadata, null, 2)}
+            contentAttributes={{ 'aria-label': t('Stored metadata') }}
+          />
         ) : null}
       </details>
     </li>

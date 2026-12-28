@@ -1,3 +1,5 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import { ArrowLeft } from 'lucide-react'
 import { NotebookRecordCell } from './NotebookRecordCell'
 import { NotebookRunTextOutputs } from './NotebookRunOutputs'
@@ -27,9 +29,6 @@ import type {
 } from '../../../../shared/replay'
 import { resolveNotebookRunFigures } from './notebook-run-figures'
 import { replayImageSource } from './replay/replay-svg'
-
-const textClass =
-  'max-h-96 overflow-auto whitespace-pre rounded-lg bg-bg-200 p-3 font-mono text-xs leading-5'
 
 const RecordedFile = ({
   resource,
@@ -87,7 +86,14 @@ const RecordedFile = ({
           ) : resource.name.endsWith('.md') ? (
             <ReplayMarkdown content={prepared.content} complete />
           ) : (
-            <pre className={textClass}>{prepared.content}</pre>
+            <SourceReader
+              documentId={resource.id}
+              language={prepared.truncated ? 'text' : sourceLanguage(resource.name)}
+              contentAttributes={{ 'aria-label': resource.name }}
+              value={prepared.content}
+              className="h-72"
+              navigation={prepared.truncated ? 'page' : 'document'}
+            />
           )}
           {prepared.truncated ? (
             <p className="text-xs text-muted-foreground">

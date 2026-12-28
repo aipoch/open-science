@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { noteText } from '@/components/source-editor/test-helpers'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +24,7 @@ vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
   }
 }))
 
+await preloadSourceEditor()
 const { WorkspaceToolCodeBlock } = await import('./WorkspaceToolCodeBlock')
 
 describe('WorkspaceToolCodeBlock', () => {
@@ -182,12 +185,11 @@ describe('WorkspaceToolCodeBlock', () => {
       )
     })
     const block = container.querySelector('[data-testid="tool-code-block"]')!
-    expect(block.textContent).toBe(source)
-    expect(block.querySelectorAll('[data-code-line]')).toHaveLength(4)
+    expect(noteText(block.querySelector<HTMLElement>('.cm-content')!)).toBe(source)
+    expect(block.querySelectorAll('.cm-line')).toHaveLength(4)
     expect(block.querySelectorAll('[data-highlighted="true"]')).toHaveLength(1)
-    expect(block.querySelector('[data-code-line="3"]')?.textContent).toBe('  os.unlink(a_path)\n')
-    expect(block.querySelector('[data-line="3"]')?.getAttribute('aria-hidden')).toBe('true')
-    expect(block.querySelector('span[style]')?.textContent).toBe('import')
+    expect(block.querySelector('[data-code-line="3"]')?.textContent).toBe('  os.unlink(a_path)')
+    expect(block.querySelector('.cm-gutters')?.getAttribute('aria-hidden')).toBe('true')
     await act(async () => {
       root.render(
         <WorkspaceToolCodeBlock
@@ -211,7 +213,7 @@ describe('WorkspaceToolCodeBlock', () => {
     )
   })
 
-  it('windows long numbered source, reveals distant risks and copies all source', async () => {
+  it('windows long numbered source, replaces the model and copies all source', async () => {
     const source = Array.from({ length: 1500 }, (_, index) => `print(${index + 1})`).join('\n')
     root = createRoot(container)
     await act(async () =>
@@ -225,37 +227,16 @@ describe('WorkspaceToolCodeBlock', () => {
         />
       )
     )
-    expect(container.querySelectorAll('[data-code-line]')).toHaveLength(60)
-    expect(container.querySelector('[data-code-line="1450"]')).toBeNull()
-    await act(async () =>
-      root.render(
-        <WorkspaceToolCodeBlock
-          code={source}
-          language="python"
-          copyable
-          showLineNumbers
-          highlightedLines={[1450]}
-          revealLine={{ line: 1450 }}
-        />
-      )
-    )
-    const target = container.querySelector('[data-code-line="1450"]')
-    expect(target?.textContent).toBe('print(1450)\n')
-    expect(target?.getAttribute('data-highlighted')).toBe('true')
-    expect(document.activeElement).toBe(target)
-    expect(container.querySelectorAll('[data-code-line]')).toHaveLength(60)
+    const input = container.querySelector<HTMLElement>('.cm-content')!
+    expect(noteText(input)).toBe(source)
+    expect(container.querySelectorAll('.cm-line').length).toBeLessThan(1500)
     await act(async () => container.querySelector<HTMLButtonElement>('button')!.click())
     expect(writeText).toHaveBeenCalledWith(source)
-    const block = container.querySelector<HTMLPreElement>('pre')!
-    await act(async () => {
-      block.scrollTop = 0
-      block.dispatchEvent(new Event('scroll', { bubbles: true }))
-    })
-    expect(container.querySelector('[data-code-line="1"]')).not.toBeNull()
+    // The actual viewport and off-screen focus are exercised in web-permission.spec.ts.
     await act(async () =>
       root.render(<WorkspaceToolCodeBlock code={'new\n'.repeat(400)} showLineNumbers />)
     )
-    expect(container.querySelector('[data-code-line="1"]')?.textContent).toBe('new\n')
+    expect(noteText(container.querySelector<HTMLElement>('.cm-content')!)).toBe('new\n'.repeat(400))
   })
 
   it('pins the copy button outside the scrollable code area', async () => {

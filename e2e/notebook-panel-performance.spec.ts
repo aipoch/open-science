@@ -56,6 +56,17 @@ test('measures the live Notebook panel as persisted history grows', async ({ app
     'scalar'
   )
   const viewport = page.getByTestId('notebook-cells')
+  await viewport.page().evaluate(() => {
+    const sample = (): void => {
+      const count = document.querySelectorAll('[data-testid="notebook-cells"] .cm-editor').length
+      Reflect.set(
+        window,
+        '__peakNotebookViews',
+        Math.max(count, Reflect.get(window, '__peakNotebookViews') ?? 0)
+      )
+    }
+    new MutationObserver(sample).observe(document.body, { childList: true, subtree: true })
+  })
   const open = await openHistory(page)
   const input = page.getByTestId('kernel-terminal-input')
   await expect(input).toBeEditable()
@@ -142,6 +153,7 @@ test('measures the live Notebook panel as persisted history grows', async ({ app
     'dependency-analysis.json'
   )
   const evidence = {
+    peakViews: await page.evaluate(() => Reflect.get(window, '__peakNotebookViews')),
     analysisCacheBytes: (await stat(analysisCache)).size,
     open,
     initial,

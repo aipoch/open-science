@@ -20,6 +20,7 @@ test('keeps a long Notebook history bounded, anchored and interactive', async ({
   )
   const { page, environment } = await prepareHistory(app, 1000, 'scalar')
   const viewport = page.getByTestId('notebook-cells')
+  const readers = viewport.locator('.source-editor .cm-editor')
   const rows = viewport.locator('[data-run-id]')
   const expectBounded = async (): Promise<void> => {
     const mounted = await rows.count()
@@ -40,6 +41,8 @@ test('keeps a long Notebook history bounded, anchored and interactive', async ({
     return geometry(viewport)
   }
   await openHistory(page)
+  await expect(readers.first()).toBeVisible()
+  expect(await readers.count()).toBeLessThanOrEqual(MAX_MOUNTED_RUNS)
   const input = page.getByTestId('kernel-terminal-input')
   await expect(input).toBeEditable()
   await expectBounded()
@@ -126,6 +129,7 @@ test('keeps a long Notebook history bounded, anchored and interactive', async ({
   const findMatch = async (): Promise<void> => {
     await app.pressMainWindowShortcut('F', [process.platform === 'darwin' ? 'meta' : 'control'])
     await expect.poll(() => app.findOverlayIsVisible()).toBe(true)
+    await expect(readers).toHaveCount(0)
     const overlay = page
       .context()
       .pages()

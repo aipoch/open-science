@@ -417,6 +417,9 @@ describe('TextAnnotationSurface highlight restoration', () => {
       Array.from(highlights.get('agent-annotation-draft') ?? []).map((range) => range.toString())
     ).toContain('const answer = 42')
 
+    // The runtime and its grammar load in two stages after the plain selection is made.
+    await act(async () => vi.dynamicImportSettled())
+    await act(async () => vi.dynamicImportSettled())
     await vi.waitFor(() => {
       expect(
         container.querySelectorAll('[data-testid="tool-code-block"] code span').length
@@ -1343,6 +1346,9 @@ describe('TextAnnotationSurface annotate trigger', () => {
     await commitSelection(code)
     expect(annotateTrigger()).toBeDefined()
 
+    // The runtime and its grammar load in two stages after the plain selection is made.
+    await act(async () => vi.dynamicImportSettled())
+    await act(async () => vi.dynamicImportSettled())
     await vi.waitFor(() => {
       expect(
         container.querySelectorAll('[data-testid="tool-code-block"] code span').length

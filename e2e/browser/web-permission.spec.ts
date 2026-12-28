@@ -182,7 +182,9 @@ for (const language of ['en', 'zh-Hans']) {
         'true'
       )
       await expect(review.locator('[data-code-line="9"]')).toContainText('os.unlink(a_path)')
-      await expect(review.locator('[data-line="9"]')).toBeVisible()
+      await expect(
+        review.locator('.cm-lineNumbers .cm-gutterElement').filter({ hasText: /^9$/ })
+      ).toBeVisible()
       await expect(review.getByTestId('tool-code-block')).toHaveAttribute('data-language', 'python')
       await expect(review.locator('details')).toHaveCount(0)
       for (const width of [320, 375, 414, 768]) {
@@ -227,12 +229,14 @@ test('reveals a risky line inside a long code block without scrolling the conver
   const review = page.getByTestId('notebook-code-review')
   const block = review.getByTestId('tool-code-block')
   const line = block.locator('[data-code-line="57"]')
-  await expect(line).toHaveAttribute('data-highlighted', 'true')
-  expect(await block.evaluate((element) => element.scrollTop)).toBe(0)
+  const scroller = block.locator('.cm-scroller')
+  await expect(scroller).toBeVisible()
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(0)
   const scrollY = await page.evaluate(() => window.scrollY)
   await review.getByRole('button', { name: 'Line 57', exact: true }).click()
   await expect(line).toBeFocused()
-  expect(await block.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await expect(line).toHaveAttribute('data-highlighted', 'true')
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
   const bounds = await block.boundingBox()
   const target = await line.boundingBox()
   expect(target!.y).toBeGreaterThanOrEqual(bounds!.y)
@@ -263,7 +267,8 @@ test('windows large review source, reveals distant risks and preserves exact ful
   await page.goto('/web-permission.html?risk=1&large=1&light=1')
   const review = page.getByTestId('notebook-code-review'),
     block = review.getByTestId('tool-code-block')
-  await expect(block.locator('[data-code-line]')).toHaveCount(60)
+  await expect(block.locator('.cm-scroller')).toBeVisible()
+  expect(await block.locator('.cm-line').count()).toBeLessThan(1511)
   await expect(block.locator('[data-code-line="1509"]')).toHaveCount(0)
   const scrollY = await page.evaluate(() => window.scrollY)
   await review.getByRole('button', { name: 'Line 1509', exact: true }).click()

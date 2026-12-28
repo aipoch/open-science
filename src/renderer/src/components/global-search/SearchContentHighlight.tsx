@@ -1,3 +1,4 @@
+import { SourceSearchQuery } from '../source-editor/source-document'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { searchContentRanges } from './search-content-ranges'
 
@@ -57,7 +58,10 @@ export const SearchContentHighlight = ({
       ranges.forEach((range) => highlight?.delete(range))
       ranges = query.trim() ? searchContentRanges(root, query) : []
       ranges.forEach((range) => highlight?.add(range))
-      root.dataset.searchMatchCount = String(ranges.length)
+      const model = root.querySelector<HTMLElement>('[data-source-matches]')
+      root.dataset.searchMatchCount = String(
+        ranges.length + Number(model?.dataset.sourceMatches ?? 0)
+      )
       if (!positioned && ranges[0]) {
         const animations = root.closest('.global-search-body')?.getAnimations?.() ?? []
         if (animations.length)
@@ -69,14 +73,29 @@ export const SearchContentHighlight = ({
     }
     update()
     // File reads and optional Markdown renderers finish after the initial mount.
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
+      if (
+        records.every(
+          (r) =>
+            r.type !== 'attributes' &&
+            r.target instanceof Element &&
+            r.target.closest('[data-source-matches]')
+        )
+      )
+        return
       if (frame !== undefined) return
       frame = requestAnimationFrame(() => {
         frame = undefined
         update()
       })
     })
-    observer.observe(root, { subtree: true, childList: true, characterData: true })
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-source-matches'],
+      subtree: true,
+      childList: true,
+      characterData: true
+    })
     return () => {
       canceled = true
       observer.disconnect()
@@ -87,7 +106,7 @@ export const SearchContentHighlight = ({
   }, [query])
   return (
     <div ref={ref} className={className}>
-      {children}
+      <SourceSearchQuery.Provider value={query}>{children}</SourceSearchQuery.Provider>
     </div>
   )
 }

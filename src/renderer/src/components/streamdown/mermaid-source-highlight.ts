@@ -6,6 +6,7 @@ const HIGHLIGHT_THEMES: [ThemeInput, ThemeInput] = ['github-light', 'github-ligh
 const MAX_CACHED_HIGHLIGHTS = 50
 
 type SourceHighlight = {
+  tokens?: HighlightResult['tokens']
   html: string
   bg?: string
   fg?: string
@@ -82,7 +83,12 @@ const highlightMermaidSource = (
     const deliver = (result: HighlightResult): void => {
       apply(
         highlightBySource.get(source) ??
-          rememberHighlight(source, { html: tokensToHtml(result), bg: result.bg, fg: result.fg })
+          rememberHighlight(source, {
+            tokens: result.tokens,
+            html: tokensToHtml(result),
+            bg: result.bg,
+            fg: result.fg
+          })
       )
     }
     const immediate = plugin.highlight(

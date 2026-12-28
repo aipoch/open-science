@@ -1,3 +1,6 @@
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { SourceHighlight } from './mermaid-source-highlight'
 import { i18next } from '@/i18n'
 
 import { highlightMermaidSource, LINE_CLASS } from './mermaid-source-highlight'
@@ -20,6 +23,35 @@ const BUTTON_CLASS =
 // Bidirectional arrows: the button switches between the rendered diagram and its source.
 const TOGGLE_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>'
+
+const readers = new Map<HTMLElement, Root>()
+const release = (container: HTMLElement): void => {
+  readers.get(container)?.unmount()
+  readers.delete(container)
+  sourceByContainer.delete(container)
+}
+
+function tokenRanges(
+  source: string,
+  tokens: SourceHighlight['tokens']
+): Array<{ from: number; to: number; color: string }> {
+  if (
+    !tokens ||
+    tokens.map((line) => line.map((token) => token.content).join('')).join('\n') !== source
+  )
+    return []
+  const marks = []
+  let pos = 0
+  for (const line of tokens) {
+    for (const token of line) {
+      const from = pos
+      pos += token.content.length
+      if (token.color) marks.push({ from, to: pos, color: token.color })
+    }
+    pos++
+  }
+  return marks
+}
 
 const sourceByContainer = new WeakMap<HTMLElement, string>()
 
@@ -53,29 +85,55 @@ const syncButton = (button: HTMLButtonElement, block: HTMLElement): void => {
   button.disabled = disabled
 }
 
-// Renders the fence source exactly like a line-numbered fenced code block: the container takes
-// the code-block-body data attribute so the shared stylesheet applies, each line is a gutter
-// span, and the pre picks up the Shiki background once highlighting resolves. Plain text shows
-// first and is upgraded to token markup; stale deliveries (toggled back, re-rendered chart)
-// are dropped.
+// Preserve the lightweight numbered body until the reader arrives. Shiki decorations
+// are safe only when its tokens reproduce the source exactly.
 const setSourceViewContent = (container: HTMLElement, source: string): void => {
   sourceByContainer.set(container, source)
+  let tokens: SourceHighlight['tokens']
+  let render: (() => void) | undefined
+  void import('../source-editor/SourceEditor')
+    .then(({ SourceEditor }) => {
+      if (!container.isConnected || sourceByContainer.get(container) !== source) return
+      const root = readers.get(container) ?? createRoot(container)
+      readers.set(container, root)
+      render = () =>
+        root.render(
+          createElement(SourceEditor, {
+            documentId: 'mermaid',
+            readOnly: true,
+            value: source,
+            contentAttributes: { 'aria-label': i18next.t('Source') },
+            tokens: tokenRanges(source, tokens),
+            className: 'h-64 rounded-none bg-transparent text-xs'
+          })
+        )
+      render()
+    })
+    .catch(() => {})
   const pre = container.querySelector('pre')
   const code = container.querySelector('code')
-  if (!pre || !code) return
-
-  pre.style.removeProperty('--sdm-bg')
-  pre.style.removeProperty('--sdm-fg')
-  code.replaceChildren(
-    ...source.split('\n').map((line) => {
-      const lineSpan = document.createElement('span')
-      lineSpan.className = LINE_CLASS
-      lineSpan.textContent = line
-      return lineSpan
-    })
-  )
+  if (pre && code) {
+    pre.style.removeProperty('--sdm-bg')
+    pre.style.removeProperty('--sdm-fg')
+    code.replaceChildren(
+      ...source.split('\n').map((line) => {
+        const lineSpan = document.createElement('span')
+        lineSpan.className = LINE_CLASS
+        lineSpan.textContent = line
+        return lineSpan
+      })
+    )
+  }
   highlightMermaidSource(source, (highlight) => {
     if (!container.isConnected || sourceByContainer.get(container) !== source) return
+    tokens = highlight.tokens
+    if (render) {
+      render()
+      return
+    }
+    const pre = container.querySelector('pre'),
+      code = container.querySelector('code')
+    if (!pre || !code) return
     code.innerHTML = highlight.html
     if (highlight.bg) pre.style.setProperty('--sdm-bg', highlight.bg)
     if (highlight.fg) pre.style.setProperty('--sdm-fg', highlight.fg)
@@ -108,7 +166,11 @@ const showSource = (block: HTMLElement): void => {
 
 const showDiagram = (block: HTMLElement): void => {
   const body = getDiagramBody(block)
-  body?.querySelector(`[${SOURCE_VIEW_ATTRIBUTE}]`)?.remove()
+  const container = body?.querySelector<HTMLElement>('[data-mermaid-source-view]')
+  if (container) {
+    release(container)
+    container.remove()
+  }
   if (body) {
     for (const child of body.children) {
       if (child instanceof HTMLElement) child.style.display = ''
@@ -175,7 +237,9 @@ const installMermaidViewToggle = (): (() => void) => {
   decorate()
   const unsubscribe = subscribeStreamdownMutations({
     wantsMermaidTouches: true,
+    wantsMermaidRemovals: true,
     onBatch: ({ touchedMermaidBlocks }) => {
+      for (const container of readers.keys()) if (!container.isConnected) release(container)
       if (touchedMermaidBlocks.size > 0) decorate(touchedMermaidBlocks)
     }
   })
@@ -183,6 +247,7 @@ const installMermaidViewToggle = (): (() => void) => {
 
   return () => {
     unsubscribe()
+    for (const container of readers.keys()) release(container)
     i18next.off('languageChanged', onLanguageChanged)
     for (const block of document.querySelectorAll<HTMLElement>(
       `${MERMAID_BLOCK_SELECTOR}[${VIEW_ATTRIBUTE}="source"]`

@@ -1,3 +1,4 @@
+import { fillSource, visibleSource } from '../fixtures/source-editor'
 import { test, expect } from '@playwright/test'
 
 test.use({ timezoneId: 'UTC' })
@@ -21,7 +22,18 @@ test('edits a task from its message and creates a script from the project sideba
   await expect(dialog.getByRole('button', { name: 'Create' })).toBeInViewport()
   await dialog.getByRole('combobox', { name: 'Action', exact: true }).click()
   await page.getByRole('option', { name: 'Run a script', exact: true }).click()
-  await dialog.getByRole('textbox', { name: 'Script', exact: true }).fill('print(42)')
+  const script = dialog.getByRole('textbox', { name: 'Script', exact: true })
+  await fillSource(script, 'def (')
+  const diagnostic = dialog.locator('.cm-lintRange-error,.cm-lintPoint-error')
+  await expect(diagnostic.first()).toBeAttached()
+  await page.screenshot({ path: test.info().outputPath('python-script.png') })
+  await dialog.getByRole('combobox', { name: 'Language' }).click()
+  await page.getByRole('option', { name: 'R', exact: true }).click()
+  await expect(diagnostic).toHaveCount(0)
+  await expect.poll(() => visibleSource(script)).toBe('def (')
+  await dialog.getByRole('combobox', { name: 'Language' }).click()
+  await page.getByRole('option', { name: 'Python', exact: true }).click()
+  await fillSource(script, 'print(42)')
   await dialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.locator('aside').getByText('Scheduled script', { exact: true })).toBeVisible()
 })

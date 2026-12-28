@@ -261,6 +261,12 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Syntax error": "구문 오류",
+    "Find on this page": "이 페이지에서 찾기",
+    "Find in document": "문서에서 찾기",
+    "Go to line": "줄로 이동",
+    "Replace": "바꾸기",
+    "No matches found": "일치하는 항목 없음",
     "Fetching models…": "모델 가져오는 중…",
     "Could not fetch the model list.": "모델 목록을 가져올 수 없습니다.",
     "You can still add models manually.": "모델을 직접 추가할 수 있습니다.",

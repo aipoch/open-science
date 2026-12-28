@@ -4,6 +4,15 @@ import {
   marketplaceDetail
 } from '../../../../shared/__fixtures__/skill-marketplace'
 // @vitest-environment jsdom
+import { beforeAll } from 'vitest'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
+
+import { undo, redo } from '@codemirror/commands'
+import { changeNote, noteText, noteView } from '@/components/source-editor/test-helpers'
+
 import { act } from 'react'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -210,6 +219,10 @@ const setValue = (label: string, value: string): void => {
   const field = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>(
     `[aria-label="${label}"]`
   )
+  if (field?.classList.contains('cm-content')) {
+    act(() => changeNote(field, value))
+    return
+  }
   const proto =
     field instanceof HTMLTextAreaElement
       ? window.HTMLTextAreaElement.prototype
@@ -223,7 +236,8 @@ const setValue = (label: string, value: string): void => {
 
 const pasteValue = (label: string, value: string): void => {
   const field = document.body.querySelector<HTMLTextAreaElement>(`[aria-label="${label}"]`)
-  field?.setSelectionRange(0, field.value.length)
+  const view = noteView(field!)
+  act(() => view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }))
   const event = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'clipboardData', {
     value: { getData: (type: string) => (type === 'text/plain' ? value : '') }
@@ -1731,8 +1745,8 @@ describe('SkillsPanel (sub-views)', () => {
       document.body.querySelector('[aria-label="Skill description"]')?.getAttribute('data-slot')
     ).toBe('textarea')
     expect(
-      document.body.querySelector('[aria-label="Skill body"]')?.getAttribute('data-slot')
-    ).toBe('textarea')
+      document.body.querySelector('[aria-label="Skill body"]')?.getAttribute('contenteditable')
+    ).toBe('true')
     expect(document.body.querySelector('[aria-label="Skill ID"]')).toBeNull()
     expect(document.body.querySelectorAll('[data-slot="settings-row"]')).toHaveLength(0)
     for (const label of ['Skill name', 'Skill description', 'Skill body']) {
@@ -2001,9 +2015,20 @@ describe('SkillsPanel (sub-views)', () => {
       '# Body'
     ].join('\n')
     pasteValue('Skill body', pasted)
-    expect(
-      document.body.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')?.value
-    ).toBe(pasted)
+    const input = document.body.querySelector<HTMLElement>('[aria-label="Skill body"]')!
+    const name = document.body.querySelector<HTMLInputElement>('[aria-label="Skill name"]')!
+    act(() => {
+      undo(noteView(input))
+    })
+    expect(noteText(input)).toBe('')
+    expect(name.value).toBe('')
+    act(() => {
+      redo(noteView(input))
+    })
+    expect(name.value).toBe('pasted-skill')
+    expect(noteText(document.body.querySelector<HTMLElement>('[aria-label="Skill body"]')!)).toBe(
+      pasted
+    )
     const publish = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.trim() === 'Create skill'
     )

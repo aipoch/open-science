@@ -10,9 +10,11 @@ Persistent panels such as the image-edit composer can share `popoverPanelSurface
 
 ## SourceEditor
 
-Use [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) for multiline source documents that need line numbers, history, range navigation or syntax highlighting. Lazy-load the consuming editor. Pass a stable `documentId` per editing session, echo accepted edits in `value`, and return `false` from `onChange` to reject an edit. A new document or external text replacement resets history. Ranges use zero-based UTF-16 offsets in LF-normalized text. Line numbers start at `firstLine` (default 1). Wrapping and line numbers are always on. Keep the view mounted across temporary preview switches to preserve selection, scroll and keyboard undo/redo. Use `selectRange` for navigation.
+Use [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) for multiline source documents that need line numbers, history, range navigation or syntax highlighting. Lazy-load the consuming editor. Pass a stable `documentId` per editing session, echo accepted edits in `value`, and return `false` from `onChange` to reject an edit. A new document or external text replacement resets history. Ranges use zero-based UTF-16 offsets in LF-normalized text. Line numbers start at `firstLine` (default 1). Line numbers and wrapping are the defaults. Use `fixedColumns` only for column-sensitive records or horizontal code review. Keep the view mounted across temporary preview switches to preserve selection, scroll and keyboard undo/redo. Use `selectRange` for navigation.
 
-Supply an accessible name through `contentAttributes`. Keep persistence, validation, completion UI and file access in the caller. Continue using `Textarea` for ordinary form fields.
+Use `SourceSurface` for lazy editing and `SourceReader` for permanent read-only documents. Enable `navigation` with the displayed scope and `diagnostics` only for complete editable drafts. Use `revealLine` or `revealRange` for passive navigation. Supply an accessible name through `contentAttributes`. Keep persistence, validation, completion UI and file access in the caller. Continue using `Textarea` for ordinary form fields.
+
+Use [SourceDiffViewer](../src/renderer/src/components/source-editor/SourceDiffViewer.tsx) for read-only comparisons. Pass one row per physical source line, the original terminator separately, and translated notices at row boundaries. Keep Git hunk starts explicit. The viewer highlights the old and new sides independently and excludes gutter labels and notices from copied text. Git and tool excerpts use fixed columns. Tool edits have no file coordinates.
 
 ## SplitButton
 

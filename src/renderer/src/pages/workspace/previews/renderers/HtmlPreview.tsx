@@ -78,6 +78,8 @@ const HtmlSourceContent = ({
   return (
     <PreviewTextAnnotationSurface item={item} {...annotationProps}>
       <SourcePreviewContent
+        item={item}
+        presentation={annotationProps.presentation}
         content={state.preview.content}
         pagination={state.pagination}
         topContent={topContent}

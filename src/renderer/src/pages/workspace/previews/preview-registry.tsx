@@ -127,11 +127,11 @@ export const renderPreviewFile = ({
         />
       )
     case 'json':
-      return <PlanJsonPreview item={item} readOnly={readOnly} />
+      return <PlanJsonPreview {...props} />
     case 'markdown':
       return <MarkdownPreviewRenderer {...props} caseIntroduction={caseIntroduction} />
     case 'pdb':
-      return <PdbPreviewRenderer item={item} />
+      return <PdbPreviewRenderer {...props} />
     case 'molecule':
       return <MoleculePreviewRenderer {...props} />
     case 'text':

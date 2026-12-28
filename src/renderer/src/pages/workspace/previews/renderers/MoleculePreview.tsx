@@ -154,7 +154,15 @@ export const MoleculePreviewRenderer = ({
 
   // A bounded fragment may end mid-record, so keep large structures readable through source pages.
   if (state.preview.truncated || state.pagination.pageNumber > 1) {
-    return <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+    return (
+      <SourcePreviewContent
+        item={item}
+        presentation={presentation}
+        fixedColumns
+        content={state.preview.content}
+        pagination={state.pagination}
+      />
+    )
   }
 
   const format = getMoleculeFormat(getFileExtension(item.name), item.mimeType)
@@ -177,7 +185,13 @@ export const MoleculePreviewRenderer = ({
       )}
       <div className="min-h-0 flex-1">
         {showSource ? (
-          <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+          <SourcePreviewContent
+            item={item}
+            presentation={presentation}
+            fixedColumns
+            content={state.preview.content}
+            pagination={state.pagination}
+          />
         ) : (
           <MoleculePreviewCanvas
             content={state.preview.content}

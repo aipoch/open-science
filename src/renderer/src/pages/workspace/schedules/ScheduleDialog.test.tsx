@@ -1,5 +1,6 @@
 import { ApplicationCommandError } from '../../../../../shared/application-command-contract'
 // @vitest-environment jsdom
+import { noteText } from '@/components/source-editor/test-helpers'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { formatScheduleLocalDateTime } from '../../../../../shared/schedule-time'
@@ -727,4 +728,27 @@ it('preserves valid persisted epoch-0 negative-offset anchors and far-future end
     (item) => item.textContent === '00'
   )!
   expect(hour00.hasAttribute('disabled')).toBe(true)
+})
+
+it.each([false, true])('preserves scheduled source with finished=%s', async (finished) => {
+  const task: ScheduleView = {
+    id: 'job',
+    revision: 1,
+    target: { projectId: 'p', sessionId: 's', agentFrameId: 'f', messageBranchId: 'b' },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: finished ? Date.now() : null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Task',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'run_script', language: 'python', code: 'print(42)\n' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={task} onSaved={vi.fn()} onClose={vi.fn()} />)
+  if (finished) fireEvent.click(screen.getByText('Script'))
+  const script = await screen.findByRole('textbox', { name: 'Script' })
+  expect(script.getAttribute('aria-readonly')).toBe(String(finished))
+  expect(noteText(script)).toBe('print(42)\n')
 })

@@ -1,3 +1,4 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
 import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
@@ -226,6 +227,7 @@ export const ScientificComparisonDetails = ({
   policy: ScientificComparisonPolicy
 }): React.JSX.Element => {
   const { t } = useTranslation()
+  const [expanded, setExpanded] = useState(false)
   const metrics: Array<[string, number | undefined]> =
     report.kind === 'cell-clusters'
       ? [[t('Adjusted Rand index'), report.adjustedRand]]
@@ -276,13 +278,19 @@ export const ScientificComparisonDetails = ({
           )
         )}
       </dl>
-      <details className="mt-2">
+      <details onToggle={(event) => setExpanded(event.currentTarget.open)} className="mt-2">
         <summary className="cursor-pointer text-text-300">
           {t('Applied scientific criteria')}
         </summary>
-        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words">
-          {JSON.stringify(policy, null, 2)}
-        </pre>
+        {expanded && (
+          <SourceReader
+            documentId="ScientificComparison"
+            language="json"
+            className="mt-2 h-48 text-xs"
+            value={JSON.stringify(policy, null, 2)}
+            contentAttributes={{ 'aria-label': t('Applied scientific criteria') }}
+          />
+        )}
       </details>
     </section>
   )

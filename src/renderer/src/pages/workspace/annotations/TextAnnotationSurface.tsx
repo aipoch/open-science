@@ -1,3 +1,4 @@
+import { sourceDocument } from '@/components/source-editor/source-document'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BookmarkMarker } from '../bookmarks/BookmarkMarker'
@@ -24,6 +25,7 @@ import {
 import { isBackwardSelection } from './annotation-trigger-anchor'
 import {
   quoteOccurrenceForRange,
+  revealSourceTarget,
   reconcileTextAnnotationRanges,
   retargetTextAnnotationRange,
   textAnnotationAnchorForRange
@@ -285,7 +287,11 @@ const TextAnnotationSurface = ({
       // Range.toString() follows the text nodes used by the anchor and reveal logic.
       // Mixing the two makes a multi-block quote longer than its anchor span and the
       // otherwise valid annotation is rejected as `invalid`.
-      const quote = range.toString().trim()
+      const model = sourceDocument(surface)
+      const offsets = model?.offsets(range)
+      const quote = (
+        model ? (offsets ? model.text.slice(offsets.from, offsets.to) : '') : range.toString()
+      ).trim()
       if (!quote) {
         suppressFollowingClickRef.current = false
         clearDraft()
@@ -386,6 +392,10 @@ const TextAnnotationSurface = ({
         (prepared?.id === id ? prepared : undefined)
       const content = contentRef.current
       if (!annotation || !content) return false
+      if (revealSourceTarget(content, annotation)) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(
         content,
         [annotation],
@@ -413,6 +423,10 @@ const TextAnnotationSurface = ({
         (preparedBookmark?.id === target.id ? preparedBookmark : undefined)
       const content = contentRef.current
       if (!bookmark || !content) return
+      if (revealSourceTarget(content, { id: target.id, ...bookmark })) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(
         content,
         [{ id: target.id, ...bookmark }],

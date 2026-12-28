@@ -26,6 +26,7 @@ type PlanViewMode = 'plan' | 'raw'
 // banners below only exist once a Plan document has been recognized.
 export const PlanJsonPreview = ({
   item,
+  presentation,
   readOnly
 }: PreviewFileRendererProps): React.JSX.Element => {
   const { t } = useTranslation()
@@ -54,7 +55,8 @@ export const PlanJsonPreview = ({
   const [viewState, setViewState] = useState<{ key: string; view: PlanViewMode }>()
   const view = viewState?.key === resourceKey ? viewState.view : 'plan'
 
-  if (!planDocument) return <JsonPreviewBody item={item} state={state} />
+  if (!planDocument)
+    return <JsonPreviewBody presentation={presentation} item={item} state={state} />
 
   const resolved = readOnly ? undefined : resolvePlanFileProjection(session, item.selectedVersionId)
   const projection = resolved?.projection ?? snapshotPlanProjection(planDocument)
@@ -96,7 +98,7 @@ export const PlanJsonPreview = ({
           <PlanDocumentBody projection={projection} />
         </>
       ) : (
-        <JsonPreviewBody item={item} state={state} />
+        <JsonPreviewBody presentation={presentation} item={item} state={state} />
       )}
     </div>
   )

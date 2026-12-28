@@ -1,3 +1,7 @@
+import { MarkdownSwitch } from '@/components/source-editor/MarkdownDraft'
+import { SourceDiffViewer } from '@/components/source-editor/SourceDiffViewer'
+import type { Comparison } from '@/components/source-editor/comparison'
+import type { TFunction } from 'i18next'
 import { Children, memo, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -140,10 +144,90 @@ const resolveDiffPresentationKind = (
   return 'structured'
 }
 
+function omissionLabel(
+  block: { count: number; oldLineNumber: number; newLineNumber: number },
+  t: TFunction
+): string {
+  const lineCount = block.count
+  return t(
+    'Unchanged lines omitted: {{lineCount}} (base {{oldStart}}–{{oldEnd}}, selected {{newStart}}–{{newEnd}})',
+    {
+      lineCount,
+      oldStart: block.oldLineNumber,
+      oldEnd: block.oldLineNumber + lineCount - 1,
+      newStart: block.newLineNumber,
+      newEnd: block.newLineNumber + lineCount - 1
+    }
+  )
+}
+
+function sourceComparison(
+  result: ManagedFileVersionDiffResult,
+  t: TFunction
+): Comparison | undefined {
+  const rows: Comparison['rows'] = []
+  const notices: Comparison['notices'] = []
+  for (const line of result.lines) {
+    if (line.kind === 'omitted') {
+      notices.push({ before: rows.length, label: omissionLabel(line, t) })
+      continue
+    }
+    const raw = line.segments.map((segment) => segment.text).join('')
+    const text = raw.replace(/(?:\r\n?|\n)$/u, '')
+    // A result containing more than one physical line per row requires the original renderer.
+    if (/[\r\n]/u.test(text)) return
+    const spans: Comparison['rows'][number]['spans'] = []
+    let offset = 0
+    for (const segment of line.segments) {
+      const from = offset
+      offset += segment.text.length
+      if (segment.kind !== 'context' && from < text.length)
+        spans.push({ from, to: Math.min(offset, text.length), kind: segment.kind })
+    }
+    rows.push({
+      text,
+      ending: raw.slice(text.length),
+      kind: line.kind,
+      number: line.kind === 'removed' ? line.oldLineNumber : line.newLineNumber,
+      label:
+        line.kind === 'added' ? t('Added:') : line.kind === 'removed' ? t('Removed:') : undefined,
+      spans
+    })
+  }
+  return rows.length ? { rows, notices } : undefined
+}
+
+// Render the original segments only while the lazy reader is unavailable.
+function StaticComparison({ result }: { result: ManagedFileVersionDiffResult }): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <>
+      {result.lines.map((line, index) =>
+        line.kind === 'omitted' ? (
+          <p key={index} className="select-none">
+            {omissionLabel(line, t)}
+          </p>
+        ) : (
+          <pre key={index} className="whitespace-pre-wrap break-words" data-diff-kind={line.kind}>
+            <span className="select-none">
+              {line.kind === 'added' ? t('Added:') : line.kind === 'removed' ? t('Removed:') : null}{' '}
+              {line.kind === 'removed' ? line.oldLineNumber : line.newLineNumber}{' '}
+            </span>
+            <DiffSegments segments={line.segments} />
+          </pre>
+        )
+      )}
+    </>
+  )
+}
+
 const ManagedVersionDiffContent = memo(
   ({ result, format, name }: ManagedVersionDiffContentProps): React.JSX.Element => {
     const { t } = useTranslation()
     const presentationKind = resolveDiffPresentationKind(format, name)
+    const identity = JSON.stringify([result.baseVersionId, result.selectedVersionId])
+    const [sourcePair, setSourcePair] = useState<string>()
+    const comparison = useMemo(() => sourceComparison(result, t), [result, t])
     const [markdownChangeTags] = useState(createMarkdownChangeTags)
     const markdownExtension = useMemo<AgentMarkdownExtension>(
       () => ({
@@ -181,6 +265,14 @@ const ManagedVersionDiffContent = memo(
         role="region"
         aria-label={t('File version differences')}
       >
+        {comparison && (
+          <div className="mx-4 mb-2 font-sans">
+            <MarkdownSwitch
+              preview={sourcePair !== identity}
+              onChange={(preview) => setSourcePair(preview ? undefined : identity)}
+            />
+          </div>
+        )}
         {trailingNewlineChanged ? (
           <p className="mx-4 mb-2 select-none font-sans text-sm" data-diff-format-summary="">
             {endsWithNewline(lastAfter)
@@ -205,89 +297,90 @@ const ManagedVersionDiffContent = memo(
             )}
           </p>
         ) : null}
-        {blocks.map((block) => {
-          if (block.kind === 'omitted') {
-            const lineCount = block.count
-            return (
-              <div
-                key={`omitted:${block.startIndex}`}
-                data-diff-kind="omitted"
-                className="my-2 select-none border-y px-4 py-2 font-sans text-text-100"
-              >
-                {t(
-                  'Unchanged lines omitted: {{lineCount}} (base {{oldStart}}–{{oldEnd}}, selected {{newStart}}–{{newEnd}})',
-                  {
-                    lineCount,
-                    oldStart: block.oldLineNumber,
-                    oldEnd: block.oldLineNumber + lineCount - 1,
-                    newStart: block.newLineNumber,
-                    newEnd: block.newLineNumber + lineCount - 1
-                  }
-                )}
-              </div>
-            )
-          }
-          if (block.kind === 'markdown') {
-            if (block.changeKind === 'context' || block.changeKind === 'mixed') {
+        {comparison && sourcePair === identity ? (
+          <SourceDiffViewer
+            documentId={identity}
+            comparison={comparison}
+            language={getFileExtension(name)}
+            fallback={<StaticComparison result={result} />}
+            label={t('File version differences')}
+            className="h-[min(65vh,44rem)] rounded-none bg-transparent text-xs"
+          />
+        ) : (
+          blocks.map((block) => {
+            if (block.kind === 'omitted') {
               return (
                 <div
-                  key={`markdown:${block.startIndex}`}
-                  className={`managed-version-diff-markdown min-w-0 px-4 font-sans ${block.changeKind === 'mixed' ? markdownChangeStyles : ''}`}
-                  data-diff-kind={block.changeKind}
+                  key={`omitted:${block.startIndex}`}
+                  data-diff-kind="omitted"
+                  className="my-2 select-none border-y px-4 py-2 font-sans text-text-100"
                 >
+                  {omissionLabel(block, t)}
+                </div>
+              )
+            }
+            if (block.kind === 'markdown') {
+              if (block.changeKind === 'context' || block.changeKind === 'mixed') {
+                return (
+                  <div
+                    key={`markdown:${block.startIndex}`}
+                    className={`managed-version-diff-markdown min-w-0 px-4 font-sans ${block.changeKind === 'mixed' ? markdownChangeStyles : ''}`}
+                    data-diff-kind={block.changeKind}
+                  >
+                    <AgentMarkdown
+                      content={block.content}
+                      allowMedia={false}
+                      extension={markdownExtension}
+                      fallback={<MarkdownDiffFallback block={block} />}
+                    />
+                  </div>
+                )
+              }
+              return block.changeKind === 'added' ? (
+                <ins
+                  key={`markdown:${block.startIndex}:added`}
+                  className="block min-w-0 px-4 font-sans font-medium text-diff-added-foreground no-underline"
+                  data-diff-kind="added"
+                  data-managed-diff="added"
+                >
+                  <span className="sr-only">{t('Added content:')} </span>
                   <AgentMarkdown
                     content={block.content}
                     allowMedia={false}
                     extension={markdownExtension}
                     fallback={<MarkdownDiffFallback block={block} />}
                   />
-                </div>
+                </ins>
+              ) : (
+                <del
+                  key={`markdown:${block.startIndex}:removed`}
+                  className="block min-w-0 px-4 font-sans text-diff-removed-foreground line-through"
+                  data-diff-kind="removed"
+                  data-managed-diff="removed"
+                >
+                  <span className="sr-only">{t('Removed content:')} </span>
+                  <AgentMarkdown
+                    content={block.content}
+                    allowMedia={false}
+                    extension={markdownExtension}
+                    fallback={<MarkdownDiffFallback block={block} />}
+                  />
+                </del>
               )
             }
-            return block.changeKind === 'added' ? (
-              <ins
-                key={`markdown:${block.startIndex}:added`}
-                className="block min-w-0 px-4 font-sans font-medium text-diff-added-foreground no-underline"
-                data-diff-kind="added"
-                data-managed-diff="added"
+            return (
+              <div
+                key={`text:${block.startIndex}`}
+                className="min-h-6 px-4"
+                data-diff-kind={block.changeKind}
               >
-                <span className="sr-only">{t('Added content:')} </span>
-                <AgentMarkdown
-                  content={block.content}
-                  allowMedia={false}
-                  extension={markdownExtension}
-                  fallback={<MarkdownDiffFallback block={block} />}
-                />
-              </ins>
-            ) : (
-              <del
-                key={`markdown:${block.startIndex}:removed`}
-                className="block min-w-0 px-4 font-sans text-diff-removed-foreground line-through"
-                data-diff-kind="removed"
-                data-managed-diff="removed"
-              >
-                <span className="sr-only">{t('Removed content:')} </span>
-                <AgentMarkdown
-                  content={block.content}
-                  allowMedia={false}
-                  extension={markdownExtension}
-                  fallback={<MarkdownDiffFallback block={block} />}
-                />
-              </del>
+                <pre className="min-w-0 whitespace-pre-wrap break-words font-mono">
+                  <DiffSegments segments={block.segments} />
+                </pre>
+              </div>
             )
-          }
-          return (
-            <div
-              key={`text:${block.startIndex}`}
-              className="min-h-6 px-4"
-              data-diff-kind={block.changeKind}
-            >
-              <pre className="min-w-0 whitespace-pre-wrap break-words font-mono">
-                <DiffSegments segments={block.segments} />
-              </pre>
-            </div>
-          )
-        })}
+          })
+        )}
       </div>
     )
   }

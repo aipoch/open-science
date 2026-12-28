@@ -1,3 +1,4 @@
+import { visibleSource, fillSource } from './fixtures/source-editor'
 import { expect, type Page } from '@playwright/test'
 import { realpathSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
@@ -208,8 +209,8 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await provenance.evaluate((element) => element.setAttribute('data-continuously-open', 'true'))
   await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
   let editor = preview.getByRole('textbox', { name: `Edit ${name} source` })
-  await expect(editor).toHaveValue(original)
-  await editor.fill(edited)
+  await expect.poll(() => visibleSource(editor)).toBe(original)
+  await fillSource(editor, edited)
   await preview.getByRole('button', { name: 'Save changes' }).click()
   await expect(editor).toBeHidden()
   const second = await inspect()
@@ -272,7 +273,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
   await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
-  await expect(editor).toHaveValue(edited)
+  await expect.poll(() => visibleSource(editor)).toBe(edited)
   await expect(preview.getByRole('button', { name: 'Save changes' })).toHaveText(
     'Restore as new version'
   )
@@ -305,7 +306,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
     'v4 contains manual edits'
   )
   editor = preview.getByRole('textbox', { name: `Edit ${name} source` })
-  await editor.fill(edited + '\nUnsaved draft.\n')
+  await fillSource(editor, edited + '\nUnsaved draft.\n')
   // A genuine backend head advance arrives while the renderer owns an unsaved draft.
   await page.evaluate(
     async ({ identity, edited }) => {
@@ -322,10 +323,10 @@ test('new Markdown publications replace the head while edits, restoration and dr
     },
     { identity, edited }
   )
-  await expect(editor).toHaveValue(edited + '\nUnsaved draft.\n')
+  await expect.poll(() => visibleSource(editor)).toBe(edited + '\nUnsaved draft.\n')
   await preview.getByRole('button', { name: 'Save changes' }).click()
   await expect(preview.getByText('This file has a newer version.', { exact: true })).toBeVisible()
-  await expect(editor).toHaveValue(edited + '\nUnsaved draft.\n')
+  await expect.poll(() => visibleSource(editor)).toBe(edited + '\nUnsaved draft.\n')
   await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
@@ -333,7 +334,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   const discard = page.getByTestId('discard-preview-changes-confirmation')
   await expect(discard).toBeVisible()
   await discard.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(editor).toHaveValue(edited + '\nUnsaved draft.\n')
+  await expect.poll(() => visibleSource(editor)).toBe(edited + '\nUnsaved draft.\n')
   await expect(provenance.locator('[data-alert-level="info"]')).toContainText(
     'v4 contains manual edits'
   )

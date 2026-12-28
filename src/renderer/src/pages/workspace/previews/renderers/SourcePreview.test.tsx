@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+import { noteView, noteText } from '@/components/source-editor/test-helpers'
+import {
+  textAnnotationAnchorForRange,
+  reconcileTextAnnotationRanges
+} from '../../annotations/text-annotation-range'
+import { SearchContentHighlight } from '@/components/global-search/SearchContentHighlight'
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -207,4 +213,91 @@ describe('Source preview display bounds and locations', () => {
       expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
     }
   )
+})
+
+const sourceItem = {
+  id: 'x',
+  sessionId: 's',
+  name: 'file.txt',
+  title: 'file.txt',
+  format: 'text',
+  path: '/file.txt',
+  type: 'file'
+} as const
+it('anchors across blank lines without gutter text and recovers a second legacy occurrence', async () => {
+  const value = 'same\n\n😀 same'
+  const { container, findByRole } = render(
+    <SourcePreviewContent item={sourceItem} content={value} />
+  )
+  const input = await findByRole('textbox', { name: 'file.txt' })
+  const view = noteView(input)
+  const range = document.createRange()
+  const start = view.domAtPos(0),
+    end = view.domAtPos(value.length)
+  range.setStart(start.node, start.offset)
+  range.setEnd(end.node, end.offset)
+  expect(textAnnotationAnchorForRange(container, range)?.position).toEqual({
+    start: 0,
+    end: value.length
+  })
+  const legacy = '1same2\u00a03😀 '
+  const saved = {
+    id: 'a',
+    quote: 'same',
+    anchor: { position: { start: legacy.length, end: legacy.length + 4 }, prefix: legacy }
+  }
+  const found = reconcileTextAnnotationRanges(container, [saved], new Map()).get('a')
+  expect(found?.toString()).toBe('same')
+  expect(found && view.posAtDOM(found.startContainer, found.startOffset)).toBe(
+    value.lastIndexOf('same')
+  )
+  expect(
+    reconcileTextAnnotationRanges(container, [{ id: 'b', quote: 'same' }], new Map()).size
+  ).toBe(0)
+})
+it('searches the entire displayed slice and keeps the next slice separate', async () => {
+  const value = 'needle\n'.repeat(2000) + 'last'
+  const ui = render(
+    <SearchContentHighlight query="needle">
+      <SourcePreviewContent item={sourceItem} presentation="search" content={value} />
+    </SearchContentHighlight>
+  )
+  const input = await ui.findByRole('textbox', { name: 'file.txt' })
+  expect(noteText(input).split('\n')).toHaveLength(2000)
+  await waitFor(() =>
+    expect(ui.container.firstElementChild?.getAttribute('data-search-match-count')).toBe('2000')
+  )
+  fireEvent.click(ui.getByRole('button', { name: 'Next preview page' }))
+  expect(noteText(ui.getByRole('textbox', { name: 'file.txt' }))).toBe('last')
+  await waitFor(() =>
+    expect(ui.container.firstElementChild?.getAttribute('data-search-match-count')).toBe('0')
+  )
+})
+
+it('mounts a notebook reader only while visible and keeps the exact final blank line', async () => {
+  let notify: ((visible: boolean) => void) | undefined
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(cb: (entries: unknown[]) => void) {
+        notify ??= (visible) => cb([{ isIntersecting: visible }])
+      }
+      observe = vi.fn()
+      disconnect = vi.fn()
+      unobserve = vi.fn()
+    }
+  )
+  try {
+    const ui = render(<NotebookCodeBlock code={'x\n\n'} highlightLine={1} />)
+    expect(ui.queryByRole('textbox')).toBeNull()
+    act(() => notify?.(true))
+    const source = await ui.findByRole('textbox')
+    expect(noteText(source)).toBe('x\n\n')
+    expect(source.tabIndex).toBe(-1)
+    expect(source.querySelector('.cm-source-error')?.textContent).toBe('x')
+    act(() => notify?.(false))
+    expect(ui.queryByRole('textbox')).toBeNull()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

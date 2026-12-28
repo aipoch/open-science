@@ -1,3 +1,4 @@
+import { SourceSurface, SourceReader } from '@/components/source-editor/SourceSurface'
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
 import { useEffect, useId, useState } from 'react'
@@ -417,6 +418,7 @@ function ScheduleEditor({
   const [message, setMessage] = useState(
     base?.action.kind === 'send_session_message' ? base.action.message : ''
   )
+  const [showScript, setShowScript] = useState(false)
   const [code, setCode] = useState(base?.action.kind === 'run_script' ? base.action.code : '')
   const [language, setLanguage] = useState<'python' | 'r' | 'shell'>(
     base?.action.kind === 'run_script' ? base.action.language : 'python'
@@ -661,6 +663,7 @@ function ScheduleEditor({
       'aria-describedby': problems[field] && visible ? fieldId + field : undefined
     }
   }
+  const codeField = fieldProps('code')
   async function mutationFailed(error: unknown): Promise<void> {
     if (parseApplicationCommandError(error)?.code === 'schedule-pending') {
       onPendingEditRejected()
@@ -1000,34 +1003,67 @@ function ScheduleEditor({
                       </ScheduleSelect>
                     )}
                     {task?.finishedAt ? (
-                      <details className="group/instructions rounded-lg border border-border p-3">
+                      <details
+                        onToggle={(e) => setShowScript(e.currentTarget.open)}
+                        className="group/instructions rounded-lg border border-border p-3"
+                      >
                         <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm [&::-webkit-details-marker]:hidden">
                           {action === 'run_script' ? t('Script') : t('Instructions')}
                           <ChevronDown className="size-4 shrink-0 transition-transform group-open/instructions:rotate-180" />
                         </summary>
-                        <div
-                          className={`mt-3 whitespace-pre-wrap break-words text-sm select-text ${action === 'run_script' ? 'font-mono' : ''}`}
-                        >
-                          {action === 'run_script' ? code : message}
-                        </div>
+                        {action === 'run_script' ? (
+                          showScript && (
+                            <SourceReader
+                              documentId={task.id}
+                              language={language}
+                              contentAttributes={{ 'aria-label': t('Script') }}
+                              className="mt-3 h-48"
+                              value={code}
+                            />
+                          )
+                        ) : (
+                          <div className="mt-3 whitespace-pre-wrap break-words text-sm select-text">
+                            {message}
+                          </div>
+                        )}
                       </details>
+                    ) : action === 'run_script' ? (
+                      <div className="grid min-w-0 gap-1.5 text-sm">
+                        <span>{t('Script')}</span>
+                        <SourceSurface
+                          documentId={task?.id ?? fieldId}
+                          language={language}
+                          diagnostics
+                          disabled={disabled || pending}
+                          className="h-48 border border-input"
+                          contentAttributes={{
+                            'aria-label': t('Script'),
+                            'aria-required': 'true',
+                            'aria-invalid': String(codeField['aria-invalid']),
+                            ...(codeField['aria-describedby']
+                              ? { 'aria-describedby': codeField['aria-describedby'] }
+                              : {})
+                          }}
+                          placeholder={t('Script')}
+                          value={code}
+                          onChange={setCode}
+                          onBlur={() => setTouched((fields) => new Set([...fields, 'code']))}
+                        />
+                        {fieldError('code')}
+                      </div>
                     ) : (
                       <label className="grid gap-1.5 text-sm">
-                        {action === 'run_script' ? t('Script') : t('Instructions')}
+                        {t('Instructions')}
                         <Textarea
                           required
-                          {...fieldProps(action === 'run_script' ? 'code' : 'message')}
-                          className={action === 'run_script' ? 'min-h-32 font-mono' : 'min-h-32'}
-                          aria-label={action === 'run_script' ? t('Script') : t('Instructions')}
-                          placeholder={action === 'run_script' ? t('Script') : t('Instructions')}
-                          value={action === 'run_script' ? code : message}
-                          onChange={(e) =>
-                            action === 'run_script'
-                              ? setCode(e.target.value)
-                              : setMessage(e.target.value)
-                          }
+                          {...fieldProps('message')}
+                          className="min-h-32"
+                          aria-label={t('Instructions')}
+                          placeholder={t('Instructions')}
+                          value={message}
+                          onChange={(e) => setMessage(e.target.value)}
                         />
-                        {fieldError(action === 'run_script' ? 'code' : 'message')}
+                        {fieldError('message')}
                       </label>
                     )}
                     {!task && (

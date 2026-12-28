@@ -1,3 +1,4 @@
+import { visibleSource, fillSource } from './fixtures/source-editor'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import type { Locator, Page } from 'playwright'
@@ -58,14 +59,15 @@ const saveTextVersion = async (
 ): Promise<void> => {
   await preview.getByRole('button', { name: `Edit ${fileName}` }).click()
   const editor = preview.getByRole('textbox', { name: `Edit ${fileName} source` })
-  await expect(editor).toHaveValue(baseline)
+  await expect.poll(() => visibleSource(editor)).toBe(baseline)
   const saveButton = preview.getByRole('button', { name: 'Save changes' })
   await expect(preview.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
   await expect(saveButton).toHaveText('Save')
   await expect(saveButton.locator('svg')).toHaveCount(0)
   await expect(preview.getByRole('button', { name: `Download ${fileName}` })).toHaveCount(0)
   await expect(preview.getByRole('button', { name: `Close preview of ${fileName}` })).toHaveCount(0)
-  await editor.fill(nextContent)
+  await fillSource(editor, nextContent)
+  await editor.page().screenshot({ path: test.info().outputPath('edit-' + fileName + '.png') })
   await saveButton.click()
   await expect(editor).toBeHidden()
   await expect(preview.getByRole('button', { name: `Download ${fileName}` })).toBeVisible()
@@ -137,6 +139,13 @@ test('edits uploaded Markdown versions and keeps diff navigation coherent @pr-ma
     .getByRole('button', { name: `Compare ${FILE_NAME} with its source version` })
     .click()
   const differences = preview.getByRole('region', { name: 'File version differences' })
+  await differences.getByRole('button', { name: 'Source', exact: true }).click()
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source).toContainText('## Fixture findings')
+  await expect(source).toContainText('Second edited version.')
+  await page.screenshot({ path: test.info().outputPath('markdown-diff.png') })
+  await differences.getByRole('button', { name: 'Preview', exact: true }).click()
   await expect(differences.getByRole('heading', { name: 'Fixture findings' })).toHaveCount(0)
   const rawHeading = differences.locator('[data-diff-kind="mixed"] pre').filter({
     hasText: 'Fixture findings'
@@ -332,6 +341,14 @@ test('shows structured text replacements with character-level highlights', async
     .getByRole('button', { name: `Compare ${SCRIPT_NAME} with its source version` })
     .click()
   const differences = preview.getByRole('region', { name: 'File version differences' })
+  await differences.getByRole('button', { name: 'Source', exact: true }).click()
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source.locator('[data-diff-segment="removed"]')).toHaveText('old')
+  await expect(source.locator('[data-diff-segment="added"]')).toHaveText('new')
+  await expect(source.locator('.cm-source-token').first()).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('script-source-diff.png') })
+  await differences.getByRole('button', { name: 'Preview', exact: true }).click()
   const mixedLine = differences.locator('[data-diff-kind="mixed"]')
   const removedText = mixedLine.locator('del[data-diff-segment="removed"]')
   const addedText = mixedLine.locator('ins[data-diff-segment="added"]')
@@ -1040,4 +1057,47 @@ test('edits, restores and compares PowerPoint versions', async ({ app }) => {
   await expect(restore).toHaveText('Restore as new version')
   await restore.click()
   await expect(history).toContainText('You · Restored an earlier version', { timeout: 30_000 })
+})
+
+test('diagnoses an editable JSON upload and restores error state across undo and redo', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+  const requested: string[] = []
+  page.on('request', (request) => {
+    if (/\/diagnostics-[^/]+\.js$/.test(request.url())) requested.push(request.url())
+  })
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: 'fixture.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"input": "data"}')
+  })
+  await sendPrompt(page, 'Use the attached JSON.', 'Deterministic reply:')
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: 'Preview uploaded file fixture.json' }).click()
+  const preview = page.getByRole('dialog', { name: 'Preview fixture.json' })
+  const reader = preview.getByRole('textbox', { name: 'fixture.json', exact: true })
+  await expect(reader).toHaveAttribute('aria-readonly', 'true')
+  expect(requested).toHaveLength(0)
+  await page.screenshot({ path: testInfo.outputPath('reader.png') })
+  await preview.getByRole('button', { name: 'Edit fixture.json', exact: true }).click()
+  const editor = preview.getByRole('textbox', { name: 'Edit fixture.json source' })
+  const errors = preview.locator('.cm-lintRange-error,.cm-lintPoint-error')
+  await fillSource(editor, '{"input": }')
+  await expect(errors.first()).toBeAttached()
+  await expect(preview.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('diagnostic.png') })
+  await fillSource(editor, '{"input": 42}')
+  await expect(errors).toHaveCount(0)
+  await editor.press('ControlOrMeta+z')
+  await expect(errors.first()).toBeAttached()
+  await editor.press('ControlOrMeta+Shift+z')
+  await expect(errors).toHaveCount(0)
+  await expect.poll(() => visibleSource(editor)).toBe('{"input": 42}')
+  await page.screenshot({ path: testInfo.outputPath('corrected.png') })
+  await preview.getByRole('button', { name: 'Save changes' }).click()
+  await expect(reader).toHaveAttribute('aria-readonly', 'true')
+  await expect.poll(() => visibleSource(reader)).toBe('{"input": 42}')
 })

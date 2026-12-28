@@ -1,6 +1,18 @@
-import { history, historyKeymap, isolateHistory, standardKeymap } from '@codemirror/commands'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
-import { Compartment, EditorState, RangeSet, type Extension } from '@codemirror/state'
+import { comparisonExtensions, type Comparison } from './comparison'
+import {
+  invertedEffects,
+  history,
+  historyKeymap,
+  isolateHistory,
+  standardKeymap
+} from '@codemirror/commands'
+import {
+  HighlightStyle,
+  syntaxHighlighting,
+  bracketMatching,
+  indentUnit
+} from '@codemirror/language'
+import { Compartment, EditorState, RangeSet, StateEffect, type Extension } from '@codemirror/state'
 import {
   Decoration,
   EditorView,
@@ -9,32 +21,81 @@ import {
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
-  lineNumbers
+  lineNumbers,
+  placeholder
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { useTranslation } from 'react-i18next'
+import { search } from '@codemirror/search'
+import { SourceDocument } from './source-document'
+import { SourceNavigation } from './SourceNavigation'
+import { loadLanguage } from './languages'
+import { supportsDiagnostics, type SourceLanguage } from './source-language'
 import { cn } from '@/lib/utils'
 
+// Whole-document imports may also update form fields. Carry their inverse on the
+// same history event, so undo and redo restore one coherent revision.
+export type SourceImport = { apply: (text: string) => void; revert: (text: string) => void }
+const importEffect = StateEffect.define<SourceImport>()
+const invertImport = invertedEffects.of((tr) =>
+  tr.effects.flatMap((effect) =>
+    effect.is(importEffect)
+      ? [importEffect.of({ apply: effect.value.revert, revert: effect.value.apply })]
+      : []
+  )
+)
+
+export type SourceToken = SourceRange & { color: string; darkColor?: string; fontStyle?: number }
 export type SourceRange = { from: number; to: number }
 export type SourceEditorHandle = {
   focus: () => void
   getSelection: () => SourceRange
+  revealLine: (line: number, focus?: boolean) => void
+  revealRange: (range: SourceRange, focus?: boolean) => void
   selectRange: (range: SourceRange) => void
   replaceRange: (from: number, to: number, text: string) => void
   coordsAtPos: (position: number) => Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'> | null
 }
 
-type Props = {
+type ChangeHandler = (text: string, selection: SourceRange, previous: SourceRange) => boolean | void
+export type SourceEditorProps = (
+  | {
+      readOnly: true
+      onChange?: never
+    }
+  | {
+      readOnly?: boolean
+      /** Return false to reject the transaction, including its history and selection. */
+      onChange: ChangeHandler
+    }
+) & {
   ref?: Ref<SourceEditorHandle>
   documentId: string
   value: string
-  language?: 'markdown' | 'html' | 'text'
-  readOnly?: boolean
+  language?: SourceLanguage
+  className?: string
+  placeholder?: string
+  autoFocus?: boolean
+  disabled?: boolean
+  diagnostics?: boolean
+  hidden?: boolean
+  navigation?: 'page' | 'document'
+  passive?: boolean
+  fixedColumns?: boolean
+  errorLine?: number
+  comparison?: Comparison
+  focusLine?: { line: number }
+  warningLines?: readonly number[]
+  tokens?: readonly SourceToken[]
+  sourceDocument?: boolean
+  matches?: readonly SourceRange[]
+  onFocus?: () => void
+  onPasteText?: (text: string, selection: SourceRange) => SourceImport | undefined
+
   firstLine?: number
   warnings?: readonly SourceRange[]
   contentAttributes?: Record<string, string>
-  /** Return false to reject the transaction, including its history and selection. */
-  onChange: (text: string, selection: SourceRange, previous: SourceRange) => boolean | void
   onSelectionChange?: (selection: SourceRange) => void
   onKeyDown?: (event: KeyboardEvent) => void
   onBlur?: (event: FocusEvent) => void
@@ -51,6 +112,11 @@ const highlighting = syntaxHighlighting(
       tag: [tags.comment, tags.meta, tags.processingInstruction],
       color: 'var(--muted-foreground)'
     },
+    {
+      tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
+      color: 'var(--syntax-keyword)'
+    },
+    { tag: [tags.operator, tags.bool, tags.null], color: 'var(--syntax-number)' },
     { tag: tags.emphasis, fontStyle: 'italic' },
     { tag: tags.link, textDecoration: 'underline' }
   ])
@@ -66,13 +132,61 @@ const marker = new (class extends GutterMarker {
   )
 })()
 
-function decorations(state: EditorState, ranges: readonly SourceRange[]): Extension {
+function decorations(
+  state: EditorState,
+  {
+    warnings: ranges = [],
+    warningLines = [],
+    errorLine,
+    firstLine = 1,
+    tokens = [],
+    matches = []
+  }: SourceEditorProps
+): Extension {
   const lines = new Set<number>()
   const marks = ranges.flatMap(({ from, to }) => {
     if (from < 0 || to > state.doc.length || from >= to) return []
     lines.add(state.doc.lineAt(from).from)
     return [warningMark.range(from, to)]
   })
+  for (const absolute of [...warningLines, ...(errorLine === undefined ? [] : [errorLine])]) {
+    const n = absolute - firstLine + 1
+    if (!Number.isInteger(n) || n < 1 || n > state.doc.lines) continue
+    const error = absolute === errorLine
+    const pos = state.doc.line(n).from
+    if (!error) lines.add(pos)
+    marks.push(
+      Decoration.line({
+        attributes: {
+          'data-code-line': String(absolute),
+          'data-highlighted': 'true',
+          tabindex: '-1'
+        },
+        class: error
+          ? 'cm-source-error bg-destructive/10'
+          : 'cm-source-warning bg-status-warning-foreground/15 focus-visible:keyboard-focus'
+      }).range(pos)
+    )
+  }
+  for (const { from, to, color, darkColor, fontStyle = 0 } of tokens) {
+    if (from >= 0 && from < to && to <= state.doc.length && /^#[a-f0-9]{6,8}$/i.test(color)) {
+      const themed = darkColor && /^#[a-f0-9]{6,8}$/i.test(darkColor)
+      marks.push(
+        Decoration.mark({
+          class: cn('cm-source-token', fontStyle & 1 && 'italic', fontStyle & 2 && 'font-semibold'),
+          attributes: {
+            style: themed
+              ? '--shiki-dark:' + darkColor + ';color:light-dark(' + color + ',var(--shiki-dark))'
+              : 'color:' + color
+          }
+        }).range(from, to)
+      )
+    }
+  }
+  for (const { from, to } of matches) {
+    if (from >= 0 && to <= state.doc.length && to > from)
+      marks.push(Decoration.mark({ class: 'cm-source-match bg-primary/20' }).range(from, to))
+  }
   return [
     EditorView.decorations.of(Decoration.set(marks, true)),
     gutterLineClass.of(
@@ -84,20 +198,57 @@ function decorations(state: EditorState, ranges: readonly SourceRange[]): Extens
   ]
 }
 
-function options({ readOnly, firstLine = 1, contentAttributes }: Props): Extension {
+function options({
+  readOnly,
+  disabled,
+  passive,
+  comparison,
+  placeholder: hint,
+  firstLine = 1,
+  contentAttributes,
+  fixedColumns
+}: SourceEditorProps): Extension {
+  const locked = !!(disabled || readOnly)
   return [
-    EditorState.readOnly.of(!!readOnly),
-    EditorView.editable.of(!readOnly),
-    EditorView.contentAttributes.of({ ...contentAttributes, 'aria-readonly': String(!!readOnly) }),
-    lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) }),
-    highlightActiveLineGutter(),
-    EditorView.lineWrapping
+    EditorState.readOnly.of(locked),
+    EditorView.editable.of(!locked),
+    EditorView.contentAttributes.of({
+      role: 'textbox',
+      'aria-multiline': 'true',
+      tabindex: disabled || passive ? '-1' : '0',
+      ...contentAttributes,
+      'aria-readonly': String(locked),
+      'aria-disabled': String(!!disabled)
+    }),
+    comparison
+      ? comparisonExtensions(comparison)
+      : lineNumbers({ formatNumber: (n) => String(n + firstLine - 1) }),
+    locked ? [] : [highlightActiveLineGutter(), highlightActiveLine()],
+    hint ? placeholder(hint) : [],
+    fixedColumns ? [] : EditorView.lineWrapping
   ]
 }
-
-const empty: SourceRange[] = []
-export function SourceEditor(props: Props): React.JSX.Element {
-  const { ref, documentId, value, language = 'text', warnings = empty } = props
+function indentation(doc: string, language: SourceLanguage): Extension {
+  const sample = doc.slice(0, 8192)
+  const existing = sample.match(/^( {2,8}|\t)(?=\S)/m)?.[1]
+  const unit = existing ?? (language === 'python' ? '    ' : '  ')
+  return [
+    indentUnit.of(unit),
+    EditorState.tabSize.of(unit === '\t' ? 4 : unit.length),
+    bracketMatching()
+  ]
+}
+export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
+  const { t } = useTranslation()
+  const { ref, documentId, value, language = 'text' } = props
+  const reader = !props.onChange
+  const diagnose =
+    !!props.diagnostics &&
+    !props.readOnly &&
+    !props.disabled &&
+    !props.hidden &&
+    supportsDiagnostics(language)
+  const message = diagnose ? t('Syntax error') : ''
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView>(null)
   const latest = useRef(props)
@@ -114,9 +265,9 @@ export function SourceEditor(props: Props): React.JSX.Element {
 
   useLayoutEffect(() => {
     const extensions = [
-      history(),
+      reader ? [] : [history(), invertImport],
       highlighting,
-      highlightActiveLine(),
+      search(),
       settings.of(options(latest.current)),
       syntax.of([]),
       marks.of([]),
@@ -125,6 +276,33 @@ export function SourceEditor(props: Props): React.JSX.Element {
           if (event.isComposing || event.keyCode === 229) return event.key === 'Enter'
           latest.current.onKeyDown?.(event)
           return event.defaultPrevented
+        },
+        focus() {
+          latest.current.onFocus?.()
+        },
+        paste(event, current) {
+          if (current.state.readOnly) return false
+          const selection = current.state.selection.main
+          if (
+            selection.from !== 0 ||
+            selection.to !== current.state.doc.length ||
+            !latest.current.onPasteText
+          )
+            return false
+          const text = event.clipboardData?.getData('text/plain')
+          if (!text) return false
+          const insert = current.state.toText(text)
+          const action = latest.current.onPasteText(insert.toString(), selection)
+          if (!action) return false
+          current.dispatch({
+            changes: { from: 0, to: selection.to, insert },
+            selection: { anchor: insert.length },
+            annotations: isolateHistory.of('full'),
+            effects: importEffect.of(action),
+            userEvent: 'input.paste',
+            scrollIntoView: true
+          })
+          return true
         },
         blur(event) {
           latest.current.onBlur?.(event)
@@ -139,7 +317,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
           latest.current.onCompositionChange?.(false)
         }
       }),
-      keymap.of([...historyKeymap, ...standardKeymap])
+      keymap.of(reader ? standardKeymap : [...historyKeymap, ...standardKeymap])
     ]
     accepted.current = latest.current.value
     const editor = new EditorView({
@@ -154,7 +332,9 @@ export function SourceEditor(props: Props): React.JSX.Element {
         if (transactions.some((tr) => tr.docChanged)) {
           if (current.state.readOnly) return
           const text = last.state.doc.toString()
-          if (latest.current.onChange(text, next, previous) === false) {
+          const imported = last.effects.find((effect) => effect.is(importEffect))
+          if (imported) imported.value.apply(text)
+          else if (latest.current.onChange?.(text, next, previous) === false) {
             // The browser may have already changed contenteditable during input.
             current.update([])
             return
@@ -164,7 +344,9 @@ export function SourceEditor(props: Props): React.JSX.Element {
         current.update(transactions)
       }
     })
+    editor.scrollDOM.classList.add('scrollbar-auto-hide')
     view.current = editor
+    if (latest.current.autoFocus && !editor.state.readOnly) editor.focus()
     reset.current = (doc: string) => {
       const languageExtension = syntax.get(editor.state) ?? []
       editor.setState(EditorState.create({ doc, extensions }))
@@ -172,7 +354,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
         effects: [
           settings.reconfigure(options(latest.current)),
           syntax.reconfigure(languageExtension),
-          marks.reconfigure(decorations(editor.state, latest.current.warnings ?? empty))
+          marks.reconfigure(decorations(editor.state, latest.current))
         ]
       })
     }
@@ -180,7 +362,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
       editor.destroy()
       view.current = null
     }
-  }, [documentId, settings, syntax, marks])
+  }, [documentId, settings, syntax, marks, reader])
 
   useLayoutEffect(() => {
     // External replacements (including an asynchronous initial read) start a fresh history.
@@ -193,34 +375,103 @@ export function SourceEditor(props: Props): React.JSX.Element {
   const attributes = JSON.stringify(props.contentAttributes)
   useLayoutEffect(() => {
     view.current!.dispatch({ effects: settings.reconfigure(options(latest.current)) })
-  }, [settings, documentId, props.readOnly, props.firstLine, attributes])
+  }, [
+    settings,
+    documentId,
+    props.readOnly,
+    props.firstLine,
+    attributes,
+    props.disabled,
+    props.passive,
+    props.placeholder,
+    props.comparison,
+    props.fixedColumns
+  ])
   useLayoutEffect(() => {
     const editor = view.current!
-    editor.dispatch({ effects: marks.reconfigure(decorations(editor.state, warnings)) })
-  }, [marks, documentId, warnings])
+    editor.dispatch({ effects: marks.reconfigure(decorations(editor.state, latest.current)) })
+  }, [
+    marks,
+    documentId,
+    reader,
+    props.warnings,
+    props.firstLine,
+    props.warningLines,
+    props.tokens,
+    props.matches,
+    props.errorLine
+  ])
   useLayoutEffect(() => {
     const editor = view.current!
     let active = true
     editor.dispatch({ effects: syntax.reconfigure([]) })
-    const load =
-      language === 'markdown'
-        ? import('@codemirror/lang-markdown').then((m) => m.markdownLanguage)
-        : language === 'html'
-          ? import('@codemirror/lang-html').then((m) => m.htmlLanguage)
-          : undefined
-    // A language chunk failure must leave plain text editing available.
-    void load
-      ?.then((extension) => {
-        if (active) editor.dispatch({ effects: syntax.reconfigure(extension) })
+    // Load the grammar first. A missing diagnostic chunk must not remove highlighting.
+    void loadLanguage(language)
+      .then(async (grammar) => {
+        if (!active) return
+        const extensions = [grammar, reader ? [] : indentation(latest.current.value, language)]
+        editor.dispatch({ effects: syntax.reconfigure(extensions) })
+        if (!diagnose) return
+        const { inlineDiagnostics } = await import('./diagnostics')
+        if (active)
+          editor.dispatch({
+            effects: syntax.reconfigure([...extensions, inlineDiagnostics(message)])
+          })
       })
       .catch(() => {})
     return () => {
       active = false
     }
-  }, [syntax, documentId, language])
+  }, [syntax, documentId, language, reader, diagnose, message])
 
+  useLayoutEffect(() => {
+    const editor = view.current!
+    if (props.sourceDocument)
+      new SourceDocument(
+        editor,
+        props.firstLine ?? 1,
+        (position) =>
+          editor.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'center' }) }),
+        props.comparison?.rows
+      ).mount()
+  }, [documentId, props.firstLine, props.sourceDocument, props.comparison, reader])
+  useLayoutEffect(() => {
+    const first = props.matches?.[0]
+    if (first)
+      view.current!.dispatch({ effects: EditorView.scrollIntoView(first.from, { y: 'center' }) })
+  }, [documentId, props.matches])
+  useLayoutEffect(() => {
+    const editor = view.current!
+    const absolute = props.focusLine?.line
+    if (!absolute || !Number.isInteger(absolute)) return
+    const line = absolute - (props.firstLine ?? 1) + 1
+    if (line < 1 || line > editor.state.doc.lines) return
+    // Risk links move only the code viewport. The target may not be in the DOM yet.
+    const scroller = editor.scrollDOM
+    const offset = editor.state.doc.line(line).from
+    const focus = (): boolean => {
+      const el = editor.contentDOM.querySelector<HTMLElement>('[data-code-line="' + absolute + '"]')
+      if (!el) return false
+      el.focus({ preventScroll: true })
+      return true
+    }
+    const block = editor.lineBlockAt(offset)
+    scroller.scrollTop = Math.max(0, block.top - scroller.clientHeight / 2 + block.height / 2)
+    scroller.scrollLeft = 0
+    if (focus()) return
+    const observer = new MutationObserver(() => {
+      if (focus()) observer.disconnect()
+    })
+    observer.observe(editor.contentDOM, { subtree: true, childList: true })
+    return () => observer.disconnect()
+  }, [documentId, props.focusLine, props.firstLine])
   useImperativeHandle(ref, () => {
     const editor = view.current!
+    const revealRange = ({ from, to }: SourceRange, focus = false): void => {
+      if (from < 0 || to < from || to > editor.state.doc.length) return
+      editor.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'center' }) })
+      if (focus) editor.focus()
+    }
     const selectRange = ({ from, to }: SourceRange): void => {
       editor.dispatch({
         selection: { anchor: from, head: to },
@@ -232,6 +483,12 @@ export function SourceEditor(props: Props): React.JSX.Element {
       focus: () => editor.focus(),
       getSelection: () => editor.state.selection.main,
       selectRange,
+      revealRange,
+      revealLine(line, focus) {
+        const n = line - (latest.current.firstLine ?? 1) + 1
+        if (Number.isInteger(n) && n >= 1 && n <= editor.state.doc.lines)
+          revealRange(editor.state.doc.line(n), focus)
+      },
       replaceRange(from, to, insert) {
         if (editor.state.readOnly) return
         const text = editor.state.toText(insert)
@@ -248,16 +505,38 @@ export function SourceEditor(props: Props): React.JSX.Element {
   return (
     <div
       className={cn(
-        'source-editor size-full min-h-0 overflow-hidden rounded-lg bg-muted/30 text-[13px] text-foreground',
-        // CodeMirror injects its base styles outside Tailwind's cascade layers.
-        '[&_.cm-editor]:h-full [&_.cm-focused]:keyboard-focus! [&_.cm-focused]:-outline-offset-2! forced-colors:[&_.cm-focused]:outline-[Highlight]!',
-        '[&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:font-mono! [&_.cm-scroller]:leading-[1.7]!',
-        '[&_.cm-content]:py-2! [&_.cm-content]:caret-foreground! [&_.cm-line]:px-2!',
-        '[&_.cm-gutters]:border-0! [&_.cm-gutters]:bg-transparent! [&_.cm-gutters]:text-[12px] [&_.cm-gutters]:text-muted-foreground!',
-        '[&_.cm-lineNumbers_.cm-gutterElement]:min-w-9! [&_.cm-lineNumbers_.cm-gutterElement]:ps-3! [&_.cm-lineNumbers_.cm-gutterElement]:pe-[5px]!',
-        '[&_.cm-activeLine]:bg-foreground/4! [&_.cm-activeLineGutter]:bg-foreground/4!'
+        'source-editor relative flex size-full min-h-0 flex-col overflow-hidden rounded-lg bg-muted/30 text-[13px] text-foreground',
+        props.className
       )}
-      ref={host}
-    />
+      data-source-matches={props.matches?.length}
+      inert={props.disabled}
+    >
+      {props.navigation && !props.disabled && (
+        <SourceNavigation
+          key={documentId}
+          view={view}
+          scope={props.navigation}
+          firstLine={props.firstLine ?? 1}
+          readOnly={!!props.readOnly}
+        />
+      )}
+      <div
+        className={cn(
+          'min-h-0 flex-1 overflow-hidden',
+          // CodeMirror injects its base styles outside Tailwind's cascade layers.
+          '[&_.cm-editor]:h-full [&_.cm-focused]:keyboard-focus! [&_.cm-focused]:-outline-offset-2! forced-colors:[&_.cm-focused]:outline-[Highlight]!',
+          '[&_.cm-scroller]:font-mono!',
+          props.passive
+            ? '[&_.cm-scroller]:overflow-y-hidden! [&_.cm-scroller]:leading-[1.5]!'
+            : '[&_.cm-scroller]:overscroll-contain [&_.cm-scroller]:leading-[1.7]!',
+          props.passive ? '[&_.cm-content]:py-4!' : '[&_.cm-content]:py-2!',
+          '[&_.cm-content]:caret-foreground! [&_.cm-line]:px-2!',
+          '[&_.cm-gutters]:border-0! [&_.cm-gutters]:bg-transparent! [&_.cm-gutters]:text-[12px] [&_.cm-gutters]:text-muted-foreground!',
+          '[&_.cm-lineNumbers_.cm-gutterElement]:min-w-9! [&_.cm-lineNumbers_.cm-gutterElement]:ps-3! [&_.cm-lineNumbers_.cm-gutterElement]:pe-[5px]!',
+          '[&_.cm-activeLine]:bg-foreground/4! [&_.cm-activeLineGutter]:bg-foreground/4!'
+        )}
+        ref={host}
+      />
+    </div>
   )
 }

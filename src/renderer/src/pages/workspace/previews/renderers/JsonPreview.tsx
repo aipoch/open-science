@@ -9,6 +9,7 @@ import { SourcePreviewContent } from './SourcePreview'
 // renderer can back both its raw view and its fallback path with one loaded preview.
 export const JsonPreviewBody = ({
   item,
+  presentation,
   state
 }: PreviewFileRendererProps &
   Readonly<{ state: PreviewFileContentLoadState }>): React.JSX.Element => {
@@ -27,7 +28,14 @@ export const JsonPreviewBody = ({
   }
 
   if (state.preview.truncated || state.pagination.pageNumber > 1) {
-    return <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+    return (
+      <SourcePreviewContent
+        item={item}
+        presentation={presentation}
+        content={state.preview.content}
+        pagination={state.pagination}
+      />
+    )
   }
 
   let errorContent: React.JSX.Element | undefined
@@ -46,6 +54,8 @@ export const JsonPreviewBody = ({
 
   return (
     <SourcePreviewContent
+      item={item}
+      presentation={presentation}
       content={state.preview.content}
       pagination={state.pagination}
       topContent={errorContent}

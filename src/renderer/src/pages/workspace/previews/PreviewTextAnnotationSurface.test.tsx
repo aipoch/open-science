@@ -1680,6 +1680,9 @@ describe('PreviewTextAnnotationSurface', () => {
     })
     expect(document.querySelector('[data-annotation-trigger]')).not.toBeNull()
 
+    // The runtime and its grammar load in two stages after the plain selection is made.
+    await act(async () => vi.dynamicImportSettled())
+    await act(async () => vi.dynamicImportSettled())
     await vi.waitFor(() => {
       expect(
         container.querySelectorAll('[data-testid="source-code-token"]').length

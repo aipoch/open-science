@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import '@/components/source-editor/test-helpers'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
@@ -282,6 +284,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
   })
 
   it('annotates and restores independent Tool and Notebook transcript sections', async () => {
+    await preloadSourceEditor()
     const shellActivity = createActivity({
       id: 'shell-run-1',
       title: 'Run analysis command',
@@ -350,7 +353,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
     for (const toolRow of toolRows) await act(async () => toolRow.click())
 
     const codeBlocks = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-testid="tool-code-block"] code')
+      container.querySelectorAll<HTMLElement>('[data-testid="tool-code-block"] :is(code,.cm-line)')
     )
     const codeBlock = (text: string): HTMLElement => {
       const block = codeBlocks.find((candidate) => candidate.textContent === text)

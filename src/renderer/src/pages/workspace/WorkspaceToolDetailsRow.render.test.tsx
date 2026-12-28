@@ -2,7 +2,14 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WorkspaceToolDiffBlock } from './WorkspaceToolDiffBlock'
+import {
+  reconcileTextAnnotationRanges,
+  textAnnotationAnchorForRange
+} from './annotations/text-annotation-range'
+import { noteText, noteView } from '@/components/source-editor/test-helpers'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ToolActivity } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -54,6 +61,9 @@ describe('WorkspaceToolDetailsRow', () => {
   let container: HTMLDivElement
   let root: Root
 
+  beforeAll(async () => {
+    await preloadSourceEditor()
+  })
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -66,6 +76,92 @@ describe('WorkspaceToolDetailsRow', () => {
     container.remove()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+  })
+
+  it.each([
+    [null, 'new\r\n\r\nend\n', 'new\n\nend', '+ CRLF+ CRLF+'],
+    ['old\n', '', 'old', '−'],
+    ['a\rb', 'new', 'a\nb\nnew', '− CR−+'],
+    ['old', 'new', 'old\nnew', '−+']
+  ] as const)(
+    'shows a read-only tool diff without synthetic line numbers for %s to %s',
+    async (oldText, newText, value, signs) => {
+      const activity = createActivity({
+        providerToolName: 'Edit',
+        toolKind: 'edit',
+        title: 'Edit file.ts',
+        toolContent: [{ type: 'diff', path: 'file.ts', oldText, newText }]
+      })
+      const details = buildToolActivityDetails(activity)!
+      root = createRoot(container)
+      const render = (expanded: boolean): React.JSX.Element => (
+        <WorkspaceToolDetailsRow
+          activity={activity}
+          details={details}
+          isExpanded={expanded}
+          onToggle={() => undefined}
+        />
+      )
+      await act(async () => root.render(render(false)))
+      expect(container.querySelector('.cm-content')).toBeNull()
+      await act(async () => root.render(render(true)))
+      const body = container.querySelector<HTMLElement>(
+        '[data-testid="tool-diff-block"] .cm-content'
+      )!
+      expect(body?.getAttribute('aria-readonly')).toBe('true')
+      expect(noteText(body)).toBe(value)
+      expect(container.querySelector('.cm-lineNumbers')?.textContent).toBe(signs)
+      expect(container.querySelector('[data-diff-line]')).toBeNull()
+    }
+  )
+
+  it.each([
+    ['same\n\n', '−same− +'],
+    ['same\r\n\r\n', '−same\r−\r+'],
+    ['same\r\r', '−same\r\r+']
+  ])('restores legacy tool anchors for %j without guessing duplicates', async (oldText, prefix) => {
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <WorkspaceToolDiffBlock
+          section={{
+            kind: 'diff',
+            path: 'file.txt',
+            label: 'file.txt',
+            oldText,
+            newText: 'same',
+            addedLines: 1,
+            removedLines: 2
+          }}
+        />
+      )
+    )
+    const ranges = reconcileTextAnnotationRanges(
+      container,
+      [
+        {
+          id: 'second',
+          quote: 'same',
+          anchor: { position: { start: prefix.length, end: prefix.length + 4 }, prefix }
+        },
+        {
+          id: 'both',
+          quote: prefix.slice(1) + 'same',
+          anchor: { position: { start: 1, end: prefix.length + 4 }, prefix: '−' }
+        },
+        { id: 'ambiguous', quote: 'same' }
+      ],
+      new Map()
+    )
+    expect(ranges.has('ambiguous')).toBe(false)
+    expect(textAnnotationAnchorForRange(container, ranges.get('second')!)?.position).toEqual({
+      start: 6,
+      end: 10
+    })
+    expect(textAnnotationAnchorForRange(container, ranges.get('both')!)?.position).toEqual({
+      start: 0,
+      end: 10
+    })
   })
 
   it.each(['create_schedule', 'manage_current_schedule'])(
@@ -166,7 +262,9 @@ describe('WorkspaceToolDetailsRow', () => {
       expect(
         receipt.querySelector('[data-highlighted="true"]')?.getAttribute('data-code-line')
       ).toBe('3')
-      expect(receipt.querySelector('[data-testid="tool-code-block"]')?.textContent).toBe(source)
+      expect(
+        noteText(receipt.querySelector<HTMLElement>('[data-testid="tool-code-block"] .cm-content')!)
+      ).toBe(source)
       expect(receipt.querySelector('details')?.open).toBe(false)
       expect(container.textContent).not.toContain('notebookCodeRisk')
       expect(container.textContent).not.toContain('internal-run-id')
@@ -204,9 +302,11 @@ describe('WorkspaceToolDetailsRow', () => {
       )
       const block = container.querySelector('[data-testid="tool-code-block"]')!
       expect(block.getAttribute('data-language')).toBe(syntax)
-      expect(block.textContent).toBe(source)
-      expect(block.querySelectorAll('[data-code-line]')).toHaveLength(5)
-      expect(block.querySelector('[data-code-line="2"]')?.textContent).toBe('  first_line\n')
+      const content = block.querySelector<HTMLElement>('.cm-content')!
+      expect(noteText(content)).toBe(source)
+      expect(noteView(content).state.doc.lines).toBe(5)
+      expect(noteView(content).state.doc.line(2).text).toBe('  first_line')
+      expect(block.querySelector('.cm-lineNumbers')).not.toBeNull()
       expect(block.querySelector('[data-highlighted="true"]')).toBeNull()
       const output = details.sections.find(
         (section) => section.kind === 'code' && section.label === 'Output'

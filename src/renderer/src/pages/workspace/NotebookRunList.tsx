@@ -1,3 +1,4 @@
+import { StaticSourceContext } from '@/components/source-editor/source-document'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import {
   useCallback,
@@ -282,9 +283,11 @@ export function NotebookRunList({
       data-global-observer-skip=""
       style={enabled ? { position: 'relative', height: virtualizer.getTotalSize() } : undefined}
     >
-      {enabled
-        ? virtualizer.getVirtualItems().map((row) => render(row.index, row.start))
-        : runs.map((_, index) => render(index))}
+      <StaticSourceContext.Provider value={finding}>
+        {enabled
+          ? virtualizer.getVirtualItems().map((row) => render(row.index, row.start))
+          : runs.map((_, index) => render(index))}
+      </StaticSourceContext.Provider>
     </div>
   )
 }

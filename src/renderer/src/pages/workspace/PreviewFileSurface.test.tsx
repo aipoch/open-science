@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { noteText, changeNote, noteView } from '@/components/source-editor/test-helpers'
+import { undo } from '@codemirror/commands'
 import { act, createRef, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -183,6 +185,14 @@ let root: Root
 const click = async (element: HTMLElement | null): Promise<void> => {
   if (!element) throw new Error('element not found')
   await act(async () => element.click())
+  if (
+    element.getAttribute('aria-label')?.startsWith('Edit ') &&
+    container.querySelector('[data-source-draft]')
+  ) {
+    await act(async () => {
+      await import('@/components/source-editor/SourceEditor')
+    })
+  }
 }
 
 const discardConfirmation = (): HTMLElement | null =>
@@ -200,13 +210,11 @@ const cancelDiscard = async (): Promise<void> => {
   )
 }
 
-const changeTextarea = async (textarea: HTMLTextAreaElement, value: string): Promise<void> => {
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
-  await act(async () => {
-    setter?.call(textarea, value)
-    textarea.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+const changeSource = async (input: HTMLElement, value: string): Promise<void> => {
+  await act(async () => changeNote(input, value))
 }
+const sourceInput = (): HTMLElement =>
+  container.querySelector<HTMLElement>('.cm-content[aria-label^="Edit "]')!
 
 const openMenu = async (trigger: Element | null): Promise<void> => {
   if (!trigger) throw new Error('menu trigger not found')
@@ -768,12 +776,12 @@ describe('PreviewFileSurface managed text versions', () => {
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
       const submitted = '# Submitted A\n'
-      await changeTextarea(container.querySelector('textarea')!, submitted)
+      await changeSource(sourceInput(), submitted)
       await click(container.querySelector('[aria-label="Save changes"]'))
-      const editor = container.querySelector('textarea')!
-      const acceptsInput = !editor.readOnly && !editor.disabled
+      const editor = sourceInput()
+      const acceptsInput = !noteView(editor).state.readOnly
       const newerDraft = `${submitted}New unsaved B\n`
-      if (acceptsInput) await changeTextarea(editor, newerDraft)
+      if (acceptsInput) await changeSource(editor, newerDraft)
       expect(save).toHaveBeenCalledTimes(1)
       expect(save.mock.calls[0]).toEqual([expect.objectContaining({ content: submitted })])
       await act(async () => {
@@ -788,9 +796,9 @@ describe('PreviewFileSurface managed text versions', () => {
         })
       })
       if (acceptsInput) {
-        expect(container.querySelector('textarea')?.value).toBe(newerDraft)
+        expect(noteText(sourceInput())).toBe(newerDraft)
       } else {
-        expect(container.querySelector('textarea')).toBeNull()
+        expect(sourceInput()).toBeNull()
       }
       expect(save).toHaveBeenCalledTimes(1)
       expect(discardConfirmation()).toBeNull()
@@ -896,13 +904,13 @@ describe('PreviewFileSurface managed text versions', () => {
         root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
-      await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Revised\n')
+      await changeSource(sourceInput(), '# Revised\n')
       await click(container.querySelector('[aria-label="Save changes"]'))
       expect(container.querySelector('[role="alert"]')).not.toBeNull()
-      expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Revised\n')
+      expect(noteText(sourceInput())).toBe('# Revised\n')
       await click(container.querySelector('[aria-label="Save changes"]'))
       expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0])
-      expect(container.querySelector('textarea')).toBeNull()
+      expect(sourceInput()).toBeNull()
       expect(container.textContent).not.toContain('This file has a newer version.')
     }
   )
@@ -938,14 +946,14 @@ describe('PreviewFileSurface managed text versions', () => {
         root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
-      await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Revised\n')
+      await changeSource(sourceInput(), '# Revised\n')
       await click(container.querySelector('[aria-label="Save changes"]'))
       expect(container.querySelector('[role="alert"]')).not.toBeNull()
-      expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Revised\n')
+      expect(noteText(sourceInput())).toBe('# Revised\n')
       await click(container.querySelector('[aria-label="Save changes"]'))
       if (outcome === 'response lost') {
         expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0])
-        expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Revised\n')
+        expect(noteText(sourceInput())).toBe('# Revised\n')
         await click(container.querySelector('[aria-label="Save changes"]'))
       }
       expect(save).toHaveBeenCalledTimes(outcome === 'response lost' ? 3 : 2)
@@ -955,7 +963,7 @@ describe('PreviewFileSurface managed text versions', () => {
         ...save.mock.calls[0][0],
         operationId: retry.operationId
       })
-      expect(container.querySelector('textarea')).toBeNull()
+      expect(sourceInput()).toBeNull()
       expect(container.querySelector('[role="alert"]')).toBeNull()
     }
   )
@@ -969,13 +977,10 @@ describe('PreviewFileSurface managed text versions', () => {
         root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
-      await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+      await changeSource(sourceInput(), '# Draft\n')
       await click(container.querySelector('[aria-label="Save changes"]'))
       if (change === 'content') {
-        await changeTextarea(
-          container.querySelector<HTMLTextAreaElement>('textarea')!,
-          '# Changed\n'
-        )
+        await changeSource(sourceInput(), '# Changed\n')
       } else {
         await click(
           [...container.querySelectorAll('button')].find(
@@ -991,7 +996,7 @@ describe('PreviewFileSurface managed text versions', () => {
           await click(container.querySelector('[aria-label="Previous file version"]'))
         }
         await click(container.querySelector('[aria-label="Edit README.md"]'))
-        await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+        await changeSource(sourceInput(), '# Draft\n')
       }
       await click(container.querySelector('[aria-label="Save changes"]'))
       expect(save).toHaveBeenCalledTimes(2)
@@ -1086,7 +1091,7 @@ describe('PreviewFileSurface managed text versions', () => {
       })
     )
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# New head\n')
+    expect(noteText(sourceInput())).toBe('# New head\n')
   })
 
   it('refreshes the head from parent metadata while keeping a locally selected historical version', async () => {
@@ -1133,7 +1138,7 @@ describe('PreviewFileSurface managed text versions', () => {
     const currentItem = { ...managedUploadItem, selectedVersionId: undefined }
     await act(async () => root.render(<PreviewFileSurface item={currentItem} onClose={vi.fn()} />))
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
       ok: true,
       value: {
@@ -1159,7 +1164,7 @@ describe('PreviewFileSurface managed text versions', () => {
         />
       )
     )
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Draft\n')
+    expect(noteText(sourceInput())).toBe('# Draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
     expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1185,7 +1190,7 @@ describe('PreviewFileSurface managed text versions', () => {
         root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
-      await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+      await changeSource(sourceInput(), '# Draft\n')
       type Result = Awaited<ReturnType<typeof window.api.managedFileVersions.inspect>>
       let resolveInspect!: (value: Result) => void
       window.api.managedFileVersions.inspect = vi.fn(
@@ -1200,7 +1205,7 @@ describe('PreviewFileSurface managed text versions', () => {
       const saveButton = (): HTMLButtonElement | null =>
         container.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')
       expect(saveButton()?.disabled).toBe(true)
-      expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Draft\n')
+      expect(noteText(sourceInput())).toBe('# Draft\n')
       await act(async () =>
         resolveInspect({
           ok: true,
@@ -1546,10 +1551,7 @@ describe('PreviewFileSurface managed text versions', () => {
       }
       if (action === 'save' || action === 'draft') {
         await click(container.querySelector('[aria-label="Edit README.md"]'))
-        await changeTextarea(
-          container.querySelector<HTMLTextAreaElement>('textarea')!,
-          '# Unsaved draft\n'
-        )
+        await changeSource(sourceInput(), '# Unsaved draft\n')
       }
       if (action === 'save') await click(container.querySelector('[aria-label="Save changes"]'))
       else {
@@ -1578,10 +1580,7 @@ describe('PreviewFileSurface managed text versions', () => {
       expect(panelVersion()).toBe(
         action === 'history' ? 'artifact-v1' : action === 'draft' ? 'artifact-v2' : 'artifact-v3'
       )
-      if (action === 'draft')
-        expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
-          '# Unsaved draft\n'
-        )
+      if (action === 'draft') expect(noteText(sourceInput())).toBe('# Unsaved draft\n')
       else expect(previewContentSpy.mock.lastCall?.[0].item.selectedVersionId).toBe(panelVersion())
     }
   )
@@ -1672,7 +1671,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Revised\n')
+    await changeSource(sourceInput(), '# Revised\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
 
     expect(previewContentSpy).toHaveBeenLastCalledWith(
@@ -1718,17 +1717,17 @@ describe('PreviewFileSurface managed text versions', () => {
     await click(container.querySelector('[aria-label="Open full screen preview of README.md"]'))
     const fullscreen = container.querySelector<HTMLElement>('[role="dialog"]')!
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
-    await changeTextarea(textarea, '# Unsaved draft\n')
-    textarea.focus()
+    const sourceField = sourceInput()
+    await changeSource(sourceField, '# Unsaved draft\n')
+    sourceField.focus()
     await act(async () => root.render(<PreviewPanelSurface activeAnnotations={[]} />))
-    expect(container.querySelector('textarea')).toBe(textarea)
-    expect(document.activeElement).toBe(textarea)
-    expect(textarea.value).toBe('# Unsaved draft\n')
+    expect(sourceInput()).toBe(sourceField)
+    expect(document.activeElement).toBe(sourceField)
+    expect(noteText(sourceField)).toBe('# Unsaved draft\n')
 
     const escape = async (): Promise<void> => {
       await act(async () =>
-        textarea.dispatchEvent(
+        sourceField.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
         )
       )
@@ -1739,8 +1738,8 @@ describe('PreviewFileSurface managed text versions', () => {
     await cancelDiscard()
     expect(discardConfirmation()).toBeNull()
     expect(fullscreen.getAttribute('role')).toBe('dialog')
-    expect(textarea.value).toBe('# Unsaved draft\n')
-    textarea.focus()
+    expect(noteText(sourceField)).toBe('# Unsaved draft\n')
+    sourceField.focus()
     await escape()
     await confirmDiscard()
     expect(discardConfirmation()).toBeNull()
@@ -1749,7 +1748,7 @@ describe('PreviewFileSurface managed text versions', () => {
     expect(usePreviewWorkbenchStore.getState().items).toHaveLength(1)
   })
 
-  it('inspects uploads with the database file id and edits raw Markdown in a plain textarea', async () => {
+  it('inspects uploads with the database file id and edits raw Markdown in the shared source editor', async () => {
     window.api.managedFileVersions.saveTextEdit = vi.fn().mockResolvedValue({
       ok: true,
       value: { kind: 'noop', version: managedInspect.versions[1], headVersionId: 'upload-v2' }
@@ -1765,11 +1764,34 @@ describe('PreviewFileSurface managed text versions', () => {
       versionId: 'upload-v2'
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Edit README.md source"]'
+    const sourceField = container.querySelector<HTMLElement>(
+      '.cm-content[aria-label="Edit README.md source"]'
     )
-    expect(textarea?.value).toBe('# Current\n')
+    expect(noteText(sourceField!)).toBe('# Current\n')
     expect(container.querySelector('[data-testid="preview-content"]')).toBeNull()
+    expect(
+      container.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')?.disabled
+    ).toBe(true)
+  })
+
+  it('renders the unsaved Markdown on demand and retains history against a normalized baseline', async () => {
+    window.api.managedFileVersions.inspect = vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: { ...managedInspect, text: '# Current\r\n' } })
+    await act(async () =>
+      root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
+    )
+    await click(container.querySelector('[aria-label="Edit README.md"]'))
+    const input = sourceInput()
+    await changeSource(input, '# Unpublished\n')
+    await click(container.querySelector('[data-source-draft] [aria-label="Preview"]'))
+    expect(container.querySelector('[data-source-draft] h1')?.textContent).toContain('Unpublished')
+    await click(container.querySelector('[data-source-draft] [aria-label="Source"]'))
+    expect(sourceInput()).toBe(input)
+    await act(async () => {
+      undo(noteView(input))
+    })
+    expect(noteText(input)).toBe('# Current\n')
     expect(
       container.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')?.disabled
     ).toBe(true)
@@ -1893,7 +1915,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     await act(async () => i18next.changeLanguage('zh-Hans'))
 
     await act(async () => {
@@ -1917,7 +1939,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     const saveButton = container.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')
     await act(async () => i18next.changeLanguage('zh-Hans'))
     await click(saveButton)
@@ -1963,17 +1985,15 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
-    await changeTextarea(textarea, '# Unsaved draft\n')
+    const sourceField = sourceInput()
+    await changeSource(sourceField, '# Unsaved draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
     expect(container.querySelector('[role="alert"]')?.textContent).not.toContain(
       'Internal storage detail.'
     )
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
-      '# Unsaved draft\n'
-    )
+    expect(noteText(sourceInput())).toBe('# Unsaved draft\n')
   })
 
   it('uses the generic save failure for an unknown error code and preserves the draft', async () => {
@@ -1987,8 +2007,8 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
-    await changeTextarea(textarea, '# Unsaved draft\n')
+    const sourceField = sourceInput()
+    await changeSource(sourceField, '# Unsaved draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
@@ -1997,9 +2017,7 @@ describe('PreviewFileSurface managed text versions', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).not.toContain(
       'Unexpected backend detail.'
     )
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(
-      '# Unsaved draft\n'
-    )
+    expect(noteText(sourceInput())).toBe('# Unsaved draft\n')
   })
 
   it('preserves a dirty draft on conflict and offers the latest version', async () => {
@@ -2016,10 +2034,10 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
-    await changeTextarea(textarea, '# Draft\n')
+    const sourceField = sourceInput()
+    await changeSource(sourceField, '# Draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Draft\n')
+    expect(noteText(sourceInput())).toBe('# Draft\n')
     expect(container.textContent).toContain('View latest version')
     expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2055,10 +2073,10 @@ describe('PreviewFileSurface managed text versions', () => {
           root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
         })
         await click(container.querySelector('[aria-label="Edit README.md"]'))
-        const textarea = container.querySelector<HTMLTextAreaElement>('textarea')!
+        const sourceField = sourceInput()
         const draft = '# Draft\nαβ 中文\r\n' + 'data '.repeat(5000)
-        await changeTextarea(textarea, draft)
-        const normalized = textarea.value
+        await changeSource(sourceField, draft)
+        const normalized = noteText(sourceField)
         await click(container.querySelector('[aria-label="Save changes"]'))
         const request = vi.mocked(window.api.managedFileVersions.saveTextEdit).mock.calls[0][0]
         await click(
@@ -2067,8 +2085,8 @@ describe('PreviewFileSurface managed text versions', () => {
           )!
         )
         expect(clipboard).toHaveBeenCalledExactlyOnceWith(normalized)
-        expect(container.querySelector('textarea')).toBe(textarea)
-        expect(textarea.value).toBe(normalized)
+        expect(sourceInput()).toBe(sourceField)
+        expect(noteText(sourceField)).toBe(normalized)
         expect(container.textContent).toContain(
           failure ? 'Could not copy the draft. Select the text and copy it manually.' : 'Copied!'
         )
@@ -2125,7 +2143,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# A draft\n')
+    await changeSource(sourceInput(), '# A draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
 
     await act(async () => {
@@ -2134,7 +2152,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit OTHER.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# B draft\n')
+    await changeSource(sourceInput(), '# B draft\n')
 
     await act(async () => {
       resolveSave({
@@ -2149,7 +2167,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
 
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# B draft\n')
+    expect(noteText(sourceInput())).toBe('# B draft\n')
   })
 
   it('ignores a save result that arrives after the surface unmounts', async () => {
@@ -2167,7 +2185,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
     await act(async () => root.unmount())
 
@@ -2200,7 +2218,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
     await click(container.querySelector('[aria-label="Previous file version"]'))
     expect(discardConfirmation()).not.toBeNull()
@@ -2826,7 +2844,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
     await click(container.querySelector('[aria-label="Previous file version"]'))
     expect(discardConfirmation()).not.toBeNull()
     await confirmDiscard()
@@ -2834,7 +2852,7 @@ describe('PreviewFileSurface managed text versions', () => {
     expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject({
       selectedVersionId: 'upload-v1'
     })
-    expect(container.querySelector('textarea')).toBeNull()
+    expect(sourceInput()).toBeNull()
   })
 
   it('guards a running PDF translation, retains progress on dismissal, and cancels only on confirmation', async () => {
@@ -2933,7 +2951,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
 
     await act(async () => {
       surfaceRef.current?.requestLeave(() =>
@@ -2955,13 +2973,13 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
 
     await click(container.querySelector('[aria-label="Previous file version"]'))
     expect(discardConfirmation()).not.toBeNull()
     await cancelDiscard()
 
-    expect(container.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('# Draft\n')
+    expect(noteText(sourceInput())).toBe('# Draft\n')
     expect(
       container.querySelector('[data-testid="managed-preview-version-navigation"] > span')
         ?.textContent
@@ -2988,18 +3006,18 @@ describe('PreviewFileSurface managed text versions', () => {
         )
       )
       await click(container.querySelector('[aria-label="Edit README.md"]'))
-      const editor = container.querySelector<HTMLTextAreaElement>('textarea')!
-      if (dirty) await changeTextarea(editor, '# Keep draft\n')
+      const editor = sourceInput()
+      if (dirty) await changeSource(editor, '# Keep draft\n')
       const next = container.querySelector<HTMLButtonElement>('[aria-label="Next file version"]')
       await click(next)
       if (dirty) {
         expect(discardConfirmation()).not.toBeNull()
         await cancelDiscard()
-        expect(editor.value).toBe('# Keep draft\n')
+        expect(noteText(editor)).toBe('# Keep draft\n')
         await click(next)
         await confirmDiscard()
       }
-      expect(container.querySelector('textarea')).toBeNull()
+      expect(sourceInput()).toBeNull()
       expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject({
         selectedVersionId: 'upload-v2'
       })
@@ -3067,7 +3085,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Saved\n')
+    await changeSource(sourceInput(), '# Saved\n')
     await click(container.querySelector('[aria-label="Save changes"]'))
 
     expect(discardConfirmation()).toBeNull()
@@ -3099,7 +3117,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
     await click(container.querySelector('[aria-label="Edit README.md"]'))
-    await changeTextarea(container.querySelector<HTMLTextAreaElement>('textarea')!, '# Draft\n')
+    await changeSource(sourceInput(), '# Draft\n')
 
     await act(async () => {
       root.render(<PreviewFileSurface item={replacement} onClose={vi.fn()} />)
@@ -3107,7 +3125,7 @@ describe('PreviewFileSurface managed text versions', () => {
       await Promise.resolve()
     })
 
-    expect(container.querySelector('textarea')).toBeNull()
+    expect(sourceInput()).toBeNull()
     expect(window.api.managedFileVersions.inspect).toHaveBeenLastCalledWith({
       source: 'upload',
       projectId: 'project-1',

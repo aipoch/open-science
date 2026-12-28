@@ -264,6 +264,12 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "Syntax error": "Синтаксическая ошибка",
+    "Find on this page": "Найти на этой странице",
+    "Find in document": "Найти в документе",
+    "Go to line": "Перейти к строке",
+    "Replace": "Заменить",
+    "No matches found": "Совпадений не найдено",
     "Fetching models…": "Загрузка моделей…",
     "Could not fetch the model list.": "Не удалось получить список моделей.",
     "You can still add models manually.": "Вы по-прежнему можете добавлять модели вручную.",

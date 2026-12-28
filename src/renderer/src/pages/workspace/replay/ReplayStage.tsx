@@ -1,3 +1,5 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import { NotebookTextOutput } from '../NotebookRunOutputs'
 import { GeneratedFileCard, artifactGalleryClassName } from '../GeneratedFileCard'
 import { cn, formatByteSize } from '@/lib/utils'
@@ -1459,6 +1461,25 @@ const ReplayStageContent = ({
                           content={prepared.content}
                           delimiter={resource.name.endsWith('.tsv') ? '\t' : undefined}
                         />
+                      ) : fitContainer ? (
+                        <>
+                          {' '}
+                          <SourceReader
+                            documentId={JSON.stringify([frameKey, resource.id])}
+                            language={prepared.truncated ? 'text' : sourceLanguage(resource.name)}
+                            contentAttributes={{ 'aria-label': resource.name }}
+                            value={replayExcerpt(prepared.content)}
+                            className="h-72"
+                            navigation="page"
+                          />
+                          {replayExcerpt(prepared.content).length < prepared.content.length && (
+                            <p className="text-xs text-text-300">
+                              {t(
+                                'Preview is truncated. Open the evidence for the complete record.'
+                              )}
+                            </p>
+                          )}
+                        </>
                       ) : (
                         <ReplayCode code={prepared.content} />
                       )}

@@ -1,3 +1,4 @@
+import { VisibleSource } from '@/components/source-editor/VisibleSource'
 import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { HighlightResult } from '@streamdown/code'
@@ -54,40 +55,48 @@ export const ComputeCellPreview = memo(function ComputeCellPreview({
           {kind === 'repl' ? t('JavaScript REPL') : kind === 'shell' ? t('Shell') : kind}
         </span>
       </header>
-      <div
-        tabIndex={0}
-        role="region"
-        aria-label={t('Last cell')}
-        className="max-h-64 overflow-auto overscroll-contain focus-visible:keyboard-focus"
+      <VisibleSource
+        documentId={kind}
+        value={code}
+        label={t('Last cell')}
+        maxHeight={256}
+        language={highlightEnabled ? (kind === 'shell' ? 'shell' : language) : 'text'}
       >
-        <div className="flex min-w-full w-max py-3 font-mono text-xs leading-5">
-          <pre
-            aria-hidden="true"
-            className="sticky left-0 shrink-0 select-none border-r border-border bg-card px-3 text-right text-muted-foreground"
-          >
-            {lines.map((_, index) => index + 1).join('\n')}
-          </pre>
-          <pre className="px-4">
-            <code>
-              {tokens
-                ? tokens.map((line, index) => (
-                    <span key={index} className="block min-h-5">
-                      {line.map((token, tokenIndex) => (
-                        <span
-                          key={tokenIndex}
-                          className="dark:[color:var(--shiki-dark)]!"
-                          style={{ color: token.color, ...(token.htmlStyle as CSSProperties) }}
-                        >
-                          {token.content}
-                        </span>
-                      ))}
-                    </span>
-                  ))
-                : code}
-            </code>
-          </pre>
+        <div
+          tabIndex={0}
+          role="region"
+          aria-label={t('Last cell')}
+          className="max-h-64 overflow-auto overscroll-contain focus-visible:keyboard-focus"
+        >
+          <div className="flex min-w-full w-max py-3 font-mono text-xs leading-5">
+            <pre
+              aria-hidden="true"
+              className="sticky left-0 shrink-0 select-none border-r border-border bg-card px-3 text-right text-muted-foreground"
+            >
+              {lines.map((_, index) => index + 1).join('\n')}
+            </pre>
+            <pre className="px-4">
+              <code>
+                {tokens
+                  ? tokens.map((line, index) => (
+                      <span key={index} className="block min-h-5">
+                        {line.map((token, tokenIndex) => (
+                          <span
+                            key={tokenIndex}
+                            className="dark:[color:var(--shiki-dark)]!"
+                            style={{ color: token.color, ...(token.htmlStyle as CSSProperties) }}
+                          >
+                            {token.content}
+                          </span>
+                        ))}
+                      </span>
+                    ))
+                  : code}
+              </code>
+            </pre>
+          </div>
         </div>
-      </div>
+      </VisibleSource>
       {truncated && (
         <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
           {t('Preview limited to the first 32,000 characters.')}

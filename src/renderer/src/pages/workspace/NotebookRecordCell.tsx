@@ -79,7 +79,13 @@ export const NotebookRecordCell = ({
       ) : null}
       <NotebookCodeBlock
         code={code}
-        language={kind === 'repl' ? 'javascript' : kind}
+        language={
+          kind === 'repl'
+            ? 'javascript'
+            : kind === 'bash' && run.shellRuntime?.kind === 'powershell'
+              ? 'powershell'
+              : kind
+        }
         highlightLine={errorLine}
       />
       {showResult ? (

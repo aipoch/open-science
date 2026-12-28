@@ -1762,7 +1762,7 @@ test('restores Notebook and its code scrollbar after returning from a generated 
   await page.keyboard.press('End')
   const notebook = panel.getByRole('button', { name: 'Notebook', exact: true })
   const transcript = panel.getByRole('region', { name: 'Historical conversation' })
-  const codeViewport = panel.locator('[data-replay-notebook-run] pre').first().locator('..')
+  const codeViewport = panel.locator('[data-replay-notebook-run] .cm-scroller').first()
   await expect(codeViewport).toHaveClass(/scrollbar-auto-hide/)
   await codeViewport.hover()
   expect(await codeViewport.evaluate((node) => getComputedStyle(node).scrollbarWidth)).toBe('thin')
@@ -1798,7 +1798,7 @@ test('keeps highlighted replay code readable inside a dark host', async ({ page 
   await panel.getByRole('slider', { name: 'Replay progress', exact: true }).focus()
   await page.keyboard.press('End')
   await panel.getByRole('button', { name: 'Notebook', exact: true }).click()
-  const tokens = panel.getByTestId('source-code-token')
+  const tokens = panel.locator('[data-replay-notebook-run] .cm-line span')
   await expect(tokens.first()).toBeVisible()
   let lightColors: string[] | undefined
   for (const dark of [false, true]) {

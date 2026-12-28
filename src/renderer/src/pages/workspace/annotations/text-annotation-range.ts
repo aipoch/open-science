@@ -1,3 +1,4 @@
+import { sourceDocument } from '@/components/source-editor/source-document'
 import type {
   PdfTextSelector,
   TextAnnotationAnchor
@@ -38,8 +39,9 @@ const rangeForTextOccurrence = (
   quote: string,
   occurrence = 0
 ): Range | undefined => {
-  const nodes = collectSurfaceTextNodes(surface)
-  const text = concatenatedText(nodes)
+  const model = sourceDocument(surface)
+  const nodes = model ? [] : collectSurfaceTextNodes(surface)
+  const text = model?.text ?? concatenatedText(nodes)
   let start = -1
   let from = 0
   for (let index = 0; index <= occurrence; index += 1) {
@@ -48,6 +50,7 @@ const rangeForTextOccurrence = (
     from = start + quote.length
   }
   const end = start + quote.length
+  if (model) return model.range(start, end)
   let offset = 0
   let startNode: Text | undefined
   let endNode: Text | undefined
@@ -74,10 +77,11 @@ const rangeForTextOccurrence = (
 }
 
 const quoteOccurrenceForRange = (surface: HTMLElement, quote: string, range: Range): number => {
-  const nodes = collectSurfaceTextNodes(surface)
-  const start = rangeStartInSurfaceText(nodes, range)
-  if (start === undefined) return 0
-  const text = concatenatedText(nodes)
+  const model = sourceDocument(surface)
+  const nodes = model ? [] : collectSurfaceTextNodes(surface)
+  const start = model ? model.offsets(range)?.from : rangeStartInSurfaceText(nodes, range)
+  if (start === undefined || !quote) return 0
+  const text = model?.text ?? concatenatedText(nodes)
   let occurrence = 0
   let from = 0
   for (;;) {
@@ -104,10 +108,13 @@ const textAnnotationAnchorForRange = (
   surface: HTMLElement,
   range: Range
 ): TextAnnotationAnchor | undefined => {
-  const nodes = collectSurfaceTextNodes(surface)
-  const text = concatenatedText(nodes)
-  const rawStart = rangeStartInSurfaceText(nodes, range)
-  const rawQuote = range.toString()
+  const model = sourceDocument(surface)
+  const offsets = model?.offsets(range)
+  if (model && !offsets) return
+  const nodes = model ? [] : collectSurfaceTextNodes(surface)
+  const text = model?.text ?? concatenatedText(nodes)
+  const rawStart = offsets?.from ?? rangeStartInSurfaceText(nodes, range)
+  const rawQuote = offsets ? text.slice(offsets.from, offsets.to) : range.toString()
   const quote = rawQuote.trim()
   if (rawStart === undefined || !quote) return undefined
   const start = rawStart + rawQuote.indexOf(quote)
@@ -118,11 +125,12 @@ const textAnnotationAnchorForRange = (
   return { position: { start, end }, ...(prefix ? { prefix } : {}), ...(suffix ? { suffix } : {}) }
 }
 
-const resolveTextAnnotationRange = (
+const resolveTextPosition = (
   surface: HTMLElement,
   annotation: TextAnnotationRangeTarget
-): Range | undefined => {
-  const text = concatenatedText(collectSurfaceTextNodes(surface))
+): { start: number; end?: number; occurrence: number } | undefined => {
+  const model = sourceDocument(surface)
+  const text = model?.text ?? concatenatedText(collectSurfaceTextNodes(surface))
   const { quote, anchor } = annotation
   if (!quote) return undefined
   const matches: { start: number; occurrence: number }[] = []
@@ -144,7 +152,35 @@ const resolveTextAnnotationRange = (
   const match =
     (anchor && contextual.find(({ start }) => start === anchor.position.start)) ||
     (contextual.length === 1 ? contextual[0] : matches.length === 1 ? matches[0] : undefined)
-  return match ? rangeForTextOccurrence(surface, quote, match.occurrence) : undefined
+  if (match || !anchor || !model) return match
+  const diff = model.legacyDiffRange(quote, anchor)
+  if (diff) return { ...diff, occurrence: 0 }
+  const legacy = model.legacyPosition(quote, anchor)
+  return matches.find((entry) => entry.start === legacy)
+}
+
+export function revealSourceTarget(
+  surface: HTMLElement,
+  target: TextAnnotationRangeTarget
+): boolean {
+  const model = sourceDocument(surface)
+  if (!model) return false
+  const match = resolveTextPosition(surface, target)
+  if (!match) return false
+  model.reveal(match.start)
+  return true
+}
+
+function resolveTextAnnotationRange(
+  surface: HTMLElement,
+  annotation: TextAnnotationRangeTarget
+): Range | undefined {
+  const match = resolveTextPosition(surface, annotation)
+  if (!match) return
+  const model = sourceDocument(surface)
+  return model
+    ? model.range(match.start, match.end ?? match.start + annotation.quote.length)
+    : rangeForTextOccurrence(surface, annotation.quote, match.occurrence)
 }
 
 const reconcileTextAnnotationRanges = (
@@ -156,7 +192,10 @@ const reconcileTextAnnotationRanges = (
   for (const annotation of annotations) {
     const exact = existing.get(annotation.id)
     const range =
-      exact && rangeBelongsToSurface(exact, surface) && exact.toString() === annotation.quote
+      !sourceDocument(surface) &&
+      exact &&
+      rangeBelongsToSurface(exact, surface) &&
+      exact.toString() === annotation.quote
         ? exact
         : resolveTextAnnotationRange(surface, annotation)
     if (range) next.set(annotation.id, range)

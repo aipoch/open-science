@@ -1,3 +1,4 @@
+import { sourceDocument } from '@/components/source-editor/source-document'
 import {
   Check,
   Copy,
@@ -40,6 +41,7 @@ import {
 import { isBackwardSelection } from '../annotations/annotation-trigger-anchor'
 import type { AnnotationTriggerAction } from '../annotations/AnnotationTrigger'
 import {
+  revealSourceTarget,
   pdfTextSelectorForRange,
   quoteOccurrenceForRange,
   reconcileTextAnnotationRanges,
@@ -802,8 +804,18 @@ export const PreviewTextAnnotationSurface = ({
     }
     // PDF.js visually separates lines with layout/BRs. Selection.toString() inserts
     // line breaks that Range.toString() and the DOM text index do not contain.
+    const model = sourceDocument(surface)
+    const offsets = model?.offsets(range)
+    if (model && !offsets) {
+      clearDraft()
+      return
+    }
     const quote = (
-      pdfEvidenceSource || pdfBookmarkSource ? range.toString() : selected.toString()
+      model && offsets
+        ? model.text.slice(offsets.from, offsets.to)
+        : pdfEvidenceSource || pdfBookmarkSource
+          ? range.toString()
+          : selected.toString()
     ).trim()
     if (!quote) {
       clearDraft()
@@ -865,6 +877,10 @@ export const PreviewTextAnnotationSurface = ({
         (prepared?.id === id ? prepared : undefined)
       const content = contentRef.current
       if (!annotation || !content) return false
+      if (revealSourceTarget(content, annotation)) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(content, [annotation], ownedRanges.current).get(
         id
       )
@@ -906,6 +922,10 @@ export const PreviewTextAnnotationSurface = ({
       const bookmark = prepared?.id === target.id ? prepared : target
       const content = contentRef.current
       if (!content) return
+      if (revealSourceTarget(content, bookmark)) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(content, [bookmark], new Map()).get(target.id)
       setRevealUnavailable(!range)
       if (!range) return 'locator-unsupported'
