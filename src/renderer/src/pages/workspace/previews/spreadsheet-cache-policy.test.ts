@@ -443,7 +443,7 @@ describe('spreadsheet chart fidelity', () => {
     expect(date.categoryAxisFormatCode).toBe('yyyy-mm-dd')
     expect(date.valueAxisMin).toBe(36)
     expect(date.valueAxisMax).toBe(38)
-    expect(date.series[0]?.categories).toEqual(['46000', '46002'])
+    expect(date.series[0]?.categories).toEqual([46000, 46002])
 
     const date1904Zip = await JSZip.loadAsync(bytes)
     const workbookXml = await date1904Zip.file('xl/workbook.xml')!.async('text')
@@ -765,7 +765,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Amount', categories: ['46000', '46001'], values: [0.5, 1.5] }]
+      series: [{ name: 'Amount', categories: [46000, 46001], values: [0.5, 1.5] }]
     })
     expect(formatted.textContent).toContain('$0.00')
     expect(formatted.textContent).toContain('$2.00')
@@ -791,6 +791,25 @@ describe('spreadsheet chart fidelity', () => {
     })
     expect(
       [...general.querySelectorAll('.excel-chart-category-label')].map((label) => label.textContent)
+    ).toEqual(['001', '1.2345'])
+
+    const formattedText = renderSpreadsheetChart(document, {
+      id: 'formatted-text-categories',
+      type: 'line',
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'IDs', categories: ['001', '1.2345'], values: [1, 2] }]
+    })
+    expect(
+      [...formattedText.querySelectorAll('.excel-chart-category-label')].map(
+        (label) => label.textContent
+      )
     ).toEqual(['001', '1.2345'])
 
     const horizontal = renderSpreadsheetChart(document, {
@@ -820,7 +839,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
+      series: [{ name: 'Time', categories: [0.7708333333], values: [1] }]
     })
     expect(time.textContent).toContain('18:30')
 
@@ -836,7 +855,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Date', categories: ['0'], values: [1] }]
+      series: [{ name: 'Date', categories: [0], values: [1] }]
     })
     expect(date1904.textContent).toContain('1904-01-01')
 
@@ -851,7 +870,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Date', categories: ['1'], values: [1] }]
+      series: [{ name: 'Date', categories: [1], values: [1] }]
     })
     expect(date1900Early.textContent).toContain('1900-01-01')
 
@@ -866,7 +885,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Date', categories: ['60'], values: [1] }]
+      series: [{ name: 'Date', categories: [60], values: [1] }]
     })
     expect(date1900LeapBug.textContent).toContain('1900-02-29')
 
@@ -881,7 +900,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
+      series: [{ name: 'Time', categories: [0.7708333333], values: [1] }]
     })
     expect(minuteSecond.textContent).toContain('30:00')
   })
@@ -961,7 +980,7 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Visits', categories: ['46000', '46001'], values: [1, 2] }]
+      series: [{ name: 'Visits', categories: [46000, 46001], values: [1, 2] }]
     })
     expect(chart.textContent).toContain('2025-12-09')
     expect(chart.textContent).toContain('2025-12-10')
