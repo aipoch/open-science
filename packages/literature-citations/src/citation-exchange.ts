@@ -1,5 +1,111 @@
 import type { CslItem, CslName } from './csl.js'
 
+type BibtexFieldValues = Readonly<Record<string, string>>
+
+type BibtexEntryFields = Readonly<{
+  key: string
+  fields: BibtexFieldValues
+}>
+
+const bibtexEntryFields = (record: string): BibtexEntryFields | undefined => {
+  const header = /@[A-Za-z][A-Za-z0-9-]*\s*([({])/u.exec(record)
+  if (!header) return undefined
+  const open = header.index + header[0].length - 1
+  const close = record[open] === '{' ? '}' : ')'
+  let cursor = open + 1
+  while (/\s/u.test(record[cursor] ?? '')) cursor += 1
+  const keyStart = cursor
+  while (cursor < record.length && !/[\s,]/u.test(record[cursor]!)) cursor += 1
+  const key = record.slice(keyStart, cursor).trim()
+  if (!key) return undefined
+  while (/\s/u.test(record[cursor] ?? '')) cursor += 1
+  if (record[cursor] !== ',') return undefined
+  cursor += 1
+
+  const fields: Record<string, string> = {}
+  while (cursor < record.length) {
+    while (/\s|,/u.test(record[cursor] ?? '')) cursor += 1
+    if (record[cursor] === close) break
+    const fieldStart = cursor
+    while (cursor < record.length && !/[\s=,]/u.test(record[cursor]!)) cursor += 1
+    const field = record.slice(fieldStart, cursor).trim().toLowerCase()
+    while (/\s/u.test(record[cursor] ?? '')) cursor += 1
+    if (!field || record[cursor] !== '=') break
+    cursor += 1
+    while (/\s/u.test(record[cursor] ?? '')) cursor += 1
+
+    const valueStart = cursor
+    if (record[cursor] === '{') {
+      let depth = 1
+      cursor += 1
+      while (cursor < record.length && depth > 0) {
+        const character = record[cursor]
+        if (character === '{' && record[cursor - 1] !== '\\') depth += 1
+        if (character === '}' && record[cursor - 1] !== '\\') depth -= 1
+        cursor += 1
+      }
+      if (depth !== 0) break
+      fields[field] = record.slice(valueStart + 1, cursor - 1).trim()
+    } else if (record[cursor] === '"') {
+      cursor += 1
+      while (cursor < record.length) {
+        if (record[cursor] === '"' && record[cursor - 1] !== '\\') break
+        cursor += 1
+      }
+      fields[field] = record.slice(valueStart + 1, cursor).trim()
+      if (record[cursor] === '"') cursor += 1
+    } else {
+      while (cursor < record.length && record[cursor] !== ',' && record[cursor] !== close)
+        cursor += 1
+      fields[field] = record.slice(valueStart, cursor).trim()
+    }
+  }
+  return { key, fields }
+}
+
+const bibtexRecords = (input: string): string[] =>
+  input
+    .split(/(?=^[ \t]*@[A-Za-z][A-Za-z0-9-]*\s*[({])/mu)
+    .filter((record) => /^\s*@[A-Za-z][A-Za-z0-9-]*\s*[({]/u.test(record))
+
+const containsLeadingZeroNumber = (value: string): boolean => /(?:^|[^0-9])0\d+/u.test(value)
+
+// The BibTeX parser normalizes numeric page values before returning CSL. Recover only the
+// source forms that carry information the parser cannot represent, while keeping its handling of
+// ordinary page ranges and other values intact.
+export const restoreBibtexPageFields = (
+  input: string,
+  entries: readonly Record<string, unknown>[]
+): Record<string, unknown>[] => {
+  const recordsByKey = new Map<string, BibtexEntryFields[]>()
+  for (const record of bibtexRecords(input)) {
+    const parsed = bibtexEntryFields(record)
+    if (!parsed) continue
+    const records = recordsByKey.get(parsed.key) ?? []
+    records.push(parsed)
+    recordsByKey.set(parsed.key, records)
+  }
+
+  return entries.map((entry) => {
+    const key = typeof entry.id === 'string' ? entry.id : undefined
+    if (!key) return entry
+    const source = recordsByKey.get(key)?.shift()
+    if (!source) return entry
+    const sourcePages = source.fields.pages
+    const sourceArticleNumber = source.fields['article-number']
+    const currentPage = typeof entry.page === 'string' ? entry.page : undefined
+    const page =
+      sourcePages !== undefined &&
+      containsLeadingZeroNumber(sourcePages) &&
+      sourcePages !== currentPage
+        ? sourcePages
+        : sourcePages === undefined
+          ? sourceArticleNumber
+          : undefined
+    return page === undefined ? entry : { ...entry, page }
+  })
+}
+
 // citeme-engine-wasm 0.3.8 exposes BibTeX month and day components as zero-based values.
 // Keep the correction at this format boundary; RIS and CSL dates are one-based.
 export const normalizeBibtexEntry = (entry: Record<string, unknown>): Record<string, unknown> => {
