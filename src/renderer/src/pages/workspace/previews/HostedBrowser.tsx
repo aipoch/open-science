@@ -90,7 +90,9 @@ export function HostedBrowser({
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
   }
-  const [transferError, setTransferError] = useState<'upload' | 'download' | 'clear' | 'paste'>()
+  const [transferError, setTransferError] = useState<
+    'upload' | 'download' | 'clear' | 'paste' | 'size'
+  >()
   const [id] = useState(() => child ?? crypto.randomUUID())
   const [ready, setReady] = useState(false)
   const [find, setFind] = useState(false)
@@ -270,6 +272,9 @@ export function HostedBrowser({
             break
           case 'error':
             report(event.reason)
+            break
+          case 'resource-too-large':
+            setTransferError('size')
             break
           case 'clear-failed':
             setTransferError('clear')
@@ -523,13 +528,15 @@ export function HostedBrowser({
           role="alert"
           level="warning"
           title={
-            transferError === 'paste'
-              ? t('Paste a shorter selection.')
-              : transferError === 'clear'
-                ? t('Could not clear site data. Close other tabs for this site and try again.')
-                : transferError === 'upload'
-                  ? t('Upload failed')
-                  : t('Download failed')
+            transferError === 'size'
+              ? t('File too large to preview')
+              : transferError === 'paste'
+                ? t('Paste a shorter selection.')
+                : transferError === 'clear'
+                  ? t('Could not clear site data. Close other tabs for this site and try again.')
+                  : transferError === 'upload'
+                    ? t('Upload failed')
+                    : t('Download failed')
           }
           actions={{ primary: { label: t('Close'), onClick: () => setTransferError(undefined) } }}
         />

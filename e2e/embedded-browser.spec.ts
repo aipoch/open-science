@@ -2073,7 +2073,17 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
     'pages/next.html':
       Buffer.from(`<!doctype html><meta charset="utf-8"><style>body{margin:0;font:18px system-ui}h1{margin:0;height:60px;padding:12px;color:white}</style><h1>Refraction</h1><script>
      if(localStorage.angle==='37'){document.querySelector('h1').style.background='#1642df';document.body.append('Saved angle: 37°')}
-   </script>`)
+   </script><button style="position:absolute;left:0;top:100px;width:180px;height:60px" onclick="window.open('lab.html?angle=37#experiment')">Open lab</button>`),
+    'pages/lab.html':
+      Buffer.from(`<!doctype html><meta charset="utf-8"><title>Lab</title><style>body{margin:0;font:18px system-ui}h1{margin:0;padding:12px;color:white}</style><h1>Optics lab</h1><script>
+      fetch('../assets/数据 1.json').then(r=>r.json()).then(data=>{
+        if(window.opener && localStorage.angle==='37' && data.angle===37 && location.search==='?angle=37' && location.hash==='#experiment'){
+          document.querySelector('h1').style.background=sessionStorage.reloaded?'#1642df':'#16ba62'
+          document.body.append('Saved angle: 37° — experiment loaded')
+          sessionStorage.reloaded='yes'
+        }
+      })
+    </script>`)
   }
   const dir = await app.createTestDirectory('optics')
   for (const [name, content] of Object.entries(files)) {
@@ -2193,6 +2203,15 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
       await tabs.last().click()
       await expect(address).toHaveValue('pages/next.html')
       await expect.poll(color).toBe(2)
+      if (platform === 'Web') {
+        const tabCount = await page.getByRole('tab').count()
+        await frame.click({ position: { x: 70, y: 125 } })
+        await expect(page.getByRole('tab')).toHaveCount(tabCount + 1)
+        await expect.poll(color).toBe(1)
+        await page.screenshot({ path: join(root, 'Web-application-popup.png') })
+        await bar.getByRole('button', { name: 'Reload', exact: true }).click()
+        await expect.poll(color).toBe(2)
+      }
     }
   } finally {
     await web.close()

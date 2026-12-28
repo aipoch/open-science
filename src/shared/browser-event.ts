@@ -22,6 +22,7 @@ export const browserEvent = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('branch') }),
   z.strictObject({ type: z.literal('child-closed') }),
   z.strictObject({ type: z.literal('clear-failed') }),
+  z.strictObject({ type: z.literal('resource-too-large') }),
   z.strictObject({ type: z.literal('directory-failed') }),
   z.strictObject({ type: z.literal('file-drag') }),
   z.strictObject({ type: z.literal('error'), reason: z.enum(['navigation', 'unavailable']) }),

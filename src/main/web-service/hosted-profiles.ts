@@ -33,6 +33,22 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
           : undefined
       // Do not restore pages left behind by an unclean process exit.
       for (const page of startup) if (page !== keepAlive) await page.close()
+      if (principal.startsWith('application:')) {
+        // The first popup request precedes Playwright's popup event, so it
+        // has no trusted opener yet. Page routes take precedence once bound.
+        await profile.route(
+          (url) => url.protocol === 'https:' && url.hostname.endsWith('.invalid'),
+          (route) => {
+            const request = route.request()
+            if (!request.isNavigationRequest() || request.method() !== 'GET') return route.abort()
+            return route.fulfill({
+              contentType: 'text/html',
+              headers: { 'cache-control': 'no-store', 'content-security-policy': 'sandbox' },
+              body: '<!doctype html>'
+            })
+          }
+        )
+      }
       return profile
     } catch {
       /* Try the next already installed engine. Never install a browser on demand. */

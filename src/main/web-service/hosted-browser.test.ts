@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { expect, it, vi } from 'vitest'
 import { HostedNavigation } from './hosted-navigation'
-import { HostedBrowsers } from './hosted-browser'
+import { HostedBrowsers, HostedApplicationResponses } from './hosted-browser'
 
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
@@ -164,4 +164,87 @@ it('allows site reload only for the committed GET, including back and failed nav
   frame.unreachableUrl = 'https://paper.test/'
   expect(await navigation.canReload()).toBe(false)
   expect((await navigation.snapshot())?.method).toBeUndefined()
+})
+
+it('closes both idle profiles after clearing the web and application caches', async () => {
+  vi.useFakeTimers()
+  const [web, app] = [0, 1].map(() => ({
+    pages: () => [],
+    route: vi.fn(),
+    newPage: async () => ({ close: vi.fn() }),
+    newCDPSession: async () => ({ send: vi.fn() }),
+    cookies: async () => [],
+    close: vi.fn()
+  }))
+  launch.mockResolvedValueOnce(web).mockResolvedValueOnce(app)
+  const service = new HostedBrowsers('test')
+  try {
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN,
+      send: vi.fn(),
+      close: vi.fn()
+    })
+    service.connect(
+      socket as unknown as WebSocket,
+      'local',
+      'client',
+      () => true,
+      () => true
+    )
+    socket.emit('message', JSON.stringify({ type: 'data', action: 'cache', apps: [] }), false)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ tabs: [] }))
+    expect(app.close).toHaveBeenCalledOnce()
+    expect(web.close).toHaveBeenCalledOnce()
+  } finally {
+    await service.close()
+    vi.useRealTimers()
+  }
+})
+
+it.each([null, 'invalid', '67108865'])(
+  'rejects an unsafe length %s before reading hosted application bytes',
+  async (length) => {
+    const cancel = vi.fn(),
+      pull = vi.fn(),
+      fulfill = vi.fn()
+    const result = new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+      headers: length ? { 'content-length': length } : {}
+    })
+    expect(await new HostedApplicationResponses().fulfill({ fulfill }, result)).toBe(false)
+    expect(pull).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(fulfill).toHaveBeenCalledExactlyOnceWith({ status: 413, body: '' })
+  }
+)
+
+it('limits actual bytes even if the application response understates its length', async () => {
+  const fulfill = vi.fn()
+  const response = new Response('abc', { headers: { 'content-length': '2' } })
+  expect(await new HostedApplicationResponses().fulfill({ fulfill }, response)).toBe(false)
+  expect(fulfill).toHaveBeenCalledExactlyOnceWith({ status: 413, body: '' })
+})
+
+it('reserves application bytes through fulfillment, releasing them even on failure, and passes HEAD and byte ranges through', async () => {
+  const responses = new HostedApplicationResponses(3)
+  const headers = { 'content-length': '3', 'content-range': 'bytes 1-3/100' }
+  const range = (): Response => new Response(Buffer.from('abc'), { status: 206, headers })
+  const gate = Promise.withResolvers<void>()
+  const blocked = { fulfill: vi.fn(() => gate.promise) }
+  const first = responses.fulfill(blocked, range())
+  const second = responses.fulfill(blocked, range())
+  await vi.waitFor(() => expect(blocked.fulfill).toHaveBeenCalledTimes(2))
+  const fulfill = vi.fn()
+  expect(await responses.fulfill({ fulfill }, range())).toBe(false)
+  expect(
+    await responses.fulfill(
+      { fulfill },
+      new Response(null, { headers: { 'content-length': '100' } })
+    )
+  ).toBe(true)
+  expect(fulfill).toHaveBeenLastCalledWith({ status: 200, headers: { 'content-length': '100' } })
+  gate.reject(new Error('page closed'))
+  await expect(Promise.all([first, second])).rejects.toThrow('page closed')
+  expect(await responses.fulfill({ fulfill }, range())).toBe(true)
+  expect(fulfill).toHaveBeenLastCalledWith({ status: 206, headers, body: Buffer.from('abc') })
 })

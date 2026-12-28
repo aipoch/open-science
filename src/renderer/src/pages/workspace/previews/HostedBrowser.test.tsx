@@ -144,3 +144,11 @@ it('ignores blank searches and clears failed results when closing Find', () => {
   fireEvent.keyDown(find(), { key: 'Escape' })
   expect(document.activeElement).toBe(document.querySelector('textarea'))
 })
+
+it('shows a dismissible warning when a hosted application resource exceeds the limit', () => {
+  const { socket } = mount()
+  act(() => socket.event({ type: 'resource-too-large' }))
+  expect(screen.getByRole('alert').textContent).toContain('File too large to preview')
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('alert')).toBeNull()
+})

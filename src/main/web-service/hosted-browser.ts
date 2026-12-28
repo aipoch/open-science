@@ -4,7 +4,7 @@ import { HostedMaintenance, clearSiteStorage, hostedOrigin } from './hosted-main
 import { HostedNavigation } from './hosted-navigation'
 import { parseDataRequest } from '../browser-data'
 import { randomUUID } from 'node:crypto'
-import type { CDPSession, FileChooser, Page } from 'playwright-core'
+import type { CDPSession, FileChooser, Page, Route } from 'playwright-core'
 import { WebSocket } from 'ws'
 import {
   browserCommand as command,
@@ -40,6 +40,7 @@ type Tab = {
   visible: boolean
   origin?: string
   stopped: boolean
+  pendingPopup?: string
   child?: boolean
   background?: boolean
 }
@@ -134,9 +135,54 @@ async function captureMedia(cdp: CDPSession, tab: Tab): Promise<void> {
   })
 }
 
+// Playwright requires a complete body. Account for concurrent requests until
+// fulfill finishes, including the time Playwright spends serializing the bytes.
+export class HostedApplicationResponses {
+  private pending = 0
+  constructor(private readonly limit = 64 * 1024 * 1024) {}
+  async fulfill(route: Pick<Route, 'fulfill'>, result: Response): Promise<boolean> {
+    const options = { status: result.status, headers: Object.fromEntries(result.headers) }
+    if (!result.body) {
+      await route.fulfill(options)
+      return true
+    }
+    const length = result.headers.get('content-length')
+    const size = Number(length)
+    if (
+      !length ||
+      !/^\d+$/.test(length) ||
+      size > this.limit ||
+      this.pending + size > 2 * this.limit
+    ) {
+      await result.body.cancel()
+      await route.fulfill({ status: 413, body: '' })
+      return false
+    }
+    this.pending += size
+    try {
+      const body = Buffer.alloc(size)
+      let offset = 0
+      for await (const chunk of result.body) {
+        if (chunk.byteLength > size - offset) {
+          await route.fulfill({ status: 413, body: '' })
+          return false
+        }
+        body.set(chunk, offset)
+        offset += chunk.byteLength
+      }
+      if (offset !== size) throw new Error('Incomplete application response')
+      await route.fulfill({ ...options, body })
+      return true
+    } finally {
+      this.pending -= size
+    }
+  }
+}
+
 // Sessions are owned by the authenticated principal. A random per-window client and
 // per-tab id allow reconnect, never cross-window control or general CDP access.
 export class HostedBrowsers {
+  private readonly responses = new HostedApplicationResponses()
   private readonly profiles: HostedProfiles
   private readonly maintenance: HostedMaintenance
   private readonly tabs = new Map<string, Tab>()
@@ -252,7 +298,11 @@ export class HostedBrowsers {
         if (input.resourceId && !resource) return reject()
         tab = this.tabs.get(key)
         if (tab) {
-          if (tab.resource !== resource || tab.child !== input.child || connected(tab.link))
+          if (
+            tab.child !== input.child ||
+            (!tab.child && tab.resource !== resource) ||
+            connected(tab.link)
+          )
             return reject()
           clearTimeout(tab.timer)
           tab.link = link
@@ -260,6 +310,11 @@ export class HostedBrowsers {
           queue = tab.ready
             .then(async () => {
               await existing.page?.setViewportSize({ width: input.width, height: input.height })
+              // Only replay the inert GET once, after the child can receive errors.
+              const pendingPopup = existing.pendingPopup
+              existing.pendingPopup = undefined
+              if (pendingPopup && existing.page?.url() === pendingPopup)
+                await existing.page.reload({ waitUntil: 'commit' })
               await this.history(existing)
               if (existing.visible) await this.cast(existing, false)
               if (input.visible ?? true) await this.cast(existing, true)
@@ -397,7 +452,10 @@ export class HostedBrowsers {
       }
       const id = randomUUID()
       const key = JSON.stringify([tab.principal, tab.client, id])
+      const local = tab.origin && child.url().startsWith(tab.origin + '/')
       const pageTab: Tab = {
+        resource: local || child.url() === 'about:blank' ? tab.resource : undefined,
+        pendingPopup: local ? child.url() : undefined,
         key,
         principal: tab.principal,
         profile: tab.profile,
@@ -415,7 +473,7 @@ export class HostedBrowsers {
           emit(tab, {
             type: 'new-tab',
             child: id,
-            url: browserAddress(child.url())?.href ?? '',
+            url: local ? '' : (browserAddress(child.url())?.href ?? ''),
             background: !!tab.background
           })
         })
@@ -482,10 +540,6 @@ export class HostedBrowsers {
         })
         .finally(() => download.delete().catch(() => {}))
     })
-    if (tab.child) {
-      await tab.navigation.adopt(page)
-      return
-    }
     const document = tab.resource
     let url = input.url
     if (document) {
@@ -538,11 +592,9 @@ export class HostedBrowsers {
             )
             if (result.status === 404)
               emit(tab, { type: 'missing-resource', path: new URL(target).pathname.slice(1, 4097) })
-            return await route.fulfill({
-              status: result.status,
-              headers: Object.fromEntries(result.headers),
-              body: Buffer.from(await result.arrayBuffer())
-            })
+            if (!(await this.responses.fulfill(route, result)))
+              emit(tab, { type: 'resource-too-large' })
+            return
           } catch {
             return route.abort()
           }
@@ -553,11 +605,16 @@ export class HostedBrowsers {
           request.method() === 'GET' &&
           browserAddress(target)
         ) {
-          emit(tab, { type: 'open-web', url: target })
+          if (tab.child) emit(tab, { type: 'new-tab', url: target, background: false })
+          else emit(tab, { type: 'open-web', url: target })
           return route.abort('aborted')
         }
         await route.continue()
       })
+    }
+    if (tab.child) {
+      if (!tab.pendingPopup) await tab.navigation.adopt(page)
+      return
     }
     void page
       .goto(url!, { waitUntil: 'commit', timeout: 20000 })
