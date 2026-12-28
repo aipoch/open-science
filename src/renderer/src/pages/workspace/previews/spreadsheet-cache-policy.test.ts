@@ -655,9 +655,31 @@ describe('spreadsheet chart fidelity', () => {
     expect(indexes.length).toBeLessThanOrEqual(100)
     expect(indexes).toContain(5_000)
 
+    const segmentedMissing = Array.from({ length: 200 }, (_, index) =>
+      index % 10 === 0 ? Number.NaN : index
+    )
+    const segmentedIndexes = extremaPointIndexes(segmentedMissing, 100)
+    expect(
+      Array.from({ length: 20 }, (_, index) => index * 10).every((index) =>
+        segmentedIndexes.includes(index)
+      )
+    ).toBe(true)
+
     const denseMissing = Array.from({ length: 10_000 }, (_, index) =>
       index % 3 === 0 ? Number.NaN : index
     )
-    expect(extremaPointIndexes(denseMissing, 100).length).toBeLessThanOrEqual(100)
+    const denseIndexes = extremaPointIndexes(denseMissing, 100)
+    expect(denseIndexes.length).toBeLessThanOrEqual(100)
+    let previousFinite: number | undefined
+    for (const index of denseIndexes) {
+      if (!Number.isFinite(denseMissing[index])) {
+        previousFinite = undefined
+        continue
+      }
+      if (previousFinite !== undefined) {
+        expect(denseMissing.slice(previousFinite + 1, index).every(Number.isFinite)).toBe(true)
+      }
+      previousFinite = index
+    }
   })
 })

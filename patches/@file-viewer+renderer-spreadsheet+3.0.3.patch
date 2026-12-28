@@ -886,7 +886,7 @@ index 02d3607..4716acd 100644
      if (chart.categoryAxisTitle && chart.type !== 'pie' && chart.type !== 'doughnut') {
          svg.appendChild(svgText(documentRef, chart.categoryAxisTitle, plot.left + plot.width / 2, 324, {
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
-index d22dea2..f6fdaa5 100644
+index d22dea2..8e83201 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
 @@ -1,18 +1,37 @@
@@ -938,7 +938,7 @@ index d22dea2..f6fdaa5 100644
              if (values[index] < values[minIndex]) {
                  minIndex = index;
              }
-@@ -27,6 +46,58 @@ export const extremaPointIndexes = (values, maxPoints) => {
+@@ -27,6 +46,84 @@ export const extremaPointIndexes = (values, maxPoints) => {
              result.push(maxIndex, minIndex);
          }
      }
@@ -974,30 +974,56 @@ index d22dea2..f6fdaa5 100644
 +    if (rangeStart < values.length) {
 +        finiteRanges.push([rangeStart, values.length]);
 +    }
-+    const gapBudget = Math.min(gapIndexes.length, Math.max(1, Math.floor(pointLimit / 4)));
-+    const selectedGaps = evenlySpaced(gapIndexes, gapBudget);
 +    if (!finiteRanges.length) {
-+        return selectedGaps;
++        return evenlySpaced(gapIndexes, pointLimit);
 +    }
-+    const finiteBudget = pointLimit - selectedGaps.length;
-+    if (finiteBudget <= 0) {
-+        return selectedGaps;
++
++    const sampleRanges = (ranges, budget) => {
++        if (budget <= 0 || !ranges.length) {
++            return [];
++        }
++        const rangeCount = Math.min(ranges.length, Math.floor(budget));
++        const selectedRangeIndexes = evenlySpaced(ranges.map((_, index) => index), rangeCount);
++        const selectedRanges = selectedRangeIndexes.map((index) => ranges[index]);
++        const finiteCount = selectedRanges.reduce((total, [start, end]) => total + end - start, 0);
++        const result = [];
++        let remainingBudget = budget;
++        selectedRanges.forEach(([start, end], rangeIndex) => {
++            const remainingRanges = selectedRanges.length - rangeIndex - 1;
++            const minimumForRemaining = remainingRanges;
++            const desired = Math.max(1, Math.round((budget * (end - start)) / finiteCount));
++            const allocation = Math.min(end - start, desired, Math.max(1, remainingBudget - minimumForRemaining));
++            result.push(...sampleRangeIndexes(values, start, end, allocation));
++            remainingBudget -= allocation;
++        });
++        return result;
 +    }
-+    const selectedRangeIndexes = evenlySpaced(finiteRanges.map((_, index) => index), Math.min(finiteRanges.length, finiteBudget));
-+    const selectedRanges = selectedRangeIndexes.map((index) => finiteRanges[index]);
-+    const finiteCount = selectedRanges.reduce((total, [start, end]) => total + end - start, 0);
-+    const result = [];
-+    let remainingBudget = finiteBudget;
-+    selectedRanges.forEach(([start, end], rangeIndex) => {
-+        const remainingRanges = selectedRanges.length - rangeIndex - 1;
-+        const minimumForRemaining = remainingRanges;
-+        const desired = Math.max(1, Math.round((finiteBudget * (end - start)) / finiteCount));
-+        const allocation = Math.min(end - start, desired, Math.max(1, remainingBudget - minimumForRemaining));
-+        result.push(...sampleRangeIndexes(values, start, end, allocation));
-+        remainingBudget -= allocation;
++
++    if (gapIndexes.length <= pointLimit) {
++        const selectedFinite = sampleRanges(finiteRanges, pointLimit - gapIndexes.length);
++        return Array.from(new Set([...selectedFinite, ...gapIndexes])).sort((left, right) => left - right);
++    }
++
++    const rangeGaps = finiteRanges.slice(0, -1).map(([, end]) => end);
++    const maxBlockLength = Math.max(1, Math.floor((pointLimit + 1) / 2));
++    let blockStart = 0;
++    let blockLength = Math.min(finiteRanges.length, maxBlockLength);
++    let blockScore = -1;
++    const rangePrefixLengths = [0];
++    finiteRanges.forEach(([start, end], index) => {
++        rangePrefixLengths[index + 1] = rangePrefixLengths[index] + end - start;
 +    });
-+    result.push(...selectedGaps);
-+    return Array.from(new Set(result)).sort((left, right) => left - right).slice(0, pointLimit);
++    for (let start = 0; start + blockLength <= finiteRanges.length; start += 1) {
++        const score = rangePrefixLengths[start + blockLength] - rangePrefixLengths[start];
++        if (score > blockScore) {
++            blockStart = start;
++            blockScore = score;
++        }
++    }
++    const selectedRanges = finiteRanges.slice(blockStart, blockStart + blockLength);
++    const selectedGaps = rangeGaps.slice(blockStart, blockStart + blockLength - 1);
++    const selectedFinite = sampleRanges(selectedRanges, pointLimit - selectedGaps.length);
++    return Array.from(new Set([...selectedFinite, ...selectedGaps])).sort((left, right) => left - right).slice(0, pointLimit);
  };
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
 index e9f2179..2c1d264 100644
