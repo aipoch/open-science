@@ -575,8 +575,12 @@ it(
       await writeFile(file, 'overwritten')
       await sweep()
       expect(await readFile(join(pool, pinned), 'utf8')).toBe('long-running input')
+      // A fresh orphan must neither block cleanup of an older one nor be removed with it.
+      const fresh = join(pool, 'sha256-' + createHash('sha256').update('fresh').digest('hex'))
+      await writeFile(fresh, 'fresh')
       await call(other, activeId, 'cleanup')
       await expect(stat(join(pool, pinned))).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(readFile(fresh, 'utf8')).resolves.toBe('fresh')
       await call(a, 'settling', 'begin', { poolAddressed: true })
       const { fileEvidence: published } = await call(a, 'settling', 'persist')
       const interrupt = join(project, 'interrupt-settlement.cjs')

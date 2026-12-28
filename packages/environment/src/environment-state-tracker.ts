@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -152,6 +153,8 @@ type EnvironmentCaptureResult<ExecutionContext = unknown> = {
 
 type EnvironmentStateTrackerOptions = {
   dataRoot: string
+  /** Optional cache hint for a newly written run manifest. Recheck the path before reuse. */
+  onRunManifestWritten?: (checksum: string, info: BigIntStats, contents: string) => void
   inspectInstalled?: (target: EnvironmentCaptureTarget) => Promise<InstalledEnvironmentInventory>
   captureFingerprint?: (target: EnvironmentCaptureTarget) => Promise<string | undefined>
   execFile?: EnvironmentExecFile
@@ -1109,6 +1112,9 @@ class EnvironmentStateTracker {
   private readonly targetQueues = new Map<string, Promise<void>>()
   private readonly environmentLockCapture = new EnvironmentLockCaptureOwner()
   private readonly fingerprintObserver = new EnvironmentFingerprintObserver()
+  private readonly inventoryFiles: Partial<
+    Record<'binding' | 'inventory', { path: string; info: BigIntStats; text: string }>
+  > = {}
 
   constructor(private readonly options: EnvironmentStateTrackerOptions) {
     this.platform = options.platform ?? process.platform
@@ -1376,7 +1382,7 @@ class EnvironmentStateTracker {
       const checksum = sha256(serialized)
       const storagePath = join(this.manifestDirectory(), `${checksum}.json`)
       try {
-        await this.writeImmutable(storagePath, serialized)
+        await this.writeImmutable(storagePath, serialized, checksum)
       } catch (error) {
         throw new EnvironmentManifestPublicationError(error)
       }
@@ -1878,13 +1884,50 @@ class EnvironmentStateTracker {
     await rm(this.operationPath(target, operationId), { force: true })
   }
 
+  // Keep only the last small file of each kind. Parse afresh because callers
+  // mutate bindings and may expose inventory entries to other owners.
+  private async readInventoryText(kind: 'binding' | 'inventory', path: string): Promise<string> {
+    if (this.platform === 'win32' || process.platform === 'win32') return readFile(path, 'utf8')
+    const cached = this.inventoryFiles[kind]
+    if (cached?.path === path) {
+      const current = await stat(path, { bigint: true })
+      const { info } = cached
+      if (
+        current.dev === info.dev &&
+        current.ino === info.ino &&
+        current.size === info.size &&
+        current.mtimeNs === info.mtimeNs &&
+        current.ctimeNs === info.ctimeNs
+      )
+        return cached.text
+    }
+
+    // Take the version from the same handle as the bytes, even across a rename.
+    const file = await open(path, 'r')
+    try {
+      const info = await file.stat({ bigint: true })
+      const text = await file.readFile('utf8')
+      if (
+        info.isFile() &&
+        info.ino !== 0n &&
+        info.ctimeNs % 1_000_000n !== 0n &&
+        info.size <= MAX_ENVIRONMENT_BINDING_BYTES &&
+        info.size === BigInt(Buffer.byteLength(text))
+      )
+        this.inventoryFiles[kind] = { path, info, text }
+      return text
+    } finally {
+      await file.close()
+    }
+  }
+
   private async readInventory(
     target: EnvironmentCaptureTarget,
     checksum: string
   ): Promise<StoredInventory> {
-    const serialized = await readFile(
-      join(this.targetDirectory(target), 'inventories', `${checksum}.json`),
-      'utf8'
+    const serialized = await this.readInventoryText(
+      'inventory',
+      join(this.targetDirectory(target), 'inventories', `${checksum}.json`)
     )
     if (sha256(serialized) !== checksum) throw new Error('Environment inventory checksum mismatch.')
     return JSON.parse(serialized) as StoredInventory
@@ -1895,7 +1938,7 @@ class EnvironmentStateTracker {
   ): Promise<EnvironmentInventoryBindingCache> {
     try {
       const parsed = JSON.parse(
-        await readFile(join(this.targetDirectory(target), 'binding.json'), 'utf8')
+        await this.readInventoryText('binding', join(this.targetDirectory(target), 'binding.json'))
       ) as EnvironmentInventoryBindingCache
       if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.operationLog)) {
         throw new Error('Invalid environment inventory binding cache.')
@@ -1937,9 +1980,10 @@ class EnvironmentStateTracker {
     const temporary = `${path}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(cache, null, 2)}\n`, 'utf8')
     await rename(temporary, path)
+    if (this.inventoryFiles.binding?.path === path) delete this.inventoryFiles.binding
   }
 
-  private async writeImmutable(path: string, content: string): Promise<void> {
+  private async writeImmutable(path: string, content: string, runChecksum?: string): Promise<void> {
     try {
       const existing = await readFile(path, 'utf8')
       if (existing !== content) throw new Error('Immutable environment manifest conflict.')
@@ -1954,10 +1998,42 @@ class EnvironmentStateTracker {
         throw error
       }
     }
-    await mkdir(dirname(path), { recursive: true })
-    const temporary = `${path}.${process.pid}.tmp`
-    await writeFile(temporary, content, 'utf8')
-    await rename(temporary, path)
+    const notify = this.options.onRunManifestWritten
+    if (!runChecksum || !notify || this.platform === 'win32' || process.platform === 'win32') {
+      await mkdir(dirname(path), { recursive: true })
+      const temporary = `${path}.${process.pid}.tmp`
+      await writeFile(temporary, content, 'utf8')
+      await rename(temporary, path)
+      return
+    }
+
+    const temporary = `${path}.${process.pid}-${randomUUID()}.tmp`
+    const file = await open(temporary, 'wx').catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      await mkdir(dirname(path), { recursive: true })
+      return open(temporary, 'wx')
+    })
+    let published = false
+    try {
+      await file.writeFile(content, 'utf8')
+      const written = await file.stat({ bigint: true }).catch(() => undefined)
+      await rename(temporary, path)
+      published = true
+      // Rename may change ctime. Observe the published version on our own
+      // handle, never on a path that another writer could have replaced.
+      if (!written) return
+      try {
+        const info = await file.stat({ bigint: true })
+        if (written.mtimeNs === info.mtimeNs && written.size === info.size) {
+          notify(runChecksum, info, content)
+        }
+      } catch {
+        // The manifest is already published. A cache miss falls back to verification on disk.
+      }
+    } finally {
+      if (!published) await rm(temporary, { force: true }).catch(() => undefined)
+      await file.close()
+    }
   }
 
   private async serializeTarget<Result>(

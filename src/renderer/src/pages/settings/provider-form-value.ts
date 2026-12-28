@@ -76,10 +76,9 @@ export type ProviderFormValue = {
   contextWindow: string
   maxInputTokens: string
   maxOutputTokens: string
-  // Which chat API a custom gateway speaks; drives which agent frameworks can use it. Defaults to
-  // 'anthropic'. A custom provider serves exactly one endpoint (official providers take theirs from
-  // the registry); it is stored as the single-entry apiEndpoints array.
+  // New gateways use one format. Keep legacy endpoint lists intact during unrelated edits.
   apiEndpoint: ModelProtocol
+  originalEndpoints?: readonly ModelProtocol[]
   // Form-only state: protects any user-edited onboarding draft when the step remounts or the active
   // framework changes. It is intentionally omitted from the persisted provider request.
   providerFormTouched: boolean
@@ -177,7 +176,7 @@ export const providerFormTokenLimits = (value: ProviderFormValue): ProviderFormT
 }
 
 export const providerFormLocalModels = (value: ProviderFormValue): ProviderDraft['localModels'] =>
-  value.type === 'custom' && value.localPresetId
+  value.type === 'custom' && (value.localPresetId || value.localModels)
     ? providerModelsFromForm(value.localModels ?? [])
     : undefined
 
@@ -185,7 +184,7 @@ export const providerFormManualModels = (value: ProviderFormValue): ProviderDraf
   value.manualModels && providerModelsFromForm(value.manualModels)
 
 export const providerFormModel = (value: ProviderFormValue): string => {
-  const rows = value.manualModels ?? (value.localPresetId ? (value.localModels ?? []) : undefined)
+  const rows = value.manualModels ?? value.localModels ?? (value.localPresetId ? [] : undefined)
   if (!rows) return value.model
   return (
     selectConfiguredModelId(
@@ -292,6 +291,9 @@ export const providerFormApiEndpoints = (value: ProviderFormValue): ModelProtoco
     )
   }
   if (value.type === 'xai-subscription') return ['messages', 'chat-completions', 'responses']
+  // A name-only edit must not narrow a legacy gateway to its first protocol.
+  if (value.type === 'custom' && value.originalEndpoints?.[0] === value.apiEndpoint)
+    return [...value.originalEndpoints]
   return [value.apiEndpoint]
 }
 
@@ -415,7 +417,7 @@ export const getProviderFormErrors = (
   } = {}
 ): ProviderFormErrors => {
   const errors: ProviderFormErrors = {}
-  const rows = value.manualModels ?? (value.localPresetId ? (value.localModels ?? []) : undefined)
+  const rows = value.manualModels ?? value.localModels ?? (value.localPresetId ? [] : undefined)
   if (value.type === 'official' && value.vendorId === 'cloudflare-ai-gateway') {
     const cloudflare = value.cloudflare ?? DEFAULT_CLOUDFLARE_GATEWAY
     if (!validCloudflareAccountId(cloudflare.accountId))
@@ -655,6 +657,7 @@ export const providerKindPatch = (
     cloudflare: undefined,
     cloudflareModelDrafts: undefined,
     manualConnection: undefined,
+    originalEndpoints: undefined,
     localPresetId: undefined,
     localModels: undefined,
     syncedLocalModels: undefined,

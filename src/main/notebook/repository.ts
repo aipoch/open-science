@@ -22,7 +22,7 @@ import { indexInlineRuns, readInlineRunBatch, type InlineRunSlot } from './inlin
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
-import type { Dirent } from 'node:fs'
+import type { BigIntStats, Dirent } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import type {
@@ -56,6 +56,7 @@ import {
   recoverDurableJsonDirectory,
   writeDurableJsonFile
 } from '@aipoch/durable-files'
+import { canReuseFileDigest, canTrackFileDigest } from '../bounded-file-io'
 import { decodeVersionedJson } from '../storage/versioned-json-decoder'
 import {
   decodeRunDocumentDataPaths,
@@ -74,10 +75,10 @@ import { ensureNotebookInputRoot } from './input-staging'
 
 const RECORDS_DIRECTORY = '.run-records'
 const INLINE_BYTES = 64 * 1024
-// Batch lifecycle transitions once rewriting the manifest costs at least four full hot slots.
-const MIN_BATCHED_MANIFEST_BYTES = 4 * PENDING_RUN_BYTES
 const ENVIRONMENT_MANIFEST_DIRECTORY = 'runtime/provenance/environment-manifests'
 const MAX_ENVIRONMENT_MANIFEST_BYTES = 32 * 1024 * 1024
+const MAX_CACHED_ENVIRONMENT_BYTES = 1024 * 1024
+const MAX_CACHED_ENVIRONMENT_MANIFESTS = 16
 const digestPattern = /^[a-f0-9]{64}$/
 const environmentManifestStorageKeyPattern = new RegExp(
   `^${ENVIRONMENT_MANIFEST_DIRECTORY}/[a-f0-9]{64}\\.json$`,
@@ -109,31 +110,6 @@ const withoutEnvironmentManifest = (run: NotebookRunRecord): NotebookRunRecord =
   const copy = { ...run }
   delete copy.environmentManifest
   return copy
-}
-
-const readEnvironmentManifest = async (
-  storageRoot: string,
-  checksum: string
-): Promise<NotebookEnvironmentManifest | undefined> => {
-  if (!digestPattern.test(checksum)) return undefined
-  const path = environmentManifestPath(storageRoot, checksum)
-  try {
-    const info = await lstat(path)
-    if (!info.isFile() || info.isSymbolicLink()) return undefined
-    const contents = await readFileWithinLimit(path, MAX_ENVIRONMENT_MANIFEST_BYTES)
-    if (digest(contents) !== checksum) return undefined
-    const value: unknown = JSON.parse(contents)
-    if (
-      !isRecord(value) ||
-      value.schemaVersion !== 1 ||
-      value.captureKind !== 'completed-run' ||
-      !Array.isArray(value.packages)
-    )
-      return undefined
-    return value as NotebookEnvironmentManifest
-  } catch {
-    return undefined
-  }
 }
 
 type RecordReadScope = {
@@ -1209,6 +1185,8 @@ class NotebookRunRepository {
   private readonly recoveringLane = new AsyncLocalStorage<string>()
   private readonly observedDeleted = new Set<string>()
   private readonly coldCounts = new WeakMap<NotebookRunDocument, number>()
+  private readonly environmentManifests = new Map<string, { info: BigIntStats; contents: string }>()
+  private environmentManifestBytes = 0
   private readonly publishedEnvironmentManifests = new Set<string>()
   private readonly documentCache = new Map<
     string,
@@ -1502,19 +1480,31 @@ class NotebookRunRepository {
   async readAnalysisRuns(
     projectId: string,
     sessionId: string,
-    options: ReadSessionRunsOptions = {}
+    options: ReadSessionRunsOptions & {
+      deferEnvironmentManifest?: (
+        run: NotebookRunRecord,
+        load: () => Promise<NotebookRunRecord>
+      ) => void
+    } = {}
   ): Promise<NotebookRunRecord[]> {
     const cached = await this.cachedHistory(projectId, sessionId)
     const lanes = cached
       ? cached.documents.map((doc) => doc.runs)
       : await this.readSessionLaneValues(projectId, sessionId, (lane) =>
-          this.readLaneAnalysisRuns(projectId, sessionId, lane)
+          this.loadLaneAnalysisRuns(projectId, sessionId, lane)
         )
     const runs = lanes
       .flat()
       .sort((a, b) => a.startedAt - b.startedAt || a.runId.localeCompare(b.runId))
     if (!options.includeEnvironmentManifests) return runs
-    return Promise.all(runs.map(this.environmentManifestReader()))
+    const hydrate = this.environmentManifestReader()
+    if (!options.deferEnvironmentManifest) return Promise.all(runs.map(hydrate))
+    for (const run of runs) {
+      if (!run.environmentManifest && environmentManifestChecksumForRun(run)) {
+        options.deferEnvironmentManifest(run, () => hydrate(run))
+      }
+    }
+    return runs
   }
 
   private async readCompactMetadata(path: string): Promise<NotebookRunDocument | undefined> {
@@ -1545,6 +1535,14 @@ class NotebookRunRepository {
 
   // One physical lane in manifest order. A corrupt history must reach the admission caller.
   async readLaneAnalysisRuns(
+    projectId: string,
+    sessionId: string,
+    lane?: NotebookLaneIdentity
+  ): Promise<NotebookRunRecord[]> {
+    return this.loadLaneAnalysisRuns(projectId, sessionId, lane)
+  }
+
+  private async loadLaneAnalysisRuns(
     projectId: string,
     sessionId: string,
     lane?: NotebookLaneIdentity
@@ -1651,6 +1649,12 @@ class NotebookRunRepository {
     return rows.sort((a, b) => a.startedAt - b.startedAt || a.runId.localeCompare(b.runId))
   }
 
+  // A caller holding a completed run can load its content-addressed manifest
+  // without enumerating the session's lanes or indexing the history again.
+  hydrateRunEnvironment(run: NotebookRunRecord): Promise<NotebookRunRecord> {
+    return this.environmentManifestReader()(run)
+  }
+
   async readSessionRun(
     projectId: string,
     sessionId: string,
@@ -1659,8 +1663,7 @@ class NotebookRunRepository {
     for (const document of await this.readSessionDocuments(projectId, sessionId)) {
       const run = this.runIndex(document).byId.get(runId)
       if (!run) continue
-      const hydrated = await this.withEnvironmentManifests(document, [run])
-      return hydrated.runs[0]
+      return this.hydrateRunEnvironment(run)
     }
     return undefined
   }
@@ -2082,8 +2085,7 @@ class NotebookRunRepository {
       this.assertLaneWritable(
         getNotebookRunJsonPath(this.storageRoot, request.projectId, request.sessionId, request.lane)
       )
-      await mkdir(dirname(factPath), { recursive: true })
-      await writeDurableJsonFile(factPath, `${JSON.stringify(fact, null, 2)}\n`)
+      await writeDurableJsonFile(factPath, `${JSON.stringify(fact)}\n`)
     })
     const result = await this.transitionRun(request)
     if (!result.transitioned && result.run.status === 'running') {
@@ -2512,6 +2514,69 @@ class NotebookRunRepository {
     return documents
   }
 
+  // Only accept text hashed by the writer or verified against the checksum here.
+  rememberEnvironmentManifest(checksum: string, info: BigIntStats, contents: string): void {
+    if (
+      !canTrackFileDigest(info) ||
+      info.size > MAX_CACHED_ENVIRONMENT_BYTES ||
+      info.size !== BigInt(Buffer.byteLength(contents))
+    )
+      return
+
+    // Keep verified text within one shared budget when switching producers.
+    // Each caller still parses its own mutable package list.
+    const cache = this.environmentManifests
+    const prior = cache.get(checksum)
+    if (prior) {
+      cache.delete(checksum)
+      this.environmentManifestBytes -= Number(prior.info.size)
+    }
+    cache.set(checksum, { info, contents })
+    this.environmentManifestBytes += Number(info.size)
+    for (const [key, entry] of cache) {
+      if (
+        cache.size <= MAX_CACHED_ENVIRONMENT_MANIFESTS &&
+        this.environmentManifestBytes <= MAX_CACHED_ENVIRONMENT_BYTES
+      )
+        break
+      cache.delete(key)
+      this.environmentManifestBytes -= Number(entry.info.size)
+    }
+  }
+
+  private async readEnvironmentManifest(
+    checksum: string
+  ): Promise<NotebookEnvironmentManifest | undefined> {
+    if (!digestPattern.test(checksum)) return undefined
+    const path = environmentManifestPath(this.storageRoot, checksum)
+    try {
+      const info = await lstat(path, { bigint: true })
+      if (!info.isFile()) return undefined
+      const cached = this.environmentManifests.get(checksum)
+      let contents: string
+      if (cached && canReuseFileDigest(cached.info, info)) {
+        this.environmentManifests.delete(checksum)
+        this.environmentManifests.set(checksum, cached)
+        contents = cached.contents
+      } else {
+        contents = await readFileWithinLimit(path, MAX_ENVIRONMENT_MANIFEST_BYTES)
+        if (digest(contents) !== checksum) return undefined
+        this.rememberEnvironmentManifest(checksum, info, contents)
+      }
+      const value: unknown = JSON.parse(contents)
+      if (
+        !isRecord(value) ||
+        value.schemaVersion !== 1 ||
+        value.captureKind !== 'completed-run' ||
+        !Array.isArray(value.packages)
+      )
+        return undefined
+      return value as NotebookEnvironmentManifest
+    } catch {
+      return undefined
+    }
+  }
+
   private async withEnvironmentManifests(
     document: NotebookRunDocument,
     runs: readonly NotebookRunRecord[] = document.runs,
@@ -2532,7 +2597,7 @@ class NotebookRunRepository {
       const checksum = environmentManifestChecksumForRun(run)
       if (!checksum) return run
       const pending = manifests.get(checksum)
-      const loading = pending ?? readEnvironmentManifest(this.storageRoot, checksum)
+      const loading = pending ?? this.readEnvironmentManifest(checksum)
       if (!pending) manifests.set(checksum, loading)
       const manifest = await loading
       // Runs returned to callers keep independently mutable evidence.
@@ -3119,10 +3184,11 @@ class NotebookRunRepository {
     const view = this.pendingViews.get(path)
     const compact = view?.document === previous ? view : undefined
     const cache = this.documentCache.get(path)
+    // Keep rewriting small histories until the manifest exceeds the largest inline slot.
     if (
       !compact &&
       (cache?.document !== previous ||
-        cache.size < MIN_BATCHED_MANIFEST_BYTES ||
+        cache.size <= PENDING_RUN_BYTES ||
         cache.weight + PENDING_RUN_BYTES > MAX_DOCUMENT_CACHE_BYTES)
     )
       return false
@@ -3562,10 +3628,14 @@ class NotebookRunRepository {
       Array.from(manifests, async ([checksum, serialized]) => {
         const path = environmentManifestPath(this.storageRoot, checksum)
         try {
-          const existing = await readFile(path, 'utf8')
+          const info = await lstat(path, { bigint: true })
+          const cached = this.environmentManifests.get(checksum)
+          const reusable = cached && canReuseFileDigest(cached.info, info)
+          const existing = reusable ? cached.contents : await readFile(path, 'utf8')
           if (existing !== serialized) {
             throw new Error(`Notebook Environment manifest conflict: ${checksum}`)
           }
+          if (!reusable) this.rememberEnvironmentManifest(checksum, info, existing)
         } catch (error) {
           if (!isMissingFileError(error)) throw error
           await writeDurableJsonFile(path, serialized)
@@ -3628,7 +3698,7 @@ class NotebookRunRepository {
       version: runs.some(isNotebookRunReference) ? 2 : 1,
       runs
     }
-    const manifestJson = `${JSON.stringify(encoded, null, 2)}\n`
+    const manifestJson = `${JSON.stringify(encoded)}\n`
     await writeDurableJsonFile(filePath, manifestJson)
     await clearPendingRuns(filePath)
     if (!pendingLanes.get(filePath)?.recoveryError) pendingLanes.delete(filePath)

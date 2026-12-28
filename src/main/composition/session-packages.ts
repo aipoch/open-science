@@ -245,7 +245,19 @@ export async function composeSessionPackages({
       name: 'session-package',
       capability: service,
       dispose: async () => {
-        await Promise.all([service.close(), sessionPackageDesktopLifecycle.close()])
+        const errors: unknown[] = []
+        try {
+          await sessionPackageDesktopLifecycle.close()
+        } catch (error) {
+          errors.push(error)
+        }
+        try {
+          await service.close()
+        } catch (error) {
+          errors.push(error)
+        }
+        if (errors.length === 1) throw errors[0]
+        if (errors.length > 1) throw new AggregateError(errors, 'Session package disposal failed.')
       }
     }
   })

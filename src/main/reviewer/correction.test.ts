@@ -24,7 +24,12 @@ import { createProjectDbClient, migrateApplicationDatabase } from '../projects/p
 import { runReview } from './orchestrator'
 import { callSubmitFindingsAfterReadingEvidence as callSubmitFindings } from './reviewer-mcp-test-client'
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import { createLinearConversationGraph } from '../../shared/conversation-graph'
+import { ReviewerCorrectionOwner } from './correction'
+import { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
+import {
+  createLinearConversationGraph,
+  getActiveConversationContext
+} from '../../shared/conversation-graph'
 
 // ---------------------------------------------------------------------------
 // FakeAgentProcess — re-used from orchestrator.test.ts
@@ -231,6 +236,102 @@ afterEach(async () => {
 })
 
 describe('single-round auditor correction', () => {
+  it.each([
+    'replacement',
+    'pending',
+    'agentFrameId',
+    'messageBranchId',
+    'runtimeSegmentId'
+  ] as const)(
+    'validates the reviewed path and replays history before accepting a correction (%s)',
+    async (scenario) => {
+      const process = new FakeAgentProcess()
+      let session = makeSession()
+      const state = startFakeAgent(process, {
+        mainSessionId: session.id,
+        reviewerSessionId: 'reviewer'
+      })
+      session.conversationGraph = createLinearConversationGraph({
+        sessionId: session.id,
+        messages: session.messages,
+        frameworkId: 'claude-code',
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt
+      })
+      if (scenario === 'pending') session.pendingHistoryReplay = { kind: 'all' }
+      const context = getActiveConversationContext(session.conversationGraph, 'msg-1')
+      const runtimeSessions = new RuntimeSessionOwner({
+        loadSession: async () => structuredClone(session),
+        mutateSession: async (_scope, mutate) => {
+          session = { ...mutate(structuredClone(session)), runtimeTranscriptOwner: 'main' }
+          return session
+        },
+        finalizeArtifacts: async () => []
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: session.cwd,
+        spawnAgent: () => asAgentProcess(process),
+        runtimeSessions,
+        permissionWait: {
+          sessions: {
+            loadSessionForContinuation: async () => structuredClone(session),
+            readSessionRuntimeContext: vi.fn(),
+            patchSessionRuntimeContext: vi.fn(),
+            containsMessageOnActiveBranch: async () => true
+          }
+        }
+      })
+      await runtime.createSession({ cwd: session.cwd, projectId: session.projectId })
+      const correction = new ReviewerCorrectionOwner({
+        acpRuntime: {
+          sendApplicationPrompt: (request, attribution, options) =>
+            runtime.sendApplicationPrompt(
+              { ...request, contextReset: scenario !== 'pending' },
+              attribution,
+              options
+            )
+        }
+      })
+      const changed = scenario !== 'pending' && scenario !== 'replacement'
+      const result = await correction.request({
+        sessionId: session.id,
+        projectId: session.projectId,
+        causeReviewId: 'review',
+        checks: [
+          {
+            id: 'finding',
+            reviewId: 'review',
+            resolution: 'open',
+            sortIndex: 0,
+            reflagCount: 0,
+            status: 'warn',
+            claim: 'Check results',
+            evidence: 'Mismatch'
+          }
+        ],
+        provenanceContext: context,
+        onPromptAdmitted: async () => (changed ? { ...context, [scenario]: 'changed' } : context)
+      })
+      const prompts = state.promptsReceived.get(session.id) ?? []
+      if (changed) {
+        expect(result.status).toBe('failed')
+        expect(prompts).toHaveLength(0)
+        expect(session.messages).toHaveLength(2)
+        return
+      }
+      expect(result).toMatchObject({ status: 'completed' })
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('Run the analysis')
+      expect(prompts[0]).toContain('42 results')
+      expect(prompts[0]).toContain('[Auditor]')
+      expect(session.conversationGraph?.runtimeSegments).toHaveLength(
+        scenario === 'pending' ? 1 : 2
+      )
+      expect(session.pendingHistoryReplay).toBeUndefined()
+    }
+  )
+
   it('injects exactly one [Auditor] message for warn/fail checks', async () => {
     const process = new FakeAgentProcess()
     const checksToSubmit = [

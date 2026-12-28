@@ -4,6 +4,7 @@ import {
   createAgentMarkdownNormalizer,
   normalizeAgentMarkdown,
   normalizeGfmAlerts,
+  normalizeLatexDelimiters,
   normalizeMermaidChart
 } from './normalize-agent-markdown'
 
@@ -30,6 +31,37 @@ describe('normalizeGfmAlerts', () => {
 
     expect(output).toContain('<aside data-agent-alert="warning">')
     expect(output).toContain('Back up the database before running the migration.')
+  })
+})
+
+describe('normalizeLatexDelimiters', () => {
+  it('converts LaTeX inline and display delimiters', () => {
+    expect(
+      normalizeLatexDelimiters(`Inline \\(x^2\\)
+
+\\[y = mx + b\\]`)
+    ).toBe(`Inline $x^2$
+
+$$y = mx + b$$`)
+  })
+
+  it('preserves LaTeX-looking text inside fenced code', () => {
+    const code = `\`\`\`markdown
+\\(literal\\)
+\\[also literal\\]
+\`\`\``
+
+    expect(normalizeLatexDelimiters(code)).toBe(code)
+  })
+
+  it('preserves LaTeX-looking text inside inline code', () => {
+    const input = 'Use `\\(x\\)` and `\\[y\\]` as examples.'
+    expect(normalizeLatexDelimiters(input)).toBe(input)
+  })
+
+  it('preserves escaped brackets inside Markdown links', () => {
+    const input = String.raw`[Data \[A\] (1)](./data.csv)`
+    expect(normalizeLatexDelimiters(input)).toBe(input)
   })
 })
 
@@ -91,6 +123,23 @@ describe('normalizeAgentMarkdown characterization', () => {
       '```mermaid\nxychart-beta\n\n    title "T"\n    x-axis ["a", "b"]\n```\n'
     ],
     ['plain code fence passes through', '```js\nconst a = 1\n```', '```js\nconst a = 1\n```'],
+    [
+      'LaTeX delimiters normalize outside code fences',
+      `Inline \\(x^2\\)
+
+\\[y = mx + b\\]
+
+\`\`\`md
+\\(literal\\)
+\`\`\``,
+      `Inline $x^2$
+
+$$y = mx + b$$
+
+\`\`\`md
+\\(literal\\)
+\`\`\``
+    ],
     ['unclosed plain code fence passes through', '```js\nconst a = 1', '```js\nconst a = 1'],
     [
       'inline code and emphasis pass through',
@@ -121,6 +170,10 @@ describe('createAgentMarkdownNormalizer', () => {
       ' the lazy dog.\n\nSecond para',
       'graph with `inline code`.'
     ])
+  })
+
+  it('matches full normalization when a display formula contains a blank line', () => {
+    expectAppendStreamMatchesFull(['Before\n\n\\[first line\n', '\nsecond line\n\\]\n\nAfter.'])
   })
 
   it('matches full normalization when an append completes a GFM alert', () => {

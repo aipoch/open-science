@@ -12,7 +12,6 @@ import {
   ArrowLeft,
   ChevronDown,
   Folder,
-  File,
   HardDrive,
   Home,
   Pin,
@@ -64,6 +63,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
+import { LocalFileIcon } from './file-type-icon'
 import { createPreviewFileItemFromLocal, LOCAL_PREVIEW_SESSION_ID } from './preview-file-item'
 
 // Formats a byte count as a short human-readable string.
@@ -347,7 +347,11 @@ const LocalListing = ({
                   {entry.isDirectory ? (
                     <Folder className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
                   ) : (
-                    <File className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+                    <LocalFileIcon
+                      name={entry.name}
+                      strokeWidth={1.5}
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
                   )}
                   <span className="truncate">{entry.name}</span>
                 </span>

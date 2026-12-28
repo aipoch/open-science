@@ -1,3 +1,4 @@
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
@@ -11,10 +12,7 @@ import {
   useWorkspaceTabs,
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
-import {
-  packageGuideId,
-  packagePreviewId
-} from '@/lib/package-attachments/package-attachment-actions'
+import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
 import { PreviewToolContent } from '@/pages/workspace/previews/PreviewToolContent'
 import type { PackageAttachmentGroup } from '../../../shared/package-attachment'
 import { ApplicationStartup } from './ApplicationStartup'
@@ -1163,6 +1161,22 @@ it('does not relock the source Session while retrying temporary cleanup', () => 
     sessionExportLocked({ ...snapshot, state: 'running', progress: { phase: 'cleaning' } }, session)
   ).toBe(false)
 })
+
+it.each(['import', 'export', 'fork'] as const)(
+  'uses the Science package icon only for cancelled package transfers (%s)',
+  async (kind) => {
+    const operation: PackageOperationSnapshot = {
+      id: 'cancelled-operation',
+      kind,
+      state: 'cancelled',
+      progress: { phase: 'cleaning' }
+    }
+    usePackageOperationStore.setState({ operation, open: true })
+    await act(async () => root.render(<SessionPackageOperation />))
+    const dialog = getByRole(document.body, 'dialog')
+    expect(dialog.querySelector('.lucide-science-package') !== null).toBe(kind !== 'fork')
+  }
+)
 
 it.each(['succeeded', 'failed', 'cancelled'] as const)(
   'retries only cleanup for a %s import',

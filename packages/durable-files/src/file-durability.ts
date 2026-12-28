@@ -4,7 +4,8 @@ type SyncHandle = Pick<FileHandle, 'sync' | 'close'>
 type OpenSyncHandle = (path: string, flags: 'r' | 'r+') => Promise<SyncHandle>
 
 export type FileDurability = {
-  syncFile: (path: string) => Promise<void>
+  /** A caller that supplies the writable handle for this path remains responsible for closing it. */
+  syncFile: (path: string, handle?: Pick<FileHandle, 'sync'>) => Promise<void>
   syncDirectory: (path: string, options?: { allowPermissionDenied?: boolean }) => Promise<void>
 }
 
@@ -49,7 +50,7 @@ export const createFileDurability = (options: FileDurabilityOptions = {}): FileD
   return {
     // Windows requires a write-capable handle for FlushFileBuffers. Opening an ordinary file with
     // `r` makes FileHandle.sync() fail with EPERM even when the file itself is writable.
-    syncFile: (path) => syncOpenPath(openHandle, path, 'r+'),
+    syncFile: (path, handle) => (handle ? handle.sync() : syncOpenPath(openHandle, path, 'r+')),
     syncDirectory: async (path, syncOptions) => {
       try {
         await syncOpenPath(openHandle, path, 'r', syncOptions?.allowPermissionDenied)

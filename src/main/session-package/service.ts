@@ -1,9 +1,11 @@
 import { buffer as readStreamBuffer } from 'node:stream/consumers'
 import { CONNECTOR_TEMPLATE_ZIP_MAX_BYTES } from '../../shared/package-resource-input'
 import { readPackageConnectorTemplate } from './package-connector-template'
+import { hasIntroductionDirectory } from './attachment-archive-index'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
+  attachmentMembers,
   copyPackageAttachmentContents,
   type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
@@ -99,7 +101,7 @@ import {
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { createManagedSessionWorkspaceCapability } from '../acp/managed-session-workspace'
 import { sha256 } from '../artifacts/provenance-canonical'
-import { resolveStorageKey } from '../artifacts/provenance-storage'
+import { resolveStorageKey, waitForVersionMirrors } from '../artifacts/provenance-storage'
 import { copySessionBookmarks, readSessionBookmarkTargets } from '../bookmarks/repository'
 import {
   copyFileWithinBudget,
@@ -1344,8 +1346,13 @@ export class SessionPackageService {
       index: NonNullable<typeof attachmentIndex>,
       projection: WebEvidenceProjection | undefined
     ): Promise<void> => {
-      for (const file of [undefined, ...index.files]) {
-        const location = `attachment/${file?.name ?? 'attachment.json'}`
+      const business = new Map(index.files.map((file) => [file.id, file]))
+      for (const member of [
+        undefined,
+        ...(await attachmentMembers(join(directory, 'attachment'), index, this.signal))
+      ]) {
+        const file = member?.id && business.get(member.id)
+        const location = `attachment/${member?.archive ?? 'attachment.json'}`
         const path = join(directory, location)
         if (file && isPackageConnectorArchive(file)) {
           // Apply the JSON sharing checks to the actual template inside the new ZIP envelope.
@@ -1755,22 +1762,22 @@ export class SessionPackageService {
             staging,
             selection.excludedAttachmentResourceKeys,
             forwarded.source,
-            options.attachmentSnapshot?.()
+            options.attachmentSnapshot?.(),
+            this.signal
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
-            (feature) =>
-              feature !== 'attachment' &&
-              feature !== 'attachment-resources-v1' &&
-              feature !== 'attachment-connector-zip-v1' &&
-              feature !== 'attachment-introduction-html-v1' &&
-              feature !== 'attachment-folders-v1' &&
-              feature !== 'attachment-capacity-v1'
+            (feature) => feature !== 'attachment' && !feature.startsWith('attachment-')
           )
           if (attachmentIndex) {
             if (!options.consumeSnapshot)
               await checkAttachmentSnapshot(staging, attachmentIndex, forwardedWeb)
             const features = (forwarded.requiredFeatures ??= [])
-            features.push(...packageAttachmentFeatures(attachmentIndex))
+            features.push(
+              ...packageAttachmentFeatures(
+                attachmentIndex,
+                await hasIntroductionDirectory(join(staging, 'attachment'))
+              )
+            )
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -1894,6 +1901,10 @@ export class SessionPackageService {
       ])
     ]
     const records = await captureNativeRecords(client, request, versionIds)
+    for (const version of records.tables.ArtifactVersion) {
+      if (version.state === 'pending' && typeof version.id === 'string')
+        await waitForVersionMirrors(this.options.storageRoot, version.id)
+    }
     if (imageTasks.length) records.imageTasks = imageTasks
     const retainedOrigin =
       session.forkOrigin || filmOrigin?.nativeLogOrigin ? filmOrigin : undefined
@@ -2384,12 +2395,16 @@ export class SessionPackageService {
           directory,
           selection.excludedAttachmentResourceKeys,
           request,
-          options.attachmentSnapshot?.()
+          options.attachmentSnapshot?.(),
+          this.signal
         )
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
         const requiredFeatures = [
-          ...packageAttachmentFeatures(attachmentIndex),
+          ...packageAttachmentFeatures(
+            attachmentIndex,
+            !!attachmentIndex && (await hasIntroductionDirectory(join(directory, 'attachment')))
+          ),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)
@@ -3261,11 +3276,13 @@ export class SessionPackageService {
           await copyFile(join(sourceRoot, name), join(metadata, name))
       }
       if (manifest.requiredFeatures?.includes('attachment')) {
-        const index = await readArchivePackageAttachments(sourceRoot)
+        const index = await readArchivePackageAttachments(sourceRoot, this.signal)
         await copyPackageAttachmentContents(
           join(sourceRoot, 'attachment'),
           join(destinationRoot, 'uploads/attachment', projectId, sessionId),
-          { ...index, projectId, sessionId, revision: 1 }
+          { ...index, projectId, sessionId, revision: 1 },
+          undefined,
+          this.signal
         )
       }
       // Log-evidence exports are native: readers use origin-metadata and never forward source, so
@@ -3364,12 +3381,17 @@ export class SessionPackageService {
               )
             )
               throw error
-            for (const file of existing.files) {
+            const members = await attachmentMembers(directory, existing, this.signal)
+            if (
+              !isDeepStrictEqual(members, await attachmentMembers(temporary, existing, this.signal))
+            )
+              throw error
+            for (const file of members) {
               await assertPackageSourcePath(
                 root,
-                `${entry.scope}/${projectId}/${sessionId}/${file.name}`
+                `${entry.scope}/${projectId}/${sessionId}/${file.archive}`
               )
-              if ((await fileChecksum(join(directory, file.name), this.signal)) !== file.sha256)
+              if ((await fileChecksum(join(directory, file.archive), this.signal)) !== file.sha256)
                 throw error
             }
             await rm(temporary, { recursive: true })

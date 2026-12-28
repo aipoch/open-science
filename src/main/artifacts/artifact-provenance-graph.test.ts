@@ -1447,7 +1447,7 @@ describe('artifact provenance graph', () => {
       )
       if (captured.state !== 'available' || captured.kind !== 'notebook')
         throw new Error('Capture failed')
-      const snapshot = JSON.parse(captured.executionJson) as PersistedArtifactExecutionSnapshot
+      const snapshot = JSON.parse(captured.execution.json) as PersistedArtifactExecutionSnapshot
       expect(
         artifactAnalysisRevisionMatchesGraph(snapshot.analysisRevision, snapshot.provenanceGraph)
       ).toBe(true)
@@ -2480,6 +2480,38 @@ describe('artifact provenance graph', () => {
     expect(graph.completeness).toBe('incomplete')
     expect(graph.reasonCodes).toContain('kernel-dependencies-unavailable')
     expect(graph.activities.map((activity) => activity.activityId)).not.toContain('run-1')
+  })
+
+  it('retains the longest priority prefix within the UTF-8 graph budget', () => {
+    // Each filename alone takes 256 KiB. Three fit alongside the mandatory target.
+    const producer = notebookActivity('run-2', 2, [], {
+      inputFiles: Array.from({ length: 6 }, (_, i) => ({
+        inputFileVersionId: 'version-' + i,
+        sourceKind: 'upload-version' as const,
+        sourceFileId: 'upload-' + i,
+        sourceProjectId: 'project-1',
+        sourceSessionId: 'session-1',
+        filename: 'é'.repeat(128 * 1024),
+        sizeBytes: 10,
+        checksum: checksum('a'),
+        storageKey: 'uploads/project-1/session-1/upload-' + i + '/content',
+        association: 'resolver-accessed' as const
+      }))
+    })
+    const graph = sealArtifactProvenanceGraph({
+      target: target(),
+      notebookActivities: [producer],
+      computeActivities: []
+    })
+
+    expect(artifactProvenanceGraphValue(graph)).toBe(true)
+    expect(graph.reasonCodes).toContain('graph-budget-exceeded')
+    expect(graph.entities.map((entity) => entity.entityId)).toEqual([
+      graph.targetEntityId,
+      'registered-input:upload-version:version-0',
+      'registered-input:upload-version:version-1',
+      'registered-input:upload-version:version-2'
+    ])
   })
 
   it('preserves the exact registered input Version as an authoritative dependency', () => {

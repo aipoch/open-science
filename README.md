@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.6 updates
+### 💡 AIPOCH Open-Science v1.4.7 updates
 
-_December 20, 2026_
+_December 22, 2026_
 
-- **Team updates in your message center**: read team announcements, get notified about new Team Skills and shared Team Cases, and see updates or removals for your installed Team Skills with real-time sync.
-- **Offline 3D asset scenes**: use JavaScript tools in the built-in 3D Assets skill to build editable, standalone HTML scenes from your session's figures, data, and Notebook results.
-- **MiniMax narration presets**: configure Speech 2.8 HD or Turbo voices for China or Global regions to narrate research films in eight languages.
-- **Attachment previews from the literature list**: open PDFs directly and browse non-PDF attachments grouped by tables, images, and other files.
-- **Smoother packages and folder permissions**: import introductions from attachment folders and drop `.science` packages across the workspace. Revoking or narrowing folder access takes effect immediately for new work. Running Notebooks continue and may retain their previous access until they exit or are restarted while idle.
+- **Claude Opus 5.6 and Sonnet 5.6**: new Anthropic connections default to Sonnet 5.6, with Opus 5.6 alongside it — both with 1M context and 128K maximum output.
+- **Two new narration providers**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, three regions) and Volcengine (Seed TTS 3.0) join MiniMax and custom services for research-film narration, each with curated voices and custom voice IDs.
+- **Skills from more than one marketplace**: subscribe to additional skill sources in Settings, browse each catalog with provenance intact, and install with encrypted token storage.
+- **One gateway, many models**: a custom gateway connection now carries multiple models fetched on demand, with search, filters, and manual fallback.
+- **Packages that check their own introductions**: the shared source editor flags local links missing from the attachment draft, and the PDF toolbar adds zoom presets from 50% to 300%.
 
-[View the full v1.4.6 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
+[View the full v1.4.7 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 

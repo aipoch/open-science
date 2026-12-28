@@ -3,6 +3,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { createFileDurability } from './file-durability'
 
 describe('file durability', () => {
+  it('syncs a borrowed write handle without reopening or closing it', async () => {
+    const openHandle = vi.fn()
+    const handle = { sync: vi.fn().mockResolvedValue(undefined), close: vi.fn() }
+    await createFileDurability({ openHandle }).syncFile('file', handle)
+    expect(handle.sync).toHaveBeenCalledOnce()
+    expect(openHandle).not.toHaveBeenCalled()
+    expect(handle.close).not.toHaveBeenCalled()
+  })
+
   it('opens ordinary files with a write-capable handle before syncing', async () => {
     const sync = vi.fn().mockResolvedValue(undefined)
     const close = vi.fn().mockResolvedValue(undefined)

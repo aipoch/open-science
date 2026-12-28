@@ -234,7 +234,17 @@ class NestedHelpEscapes {
       }
       this.syntax = new PackageJsonSyntax()
     }
-    const value: string = safe.includes('\\') ? JSON.parse('"' + safe + '"') : safe
+    let value = safe
+    if (safe.includes('\\')) {
+      try {
+        value = JSON.parse('"' + safe + '"')
+      } catch {
+        // A malformed nested value must not abort an export. The raw scan still
+        // checks the source text for sensitive content.
+        this.ignored = true
+        return
+      }
+    }
     const sourceOffset = jsonSourceOffsetCursor(safe)
     this.syntax.write(value, (start, end, _closed, pending) => {
       const member = this.innerEscape + value.slice(start, end)
@@ -824,7 +834,18 @@ export class PackageTextScanner {
       return
     }
     const escaped = safe.includes('\\')
-    const value: string = escaped ? JSON.parse('"' + safe + '"') : safe
+    let value = safe
+    if (escaped) {
+      try {
+        value = JSON.parse('"' + safe + '"')
+      } catch {
+        // A retained window can begin inside an escape sequence. Fall back to
+        // the raw scan instead of allowing malformed decoding to abort export.
+        this.pendingAssignment = ''
+        this.stringTail = ''
+        return
+      }
+    }
     const cut = closed ? value.length : retainedWindowStart(value)
     const prefix = this.pendingAssignment
     const window = prefix + value

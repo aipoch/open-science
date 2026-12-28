@@ -110,9 +110,9 @@ describe('production application command wiring', () => {
     expect(source).toContain(
       'sessionPackageDesktopLifecycle.close = async () => { browserPackageImport.stop() await sessionPackageDesktop.close() await browserPackageImport.close() }'
     )
-    expect(source).toContain(
-      'await Promise.all([service.close(), sessionPackageDesktopLifecycle.close()])'
-    )
+    expect(source).toContain('await sessionPackageDesktopLifecycle.close()')
+    expect(source).toContain('await service.close()')
+    expect(source).toContain("new AggregateError(errors, 'Session package disposal failed.')")
     expect(dependencyBlock).toContain(
       "invocation.callerContext.surface === 'electron' ? sessionPackageSurfaces.sessionPackageDesktop.respond( invocation.args[0], invocation.callerContext.clientId ) : sessionPackageSurfaces.sessionPackageDesktop.respond(invocation.args[0])"
     )

@@ -12,27 +12,30 @@ import {
 
 export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
 
-export const INTRODUCTION_IMAGE_COUNT_LIMIT = 32
-export const INTRODUCTION_IMAGE_TOTAL_BYTES = 64 * 1024 * 1024
-export const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
-const rasterMimeTypes = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'image/avif'
+// Preview-only limits. Directory assets and on-demand business images each have
+// their own working set. Neither changes what can be packaged or exported.
+const MAX_RASTER_BYTES = 64 * 1024 * 1024
+export { INTRODUCTION_PREVIEW_ACTIVE_BYTES } from '../../../../shared/introduction-assets'
+export const INTRODUCTION_IMAGE_MAX_CONCURRENT_READS = 4
+const imageByteLimits = new Map([
+  ['image/png', MAX_RASTER_BYTES],
+  ['image/jpeg', MAX_RASTER_BYTES],
+  ['image/gif', MAX_RASTER_BYTES],
+  ['image/webp', MAX_RASTER_BYTES],
+  // Managed previews do not check AVIF pixel dimensions. Keep its previous inline limit.
+  ['image/avif', 8 * 1024 * 1024]
 ])
-export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
+export function canPreviewIntroductionImage(mime: string, size: number): boolean {
+  return Number.isSafeInteger(size) && size > 0 && size <= (imageByteLimits.get(mime) ?? 0)
+}
 
 export function introductionImageMimeType(
   name: string,
   size: number,
   storedMime?: string
 ): string | undefined {
-  if (!Number.isSafeInteger(size) || size <= 0 || size > INTRODUCTION_IMAGE_MAX_BYTES)
-    return undefined
   const mime = imageAttachmentMimeType(name, storedMime)
-  return mime && isPackageIntroductionRasterMime(mime) ? mime : undefined
+  return mime && canPreviewIntroductionImage(mime, size) ? mime : undefined
 }
 
 // Keep the frame or download capability alive for its consumer, including late acquisitions.
@@ -126,10 +129,12 @@ export function openPackageIntroductionAnchor(link: HTMLElement, destination: st
 
 export async function readIntroductionRasterBlob(
   { id, size, mimeType }: { id: string; size: number; mimeType: string },
-  signal: AbortSignal
-): Promise<Blob> {
-  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > INTRODUCTION_IMAGE_MAX_BYTES)
-    throw new Error('Invalid introduction image.')
+  signal: AbortSignal,
+  reserve: (bytes: number) => boolean
+): Promise<Blob | 'wait'> {
+  if (!canPreviewIntroductionImage(mimeType, size))
+    throw new Error('Invalid introduction image preview.')
+  if (!reserve(size)) return 'wait'
   const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
   const bytes = new Uint8Array(size)
   for (let begin = 0; begin < size; begin += PREVIEW_READ_CHUNK_BYTES) {

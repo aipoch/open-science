@@ -17,6 +17,7 @@ const createOwner = (
   overrides: {
     deleteRuntime?: (request: { sessionId: string }) => Promise<AcpStateSnapshot>
     liveSessionProjectId?: (sessionId: string) => string | undefined
+    pendingDeletionProjectId?: (sessionId: string) => string | undefined
     deletePersisted?: (request: DeleteSessionRequest) => Promise<void>
     backgroundResults?: SessionDeletionBackgroundResults
   } = {}
@@ -39,7 +40,11 @@ const createOwner = (
   }
   const log = { warn: vi.fn() }
   const owner = new SessionDeletionOwner({
-    runtime: { deleteSession: deleteRuntime, liveSessionProjectId },
+    runtime: {
+      deleteSession: deleteRuntime,
+      liveSessionProjectId,
+      pendingDeletionProjectId: overrides.pendingDeletionProjectId
+    },
     persistence: { deleteSession: deletePersisted },
     backgroundResults,
     log
@@ -133,6 +138,25 @@ describe('SessionDeletionOwner', () => {
       'Session runtime deletion failed',
       expect.objectContaining({ phase: 'delete-runtime', errorCategory: 'error' })
     )
+  })
+
+  it('preserves detached history and rejects a cross-project archive retry', async () => {
+    const { owner, deleteRuntime, deletePersisted } = createOwner({
+      liveSessionProjectId: () => undefined,
+      pendingDeletionProjectId: () => request.projectId,
+      deleteRuntime: vi.fn().mockRejectedValue(new Error('archive failed'))
+    })
+    await expect(owner.delete(request)).resolves.toEqual({
+      status: 'failed',
+      reason: 'runtime',
+      runtimeDetached: true
+    })
+    await expect(owner.delete({ ...request, projectId: 'other' })).resolves.toMatchObject({
+      status: 'failed',
+      reason: 'runtime'
+    })
+    expect(deleteRuntime).toHaveBeenCalledOnce()
+    expect(deletePersisted).not.toHaveBeenCalled()
   })
 
   it('leaves timeout ownership to runtime so pre-delete cleanup can finish safely', async () => {

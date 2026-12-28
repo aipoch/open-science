@@ -69,7 +69,7 @@ export function useSpeechModels(refresh = true): {
   }, [run, refresh])
   const choiceLabel: typeof speechLabel = (service, choice) =>
     [speechLabel(service, choice), filmLanguageName(choice.language, t)].join(' · ')
-  const binding = snapshot?.binding
+  const binding = snapshot?.defaultBinding
   const selected = snapshot?.services.find((s) => s.id === binding?.serviceId)
   const choice = selected?.choices.find((c) => c.id === binding?.choiceId)
   const externalAvailable =

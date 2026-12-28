@@ -17,9 +17,9 @@ import {
   Languages,
   MessageSquareReply,
   NotebookPen,
-  PackageOpen,
   Sparkles
 } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -64,7 +64,7 @@ const SessionPackageEntryRow = ({
       />
       {!compact && (
         <span className="flex size-[30px] shrink-0 items-center justify-center rounded-lg bg-bg-200 text-text-200 transition-colors">
-          <PackageOpen className="size-[15px]" aria-hidden="true" />
+          <SciencePackageIcon className="size-[15px]" aria-hidden="true" />
         </span>
       )}
       <button
@@ -73,7 +73,7 @@ const SessionPackageEntryRow = ({
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md p-1 text-left transition-colors hover:text-text-000 focus-visible:keyboard-focus"
         onClick={browse}
       >
-        {compact && <PackageOpen className="size-3.5 shrink-0" aria-hidden="true" />}
+        {compact && <SciencePackageIcon className="size-3.5 shrink-0" aria-hidden="true" />}
         <span>
           <span
             className={compact ? 'block text-xs' : 'block text-[13px] font-medium text-text-000'}
@@ -123,7 +123,7 @@ const SessionPackageEntryRow = ({
             </p>
             <div className="mt-2.5 flex items-center gap-2 border-t border-bg-300 pt-2.5">
               <span className="flex items-center gap-1.5">
-                <PackageOpen className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <SciencePackageIcon className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
                 <span>
                   <span className="block whitespace-nowrap text-xs font-medium text-text-000">
                     {t('Import')}

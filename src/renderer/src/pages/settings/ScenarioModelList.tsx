@@ -419,7 +419,13 @@ const ScenarioModelList = ({
             name: t('Text to speech'),
             description: '',
             summary: { kind: 'inherit', label: speech.label },
-            selector: <SpeechSelector state={speech} onManage={onManageSpeech} />
+            selector: (
+              <SpeechSelector
+                state={speech}
+                onManage={onManageSpeech}
+                active={expanded === 'text-to-speech'}
+              />
+            )
           } satisfies Scenario
         ]
       : []),

@@ -28,7 +28,10 @@ import {
   Loader2,
   MessageCircleMore,
   Pencil,
-  TriangleAlert
+  AudioLines,
+  LoaderCircle,
+  TriangleAlert,
+  Volume2
 } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import {
@@ -150,6 +153,10 @@ type WorkspaceAssistantTurnCompletionProps = {
   runtimeIdentity?: MessageRuntimeIdentity
   canBranchInNewSession?: boolean
   onBranchInNewSession?: (messageId: string) => void
+  reading?: boolean
+  readStatus?: 'loading' | 'playing'
+  readError?: boolean
+  onReadAloud?: (messageId: string, content: string, retry?: boolean) => void
 }
 type ReviewerCorrectionState = 'waiting' | 'responding' | 'completed' | 'failed'
 type WorkspaceMessageItemProps = {
@@ -192,6 +199,10 @@ type WorkspaceMessageItemProps = {
   annotationPort?: AnnotationPort
   canBranchInNewSession?: boolean
   onBranchInNewSession?: (messageId: string) => void
+  reading?: boolean
+  readStatus?: 'loading' | 'playing'
+  readError?: boolean
+  onReadAloud?: (messageId: string, content: string, retry?: boolean) => void
   // Prompt send time for an Agent response; paired with its completion time for elapsed duration.
   turnStartedAt?: number
   // Per-turn runtime codes come from the Conversation Graph; names and icons resolve from Settings.
@@ -508,7 +519,11 @@ const WorkspaceAssistantTurnCompletion = ({
   turnStartedAt,
   runtimeIdentity,
   canBranchInNewSession = false,
-  onBranchInNewSession
+  onBranchInNewSession,
+  reading = false,
+  readStatus,
+  readError = false,
+  onReadAloud
 }: WorkspaceAssistantTurnCompletionProps): React.JSX.Element | null => {
   const { t } = useTranslation()
   const isCompleted = turnOutcome ? turnOutcome.kind === 'completed' : message.status === 'complete'
@@ -556,7 +571,7 @@ const WorkspaceAssistantTurnCompletion = ({
       data-slot="assistant-message-footer"
       className="mt-3 flex items-center gap-x-3 whitespace-nowrap text-[11px] leading-4 text-text-000/70 tabular-nums"
     >
-      {message.status === 'complete' && onBranchInNewSession ? (
+      {message.status === 'complete' && (onBranchInNewSession || onReadAloud) ? (
         <>
           <div data-slot="assistant-message-actions" className="flex items-center gap-0.5">
             <UserMessageActionTooltip label={copied ? t('Copied') : t('Copy message')}>
@@ -575,19 +590,76 @@ const WorkspaceAssistantTurnCompletion = ({
                 </span>
               </button>
             </UserMessageActionTooltip>
-            <UserMessageActionTooltip label={t('Branch in new session')}>
-              <button
-                type="button"
-                className={userMessageActionButtonClassName}
-                aria-label={t('Branch in new session')}
-                disabled={!canBranchInNewSession}
-                onClick={() => onBranchInNewSession(message.id)}
+            {onReadAloud ? (
+              <UserMessageActionTooltip
+                label={
+                  readError
+                    ? t('Read aloud')
+                    : readStatus === 'loading'
+                      ? t('Cancel reading')
+                      : readStatus === 'playing' || reading
+                        ? t('Stop reading')
+                        : t('Read aloud')
+                }
               >
-                <GitBranch className="size-3.5" strokeWidth={2} aria-hidden="true" />
-              </button>
-            </UserMessageActionTooltip>
+                <button
+                  type="button"
+                  className={userMessageActionButtonClassName}
+                  aria-label={
+                    readError
+                      ? t('Read aloud')
+                      : readStatus === 'loading'
+                        ? t('Cancel reading')
+                        : readStatus === 'playing' || reading
+                          ? t('Stop reading')
+                          : t('Read aloud')
+                  }
+                  onClick={() =>
+                    readError
+                      ? onReadAloud(message.id, message.content, true)
+                      : onReadAloud(message.id, message.content)
+                  }
+                >
+                  {readError ? (
+                    <Volume2 className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                  ) : readStatus === 'loading' ? (
+                    <LoaderCircle
+                      className="size-3.5 animate-spin"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                  ) : readStatus === 'playing' || reading ? (
+                    <AudioLines
+                      className="size-3.5 animate-pulse"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Volume2 className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                  )}
+                </button>
+              </UserMessageActionTooltip>
+            ) : null}
+            {onBranchInNewSession ? (
+              <UserMessageActionTooltip label={t('Branch in new session')}>
+                <button
+                  type="button"
+                  className={userMessageActionButtonClassName}
+                  aria-label={t('Branch in new session')}
+                  disabled={!canBranchInNewSession}
+                  onClick={() => onBranchInNewSession(message.id)}
+                >
+                  <GitBranch className="size-3.5" strokeWidth={2} aria-hidden="true" />
+                </button>
+              </UserMessageActionTooltip>
+            ) : null}
           </div>
         </>
+      ) : null}
+      {readError ? (
+        <span role="status" className="text-status-warning-foreground">
+          {t('Unable to read this answer aloud. Check speech settings.')}
+        </span>
       ) : null}
       {terminalDate && terminalLabel ? (
         <MessageTimestamp label={terminalLabel} date={terminalDate} />
@@ -1442,6 +1514,10 @@ const WorkspaceMessageItemImpl = ({
   annotationPort,
   canBranchInNewSession = false,
   onBranchInNewSession,
+  reading,
+  readStatus,
+  readError,
+  onReadAloud,
   turnStartedAt,
   runtimeIdentity,
   showAssistantFooter = true,
@@ -2143,6 +2219,10 @@ const WorkspaceMessageItemImpl = ({
                   runtimeIdentity={runtimeIdentity}
                   canBranchInNewSession={canBranchInNewSession}
                   onBranchInNewSession={onBranchInNewSession}
+                  reading={reading}
+                  readStatus={readStatus}
+                  readError={readError}
+                  onReadAloud={onReadAloud}
                 />
               ) : null}
             </WorkspaceAssistantMessageSurface>
@@ -2260,6 +2340,10 @@ const areWorkspaceMessageItemPropsEqual = (
   areAnnotationPortsEqual(previous.annotationPort, next.annotationPort) &&
   (previous.canBranchInNewSession ?? false) === (next.canBranchInNewSession ?? false) &&
   previous.onBranchInNewSession === next.onBranchInNewSession &&
+  (previous.reading ?? false) === (next.reading ?? false) &&
+  previous.readStatus === next.readStatus &&
+  (previous.readError ?? false) === (next.readError ?? false) &&
+  previous.onReadAloud === next.onReadAloud &&
   (previous.canEditMessage ?? false) === (next.canEditMessage ?? false) &&
   (previous.showUserActions ?? true) === (next.showUserActions ?? true) &&
   (previous.showUserInterruption ?? true) === (next.showUserInterruption ?? true) &&

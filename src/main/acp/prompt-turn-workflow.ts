@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
@@ -26,7 +27,11 @@ import type {
 } from '../../shared/session-plan/contract'
 import { formatPlanProtectedContext } from '../../shared/session-plan/contract'
 import type { AgentFramework } from '../agent-framework/types'
-import type { RuntimeSessionContinuationAdmission } from '../session-persistence/runtime-session-owner'
+import type {
+  ApplicationReplaySnapshot,
+  RuntimeSessionContinuationAdmission,
+  RuntimeSessionAdmission
+} from '../session-persistence/runtime-session-owner'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegateMessagePreAcceptanceError } from '../delegation/execution-port'
 import { PLAN_FIRST_TURN_PROMPT_REMINDER } from '../session-plan/guidance'
@@ -79,6 +84,7 @@ type AcpPromptTurnMode =
   | Readonly<{
       kind: 'application'
       attribution: MessageAttribution
+      reset?: ApplicationReplaySnapshot
       beforeSessionWrite?: () => Promise<void>
       promptAttemptId?: string
     }>
@@ -206,7 +212,8 @@ type AcpPromptTurnArtifacts = Readonly<{
   open: (
     sessionId: string,
     executionId: string,
-    provenance: AcpPromptRequest['provenanceContext']
+    provenance: AcpPromptRequest['provenanceContext'],
+    packageState?: PackageTurnState
   ) => Promise<ArtifactTurnHandle | undefined>
   promptMessageIdFor: (artifact: ArtifactTurnHandle | undefined) => string | undefined
   publish: (
@@ -317,11 +324,7 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     reviewOwner: 'task' | 'renderer',
     planDeliveryCommandId?: string,
     delegatedMessageId?: string,
-    applicationPrompt?: {
-      text: string
-      attribution: MessageAttribution
-      beforeSessionWrite?: () => Promise<void>
-    },
+    applicationPrompt?: RuntimeSessionAdmission['applicationPrompt'],
     approvedHandoffContinuation?: boolean,
     continuationAdmission?: RuntimeSessionContinuationAdmission,
     ordinarySend?: RuntimeSessionOrdinarySend
@@ -601,7 +604,23 @@ class AcpPromptTurnWorkflow {
       plan = admittedPlan instanceof Promise ? await admittedPlan : admittedPlan
       // Admission-dependent state may commit only while this interaction owns the Session. A
       // rejected commit releases ownership below without publishing prompt start or dispatching.
-      const admittedProvenanceContext = await onPromptAdmitted?.()
+      let admittedProvenanceContext = await onPromptAdmitted?.()
+      // The writer guard always runs. Only a returned review context revalidates the source path.
+      if (admittedProvenanceContext && mode.kind === 'application' && mode.reset) {
+        const target = request.provenanceContext
+        if (
+          !target ||
+          admittedProvenanceContext.promptMessageId !== target.promptMessageId ||
+          admittedProvenanceContext.agentFrameId !== target.agentFrameId ||
+          admittedProvenanceContext.messageBranchId !== target.messageBranchId ||
+          admittedProvenanceContext.runtimeSegmentId !== mode.reset.previousSegmentId
+        )
+          throw new Error('Application prompt conversation path changed before admission.')
+        admittedProvenanceContext = {
+          ...admittedProvenanceContext,
+          runtimeSegmentId: target.runtimeSegmentId
+        }
+      }
       if (admittedProvenanceContext) {
         this.options.interactions.updatePromptProvenance(
           interaction,
@@ -636,6 +655,7 @@ class AcpPromptTurnWorkflow {
               ? {
                   text: admittedRequest.text ?? '',
                   attribution: mode.attribution,
+                  ...(mode.reset && { reset: mode.reset }),
                   ...(mode.beforeSessionWrite
                     ? { beforeSessionWrite: mode.beforeSessionWrite }
                     : {})
@@ -821,8 +841,16 @@ class AcpPromptTurnWorkflow {
     const onTeamTurnBilling = (billing: TeamTurnBilling): void => {
       teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
     }
+    const packageState: PackageTurnState = { packageRetryTarget: request.packageRetryTarget }
+    const openArtifact = (promptMessageId?: string): Promise<ArtifactTurnHandle | undefined> =>
+      artifacts.open(
+        sessionId,
+        turnToken,
+        request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined),
+        packageState
+      )
     const execute = async (): Promise<ProviderPromptOutcome> => {
-      artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
+      artifact = await openArtifact()
       if ((await this.checkpoint(interaction)) === 'cancelled') {
         return Object.freeze({ kind: 'not-dispatched' })
       }
@@ -1052,11 +1080,7 @@ class AcpPromptTurnWorkflow {
               artifact = undefined
               if ((await this.checkpoint(interaction)) === 'cancelled' || !this.isCurrent(turn))
                 return 'cancelled'
-              artifact = await artifacts.open(
-                sessionId,
-                turnToken,
-                request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined)
-              )
+              artifact = await openArtifact(promptMessageId)
             }
             await env.beforePromptDispatch?.({
               appSessionId: sessionId,
@@ -1350,7 +1374,8 @@ class AcpPromptTurnWorkflow {
   }
 
   private activeSession(sessionId: string): ActiveSession | undefined {
-    return this.options.registry.lookup(sessionId)?.attachment?.session
+    const entry = this.options.registry.lookup(sessionId)
+    return entry?.deleting ? undefined : entry?.attachment?.session
   }
 
   private assertSessionIdle(sessionId: string): void {

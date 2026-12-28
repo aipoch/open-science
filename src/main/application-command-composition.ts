@@ -132,6 +132,11 @@ import {
   tagApplicationCommandGroup,
   type TagCommandOwner
 } from './tags/application-commands'
+import {
+  registerSpeechApplicationCommands,
+  speechApplicationCommandGroup
+} from './speech/application-commands'
+import type { AnswerSpeechOwner } from './speech/answer-speech-owner'
 
 type AnyApplicationCommand = ApplicationCommand<string, readonly unknown[], unknown>
 type AnyApplicationCommandGroup = ApplicationCommandGroup<string, readonly AnyApplicationCommand[]>
@@ -170,6 +175,7 @@ type ApplicationCommandCompositionDependencies = Readonly<{
   sessionReplay: SessionReplayCommandOwner
   pdfAnnotations: PdfAnnotationCommandOwner
   dataContent: DataContentApplicationCommandDependencies
+  speech: AnswerSpeechOwner
   host: Omit<HostApplicationCommandDependencies, 'remoteAccess'>
 }>
 
@@ -394,6 +400,9 @@ const createApplicationCommandModules = (
     ),
     defineApplicationCommandModule([resourceRecordingCommandGroup], (registrar) =>
       registerResourceRecordingCommands(registrar)
+    ),
+    defineApplicationCommandModule([speechApplicationCommandGroup], (registrar) =>
+      registerSpeechApplicationCommands(registrar, dependencies.speech)
     ),
     defineApplicationCommandModule(hostApplicationCommandGroups, (registrar) =>
       registerHostApplicationCommands(registrar, { ...dependencies.host, remoteAccess })

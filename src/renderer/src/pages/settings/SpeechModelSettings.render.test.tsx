@@ -516,7 +516,7 @@ it('keeps deletion errors inside the confirmation and closes it only after succe
   render(<SpeechServicesPanel view={{ kind: 'speech-services' }} navigate={navigate} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
   const dialog = within(await screen.findByRole('alertdialog', { name: 'Delete speech service?' }))
-  expect(dialog.getByText(/Voice lab.*New tasks will use local Kokoro/)).toBeTruthy()
+  expect(dialog.getByText(/Voice lab.*Affected voice selections will be reset/)).toBeTruthy()
   fireEvent.click(dialog.getByRole('button', { name: 'Delete' }))
   expect((await dialog.findByRole('alert')).textContent).toContain(
     'Could not update speech settings'

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rename, rm } from 'node:fs/promises'
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,10 @@ import {
 } from '../../../test/fixtures/controlled-kernel-tree-reaping'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { NotebookKernelExecutor } from './kernel-executor'
-import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
+import {
+  KernelProcessLifecycleOwner,
+  type KernelProcessRecoveryController
+} from './kernel-process-lifecycle.windows-posix'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
 import { NotebookRunRepository, getRuntimeRoot } from './repository'
 import {
@@ -206,6 +209,52 @@ describe('kernel degraded recovery', () => {
     }
   })
 
+  it('rechecks an unreadable receipt on a fresh install request', async () => {
+    const root = await createStorageRoot('kernel-unreadable-package-')
+    const previous = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
+    const receipt = previous.recordSpawned(
+      previous.beginSpawn({
+        laneKey: 'old-session',
+        processKey: 'python:default-python',
+        kernelEpochId: 'old-epoch'
+      }),
+      { pid: 4242 }
+    )
+    await writeFile(receipt.path, '{')
+    const installPackagesImpl = vi.fn(async () => ({ ok: true, needsRestart: false, log: '' }))
+    const service = new NotebookRuntimeService({
+      platform: 'win32',
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      environmentStateTracker: {
+        prepareRun: vi.fn(),
+        captureCompletedRun: vi.fn(),
+        inspectPackages: vi.fn(),
+        markPackageMutationDirty: vi.fn(),
+        refreshAfterPackageMutation: vi.fn().mockResolvedValue({ result: 'success' })
+      },
+      installPackagesImpl
+    })
+    const request = { language: 'python' as const, packages: ['boltons==24.0.0'] }
+    try {
+      await expect(service.managePackages(request)).resolves.toMatchObject({
+        ok: false,
+        reason: 'kernel_record_unreadable',
+        installerStarted: false,
+        needsRestart: false
+      })
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      expect(existsSync(receipt.path)).toBe(true)
+      await rm(receipt.path)
+      await expect(service.managePackages(request)).resolves.toMatchObject({ ok: true })
+      expect(installPackagesImpl).toHaveBeenCalledOnce()
+    } finally {
+      await service.dispose()
+    }
+  })
+
   it('blocks a package uninstall only in the environment with unresolved kernel cleanup', async () => {
     const root = await createStorageRoot('kernel-degraded-package-uninstall-')
     const previous = new KernelProcessLifecycleOwner({ storageRoot: root, platform: 'win32' })
@@ -232,17 +281,52 @@ describe('kernel degraded recovery', () => {
       },
       installPackagesImpl
     })
+    const { controller } = (
+      service as unknown as {
+        kernelProcessLifecycle: { controller: KernelProcessRecoveryController }
+      }
+    ).kernelProcessLifecycle
+    const probe = vi.spyOn(controller, 'probe').mockResolvedValue('unknown')
+    vi.spyOn(controller, 'terminate').mockResolvedValue({ reaped: false })
+    const request = {
+      language: 'python' as const,
+      packages: ['numpy'],
+      operation: 'uninstall' as const
+    }
     try {
       await service.recoverInterruptedOperations()
-      await expect(
-        service.managePackages({ language: 'python', packages: ['numpy'], operation: 'uninstall' })
-      ).resolves.toMatchObject({
+      await expect(service.managePackages(request)).resolves.toMatchObject({
         ok: false,
+        reason: 'kernel_cleanup_unverified',
+        installerStarted: false,
+        needsRestart: false,
+        target: expect.any(Object),
         error: 'Notebook processes using this environment could not be stopped.'
       })
       expect(existsSync(receipt.path)).toBe(true)
       expect(installPackagesImpl).not.toHaveBeenCalled()
       expect(markPackageMutationDirty).not.toHaveBeenCalled()
+
+      const cancellation = new AbortController()
+      probe.mockImplementationOnce(async () => {
+        cancellation.abort(new Error('cancelled during kernel check'))
+        return 'unknown'
+      })
+      const cancelled = service.managePackages(request, cancellation.signal)
+      probe.mockResolvedValue('active')
+      const retry = service.managePackages(request)
+      await expect(cancelled).resolves.toMatchObject({
+        ok: false,
+        error: 'cancelled during kernel check'
+      })
+      await expect(retry).resolves.toMatchObject({
+        ok: false,
+        reason: 'kernel_in_use',
+        installerStarted: false,
+        needsRestart: false
+      })
+      expect(installPackagesImpl).not.toHaveBeenCalled()
+      expect(controller.terminate).not.toHaveBeenCalled()
 
       await expect(
         service.managePackages({ language: 'r', packages: ['ggplot2'], operation: 'uninstall' })
@@ -333,7 +417,8 @@ describe('kernel degraded recovery', () => {
       ).resolves.toMatchObject({ ok: true })
       expect(recoverSpy).toHaveBeenCalledWith({
         allowUnverifiedReceipts: true,
-        targetEnvironment: 'default-python'
+        targetEnvironment: 'default-python',
+        onActiveReceipt: expect.any(Function)
       })
       expect(installPackagesImpl).toHaveBeenCalledOnce()
 

@@ -65,7 +65,8 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
   }
   const tokenLimits = draft.type === 'custom' ? resolveCustomTokenLimits(draft) : undefined
   const isLocalProvider = draft.type === 'custom' && isLocalProviderPresetId(draft.localPresetId)
-  const localModels = isLocalProvider ? decodeLocalProviderModels(draft.localModels) : undefined
+  const localModels =
+    draft.type === 'custom' ? decodeLocalProviderModels(draft.localModels) : undefined
   const localModelId = selectConfiguredModelId(
     draft.model,
     localModels?.map(({ id }) => id)

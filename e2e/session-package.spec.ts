@@ -899,7 +899,9 @@ async function scrollToRowEnd(page: Page, start: Locator, end: Locator): Promise
   await expect(end).toBeInViewport({ ratio: 0.99 })
 }
 
-test('previews resource ZIPs in the imported attachment File Tab', async ({ app }, testInfo) => {
+test('previews imported resource ZIPs in the File Tab and read-only export dialog', async ({
+  app
+}, testInfo) => {
   const page = await app.completeOnboarding()
   await createProjectViaUi(page, 'Archive previews')
   const findProject = (): Promise<Project | undefined> =>
@@ -927,6 +929,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
   const files: PackageAttachmentIndex['files'] = []
   for (const [name, bytes, mimeType] of [
     ['introduction.md', Buffer.from('[Open extraction skill](./method.zip)'), 'text/markdown'],
+    ['ordinary.zip', zip({ 'misc.txt': 'no resource manifest' }), 'application/zip'],
     [
       'method.zip',
       zip({
@@ -967,7 +970,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       id: 'att_' + files.length,
       name,
       originalName: name,
-      categoryId: null,
+      categoryId: name === 'method.zip' ? 'cat_methods' : null,
       size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       mimeType,
@@ -981,7 +984,7 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       sessionId: manifest.source.sessionId,
       schemaVersion: 1,
       revision: 1,
-      categories: [],
+      categories: [{ id: 'cat_methods', name: 'Methods', createdAt: '2026-01-01T00:00:00Z' }],
       files
     })
   )
@@ -1077,6 +1080,36 @@ test('previews resource ZIPs in the imported attachment File Tab', async ({ app 
       path: testInfo.outputPath(`attachment-${kind.toLowerCase()}-zip.png`)
     })
   }
+
+  const importedId = await page.evaluate(async (projectId) => {
+    const [group] = await window.api.packageAttachments.list({ projectId })
+    return group.index.sessionId
+  }, project.id)
+  await startFixtureExport(page, project.id, importedId)
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Methods', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'New category', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('combobox', { name: 'Move to category' })).toHaveCount(0)
+  const row = dialog.locator('[data-package-note-row]').filter({ hasText: 'method.zip' })
+  await expect(row).toHaveAttribute('draggable', 'false')
+  await expect(row.getByRole('button', { name: 'Remove attachment method.zip' })).toBeDisabled()
+  const ordinary = dialog.locator('[data-package-note-row]').filter({ hasText: 'ordinary.zip' })
+  const button = row.getByRole('button', { name: 'Preview', exact: true })
+  await expect(button).toBeVisible()
+  await dialog.getByRole('button', { name: 'Methods', exact: true }).focus()
+  await page.keyboard.press('Tab')
+  await expect(button).toBeFocused()
+  await expect(row.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
+  await dialog.screenshot({ path: testInfo.outputPath('read-only.png') })
+  await page.keyboard.press('Enter')
+  const archivePreview = page.getByRole('dialog', { name: 'Preview method.zip' })
+  await expect(archivePreview.getByRole('heading', { name: 'Evidence extraction' })).toBeVisible()
+  await archivePreview.screenshot({ path: testInfo.outputPath('archive.png') })
+  await archivePreview.getByRole('button', { name: 'Close preview of method.zip' }).click()
+  await expect(button).toBeFocused()
+  await expect(ordinary.locator('[aria-busy="true"]')).toHaveCount(0)
+  await expect(ordinary.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
 })
 
 test('receives a package from cold launch arguments and a subsequent file-open event', async ({
@@ -1566,6 +1599,56 @@ async function openIntroductionExport(
   return { page, projectId, dialog, archive, open }
 }
 
+async function dropAttachmentFolder(files: Locator, folder: string): Promise<void> {
+  const page = files.page()
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    await files.hover()
+    const box = (await files.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const data = { items: [], files: [folder], dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const)
+      await cdp.send('Input.dispatchDragEvent', { type, ...point, data })
+  } finally {
+    await cdp.detach()
+  }
+}
+
+test('imports a dropped resource folder with a nested introduction and separate business files', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, archive } = await openIntroductionExport(app)
+  await page.setViewportSize({ width: 1200, height: 860 })
+  const folder = testInfo.outputPath('Study')
+  const entry = '<link rel="stylesheet" href="./styles/main.css"><a href="./data.csv">Data</a>'
+  const css = 'a { color: #12665e }'
+  await mkdir(join(folder, 'introduction/styles'), { recursive: true })
+  await writeFile(join(folder, 'introduction/introduction.html'), entry)
+  await writeFile(join(folder, 'introduction/styles/main.css'), css)
+  await writeFile(join(folder, 'data.csv'), 'sample,value')
+  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  await dropAttachmentFolder(files, folder)
+  await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  await expect
+    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
+    .toBe(entry)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  const guide = dialog
+    .frameLocator('iframe[title="Preview of introduction.html"]')
+    .frameLocator('iframe[srcdoc]')
+  await expect(guide.locator('a')).toHaveCSS('color', 'rgb(18, 102, 94)')
+  await dialog.screenshot({ path: testInfo.outputPath('dropped-study.png') })
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('study-export')
+  await readPackageArchive(archive, unpacked)
+  const root = join(unpacked, 'attachment')
+  expect((await readdir(root)).sort()).toEqual(['attachment.json', 'data.csv', 'introduction'])
+  expect(await readFile(join(root, 'introduction/introduction.html'), 'utf8')).toBe(entry)
+  expect(await readFile(join(root, 'introduction/styles/main.css'), 'utf8')).toBe(css)
+})
+
 test('imports introductions from dropped folders and exports only the chosen format', async ({
   app
 }, testInfo) => {
@@ -1576,40 +1659,30 @@ test('imports introductions from dropped folders and exports only the chosen for
   const md = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const html = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
   await fillSource(md, '# Previous draft')
-  const cdp = await page.context().newCDPSession(page)
   const dropFolder = async (name: string, contents: Record<string, string>): Promise<void> => {
     const folder = testInfo.outputPath(name)
     await mkdir(folder)
     for (const [file, text] of Object.entries(contents)) await writeFile(join(folder, file), text)
-    await files.hover()
-    const box = (await files.boundingBox())!
-    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    const data = { items: [], files: [folder], dragOperationsMask: 1 }
-    for (const type of ['dragEnter', 'dragOver', 'drop'] as const)
-      await cdp.send('Input.dispatchDragEvent', { type, ...point, data })
+    await dropAttachmentFolder(files, folder)
   }
-  try {
-    await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
-    await expect.poll(() => visibleSource(html)).toBe('<h1>Results</h1>')
-    await expect(format).toHaveText('html')
-    await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
-    await dropFolder('Notes', { 'introduction.md': '# Notes' })
-    await expect.poll(() => visibleSource(md)).toBe('# Notes')
-    await expect(format).toHaveText('md')
-    await dropFolder('Measurements', {
-      'introduction.html': '<h1>Skipped</h1>',
-      'introduction.md': '# Measurements',
-      'data.csv': 'sample,value\nA,12'
-    })
-    await expect.poll(() => visibleSource(md)).toBe('# Measurements')
-    await expect(files.getByRole('alert')).toHaveText(
-      'Used introduction.md and skipped introduction.html.'
-    )
-    await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
-    await dialog.screenshot({ path: testInfo.outputPath('folder-both.png') })
-  } finally {
-    await cdp.detach()
-  }
+  await dropFolder('Report', { 'introduction.html': '<h1>Results</h1>' })
+  await expect.poll(() => visibleSource(html)).toBe('<h1>Results</h1>')
+  await expect(format).toHaveText('html')
+  await dialog.screenshot({ path: testInfo.outputPath('folder-html.png') })
+  await dropFolder('Notes', { 'introduction.md': '# Notes' })
+  await expect.poll(() => visibleSource(md)).toBe('# Notes')
+  await expect(format).toHaveText('md')
+  await dropFolder('Measurements', {
+    'introduction.html': '<h1>Skipped</h1>',
+    'introduction.md': '# Measurements',
+    'data.csv': 'sample,value\nA,12'
+  })
+  await expect.poll(() => visibleSource(md)).toBe('# Measurements')
+  await expect(files.getByRole('alert')).toHaveText(
+    'Used introduction.md and skipped introduction.html.'
+  )
+  await expect(files.getByTitle('data.csv', { exact: true })).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('folder-both.png') })
   await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   const unpacked = testInfo.outputPath('folder-export')
@@ -1727,19 +1800,6 @@ test('copies attachment links for an agent from the introduction help', async ({
   await expect(editor).toBeFocused()
   const prompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
   expect(prompt).toBe(batch)
-  expect(prompt).toContain('Prepare introduction.md for readers')
-  expect(prompt).toContain('group attachments by purpose')
-  expect(prompt.split('\n\n')[1]).toBe(
-    '[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)'
-  )
-  expect(prompt).toContain('Actual attachments\n{')
-  expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
-  expect(prompt).toContain('"label":"File 1"')
-  expect(prompt).toContain(destination)
-  expect(prompt).toContain('./methods.txt')
-  expect(prompt).toContain('32 distinct images')
-  expect(prompt).toContain('64 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
   expect(prompt).not.toContain('A,42')
   await page.screenshot({
     path: testInfo.outputPath('attachment-prompt-copied.png'),
@@ -1773,13 +1833,9 @@ test('copies attachment links for an agent from the introduction help', async ({
   await page.keyboard.press('Enter')
   await expect(page.getByRole('button', { name: '已复制', exact: true })).toBeVisible()
   const htmlPrompt = (await app.readClipboardText()).replaceAll('\r\n', '\n')
-  expect(htmlPrompt).toContain('Prepare introduction.html for readers')
-  expect(htmlPrompt).toMatch(/^[\x20-\x7e\n]+$/)
-  expect(htmlPrompt.split('\n\n')[1]).toBe(
-    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
-  )
+  expect(htmlPrompt).toContain('introduction/introduction.html')
   expect(htmlPrompt).toContain(destination)
-  expect(htmlPrompt.split('\n\n').slice(2)).toEqual(batch.split('\n\n').slice(2))
+  expect(htmlPrompt).toContain('./methods.txt')
   await htmlHelp.click()
   await expect(htmlHelp).toHaveAttribute('aria-expanded', 'false')
   await capturePrompt('html', htmlPrompt)
@@ -1804,6 +1860,231 @@ async function clickIntroductionLink(target: Locator): Promise<void> {
     })
     .toBe(true)
   await target.click()
+}
+
+async function importImageAtlas(
+  app: ElectronApp,
+  testInfo: TestInfo,
+  format: 'html' | 'md',
+  source: string
+): Promise<{ page: Page; open: Locator }> {
+  const { page, projectId, dialog } = await openIntroductionExport(app, 'Image atlas')
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const files = await Promise.all(
+    Array.from({ length: 40 }, async (_, i) => {
+      const path = testInfo.outputPath('chart-' + i + '.png')
+      await sharp({
+        create: {
+          width: 600,
+          height: 240,
+          channels: 3,
+          background: { r: 20, g: 100 + i * 3, b: 140 }
+        }
+      })
+        .png()
+        .toFile(path)
+      return path
+    })
+  )
+  const chooser = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (await chooser).setFiles(files)
+  await expect(dialog.getByTitle('chart-39.png')).toBeVisible()
+  if (format === 'html') {
+    await dialog.getByRole('combobox', { name: 'Introduction format' }).click()
+    await page.getByRole('option', { name: 'html', exact: true }).click()
+  }
+  await fillSource(dialog.getByRole('textbox', { name: 'introduction.' + format }), source)
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  return {
+    page,
+    open: importing.getByRole('button', { name: 'Open imported Session', exact: true })
+  }
+}
+
+test('keeps visible Markdown images stable and reloads released images', async ({
+  app
+}, testInfo) => {
+  const markdown = Array.from(
+    { length: 40 },
+    (_, i) => `## Figure ${i}\n\n![Chart ${i}](./chart-${i}.png)`
+  ).join('\n\n')
+  const { page, open } = await importImageAtlas(app, testInfo, 'md', markdown)
+  await open.click()
+  const note = page.locator('#main-content [data-package-introduction]')
+  const first = note.locator('img[alt="Chart 0"]')
+  const last = note.locator('img[alt="Chart 39"]')
+  await expect(first).toHaveJSProperty('naturalWidth', 600)
+  await expect(last).toHaveCount(0)
+  const src = await first.getAttribute('src')
+  await page.screenshot({ path: testInfo.outputPath('markdown-start.png') })
+  const spacing = (): Promise<number> =>
+    note
+      .locator('h2')
+      .evaluateAll(([a, b]) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
+  for (const width of [1600, 1200]) {
+    const initial = await spacing()
+    await note.getByRole('heading', { name: 'Figure 39' }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveCount(0)
+    expect(await spacing()).toBeCloseTo(initial, 0)
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(spacing).not.toBeCloseTo(initial, 0)
+    const reserved = await spacing()
+    await note.getByRole('heading', { name: 'Figure 0', exact: true }).scrollIntoViewIfNeeded()
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    expect(await spacing()).toBeCloseTo(reserved, 0)
+  }
+  expect(await first.getAttribute('src')).not.toBe(src)
+  // Once the first viewport settles, images near its edge must stop cycling.
+  await expect(note.locator('img[alt="Chart 1"]')).toHaveJSProperty('naturalWidth', 600)
+  const stable = await note.evaluate(async (root) => {
+    let unchanged = 0
+    let previous = ''
+    for (let i = 0; i < 60; i++) {
+      await new Promise(requestAnimationFrame)
+      const sources = Array.from(root.querySelectorAll('img'), (img) => img.src).join()
+      unchanged = sources === previous ? unchanged + 1 : 0
+      if (unchanged === 12) return true
+      previous = sources
+    }
+    return false
+  })
+  expect(stable).toBe(true)
+  await page.screenshot({ path: testInfo.outputPath('markdown-return.png') })
+})
+
+for (const fixed of [false, true]) {
+  test(`keeps the reading position across delayed HTML images in ${fixed ? 'a fixed row' : 'inline flow'}`, async ({
+    app
+  }, testInfo) => {
+    const figures = Array.from(
+      { length: 40 },
+      (_, i) =>
+        `<h2>Figure ${i + 1}</h2><img ${i === 1 ? 'style="width:60%;aspect-ratio:2/1"' : ''} alt="Chart ${i || 1}" src="./chart-${i || 1}.png">`
+    )
+    const html = `<!doctype html><style>body{font:18px sans-serif}img{max-width:100%;height:auto}h2{margin:24px 0}</style>
+      <script>
+        const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+        URL.createObjectURL = blob => { const url = create(blob); console.log('created:'+url); return url };
+        URL.revokeObjectURL = url => { console.log('revoked:'+url); revoke(url) };
+      </script>
+      <h1 style="height:200px">Image atlas</h1><h2>Overview</h2>
+      <div style="min-height:${fixed ? 220 : 0}px"><img alt="Overview" style="width:80%" src="./chart-0.png"></div>
+      ${figures.join('')}`
+    const { page, open } = await importImageAtlas(app, testInfo, 'html', html)
+    const urls = new Set<string>()
+    page.on('console', (message) => {
+      const text = message.text()
+      if (text.startsWith('created:blob:')) urls.add(text.slice(8))
+      if (text.startsWith('revoked:blob:')) urls.delete(text.slice(8))
+    })
+    // Delay only the overview. Deliver the stale generation first with unusable bytes.
+    const probe = await page.evaluateHandle(() => {
+      const held: ((stale?: boolean) => void)[] = []
+      const active = new Set<number>()
+      window.addEventListener('message', function connect(event) {
+        if (!event.data?.htmlDraftFrame) return
+        window.removeEventListener('message', connect)
+        const port = event.ports[0]
+        port.addEventListener('message', ({ data }) => {
+          if (data?.type === 'package-image-request') active.add(data.requestId)
+          if (data?.type === 'package-image-release') active.delete(data.requestId)
+        })
+        const post = port.postMessage.bind(port)
+        port.postMessage = (data) => {
+          if (data?.type === 'package-image-response' && data.id === 'image-0')
+            held.push((stale) => post(stale ? { ...data, blob: new Blob() } : data))
+          else post(data)
+        }
+      })
+      return { held, active }
+    })
+    await open.click()
+    const panel = page.locator('#main-content')
+    const parent = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+    const frame = parent.frameLocator('iframe[srcdoc]')
+    const images = frame.locator('img')
+    const first = images.first()
+    const anchor = images.nth(1)
+    const held = (): Promise<number> => probe.evaluate(({ held }) => held.length)
+    const height = (img: Locator): Promise<number> =>
+      img.evaluate((el) => el.getBoundingClientRect().height)
+    const bottom = (): Promise<void> =>
+      first.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+    const back = (): Promise<void> =>
+      first.evaluate((img, y) => scrollBy(0, img.getBoundingClientRect().top - y), fixed ? 40 : 165)
+    await expect(images).toHaveCount(41)
+    await expect(frame.locator('img[alt="Chart 1"]')).toHaveCount(2)
+    await expect(anchor).toHaveJSProperty('naturalWidth', 600)
+    await expect.poll(held).toBe(1)
+    await expect(images.last()).not.toHaveAttribute('src', /blob:/)
+    expect(await height(images.nth(20))).toBeGreaterThan(100)
+    const estimate = await height(first)
+    const authored = await height(images.nth(2))
+    await bottom()
+    await expect(images.last()).toHaveJSProperty('naturalWidth', 600)
+    expect(await height(first)).toBe(estimate)
+    await back()
+    await expect.poll(held).toBe(2)
+    await expect(anchor).toHaveJSProperty('naturalWidth', 600)
+    expect(await height(images.nth(2))).toBe(authored)
+    const samples = await anchor.evaluateHandle((img) => {
+      const positions: number[] = []
+      let frame: number
+      const sample = (): void => {
+        positions.push(img.getBoundingClientRect().top)
+        frame = requestAnimationFrame(sample)
+      }
+      sample()
+      return () => {
+        cancelAnimationFrame(frame)
+        return positions
+      }
+    })
+    await page.screenshot({ path: testInfo.outputPath('before-response.png') })
+    await probe.evaluate(({ held }) => {
+      held.shift()!(true)
+      held.shift()!()
+    })
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    await page.screenshot({ path: testInfo.outputPath('after-response.png') })
+    const positions = await samples.evaluate((finish) => finish())
+    expect(Math.max(...positions) - Math.min(...positions)).toBeLessThanOrEqual(1)
+    expect(await first.evaluate((img) => img.style.width)).toBe('80%')
+    const loaded = await height(first)
+    await bottom()
+    await expect(first).not.toHaveAttribute('src', /blob:/)
+    expect(await height(first)).toBeCloseTo(loaded, 0)
+    await back()
+    await expect.poll(held).toBe(1)
+    const top = (): Promise<number> => anchor.evaluate((img) => img.getBoundingClientRect().top)
+    const before = await top()
+    await probe.evaluate(({ held }) => held.shift()!())
+    await expect(first).toHaveJSProperty('naturalWidth', 600)
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
+    expect(urls.size).toBeGreaterThan(0)
+    if (!fixed) {
+      // Unload only the sandbox. The React preview and its port owner stay mounted.
+      const leases = (): Promise<number> => probe.evaluate(({ active }) => active.size)
+      expect(await leases()).toBeGreaterThan(0)
+      await parent.locator('iframe[srcdoc]').evaluate((el) => el.remove())
+      await expect.poll(leases).toBe(0)
+    }
+    await panel
+      .getByTestId('preview-card-header')
+      .getByRole('button', { name: 'Close preview of introduction.html' })
+      .click()
+    await expect(panel.locator('iframe[data-package-introduction]')).toHaveCount(0)
+    await expect.poll(() => urls.size).toBe(0)
+  })
 }
 
 test('opens duplicate image names and a large linked image from the copied prompt after import', async ({
@@ -1835,7 +2116,8 @@ test('opens duplicate image names and a large linked image from the copied promp
     .locator('input[webkitdirectory]')
     .setInputFiles(root)
   await expect(dialog.getByTitle('large.png')).toBeVisible()
-  await dialog.getByRole('button', { name: 'Help for introduction.html' }).click()
+  const help = dialog.getByRole('button', { name: 'Help for introduction.html' })
+  await help.click()
   await page.getByRole('button', { name: 'Copy prompt', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
   const copied = await app.readClipboardText()
@@ -1852,7 +2134,10 @@ test('opens duplicate image names and a large linked image from the copied promp
           sizeBytes: number
         }
     )
-  const images = entries.filter((entry) => entry.inlineImage)
+  const large = entries.find((entry) => entry.destination === './large.png')
+  expect(large).toMatchObject({ inlineImage: true, sizeBytes: expect.any(Number) })
+  expect(large!.sizeBytes).toBeGreaterThan(8 * 1024 * 1024)
+  const images = entries.filter((entry) => entry.inlineImage && entry !== large)
   expect(images).toHaveLength(2)
   for (const image of images) {
     expect(image.label).toMatch(/^Image \d+$/)
@@ -1860,19 +2145,19 @@ test('opens duplicate image names and a large linked image from the copied promp
   }
   expect(new Set(images.map((entry) => entry.label)).size).toBe(2)
   expect(new Set(images.map((entry) => entry.destination)).size).toBe(2)
-  expect(entries.filter((entry) => !entry.inlineImage)).toEqual([
-    { name: 'large.png', destination: './large.png', inlineImage: false }
-  ])
-  // Use only the clipboard metadata to author the introduction, as an external agent would.
+  // Inline eligibility still allows the author to link to the full-resolution file.
   const html = entries
     .map(({ inlineImage, destination }, i) =>
-      inlineImage
+      inlineImage && destination !== large!.destination
         ? '<img alt="Plot ' + i + '" src="' + destination + '">'
         : '<a href="' + destination + '">Full resolution</a>'
     )
     .join('<br>')
   await page.keyboard.press('Escape')
-  await fillSource(dialog.getByRole('textbox', { name: 'introduction.html' }), html)
+  await expect(help).toBeFocused()
+  const editor = dialog.getByRole('textbox', { name: 'introduction.html' })
+  await fillSource(editor, html)
+  await expect.poll(() => visibleSource(editor)).toBe(html)
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
@@ -1998,6 +2283,9 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await previewFrame.getByRole('button', { name: 'Calculate' }).click()
   await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
   await expect(previewFrame.locator('svg circle')).toBeVisible()
+  // The SVG can push the image below the preload margin. Its link role is set on decode.
+  const figure = previewFrame.locator('img[alt="figure & chart.png"]')
+  await figure.scrollIntoViewIfNeeded()
   const inlineImage = previewFrame.getByRole('link', { name: 'figure & chart.png', exact: true })
   await expect(inlineImage).toBeVisible()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
@@ -2046,6 +2334,7 @@ test('switches introduction formats and saves only the selected HTML draft', asy
   await expect(format).toHaveText('html')
   await expect.poll(() => visibleSource(htmlEditor)).toBe(withImage)
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await figure.scrollIntoViewIfNeeded()
   await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
   await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
 })
@@ -2576,6 +2865,37 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   )
 })
 
+async function checkAttachmentPreview(
+  button: Locator,
+  filename: string,
+  check: (dialog: Locator) => Promise<void>,
+  close: 'button' | 'Escape' = 'button'
+): Promise<void> {
+  const page = button.page()
+  const preview = page.getByRole('dialog', { name: `Preview ${filename}`, exact: true })
+  await button.click()
+  await check(preview)
+  if (close === 'Escape') await page.keyboard.press('Escape')
+  else await preview.getByRole('button', { name: `Close preview of ${filename}` }).click()
+  await expect(preview).toBeHidden()
+  await expect(button).toBeFocused()
+}
+
+async function expectAttachmentActions(
+  actions: Locator,
+  count: number,
+  size: number,
+  gap: number
+): Promise<void> {
+  const buttons = actions.locator('button')
+  await expect(buttons).toHaveCount(count)
+  await expect(actions).toHaveCSS('column-gap', gap + 'px')
+  for (const button of await buttons.all()) {
+    await expect(button).toHaveCSS('width', size + 'px')
+    await expect(button).toHaveCSS('height', size + 'px')
+  }
+}
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }, testInfo) => {
@@ -2885,6 +3205,8 @@ test('commits supplemental files and Markdown only after confirming the package 
   await dataCategory.hover()
   await expect(categoryActions).toHaveCSS('opacity', '1')
   await expect(categoryHeader).not.toHaveCSS('background-color', restingCategoryBackground)
+  await expectAttachmentActions(categoryActions, 4, 28, 4)
+  await categoryHeader.screenshot({ path: testInfo.outputPath('category-row.png') })
   const headerBounds = (await categoryHeader.boundingBox())!
   const actionBounds = (await categoryActions.boundingBox())!
   expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
@@ -3042,6 +3364,12 @@ test('commits supplemental files and Markdown only after confirming the package 
   ])
   const removeFile = dialog.getByRole('button', { name: 'Remove attachment discard.unknown' })
   await expect(removeFile).toBeEnabled()
+  const unsupported = dialog
+    .locator('[data-package-note-row]')
+    .filter({ hasText: 'discard.unknown' })
+  await expect(unsupported.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
+  await removeFile.hover()
+  await unsupported.screenshot({ path: testInfo.outputPath('unsupported.png') })
   await expect(dialog.locator('svg.lucide-file')).toBeVisible()
   await removeFile.click()
   const removeFileConfirmation = page.getByRole('dialog', { name: 'Remove “discard.unknown”?' })
@@ -3095,10 +3423,20 @@ test('commits supplemental files and Markdown only after confirming the package 
   await fileName.hover()
   await expect(fileActions).toHaveCSS('opacity', '1')
   await expect(fileRow).not.toHaveCSS('background-color', restingFileBackground, { timeout: 5000 })
+  const csvPreview = fileActions.getByRole('button', { name: 'Preview', exact: true })
+  await expect(csvPreview).toBeEnabled()
+  await expectAttachmentActions(fileActions, 3, 24, 0)
   await expect(moveCategory).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await moveCategory.hover()
   await expect(moveCategory).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(moveCategory).toHaveCSS('border-top-width', '0px')
+  await fileRow.screenshot({ path: testInfo.outputPath('pending-file.png') })
+  await csvPreview.hover()
+  await dialog.screenshot({ path: testInfo.outputPath('categorized-csv.png') })
+  await checkAttachmentPreview(csvPreview, 'measurements.csv', async (preview) => {
+    await expect(preview.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+    await preview.screenshot({ path: testInfo.outputPath('csv-preview.png') })
+  })
   const removeMeasurement = dialog.getByRole('button', {
     name: 'Remove attachment measurements.csv'
   })
@@ -3147,7 +3485,17 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(moveCategory).toHaveCount(0)
   await dialog.locator('input[type=file][multiple]').setInputFiles([
     { name: 'measurements.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n43') },
-    { name: 'renamed.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42') },
+    ...[
+      'renamed.csv',
+      'station-measurements-morning.csv',
+      'station-measurements-afternoon.csv',
+      'station-measurements-evening.csv',
+      'station-measurements-overnight.csv'
+    ].map((name) => ({
+      name,
+      mimeType: 'text/csv',
+      buffer: Buffer.from('value\n42')
+    })),
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('first copy') },
     { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('second copy') }
   ])
@@ -3162,8 +3510,25 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(fileName).toHaveCount(1)
   await expect(dialog.getByTitle('notes.txt', { exact: true })).toHaveCount(1)
   await expect(dialog.getByTitle('renamed.csv', { exact: true })).toHaveCount(0)
-  await fileWarning.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+  const dismissWarning = fileWarning.getByRole('button', { name: 'Dismiss error', exact: true })
+  await expect(fileWarning).toHaveCSS('height', '112px')
+  const firstLine = (await duplicateAlert.boundingBox())!.y + 12
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files.png') })
+  await fileWarning.hover()
+  await page.mouse.wheel(0, 600)
+  await expect
+    .poll(async () => (await duplicateAlert.boundingBox())!.y)
+    .toBeLessThan(firstLine - 24)
+  for (const control of [fileWarning.locator('svg').first(), dismissWarning]) {
+    const box = (await control.boundingBox())!
+    expect(box.y + box.height / 2).toBeCloseTo(firstLine, 0)
+  }
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await dialog.screenshot({ path: testInfo.outputPath('duplicate-files-scrolled.png') })
+  await dismissWarning.click()
   await expect(fileNotice).toHaveCSS('height', '0px')
+  await expect(dialog.getByRole('tab', { name: 'Files', exact: true })).toBeFocused()
   await expect(
     page.evaluate((projectId) => window.api.packageAttachments.list({ projectId }), projectId)
   ).resolves.toEqual([])
@@ -3308,6 +3673,114 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
   await expect(importedActions).toHaveCount(0)
   await expect(guide).toBeVisible()
+})
+
+test('closing an attachment preview preserves the export selection and draft', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(240_000)
+  const title = 'Attachment preview'
+  const { page, dialog, open, archive } = await openIntroductionExport(app, title)
+  const save = dialog.getByRole('button', { name: 'Choose save location…' })
+  const exported = dialog.getByText('Session package exported', { exact: true })
+  const figure = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><circle cx="50" cy="30" r="24" fill="teal"/></svg>'
+  )
+  await dialog.locator('input[type=file][multiple]').setInputFiles({
+    name: 'figure.svg',
+    mimeType: 'image/svg+xml',
+    buffer: figure
+  })
+  const figureRow = dialog.locator('[data-package-note-row]').filter({ hasText: 'figure.svg' })
+  const previewButton = figureRow.getByRole('button', { name: 'Preview', exact: true })
+  await expect(figureRow).toBeVisible()
+  await previewButton.hover()
+  await expect(figureRow.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
+  await figureRow.screenshot({ path: testInfo.outputPath('pending-svg.png') })
+  await checkAttachmentPreview(previewButton, 'figure.svg', async (preview) => {
+    await expect(preview.locator('img')).toBeVisible()
+    await preview.screenshot({ path: testInfo.outputPath('svg-preview.png') })
+  })
+  await save.click()
+  await expect(exported).toBeVisible({ timeout: 60_000 })
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page
+    .getByRole('region', { name: 'Projects', exact: true })
+    .getByRole('button', { name: title, exact: true })
+    .click()
+  await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+  await open()
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md' })
+  const note = 'Keep this draft after preview'
+  const discard = page.getByRole('alertdialog', { name: 'Discard changes?' })
+  const move = figureRow.getByRole('combobox', { name: 'Move to category' })
+  await expect(move).toHaveCount(0)
+  const actions = figureRow.locator('[data-slot="attachment-row-actions"]')
+  await previewButton.hover()
+  await expect(actions).toHaveCSS('opacity', '1')
+  await expectAttachmentActions(actions, 2, 24, 0)
+  await expect(previewButton).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await dialog.screenshot({ path: testInfo.outputPath('no-category.png') })
+  const closePreview = async (method: 'button' | 'Escape'): Promise<void> => {
+    await checkAttachmentPreview(
+      previewButton,
+      'figure.svg',
+      async (preview) => {
+        await expect(preview.locator('img')).toBeVisible()
+        if (method !== 'Escape') return
+        const content = preview.getByTestId('preview-file-content-region')
+        const bounds = (await content.boundingBox())!
+        await content.click({ button: 'right' })
+        const menu = page.getByTestId('preview-content-context-menu')
+        await expect(menu.getByRole('menuitem', { name: 'Close', exact: true })).toBeVisible()
+        await expect(menu.getByRole('menuitem', { name: 'Add to chat' })).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath('preview-menu.png') })
+        // A modal context menu disables pointer events on the preview underneath it.
+        await page.mouse.click(bounds.x + 32, bounds.y + 32)
+        await expect(menu).toBeHidden()
+        await page.screenshot({ path: testInfo.outputPath('after-menu-dismiss.png') })
+        await expect(discard).toBeHidden()
+        await expect(preview).toBeVisible()
+        await content.click({ button: 'right' })
+        await expect(menu).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(menu).toBeHidden()
+        await expect(preview).toBeVisible()
+      },
+      method
+    )
+    await expect(save).toBeEnabled()
+  }
+  // Outside dismissal cancels a clean export and prompts to discard a dirty one.
+  await closePreview('button')
+  await dialog.getByRole('button', { name: 'New category', exact: true }).click()
+  const input = dialog.getByRole('textbox', { name: 'Category', exact: true })
+  await input.fill('Figures')
+  await input.press('Enter')
+  await move.hover()
+  await expect(actions).toHaveCSS('opacity', '1')
+  await expectAttachmentActions(actions, 3, 24, 0)
+  await expect(move).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await dialog.screenshot({ path: testInfo.outputPath('with-category.png') })
+  await move.click()
+  await page.getByRole('option', { name: 'Figures', exact: true }).click()
+  await fillSource(editor, note)
+  await closePreview('button')
+  await expect.poll(() => visibleSource(editor)).toBe(note)
+  await dialog.screenshot({ path: testInfo.outputPath('export-after-preview.png') })
+  await closePreview('Escape')
+  // Outside clicks belong to the export again once the preview closes.
+  const exportBounds = (await dialog.boundingBox())!
+  await page.mouse.click(exportBounds.x / 2, exportBounds.y + exportBounds.height / 2)
+  await expect(discard).toBeVisible()
+  await discard.getByRole('button', { name: 'Keep editing' }).click()
+  await expect(discard).toBeHidden()
+  await save.click()
+  await expect(exported).toBeVisible({ timeout: 60_000 })
+  const unpacked = testInfo.outputPath('after-preview')
+  await readPackageArchive(archive, unpacked)
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(note)
+  expect(await readFile(join(unpacked, 'attachment', 'figure.svg'))).toEqual(figure)
 })
 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({
@@ -3506,6 +3979,33 @@ test('deletes a collapsed attachment folder and all descendants with one confirm
   const uploadFolder = panel.locator('input[webkitdirectory]')
   await uploadFolder.setInputFiles(source)
   await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async () =>
+          (await window.api.sessions.packageOperation({ action: 'snapshot' }))
+            ?.packageAttachmentDraft?.files.length
+      )
+    )
+    .toBe(3)
+  await page.reload()
+  await expect(dialog).toBeVisible()
+  if (!(await panel.isVisible()))
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  await expect(panel.getByTitle('samples.csv')).toBeVisible()
+  const sampleRow = panel.locator('[data-package-note-row]').filter({ hasText: 'samples.csv' })
+  const previewSample = sampleRow.getByRole('button', { name: 'Preview', exact: true })
+  await previewSample.hover()
+  await expect(sampleRow.locator('[data-slot="attachment-row-actions"]')).toHaveCSS('opacity', '1')
+  await dialog.screenshot({ path: testInfo.outputPath('nested-folder.png') })
+  await checkAttachmentPreview(
+    previewSample,
+    'samples.csv',
+    async (preview) => {
+      await expect(preview.getByRole('table')).toContainText('sample')
+    },
+    'Escape'
+  )
   const root = panel.getByRole('button', { name: 'Experiments', exact: true })
   await root.locator('..').getByRole('button', { name: 'Delete category' }).click()
   const draftConfirmation = page.getByRole('dialog', { name: 'Delete folder “Experiments”?' })
@@ -4256,7 +4756,8 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
     // Read the shared base color instead of a hover color left by the upload interaction.
     await filesTab.hover()
-    const colors = await fileUpload.evaluate((element) => {
+    const colors = await fileUpload.evaluate(async (element) => {
+      await Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
       const { backgroundColor, color } = getComputedStyle(element)
       return { backgroundColor, color }
     })
@@ -4505,9 +5006,13 @@ test('validates local resources and exports selected session resources flat', as
   }
   const details = connectorStatus.locator('details')
   await expect(details.locator('pre')).toBeHidden()
-  await details.locator('summary').click()
-  await expect(details.locator('pre')).toContainText('CONNECTOR_JSON_INVALID')
-  await expect(details.locator('pre')).toContainText('The selected file is not valid JSON.')
+  await details.locator('summary').press('Enter')
+  await page.keyboard.press('Tab')
+  const diagnostic = details.locator('pre')
+  await expect(diagnostic).toBeFocused()
+  await expect(diagnostic).toBeInViewport({ ratio: 0.9 })
+  await expect(diagnostic).toContainText('CONNECTOR_JSON_INVALID')
+  await expect(diagnostic).toContainText('The selected file is not valid JSON.')
   await skillsTab.click()
   await expect(uploadAlert).toBeHidden()
   await connectorsTab.click()
@@ -4707,23 +5212,28 @@ test('validates local resources and exports selected session resources flat', as
   const linkedRows = [
     {
       name: dataName,
-      firstControl: dialog.getByRole('button', { name: `Remove attachment ${dataName}` })
+      controls: [
+        filesPanel.getByRole('button', { name: 'Preview', exact: true }),
+        filesPanel.getByRole('button', { name: `Remove attachment ${dataName}` })
+      ]
     },
     {
       name: 'package-methods',
-      firstControl: skills.getByRole('checkbox', { name: 'package-methods' })
+      controls: [skills.getByRole('checkbox', { name: 'package-methods' })]
     }
   ]
   for (const activation of ['pointer', 'keyboard']) {
-    for (const { name, firstControl } of linkedRows) {
+    for (const { name, controls } of linkedRows) {
       const link = notePreview.getByRole('link', { name, exact: true })
       if (activation === 'pointer') await link.click()
       else await link.press('Enter')
 
       const row = dialog.locator('[data-package-note-row]').filter({ hasText: name })
       await expect(row).toBeFocused()
-      await page.keyboard.press('Tab')
-      await expect(firstControl).toBeFocused()
+      for (const control of controls) {
+        await page.keyboard.press('Tab')
+        await expect(control).toBeFocused()
+      }
     }
   }
 
@@ -5339,9 +5849,10 @@ test.describe('attachment note picker', () => {
     await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
     await editor.press('ControlOrMeta+z')
     await expect.poll(() => visibleSource(editor)).toBe('Earlier text')
-    await editor.press('ControlOrMeta+Shift+z')
+    const redo = process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+z'
+    await editor.press(redo)
     await expect.poll(() => visibleSource(editor)).toBe('!@keep01 Earlier text')
-    await editor.press('ControlOrMeta+Shift+z')
+    await editor.press(redo)
     await expect.poll(() => visibleSource(editor)).toBe(inserted + 'Earlier text')
   })
 
@@ -5528,4 +6039,159 @@ test('shows large export notes literally across link and fence boundaries while 
   expect(await readFile(join(unpacked, 'attachment', 'introduction.md'))).toEqual(
     Buffer.from(expected)
   )
+})
+
+test('round trips an introduction folder with isolated assets and same-name business images', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(120000)
+  const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
+  await page.setViewportSize({ width: 1260, height: 860 })
+  const capture = async (name: string): Promise<void> => {
+    const directory = process.env.INTRODUCTION_EVIDENCE_DIR
+    if (!directory) return
+    await mkdir(directory, { recursive: true })
+    await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' })
+  }
+  const folder = testInfo.outputPath('Study guide')
+  const decoration = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" rx="8" fill="#12665e"/><path d="M18 28V15Q9 15 8 7Q18 6 18 15Q19 6 29 8Q28 17 18 17" fill="#d9f4bd" stroke="#d9f4bd" stroke-width="2"/></svg>'
+    )
+  )
+    .png()
+    .toBuffer()
+  const chart = await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="100"><rect width="320" height="100" rx="8" fill="#e8f4f1"/><path d="M10 80H310M10 50H310M10 20H310" stroke="#c4d9d6"/><path d="M10 80L60 66L110 68L160 54L210 47L260 28L310 16" stroke="#12665e" stroke-width="4" fill="none"/></svg>'
+    )
+  )
+    .png()
+    .toBuffer()
+  const directory: Record<string, string | Buffer> = {
+    'introduction.html': [
+      '<!doctype html><link rel="stylesheet" href="./styles/main.css">',
+      '<script defer src="./scripts/main.js"></script>',
+      '<header><img alt="Study mark" src="./assets/logo.png"><h1>Growth study</h1></header>',
+      '<main><img alt="Growth curve" src="./logo.png">',
+      '<section><output></output><a href="./logo.png">Open chart</a></section></main>'
+    ].join('\n'),
+    'assets/logo.png': decoration,
+    'styles/main.css': [
+      'body{margin:12px;font:14px system-ui;color:#183832}',
+      'header,main,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}',
+      'h1{font:600 21px system-ui;margin:0;color:#12665e}',
+      'main{margin-top:12px}main img{max-width:100%}',
+      'section{flex-direction:column;align-items:start;background:url("../assets/logo.png") no-repeat right top;background-size:14px;padding-right:22px}',
+      'a{color:#12665e}'
+    ].join('\n'),
+    'scripts/main.js':
+      'introduction.getAssetText("./data/sample.json").then(value => {document.querySelector("output").textContent = JSON.parse(value).summary})',
+    'data/sample.json': '{"summary":"7 measurements"}'
+  }
+  for (const [relative, data] of Object.entries(directory)) {
+    await mkdir(dirname(join(folder, relative)), { recursive: true })
+    await writeFile(join(folder, relative), data)
+  }
+  await writeFile(join(folder, '.DS_Store'), 'metadata')
+  await writeFile(join(folder, 'assets', 'Thumbs.db'), 'thumbnail cache')
+  const business = testInfo.outputPath('logo.png')
+  await writeFile(business, chart)
+  const files = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  await files.locator('input[type=file][multiple]').setInputFiles(business)
+  await expect(files.getByTitle('logo.png', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Introduction options' }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Upload introduction folder' }).click()
+  await (await chooser).setFiles(folder)
+  await expect
+    .poll(() => visibleSource(dialog.getByRole('textbox', { name: 'introduction.html' })))
+    .toBe(String(directory['introduction.html']))
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAccessibleDescription('1')
+  directory['introduction.html'] += '<!-- edited after folder upload -->'
+  await fillSource(
+    dialog.getByRole('textbox', { name: 'introduction.html' }),
+    String(directory['introduction.html'])
+  )
+  await capture('introduction-directory')
+  const frame = (host: Locator): ReturnType<Locator['frameLocator']> =>
+    host.frameLocator('iframe[title="Preview of introduction.html"]').frameLocator('iframe[srcdoc]')
+  const checkGuide = async (host: Locator): Promise<void> => {
+    const guide = frame(host)
+    await expect(guide.getByRole('heading', { name: 'Growth study' })).toHaveCSS(
+      'color',
+      'rgb(18, 102, 94)'
+    )
+    await expect(guide.locator('section')).toHaveCSS('background-image', /blob:/)
+    await expect(guide.locator('output')).toHaveText('7 measurements')
+    const mark = guide.getByRole('img', { name: 'Study mark' })
+    await expect(mark).toHaveJSProperty('naturalWidth', 36)
+    await expect(mark).toHaveJSProperty('tabIndex', -1)
+    await expect(guide.getByRole('link', { name: 'Growth curve' })).toHaveJSProperty(
+      'naturalWidth',
+      320
+    )
+  }
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await checkGuide(dialog)
+  await capture('introduction-editor')
+  await dialog.getByRole('tab', { name: 'Skills' }).click()
+  await clickIntroductionLink(frame(dialog).getByRole('img', { name: 'Study mark' }))
+  await expect(dialog.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'true')
+  await clickIntroductionLink(frame(dialog).getByRole('link', { name: 'Growth curve' }))
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  if (process.env.INTRODUCTION_EVIDENCE_DIR)
+    await copyFile(archive, join(process.env.INTRODUCTION_EVIDENCE_DIR, 'directory.science'))
+  const unpacked = testInfo.outputPath('directory-export')
+  const manifest = await readPackageArchive(archive, unpacked)
+  expect(manifest.requiredFeatures).toEqual(
+    expect.arrayContaining([
+      'attachment-introduction-html-v1',
+      'attachment-introduction-directory-v1'
+    ])
+  )
+  const root = join(unpacked, 'attachment')
+  const index = JSON.parse(await readFile(join(root, 'attachment.json'), 'utf8'))
+  expect(index).toMatchObject({
+    schemaVersion: 1,
+    introductionFormat: 'html'
+  })
+  expect(index.files.map((file: { name: string }) => file.name).sort()).toEqual([
+    'introduction.html',
+    'logo.png'
+  ])
+  expect(Object.keys(index).sort()).toEqual([
+    'categories',
+    'files',
+    'introductionFormat',
+    'projectId',
+    'revision',
+    'schemaVersion',
+    'sessionId'
+  ])
+  expect(await readdir(root)).not.toContain('introduction.html')
+  expect(await readFile(join(root, 'logo.png'))).toEqual(chart)
+  for (const [relative, data] of Object.entries(directory)) {
+    const bytes = await readFile(join(root, 'introduction', relative))
+    expect(bytes).toEqual(typeof data === 'string' ? Buffer.from(data) : data)
+  }
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  const panel = page.locator('#main-content')
+  await checkGuide(panel)
+  await capture('introduction-imported')
+  await clickIntroductionLink(frame(panel).getByRole('link', { name: 'Open chart' }))
+  await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
+    'naturalWidth',
+    320
+  )
+  await capture('introduction-business-image')
 })

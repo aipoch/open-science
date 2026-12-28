@@ -248,6 +248,8 @@ const ProviderList = ({
             ? provider.lastValidationFailure
             : undefined
           const providerRoutes = providerEndpoints(provider)
+          const isMultiGateway =
+            provider.type === 'custom' && !provider.localPresetId && provider.models.length > 1
           const effectiveModel =
             (isActiveSource ? activeModel : undefined) ??
             provider.model ??
@@ -432,15 +434,14 @@ const ProviderList = ({
                       </div>
                     </>
                   ) : (
-                    // custom + official both authenticate with a key; official's models come from its
-                    // catalog (shown as a count) rather than a single stored model.
                     <>
-                      {provider.type === 'custom' && provider.model ? (
+                      {provider.type === 'custom' && !isMultiGateway && provider.model ? (
                         <div className="truncate">
                           {t('Model: {{name}}', { name: provider.model })}
                         </div>
                       ) : null}
-                      {provider.type === 'official' && provider.models.length > 0 ? (
+                      {(isMultiGateway || provider.type === 'official') &&
+                      provider.models.length > 0 ? (
                         <div className="truncate">
                           {t('{{count}} models', {
                             defaultValue_one: '{{count}} model',

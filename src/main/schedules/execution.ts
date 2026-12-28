@@ -1,3 +1,4 @@
+import { needsFreshBranchAttachment } from '../../shared/session-branch-source'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { normalizePermissionProfile } from '../../shared/permission-profiles'
 import type { ScheduleRunSessions } from './run-session'
@@ -200,7 +201,8 @@ export function createScheduleExecution({
             providerContinuityToken: session.providerContinuityToken,
             permissionProfile: session.permissionProfile,
             memoryEnabled: session.memoryEnabled !== false,
-            ...(work.runSessionId && !session.providerSessionId && !session.messages.length
+            ...(needsFreshBranchAttachment(session) ||
+            (work.runSessionId && !session.providerSessionId && !session.messages.length)
               ? { [freshSessionAttachment]: true }
               : {}),
             previousFrameworkId: session.agentFrameworkId,
@@ -223,7 +225,12 @@ export function createScheduleExecution({
         )
           throw new Error('The scheduled conversation branch changed during restoration.')
         await runtime.sendApplicationPrompt(
-          { sessionId, text: action.message, provenanceContext, permissionPrompts: 'none' },
+          {
+            sessionId,
+            text: action.message,
+            provenanceContext,
+            permissionPrompts: 'none'
+          },
           {
             kind: 'application',
             feature: 'schedule',

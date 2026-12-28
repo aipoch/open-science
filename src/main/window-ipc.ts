@@ -8,6 +8,7 @@ import {
 
 import { isDictationWindow } from './dictation/windows'
 import { ipcMainHandle } from './ipc-handler-registry'
+import { markInterfaceScaleShortcutReady } from './interface-scale-shortcut-readiness'
 
 import { WINDOW_CLOSE_CHANNEL } from '../shared/window-controls'
 import { isInterfaceScale } from '../shared/interface-scale'
@@ -35,6 +36,12 @@ const registerWindowIpcHandlers = (deps: WindowIpcDeps = {}): void => {
   registerWindowZoomIpcHandler(deps)
 }
 
+const registerInterfaceScaleShortcutReadyHandler = (): void => {
+  ipcMainHandle('window:interface-scale-shortcut-ready', (event: IpcMainInvokeEvent): void => {
+    markInterfaceScaleShortcutReady(event.sender)
+  })
+}
+
 const registerWindowCloseIpcHandler = (deps: WindowIpcDeps = {}): void => {
   const resolveWindow = deps.resolveWindow ?? ((sender) => BrowserWindow.fromWebContents(sender))
 
@@ -45,6 +52,8 @@ const registerWindowCloseIpcHandler = (deps: WindowIpcDeps = {}): void => {
 
 const registerWindowZoomIpcHandler = (deps: WindowIpcDeps = {}): void => {
   const resolveWindow = deps.resolveWindow ?? ((sender) => BrowserWindow.fromWebContents(sender))
+
+  registerInterfaceScaleShortcutReadyHandler()
 
   ipcMainHandle('window:set-zoom-factor', (event: IpcMainInvokeEvent, factor: unknown): void => {
     if (!isInterfaceScale(factor)) return

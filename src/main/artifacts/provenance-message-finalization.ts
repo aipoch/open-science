@@ -15,6 +15,11 @@ import {
   validateArtifactExecutionSnapshot
 } from './provenance-execution-evidence'
 import { connectorEvidenceIsValid } from './provenance-producer-capture'
+import {
+  type ArtifactVersionMirrors,
+  versionMirrorsSynced,
+  waitForVersionMirrors
+} from './provenance-storage'
 import type { PersistedVersionFileRecord } from './provenance-version-writer'
 import { requireAgentArtifactVersion } from './provenance-version-kind'
 
@@ -49,10 +54,22 @@ type ArtifactFinalizationProofVersion = PersistedVersionFileRecord & {
   executionSnapshotStorageKey: string | null
   executionSnapshotSchemaVersion: number | null
   evidenceJson: string
-  artifact: { projectId: string; sessionId: string }
+  evidenceChecksum: string
+  evidenceStorageKey: string
+}
+
+type ArtifactActivationVersion = ArtifactFinalizationProofVersion & {
+  artifact: { projectId: string; sessionId: string; currentVersionId: string | null }
+}
+
+export type ArtifactFinalizationOptions = {
+  // A caller that will activate the run can defer the file list until then.
+  projectFiles?: boolean
 }
 
 type ArtifactProvenanceMessageFinalizerOptions = {
+  storageRoot: string
+  ensurePendingMirrors: ArtifactVersionMirrors['ensurePendingMirrors']
   getClient: () => Promise<PrismaClient>
   now: () => Date
   loadSession?: (
@@ -171,27 +188,24 @@ const normalizeArtifactFinalizationProofRequest = (
   }
 }
 
-const loadArtifactFinalizationProofVersions = async (
-  client: Pick<PrismaClient, 'artifactVersion'>,
+// Both transactions enforce the same ownership filter. Only activation needs
+// to load the current lineage heads in addition to that filter.
+const finalizationProofQuery = (
   request: ArtifactFinalizationProofRequest
-): Promise<ArtifactFinalizationProofVersion[]> =>
-  (
-    await client.artifactVersion.findMany({
-      where: {
-        originKind: 'agent_generated',
-        artifactRunId: request.artifactRunId,
-        rootFrameId: request.rootFrameId,
-        agentFrameId: request.agentFrameId,
-        messageBranchId: request.messageBranchId,
-        runtimeSegmentId: request.runtimeSegmentId,
-        promptMessageId: request.promptMessageId,
-        state: { in: ['pending', 'finalized'] },
-        artifact: { is: { projectId: request.projectId, sessionId: request.appSessionId } }
-      },
-      include: { artifact: true },
-      orderBy: [{ artifactId: 'asc' }, { versionNumber: 'asc' }]
-    })
-  ).map(requireAgentArtifactVersion)
+): Pick<Prisma.ArtifactVersionFindManyArgs, 'where' | 'orderBy'> => ({
+  where: {
+    originKind: 'agent_generated',
+    artifactRunId: request.artifactRunId,
+    rootFrameId: request.rootFrameId,
+    agentFrameId: request.agentFrameId,
+    messageBranchId: request.messageBranchId,
+    runtimeSegmentId: request.runtimeSegmentId,
+    promptMessageId: request.promptMessageId,
+    state: { in: ['pending', 'finalized'] },
+    artifact: { is: { projectId: request.projectId, sessionId: request.appSessionId } }
+  },
+  orderBy: [{ artifactId: 'asc' }, { versionNumber: 'asc' }]
+})
 
 const validateArtifactFinalizationProof = (
   matching: readonly ArtifactFinalizationProofVersion[],
@@ -434,17 +448,21 @@ export class ArtifactProvenanceMessageFinalizer {
     validateDurableMessageOwnership(durableSession, request)
   }
 
-  async finalizeRun(request: FinalizeArtifactVersionsRequest): Promise<ArtifactVersionFile[]> {
+  async finalizeRun(
+    request: FinalizeArtifactVersionsRequest,
+    options?: ArtifactFinalizationOptions
+  ): Promise<ArtifactVersionFile[]> {
     const durableSession = await this.loadFinalizationSession(request)
-    return this.finalizeRunWithDurableSession(request, durableSession)
+    return this.finalizeRunWithDurableSession(request, durableSession, options)
   }
 
   async finalizeRunWithDurableSession(
     request: FinalizeArtifactVersionsRequest,
-    durableSession: PersistedChatSession
+    durableSession: PersistedChatSession,
+    options?: ArtifactFinalizationOptions
   ): Promise<ArtifactVersionFile[]> {
     const ancestry = validateDurableMessageOwnership(durableSession, request)
-    return this.finalizeVerifiedRun({ ...request, ...ancestry })
+    return this.finalizeVerifiedRun({ ...request, ...ancestry }, options)
   }
 
   async activateFinalizedRun(
@@ -462,7 +480,14 @@ export class ArtifactProvenanceMessageFinalizer {
     const normalizedRequest = normalizeArtifactFinalizationProofRequest({ ...request, ...ancestry })
     const client = await this.options.getClient()
     const versions = await runFinalizationTransaction(client, async (transaction) => {
-      const matching = await loadArtifactFinalizationProofVersions(transaction, normalizedRequest)
+      const matching = (
+        await transaction.artifactVersion.findMany({
+          ...finalizationProofQuery(normalizedRequest),
+          include: {
+            artifact: { select: { projectId: true, sessionId: true, currentVersionId: true } }
+          }
+        })
+      ).map(requireAgentArtifactVersion)
       validateArtifactFinalizationProof(matching, normalizedRequest)
       if (matching.some((version) => version.state !== 'finalized')) {
         throw new ArtifactFinalizationProofError(
@@ -470,17 +495,15 @@ export class ArtifactProvenanceMessageFinalizer {
           'Artifact Versions must be finalized before their visible head can advance.'
         )
       }
+      // A replay must not promote historical heads suppressed by earlier app versions.
+      const unpublished = matching.filter((version) => !version.managedVisibleAt)
+      if (!unpublished.length) return matching
       const publishedAt = this.options.now()
       await transaction.artifactVersion.updateMany({
-        where: { id: { in: matching.map((version) => version.id) }, managedVisibleAt: null },
+        where: { id: { in: unpublished.map((version) => version.id) }, managedVisibleAt: null },
         data: { managedVisibleAt: publishedAt }
       })
-      // Visibility and head promotion commit atomically. Replaying an already visible row must
-      // not migrate historical heads suppressed by earlier app versions.
-      await this.activateLineageHeads(
-        transaction,
-        matching.filter((version) => !version.managedVisibleAt)
-      )
+      await this.activateLineageHeads(transaction, matching)
       return matching.map((version) => ({
         ...version,
         managedVisibleAt: version.managedVisibleAt ?? publishedAt
@@ -498,26 +521,61 @@ export class ArtifactProvenanceMessageFinalizer {
   }
 
   private async finalizeVerifiedRun(
-    request: ArtifactFinalizationProofRequest
+    request: ArtifactFinalizationProofRequest,
+    options?: ArtifactFinalizationOptions
   ): Promise<ArtifactVersionFile[]> {
     const normalizedRequest = normalizeArtifactFinalizationProofRequest(request)
     const client = await this.options.getClient()
-    const matchingVersionIds = await runFinalizationTransaction(client, async (transaction) => {
-      const matching = await loadArtifactFinalizationProofVersions(transaction, normalizedRequest)
-      // Validate the complete proof from the same transaction that commits message ownership. Recovery
-      // does not touch compatibility storage until this transaction succeeds.
-      validateArtifactFinalizationProof(matching, normalizedRequest)
+    // Join live saves before opening the ownership transaction. A restart or failed
+    // write has no live barrier, so repair only after proving the exact pending set.
+    for (const id of normalizedRequest.artifactVersionIds) {
+      await waitForVersionMirrors(this.options.storageRoot, id)
+    }
+    const ensured = new Set<string>()
+    const commit = (): Promise<
+      { ids: string[] } | { missing: ArtifactFinalizationProofVersion[] }
+    > =>
+      runFinalizationTransaction(client, async (transaction) => {
+        const matching = (
+          await transaction.artifactVersion.findMany(finalizationProofQuery(normalizedRequest))
+        ).map(requireAgentArtifactVersion)
+        // Validate the complete proof from the same transaction that commits message ownership. Recovery
+        // does not touch compatibility storage until this transaction succeeds.
+        validateArtifactFinalizationProof(matching, normalizedRequest)
+        const missing = matching.filter(
+          (version) =>
+            version.state === 'pending' &&
+            version.executionSnapshotJson &&
+            !ensured.has(version.id) &&
+            !versionMirrorsSynced(this.options.storageRoot, version.id)
+        )
+        if (missing.length) return { missing }
 
-      await transaction.artifactVersion.updateMany({
-        where: {
-          id: { in: matching.map((version) => version.id) },
-          state: 'pending'
-        },
-        data: { state: 'finalized', messageId: normalizedRequest.messageId }
+        const ids = matching.map((version) => version.id)
+        if (matching.some((version) => version.state === 'pending')) {
+          await transaction.artifactVersion.updateMany({
+            where: { id: { in: ids }, state: 'pending' },
+            data: { state: 'finalized', messageId: normalizedRequest.messageId }
+          })
+        }
+        return { ids }
       })
-
-      return matching.map((version) => version.id)
-    })
+    let result = await commit()
+    while ('missing' in result) {
+      for (const version of result.missing) {
+        await this.options.ensurePendingMirrors(
+          version,
+          normalizedRequest.projectId,
+          normalizedRequest.appSessionId
+        )
+        ensured.add(version.id)
+      }
+      result = await commit()
+    }
+    // Activation revalidates the proof and projects the published versions after
+    // compatibility files move. Avoid fetching both JSON bodies and statting every file twice.
+    if (options?.projectFiles === false) return []
+    const matchingVersionIds = result.ids
 
     // This read is deliberately outside the ownership transaction. A large run can make the
     // relation-heavy read outlive Prisma's interactive transaction budget even when the proof and
@@ -530,7 +588,7 @@ export class ArtifactProvenanceMessageFinalizer {
           originKind: 'agent_generated',
           state: 'finalized'
         },
-        include: { artifact: true },
+        include: { artifact: { select: { projectId: true, sessionId: true } } },
         orderBy: [{ artifactId: 'asc' }, { versionNumber: 'asc' }]
       })
     ).map(requireAgentArtifactVersion)
@@ -548,32 +606,38 @@ export class ArtifactProvenanceMessageFinalizer {
 
   private async activateLineageHeads(
     transaction: Prisma.TransactionClient,
-    matching: readonly ArtifactFinalizationProofVersion[]
+    matching: readonly ArtifactActivationVersion[]
   ): Promise<void> {
-    for (const artifactId of new Set(matching.map((version) => version.artifactId))) {
-      const lineage = await transaction.artifactLineage.findUniqueOrThrow({
-        where: { id: artifactId },
-        include: { currentVersion: true }
+    // The proof query already loaded the heads in this transaction, ordered
+    // by ascending version number. Keep the last unpublished version per file.
+    const latest = new Map<string, ArtifactActivationVersion>()
+    const numbers = new Map<string, number>()
+    for (const version of matching) {
+      numbers.set(version.id, version.versionNumber)
+      if (!version.managedVisibleAt) latest.set(version.artifactId, version)
+    }
+    const headIds: string[] = []
+    for (const {
+      artifact: { currentVersionId }
+    } of latest.values()) {
+      if (currentVersionId !== null && !numbers.has(currentVersionId))
+        headIds.push(currentVersionId)
+    }
+    if (headIds.length) {
+      const heads = await transaction.artifactVersion.findMany({
+        where: { id: { in: headIds } },
+        select: { id: true, versionNumber: true }
       })
-      const latestMatching = matching
-        .filter((version) => version.artifactId === artifactId)
-        .reduce<ArtifactFinalizationProofVersion | undefined>(
-          (latest, version) =>
-            !latest || version.versionNumber > latest.versionNumber ? version : latest,
-          undefined
-        )
-      if (!latestMatching) continue
-      if (
-        !lineage.currentVersion ||
-        lineage.currentVersion.versionNumber < latestMatching.versionNumber
-      ) {
-        // Each valid new publication becomes current, even when its bytes match history.
-        // The version-number guard above keeps old completion retries from moving the head back.
-        await transaction.artifactLineage.update({
-          where: { id: artifactId },
-          data: { currentVersionId: latestMatching.id }
-        })
-      }
+      for (const head of heads) numbers.set(head.id, head.versionNumber)
+    }
+    for (const [artifactId, version] of latest) {
+      const current = version.artifact.currentVersionId
+      if (current !== null && (numbers.get(current) ?? 0) >= version.versionNumber) continue
+      await transaction.artifactLineage.update({
+        where: { id: artifactId },
+        data: { currentVersionId: version.id },
+        select: { id: true }
+      })
     }
   }
 }

@@ -211,6 +211,13 @@ update only with an app release. The built-in Agent performs no such download.
   or CodeBuddy (International) — and only the CodeBuddy agent can use that subscription. The two
   sites are stored as separate subscription entries.
 
+- The desktop skill marketplace contacts the official catalog to browse and install skills, and
+  installing downloads the selected skill package from that catalog's storage. When you add another
+  marketplace source in Settings, browsing contacts that source's server for its catalog snapshot,
+  installing downloads the source's published package with bounded extraction, and the installed
+  skill keeps the source's provenance. Source access tokens are stored encrypted like other
+  credentials, and source discovery follows the desktop HTTP policy.
+
 - Two conversations in the same project can share one agent process when their project, permissions,
   memory, literature context, provider and model all match. Every desktop tool call from a shared
   process passes a local admission check on the loopback interface: it needs a single-use ticket and
@@ -225,7 +232,11 @@ for research-film narration, that service receives the narration text — or a s
 voice preview — over HTTPS (HTTP is permitted only on loopback), and redirects are rejected so text
 and credentials are not forwarded to another host. With the **MiniMax** presets, narration goes to
 the selected **China** or **Global** endpoint; requests are never retried against the other region,
-and switching regions clears region-specific credentials and private voice IDs. The finished film is
+and switching regions clears region-specific credentials and private voice IDs. The **Bailian**
+presets (Qwen Audio 3.1 TTS) send narration to the selected workspace endpoint for **China
+(Beijing)**, **Singapore**, or **Germany (Frankfurt)**, and **Volcengine** (Seed TTS 3.0) sends it
+to the Beijing **Doubao Speech** endpoint; voice lists are region- or endpoint-specific, a private
+voice ID applies only where it was created, and each provider's charges may apply. The finished film is
 rendered on the machine, and a paired
 browser receives it through a bridge that transfers the film into a sandboxed document with its own
 opaque origin. That document runs the film's scripts, but it has no network connections, cannot
@@ -344,8 +355,9 @@ and rely on operating-system account isolation and filesystem protection. Use fu
 encryption when the device or research data requires protection at rest.
 
 By default, Open-Science protects API keys, Connector secrets and OAuth state, GitHub
-tokens with the Node credential-identity implementation and native OS helpers, using
-Electron-compatible ciphertext backed by the operating system's secure storage. Compute
+tokens, and skill marketplace source tokens with the Node credential-identity implementation and
+native OS helpers, using Electron-compatible ciphertext backed by the operating system's secure
+storage. Compute
 passwords use a separate credential vault. OS mode rejects new secret writes when a secure backend is
 unavailable, including Linux's unprotected `basic_text` backend.
 

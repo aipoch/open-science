@@ -558,7 +558,7 @@ const finalizeRunArtifacts = async (
       }
       // Commit the complete provenance proof and immutable message ownership before compatibility bytes
       // move. A later compatibility failure is retryable because the prepared marker remains durable.
-      provenanceArtifacts = await provenance.finalizeRun(provenanceRequest)
+      await provenance.finalizeRun(provenanceRequest, { projectFiles: false })
       durableFinalizationCompleted = true
     }
 

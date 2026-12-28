@@ -414,11 +414,8 @@ const unavailableEvidence = (
   reasonCodes: uniqueReasons([...BASELINE_REASON_CODES, ...reasons])
 })
 
-const isExistingPathError = (error: unknown): boolean =>
-  typeof error === 'object' &&
-  error !== null &&
-  'code' in error &&
-  (error as NodeJS.ErrnoException).code === 'EEXIST'
+const hasPathErrorCode = (error: unknown, code: 'ENOENT' | 'EEXIST'): boolean =>
+  typeof error === 'object' && error !== null && 'code' in error && error.code === code
 
 const assertRealDirectory = async (path: string): Promise<void> => {
   const metadata = await lstat(path)
@@ -429,10 +426,17 @@ const assertRealDirectory = async (path: string): Promise<void> => {
 
 const ensureRealDirectory = async (path: string): Promise<void> => {
   try {
+    await assertRealDirectory(path)
+    return
+  } catch (error) {
+    if (!hasPathErrorCode(error, 'ENOENT')) throw error
+  }
+  try {
     await mkdir(path, { mode: 0o700 })
   } catch (error) {
-    if (!isExistingPathError(error)) throw error
+    if (!hasPathErrorCode(error, 'EEXIST')) throw error
   }
+  // A concurrent creator may have installed a file or symlink instead.
   await assertRealDirectory(path)
 }
 

@@ -107,6 +107,7 @@ const {
       requestIdleRelease: vi.fn(),
       withPromptAdmission: <T>(work: () => Promise<T>) => work(),
       hasPendingSessionWriterRelease: vi.fn(() => false),
+      hasPendingProviderDeletion: () => false,
       resumeSession,
       sendAppContinuation: (request: AcpPromptRequest, promptAttemptId?: string) => {
         const prompting = sendAppContinuation(request, promptAttemptId)

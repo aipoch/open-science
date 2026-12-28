@@ -4,6 +4,7 @@ import { gfm } from 'micromark-extension-gfm'
 import { decodeString } from 'micromark-util-decode-string'
 import { normalizeIdentifier } from 'micromark-util-normalize-identifier'
 import { parseFragment, defaultTreeAdapter, type DefaultTreeAdapterTypes } from 'parse5'
+import { unsupportedIntroductionScript } from '../../../shared/introduction-assets'
 import type { PackageIntroductionFormat } from '../../../shared/package-attachment'
 
 type Destination = {
@@ -13,6 +14,7 @@ type Destination = {
   image?: boolean
   autolink?: boolean
   unsupported?: boolean
+  assetKind?: 'style' | 'script' | 'media'
   fallbackFor?: string
 }
 export type Reference = Destination & { line: number; column: number; useLines?: number[] }
@@ -89,7 +91,13 @@ function htmlReferences(source: string, base: number, add: (target: Destination)
           .trim()
         if (/^(?:var|attr)\(/i.test(path)) return
         const index = content.from + raw.indexOf(path)
-        add({ path, from: offset(index), to: offset(index + path.length), unsupported: true })
+        add({
+          path,
+          from: offset(index),
+          to: offset(index + path.length),
+          unsupported: true,
+          assetKind: 'media'
+        })
       }
     })
   }
@@ -153,6 +161,19 @@ function htmlReferences(source: string, base: number, add: (target: Destination)
         from: offset(value.length - value.trimStart().length),
         to: offset(value.trimEnd().length),
         unsupported: !supported,
+        assetKind:
+          tag === 'script' &&
+          name === 'src' &&
+          !unsupportedIntroductionScript(node.attrs.find((a) => a.name === 'type')?.value)
+            ? 'script'
+            : tag === 'link' &&
+                name === 'href' &&
+                node.attrs.some(
+                  (a) =>
+                    a.name === 'rel' && a.value.toLowerCase().split(/\s+/).includes('stylesheet')
+                )
+              ? 'style'
+              : undefined,
         image: tag === 'img' && name === 'src'
       })
     }

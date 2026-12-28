@@ -10,6 +10,7 @@ import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_MAX_ATTACHMENT_ENTRIES,
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex,
@@ -20,7 +21,12 @@ import {
 } from '../../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../../shared/session-package'
 import { usePackageOperationStore } from '../stores/package-operation-store'
+import type { PreviewFileItem } from '../stores/preview-workbench-contract'
 import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+
+const TestPreview = vi.fn(({ item, onClose }: { item?: PreviewFileItem; onClose: () => void }) =>
+  item ? <button onClick={onClose}>Close preview</button> : null
+)
 
 // Exercise the last slot without mounting 1000 file rows in jsdom.
 vi.mock('../../../shared/package-attachment', async (importOriginal) => ({
@@ -94,11 +100,13 @@ async function render(
   {
     reservedFileCount,
     legacyHtmlSource,
+    introductionPaths,
     expand = true,
     read = vi.fn()
   }: {
     reservedFileCount?: number
     legacyHtmlSource?: { id: string; sha256: string }
+    introductionPaths?: string[]
     expand?: boolean
     read?: Mock
   } = {}
@@ -144,7 +152,15 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false, introduction, reservedFileCount, legacyHtmlSource }}
+        attachmentPreviewDialog={TestPreview}
+        selection={{
+          index,
+          readOnly: false,
+          introduction,
+          reservedFileCount,
+          legacyHtmlSource,
+          introductionPaths
+        }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -213,6 +229,153 @@ it('loads legacy HTML only on manual switch, keeps it in source mode and respect
   expect(
     packageOperation.mock.calls.filter(([r]) => r.action === 'read-legacy-attachment-html')
   ).toHaveLength(1)
+})
+
+it('mounts a restricted dialog only when previewing a stored attachment', async () => {
+  const { ui } = await render(savedIndex(1))
+  expect(TestPreview).not.toHaveBeenCalled()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.calls[0][0]).toMatchObject({
+    allowAddToChat: false,
+    allowReadingContext: false,
+    item: { source: 'packageAttachment', name: 'original-0.txt', mimeType: 'text/plain', size: 1 }
+  })
+  await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  expect(ui.queryByRole('button', { name: 'Close preview' })).toBeNull()
+  expect(ui.getByTitle('original-0.txt')).toBeDefined()
+})
+
+it('uses the renderer format and MIME fallback for files inside categories', async () => {
+  const index = savedIndex(3, 1)
+  const metadata = [
+    ['report.PDF', 'application/octet-stream'],
+    ['data', 'text/csv'],
+    ['binary.unknown', 'application/octet-stream']
+  ]
+  index.files.forEach((file, i) => {
+    const [name, mimeType] = metadata[i]
+    Object.assign(file, { name, originalName: name, mimeType, categoryId: index.categories[0].id })
+  })
+  const { ui } = await render(index)
+  const buttons = ui.getAllByRole('button', { name: 'Preview' })
+  expect(buttons).toHaveLength(2)
+  for (const [i, format] of ['pdf', 'csv'].entries()) {
+    await act(async () => buttons[i].click())
+    expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({ name: metadata[i][0], format })
+    await act(async () => ui.getByRole('button', { name: 'Close preview' }).click())
+  }
+})
+
+it('retries an unavailable ZIP check without adding a keyboard stop or extracting the archive', async () => {
+  const index = savedIndex(1)
+  Object.assign(index.files[0], {
+    name: 'method.zip',
+    originalName: 'method.zip',
+    mimeType: 'application/zip'
+  })
+  let showRow!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(target: Element): void {
+        if (!target.hasAttribute('data-package-note-row')) return
+        showRow = () => this.callback([{ isIntersecting: true }])
+      }
+      disconnect = vi.fn()
+    }
+  )
+  const { ui } = await render(index)
+  const preparePreview = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValue({ status: 'file', archiveSupported: true })
+  window.api.packageAttachments.preparePreview = preparePreview
+  const row = ui.getByTitle('method.zip').closest('[data-package-note-row]')!
+  expect(row.tabIndex).toBe(-1)
+  showRow()
+  await vi.waitFor(() => expect(preparePreview).toHaveBeenCalledOnce())
+  expect(ui.queryByRole('button', { name: 'Preview' })).toBeNull()
+  await act(async () => {
+    fireEvent.pointerEnter(row)
+  })
+  expect(ui.getByRole('button', { name: 'Preview' })).toBeDefined()
+  expect(preparePreview.mock.calls.map(([request]) => request.inspectOnly)).toEqual([true, true])
+})
+
+it('does not preview old bytes when a saved file has a pending replacement', async () => {
+  const index = savedIndex(1, 1)
+  const draft = packageAttachmentDraftFromIndex(index)
+  const pendingId = crypto.randomUUID()
+  const sha256 = 'b'.repeat(64)
+  Object.assign(draft.files[0], {
+    pendingId,
+    size: 10,
+    pendingPreview: { sha256, mimeType: 'text/csv' }
+  })
+  const { ui } = await render(index, undefined, draft)
+  expect(ui.getByText('10 B')).toBeDefined()
+  expect(ui.getByRole('combobox', { name: 'Move to category' })).toBeDefined()
+  await act(async () => ui.getByRole('button', { name: 'Preview' }).click())
+  expect(TestPreview.mock.lastCall?.[0].item).toMatchObject({
+    path: `pending_${operationId}_${pendingId}:${sha256}`,
+    size: 10,
+    mimeType: 'text/csv'
+  })
+})
+
+it('rejects an introduction folder that cannot fit alongside existing files before upload', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
+  stageLocalFile.mockRejectedValueOnce(new Error('Unexpected upload'))
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/introduction.html', 'Guide'),
+    ...Array.from({ length: PACKAGE_MAX_ATTACHMENT_ENTRIES - 1 }, (_, i) =>
+      folderFile(`intro/assets/${i}.png`, 'x')
+    )
+  )
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+  expect(ui.getByRole('alert').textContent).toContain('too many items')
+})
+
+it('stores assets from an introduction folder in the draft', async () => {
+  const entry = new File(['<img src="./assets/logo.png">'], 'introduction.html', {
+    type: 'text/html'
+  })
+  const asset = new File(['png'], 'logo.png', { type: 'image/png' })
+  Object.defineProperty(entry, 'webkitRelativePath', { value: 'intro/introduction.html' })
+  Object.defineProperty(asset, 'webkitRelativePath', { value: 'intro/assets/logo.png' })
+  const { updates, ui, flush } = await render(savedIndex(), undefined, undefined, undefined, {
+    expand: true
+  })
+
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('intro/.DS_Store', ''),
+    entry,
+    asset,
+    folderFile('intro/assets/Thumbs.db', 'x'),
+    folderFile('intro/.git/file', 'x')
+  )
+
+  const draft = updates.at(-1)
+  expect(draft?.folderUploads).toEqual([
+    expect.objectContaining({ path: 'assets/logo.png', size: asset.size })
+  ])
+  const editor = ui.getByRole('textbox', { name: 'introduction.html' })
+  await act(async () => changeNote(editor, ''))
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe('')
+  await act(async () => {
+    undo(noteView(editor))
+  })
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.introduction).toBe(draft?.introduction)
+  await act(async () => changeNote(editor, '<p>Edited</p>'))
+  await act(async () => expect(await flush()).toBe(true))
+  expect(updates.at(-1)?.folderUploads).toEqual(draft?.folderUploads)
+  expect(updates.at(-1)?.introduction).toBe('<p>Edited</p>')
 })
 
 it('keeps Markdown on a failed legacy read and ignores a late retry after unmount', async () => {
@@ -298,6 +461,63 @@ function folderFile(path: string, content: string | Uint8Array<ArrayBuffer>): Fi
 
 const pickFolder = (...files: File[]): Promise<void> =>
   pick('[role="tabpanel"] input[webkitdirectory]', ...files)
+
+it('keeps introduction assets out of business files when selecting a resource folder', async () => {
+  const { updates, ui } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/fig.png', 'business'),
+    folderFile('Study/introduction/assets/fig.png', 'mark'),
+    folderFile('Study/introduction/introduction.md', '![Mark](./assets/fig.png)')
+  )
+  const draft = updates.at(-1)!
+  expect(draft.folderUploads).toEqual([expect.objectContaining({ path: 'assets/fig.png' })])
+  expect(draft.categories.map((category) => category.name)).toEqual(['Study'])
+  expect(draft.files.map((file) => file.originalName).sort()).toEqual([
+    'fig.png',
+    'introduction.md'
+  ])
+  expect(ui.queryByRole('alert')).toBeNull()
+})
+
+it('recognizes a standalone introduction folder without adding a business category', async () => {
+  const { updates } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Introduction/introduction.html', '<p>Guide</p>'),
+    folderFile('Introduction/styles/main.css', 'body {}')
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introduction: '<p>Guide</p>',
+    folderUploads: [{ path: 'styles/main.css' }],
+    files: [],
+    categories: []
+  })
+})
+
+it.each(['Study/introduction.md', 'Other/introduction/assets/other.png'])(
+  'does not mix an introduction folder with %s',
+  async (other) => {
+    const { updates, ui, stageLocalFile } = await render(savedIndex())
+    await pickFolder(
+      folderFile('Study/introduction/introduction.html', '<p>Guide</p>'),
+      folderFile(other, 'other')
+    )
+    expect(ui.getByRole('alert').textContent).toContain('exactly one nonempty')
+    expect(stageLocalFile).not.toHaveBeenCalled()
+    expect(updates).toHaveLength(0)
+  }
+)
+
+it('rejects an invalid introduction before staging any business files', async () => {
+  const { updates, ui, stageLocalFile } = await render(savedIndex())
+  await pickFolder(
+    folderFile('Study/data.csv', 'data'),
+    folderFile('Study/introduction/introduction.md', 'Study'),
+    folderFile('Study/introduction/styles/main.css', 'body {}')
+  )
+  expect(ui.getByRole('alert').textContent).toContain('styles/main.css')
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+})
 
 it('uses the selected HTML introduction and keeps the previous Markdown draft intact', async () => {
   const { ui, updates } = await render(savedIndex())
@@ -736,18 +956,21 @@ it.each([true, false])(
   }
 )
 
-it('marks only supported nonempty images within the preview limit and includes selected resources', async () => {
+it('marks supported nonempty images for on-demand preview and includes selected resources', async () => {
   const write = mockPromptClipboard()
-  const index = savedIndex(6)
-  const max = 8 * 1024 * 1024
+  const max = 64 * 1024 * 1024
+  const avifMax = 8 * 1024 * 1024
   const rows = [
     ['plot #1.png', 'image/png', max],
     ['plot #1 (2).png', 'image/png', max + 1],
     ['empty.jpg', 'image/jpeg', 0],
     ['vector.svg', 'image/svg+xml', 1],
     ['icon.bmp', 'image/bmp', 10],
-    ['photo.webp', 'image/webp', 1]
+    ['photo.webp', 'image/webp', 1],
+    ['small.avif', 'image/avif', avifMax],
+    ['large.avif', 'image/avif', avifMax + 1]
   ] as const
+  const index = savedIndex(rows.length)
   rows.forEach(([name, mimeType, size], i) =>
     Object.assign(index.files[i], {
       name,
@@ -779,6 +1002,8 @@ it('marks only supported nonempty images within the preview limit and includes s
     false,
     false,
     true,
+    true,
+    false,
     false
   ])
   expect(items[0]).toMatchObject({
@@ -792,10 +1017,8 @@ it('marks only supported nonempty images within the preview limit and includes s
   })
   expect(items.at(-1).name).toBe('Analysis')
   expect(prompt).not.toContain('Excluded')
-  expect(prompt).toContain('32 distinct images')
-  expect(prompt).toContain('64 MiB')
-  expect(prompt).toContain('8 MiB')
-  expect(prompt.split('\n').at(-1)).toContain('image limits')
+  expect(prompt).toContain('Images are loaded on demand.')
+  expect(prompt).toContain('preview behavior')
 })
 
 it('uses English labels for non-ASCII file and resource names without changing link targets', async () => {
@@ -850,6 +1073,72 @@ it('uses English labels for non-ASCII file and resource names without changing l
   expect(updates).toEqual([])
 })
 
+it('separates introduction assets from business files across directory and format changes', async () => {
+  const write = mockPromptClipboard()
+  const index = introIndex('md', 1, 2)
+  index.files[1].name = index.files[1].originalName = 'logo.png'
+  const { ui } = await render(index, undefined, undefined, 'M', {
+    introductionPaths: ['assets/logo.png']
+  })
+  const copy = async (format: 'md' | 'html'): Promise<string> => {
+    const help = ui.getByRole('button', { name: 'Help for introduction.' + format })
+    const button = await openIntroductionHelp(help)
+    await act(async () => button.click())
+    await act(async () => help.click())
+    return write.mock.calls.at(-1)![0]
+  }
+  const md = await copy('md')
+  expect(md).toContain(
+    'Introduction assets (examples only)\n{"path":"./assets/logo.png","type":"image/png"}'
+  )
+  expect(md).toContain(
+    'Business attachments and resources (examples only)\n{"name":"logo.png","destination":"./logo.png"'
+  )
+  expect(md).toContain('![Logo](./assets/logo.png)')
+  expect(md).toContain('group attachments by purpose')
+  expect(md).toContain('[study-data.csv](./study-data.csv)\n![Growth curve](./growth-curve.png)')
+  expect(md).toContain('Images are loaded on demand.')
+  expect(md).not.toMatch(/getAssetText|Base64|10,000/)
+
+  await pick(
+    '[data-introduction-directory]',
+    folderFile('Private/introduction.html', '<p>Private draft</p>'),
+    folderFile('Private/data/图 #1.json', '{"secret":123}')
+  )
+  const html = await copy('html')
+  for (const [format, prompt] of Object.entries({ md, html })) {
+    expect(prompt.split('\n\n')[0]).toContain('ask the user which files or folder to process')
+    expect(prompt).toContain('without asking for confirmation, even for a single file')
+    expect(prompt).toContain('wait for their answer')
+    expect(prompt).toContain('one resource folder')
+    expect(prompt).toContain(`introduction/introduction.${format}`)
+    expect(prompt).toContain('without asking which list to use')
+    expect(prompt).toContain('package attachment index')
+    expect(prompt).toContain('All snippets and both lists below are examples only.')
+    expect(prompt).toMatch(/^[\x20-\x7e\n]+$/)
+    expect(prompt.split('\n').at(-1)).toContain('Before reporting completion')
+  }
+  expect(html).toContain('<link rel="stylesheet" href="./styles/main.css">')
+  expect(html).toContain(
+    '<a href="./study-data.csv">study-data.csv</a>\n<img src="./growth-curve.png" alt="Growth curve">'
+  )
+  expect(html).toContain('{"path":"./data/%E5%9B%BE%20%231.json","type":"application/json"}')
+  expect(html).toContain('introduction/styles/ for CSS')
+  expect(html).toContain('A simple text introduction can use just the entry file.')
+  expect(html).toContain('For rich or interactive pages')
+  expect(html).toContain('Avoid @import, image-set()')
+  expect(html).toContain('Base64')
+  expect(html).toContain('10,000')
+  expect(html).toContain('8 MiB')
+  expect(html).toContain('paginate')
+  expect(html).toContain('Preserve source values, units and field meanings')
+  expect(html).toContain('introduction.getAssetText')
+  expect(html).toContain('introduction.getAssetUrl')
+  expect(html).not.toMatch(/"path":"\.\/assets\/logo.png"|Private|secret/)
+  await chooseFormat(ui.getByRole('combobox', { name: 'Introduction format' }), 'md')
+  expect(await copy('md')).toBe(md)
+})
+
 it('copies the introduction prompt with the same destinations as the attachment picker', async () => {
   const index = savedIndex(2, 1)
   Object.assign(index.files[0], {
@@ -874,7 +1163,9 @@ it('copies the introduction prompt with the same destinations as the attachment 
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.md')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).toContain('Actual attachments\n{"name":"results.csv"')
+  expect(clipboard).toContain(
+    'Business attachments and resources (examples only)\n{"name":"results.csv"'
+  )
   expect(clipboard).toContain('./results%20%282%29.csv')
   expect(clipboard).not.toContain('Category 0/')
   expect(clipboard).not.toContain('original-1.txt')
@@ -902,7 +1193,9 @@ it('allows retrying a failed prompt copy with no attachments', async () => {
   await act(async () => copy.click())
   expect(clipboard).toContain('introduction.html')
   expect(clipboard).toContain('Use only English filenames in examples.')
-  expect(clipboard).not.toContain('Actual attachments')
+  expect(clipboard).toContain('Introduction assets (examples only)\nNo examples')
+  expect(clipboard).toContain('Business attachments and resources (examples only)\nNo examples')
+  expect(clipboard).not.toContain('./logo.png')
   expect(clipboard).toContain('<a href=')
   expect(clipboard).toContain('<img src=')
   expect(clipboard).not.toContain('Private draft')
@@ -1330,7 +1623,7 @@ it.each([PACKAGE_ATTACHMENT_FILE_LIMIT - 1, PACKAGE_ATTACHMENT_FILE_LIMIT])(
 )
 
 it('keeps progress and cancellation in Files and stops the remaining selection', async () => {
-  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const { ui, stageLocalFile, updates } = await render(savedIndex(1))
   const gate = Promise.withResolvers<void>()
   const stage = stageLocalFile.getMockImplementation()!
   stageLocalFile.mockImplementationOnce(async (file: File) => {
@@ -1338,6 +1631,7 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
     return stage(file)
   })
   const panel = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  const preview = panel.getByRole('button', { name: 'Preview' })
   const input = panel
     .getByRole('button', { name: 'Upload files' })
     .closest('[role="tabpanel"]')!
@@ -1347,10 +1641,12 @@ it('keeps progress and cancellation in Files and stops the remaining selection',
       target: { files: [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')] }
     })
   )
+  expect(preview.matches(':disabled')).toBe(true)
   expect(panel.getByRole('status').textContent).toBe('Processing selected files…')
   expect(panel.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
   await act(async () => panel.getByRole('button', { name: 'Cancel' }).click())
   await act(async () => gate.resolve())
+  expect(preview.matches(':disabled')).toBe(false)
   expect(panel.queryByRole('progressbar')).toBeNull()
   expect(stageLocalFile).toHaveBeenCalledTimes(1)
   expect(updates).toEqual([])
@@ -1759,7 +2055,7 @@ function stubParsingWorker(): Mock<typeof parseReferences> {
   return parsed
 }
 
-it('keeps a warning for attached files that cannot render as images and reuses the parse on upload', async () => {
+it('keeps warnings for unsupported image references and reuses the parse on upload', async () => {
   const parsed = stubParsingWorker()
   const index = introIndex('md', 1, 3)
   Object.assign(index.files[1], {
@@ -1784,9 +2080,9 @@ it('keeps a warning for attached files that cannot render as images and reuses t
   })
   const warnings = (): string[] =>
     Array.from(container.querySelectorAll('.cm-source-warning'), (el) => el.textContent!)
-  expect(warnings()).toEqual(['data.csv', 'huge.png', 'new.txt'])
+  expect(warnings()).toEqual(['data.csv', 'new.txt'])
   await pickFile()
-  expect(warnings()).toEqual(['data.csv', 'huge.png'])
+  expect(warnings()).toEqual(['data.csv'])
   expect(parsed).toHaveBeenCalledOnce()
 })
 

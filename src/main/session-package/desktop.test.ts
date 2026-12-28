@@ -1902,6 +1902,78 @@ it.each(['import', 'dialog'] as const)(
   }
 )
 
+it('retries pending staging cleanup while closing', async () => {
+  const source = await createProvenanceTestFixture()
+  initDataRoot(source.storageRoot)
+  fixtures.push(source)
+  await source.client.project.create({ data: { id: 'source', name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: 'original',
+    projectId: 'source',
+    title: 'Shared research',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const service = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const archive = join(source.storageRoot, 'research.science')
+  await service.exportTo({ projectId: 'source', sessionId: 'original' }, archive)
+  vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
+  const desktop = createConfirmingDesktop({
+    service,
+    exportReceiptProfile: source.storageRoot,
+    translate: englishNativeTranslator,
+    withDataRootWrite: async (work) => work(),
+    afterImport: async () => undefined
+  })
+  const remove = fsPromises.rm
+  const retained: string[] = []
+  let failedOnce = false
+  const cleanup = vi.spyOn(fsPromises, 'rm').mockImplementation(async (path, ...args) => {
+    if (!failedOnce && basename(String(path)).startsWith('open-science-package-dialog-')) {
+      failedOnce = true
+      retained.push(String(path))
+      throw new Error('Private cleanup failed')
+    }
+    return remove(path, ...args)
+  })
+  try {
+    const result = await desktop.import(undefined, undefined, { projectId: 'source' }, undefined, {
+      agent: {
+        correlationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        sourcePath: archive
+      }
+    })
+    expect(result).not.toBeNull()
+    expect(desktop.operations.snapshot).toMatchObject({ cleanupPending: true })
+
+    cleanup.mockRestore()
+    await desktop.close()
+
+    expect(desktop.operations.snapshot).toMatchObject({ cleanupPending: false })
+    await expect(stat(retained[0])).rejects.toMatchObject({ code: 'ENOENT' })
+    const receipts = await readdir(join(source.storageRoot, 'session-package-import-receipts'))
+    expect(receipts).toHaveLength(1)
+    expect(
+      JSON.parse(
+        await readFile(
+          join(source.storageRoot, 'session-package-import-receipts', receipts[0]),
+          'utf8'
+        )
+      )
+    ).toMatchObject({ cleanupPending: false })
+  } finally {
+    cleanup.mockRestore()
+    await desktop.close()
+    await service.close()
+  }
+})
+
 it.each(['none', 'dialog', 'export'] as const)(
   'reports the saved result despite %s cleanup failure',
   async (cleanupScope) => {

@@ -1422,6 +1422,8 @@ class NotebookRuntimeService {
       options.environmentStateTracker ??
       new EnvironmentStateTracker({
         dataRoot: options.dataRoot,
+        onRunManifestWritten: (checksum, info, contents) =>
+          this.repository.rememberEnvironmentManifest(checksum, info, contents),
         platform: options.platform,
         resolveMicromamba: async () =>
           options.micromambaRunner
@@ -1436,7 +1438,7 @@ class NotebookRuntimeService {
       mirrorProbe: options.mirrorProbe,
       resolvePackageMirror: options.getPackageMirror,
       ensureRecovered: (laneKey) => this.ensureRecovered(laneKey),
-      hasUnsettledKernelCleanup: (environment) => this.recheckUnsettledKernelCleanup(environment),
+      kernelCleanupBlocker: (environment) => this.recheckUnsettledKernelCleanup(environment),
       loadSession: (request) => this.sessionLifecycle.ensure(request),
       findSession: (sessionId) => this.sessions.get(this.sessionLifecycle.rootLane(sessionId)),
       sessions: () => this.sessions.values(),
@@ -3929,11 +3931,15 @@ class NotebookRuntimeService {
     return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment)
   }
 
-  private async recoverKernelProcessesForEnvironment(environment: string): Promise<void> {
+  private async recoverKernelProcessesForEnvironment(
+    environment: string,
+    onActiveReceipt?: (receiptId: string) => void
+  ): Promise<void> {
     try {
       await this.kernelProcessLifecycle.recover({
         allowUnverifiedReceipts: true,
-        targetEnvironment: environment
+        targetEnvironment: environment,
+        ...(onActiveReceipt ? { onActiveReceipt } : {})
       })
     } catch (error) {
       this.runtimeLogger.warn('Notebook kernel process recovery failed', {
@@ -3949,7 +3955,10 @@ class NotebookRuntimeService {
     return this.hasUnreapedKernelProcesses(environment)
   }
 
-  private hasUnsettledKernelCleanup(environment: string): boolean {
+  private kernelCleanupBlocker(
+    environment: string,
+    activeReceiptIds?: ReadonlySet<string>
+  ): InstallResult['reason'] {
     // Installers can run alongside current idle interpreters. A detached or previous-owner
     // interpreter may still be executing outside the environment lease.
     const activeEpochIds = new Set<string>()
@@ -3964,13 +3973,27 @@ class NotebookRuntimeService {
         }
       }
     }
-    return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment, { activeEpochIds })
+    return this.kernelProcessLifecycle.environmentBlocker(environment, {
+      activeEpochIds,
+      activeReceiptIds
+    })
   }
 
-  private async recheckUnsettledKernelCleanup(environment: string): Promise<boolean> {
-    if (!this.hasUnsettledKernelCleanup(environment)) return false
-    await this.recoverKernelProcessesForEnvironment(environment)
-    return this.hasUnsettledKernelCleanup(environment)
+  private async recheckUnsettledKernelCleanup(
+    environment: string
+  ): Promise<InstallResult['reason']> {
+    const startedAt = Date.now()
+    if (!this.kernelCleanupBlocker(environment)) return undefined
+    const activeReceiptIds = new Set<string>()
+    await this.recoverKernelProcessesForEnvironment(environment, (id) => activeReceiptIds.add(id))
+    const reason = this.kernelCleanupBlocker(environment, activeReceiptIds)
+    if (reason) {
+      this.runtimeLogger.warn('Notebook package write blocked before install', {
+        reason,
+        durationMs: Date.now() - startedAt
+      })
+    }
+    return reason
   }
 
   async prepareRuntimeRepair(

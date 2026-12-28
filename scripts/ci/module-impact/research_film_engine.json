@@ -190,7 +190,8 @@
       "src/main/research-video/presentation.test.ts",
       "src/main/research-video/runtime.test.ts",
       "src/main/research-video/export-control.test.ts",
-      "src/main/research-video/mcp-contract.test.ts"
+      "src/main/research-video/mcp-contract.test.ts",
+      "src/main/speech/answer-speech-owner.test.ts"
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "windows_sensitive"],

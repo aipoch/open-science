@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatNoticeDiagnostics,
+  isSessionInUse,
   noticePresentation,
   noticeSummaryDiagnosticFields,
   type ComposerNotice,
@@ -109,6 +110,7 @@ const ComposerFailureNoticeSlot = ({
       : undefined) ?? notices[0]
   if (!current) return null
   const presentation = presentationFor(current)
+  const sessionInUse = isSessionInUse(current.failure)
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
@@ -146,7 +148,7 @@ const ComposerFailureNoticeSlot = ({
     current.failure.reason === 'internal/payload-prompt-not-sent'
   const diagnosticFields =
     deliveryNotice || messageSend ? [] : noticeSummaryDiagnosticFields(current.failure)
-  const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
+  const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit' && !sessionInUse
   const canCopyError =
     showDiagnostics && !presentation.informationalOnly && (!summary || Boolean(diagnostics.details))
   const details = [diagnostics.details, actionFailure?.id === current.id && actionFailure.message]
@@ -350,6 +352,7 @@ const ComposerFailureNoticeSlot = ({
 
   if (
     current.failure.category === 'session' &&
+    !sessionInUse &&
     current.failure.reason !== 'session/send-storage-timeout'
   ) {
     return (
@@ -496,7 +499,7 @@ const ComposerFailureNoticeSlot = ({
             ) : null}
           </>
         }
-        dismissLabel={t('Dismiss error')}
+        dismissLabel={sessionInUse ? t('Close') : t('Dismiss error')}
         onDismiss={
           onDismiss && current.source !== 'session'
             ? () => {

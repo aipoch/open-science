@@ -34,5 +34,7 @@ export * from './timeline.js'
 export * from './narration-language.js'
 export * from './scene-video.js'
 export { inspectSceneAdapter } from './scene-adapter.js'
+export { forkSpeechProcess, ownSpeechProcess } from './speech-client.js'
+export type { SpeechRequest, SpeechReply } from './speech-client.js'
 
 export { sceneStudyPlayer } from './scene-video.js'

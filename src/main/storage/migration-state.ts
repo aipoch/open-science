@@ -32,6 +32,9 @@ export type DataRootWriteScope = {
   owner?: 'session-package-cleanup'
   operationId?: string
 }
+export type DataRootWriteOptions = {
+  waitForAvailability?: boolean
+}
 const dataRootWriteContext = new AsyncLocalStorage<DataRootWriteScope>()
 
 type DataRootWriteAvailability = 'available' | 'missing' | 'recovering' | 'accepted-empty'
@@ -287,15 +290,20 @@ export const acquireDataRootWriter = (): (() => void) => {
 
 export const withDataRootWrite = async <Result>(
   write: () => Promise<Result>,
-  scope: DataRootWriteScope = {}
+  scope: DataRootWriteScope = {},
+  options: DataRootWriteOptions = {}
 ): Promise<Result> => {
   // Higher-level operations compose lower-level repositories that may independently protect their
   // own write boundary. Treat nested calls in the same async chain as one logical lease: migration
   // already waits for the outer lease, and rejecting the inner call after `pending` rises would abort
   // the very in-flight operation that the drain protocol is designed to let finish.
   if (dataRootWriteContext.getStore()) return write()
-  const availability = waitForDataRootWriteAvailability()
-  if (availability) await availability
+  if (options.waitForAvailability === false) {
+    assertDataRootWriteAvailable()
+  } else {
+    const availability = waitForDataRootWriteAvailability()
+    if (availability) await availability
+  }
   const release = acquireDataRootWriter()
   try {
     return await dataRootWriteContext.run(scope, write)

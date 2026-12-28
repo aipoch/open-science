@@ -137,6 +137,14 @@ const reportWorkspaceOperationError = (
           : rawCode
       const next = { ...diagnostics }
       const operation = context?.operation ?? (recovery ? 'resume' : undefined)
+      const busyFailure: ClassifiedFailure | undefined =
+        code === 'session-in-use'
+          ? {
+              category: 'session',
+              reason: operation === 'resume' ? 'session/resume-in-use' : 'session/send-in-use',
+              diagnostics: {}
+            }
+          : undefined
       if (operation) {
         const raw = context?.rawError
         next[sessionId] = {
@@ -156,6 +164,7 @@ const reportWorkspaceOperationError = (
           ...failures,
           [sessionId]:
             context?.failure ??
+            busyFailure ??
             (context?.sendStorageTimeout
               ? { category: 'session', reason: 'session/send-storage-timeout', diagnostics: {} }
               : {

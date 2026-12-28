@@ -8010,7 +8010,7 @@ describe('branchInNewSession', () => {
       sourceMessageId: firstAnswer?.messageId ?? ''
     })
 
-    expect(result).toEqual({ sessionId: expect.stringMatching(/^pending-session-/) })
+    expect(result).toEqual({ sessionId: expect.stringMatching(/^branch-local-/) })
     expect(useSessionStore.getState().selectedSessionId).toBe(result?.sessionId)
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       id: result?.sessionId,
@@ -8506,7 +8506,7 @@ describe('branchInNewSession', () => {
       sourceMessageId: answer?.messageId ?? ''
     })
 
-    expect(result).toEqual({ sessionId: expect.stringMatching(/^pending-session-/) })
+    expect(result).toEqual({ sessionId: expect.stringMatching(/^branch-local-/) })
     expect(useSessionStore.getState().sessions[0]).toMatchObject({
       id: result?.sessionId,
       isPending: true,

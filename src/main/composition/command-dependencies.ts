@@ -68,6 +68,8 @@ import type { composeSessionSurfaces } from './session-surfaces'
 import type { composeSettingsBootstrap } from './settings-bootstrap'
 import type { composeSettingsEffects } from './settings-effects'
 import type { composeStorageStartup } from './storage-startup'
+import { AnswerSpeechOwner } from '../speech/answer-speech-owner'
+import { fetchSpeech } from '../settings/speech-model-owner'
 
 export function composeCommandDependencies({
   schedules,
@@ -189,6 +191,11 @@ export function composeCommandDependencies({
     )
   )
   const openRecoveryFolder = createSessionRecoveryFolderCommand(sessionFoundation.sessionRepository)
+  const speech = new AnswerSpeechOwner(
+    settingsBootstrap.settingsService.speechModels,
+    researchFilm.researchNarrationModels,
+    fetchSpeech
+  )
   const applicationCommandDependencies: ApplicationCommandCompositionDependencies = {
     sideChat: sideChatCommands,
     pdfTranslation: documentReading.pdfTranslationOwner,
@@ -573,6 +580,7 @@ export function composeCommandDependencies({
       uploads: projectLifecycle.uploadCommandOwner,
       withDataRootWrite
     },
+    speech,
     host: {
       completionHandoff: createCompletionHandoffCommands(
         agentCompletion.completionHandoffLifecycle

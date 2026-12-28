@@ -11,6 +11,7 @@ import { codexSubscriptionTransportForProvider } from '../../shared/codex-runtim
 import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
 import { CodexSessionProviderMismatchError } from './session-resume-policy'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
+import { isLocalBranchId } from '../../shared/session-branch-source'
 import { freshSessionAttachment } from './session-agent-target'
 import { HARNESS_CHECKPOINT_LOCK_META, HARNESS_OWNER } from '../harness-acp/config'
 import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
@@ -155,7 +156,7 @@ type AcpProviderSessionResumerDependencies = Readonly<{
   currentBackend: () => AcpBackendGenerationView
   registry: AcpSessionRegistry
   reserveIdentity: (sessionId: string) => AcpPrimarySessionIdentityReservationResult
-  capabilities: Pick<AcpSessionCapabilityOwner, 'provision'> &
+  capabilities: Pick<AcpSessionCapabilityOwner, 'provision' | 'revokeSession'> &
     Partial<Pick<AcpSessionCapabilityOwner, 'isWslSetupSession'>>
   capabilityPolicy: SessionCapabilityPolicy
   configurator: Pick<AcpSessionConfigurator, 'configure' | 'configurePermissionProfile'>
@@ -225,7 +226,8 @@ export class AcpProviderSessionResumer {
     const snapshot = entry?.aggregate.snapshot()
     const connection = this.deps.currentConnection()
     const backend = this.deps.currentBackend()
-    if (!attachment || !snapshot || !connection) throw new Error('ACP Session is not attached.')
+    if (entry?.deleting || !attachment || !snapshot || !connection)
+      throw new Error('ACP Session is not attached.')
     const closeBeforeResume =
       backend.framework.id === 'codex' || backend.framework.id === 'open-science-agent'
     if (
@@ -235,6 +237,7 @@ export class AcpProviderSessionResumer {
       throw new Error(
         'The Agent runtime cannot safely refresh Notebook execution authority. Update or repair the runtime and retry.'
       )
+    let closeStarted = false
     await this.withTimeout(
       async (timeoutSignal) => {
         const signal = input.signal ? AbortSignal.any([timeoutSignal, input.signal]) : timeoutSignal
@@ -242,8 +245,10 @@ export class AcpProviderSessionResumer {
           signal.throwIfAborted()
           input.assertCurrent()
           this.deps.assertCurrentConnection(connection)
+          const current = this.deps.registry.lookup(input.sessionId)
           if (
-            this.deps.registry.lookup(input.sessionId)?.attachment !== attachment ||
+            current?.deleting ||
+            current?.attachment !== attachment ||
             this.deps.currentBackend() !== backend
           )
             throw new Error('Notebook provider refresh was superseded.')
@@ -287,6 +292,7 @@ export class AcpProviderSessionResumer {
             specialistSkills
           })
           if (closeBeforeResume) {
+            closeStarted = true
             // Codex retains old MCP processes on resume, and the built-in Agent requires an exclusive writer.
             await connection.agent.request(
               acp.methods.agent.session.close,
@@ -294,39 +300,32 @@ export class AcpProviderSessionResumer {
               { cancellationSignal: signal }
             )
           }
-          let response: unknown
-          try {
-            checkpoint()
-            response = await resumeProviderThread(
-              connection,
-              {
-                sessionId: attachment.providerSessionId,
-                cwd: input.cwd,
-                mcpServers: [...input.mcpServers],
-                ...setup.metaArg,
-                ...(backend.framework.id === 'open-science-agent'
-                  ? {
-                      _meta: {
-                        ...setup.metaArg._meta,
-                        [HARNESS_OWNER]: {
-                          projectId: snapshot.projectId,
-                          sessionId: input.sessionId
-                        }
+          checkpoint()
+          const response = await resumeProviderThread(
+            connection,
+            {
+              sessionId: attachment.providerSessionId,
+              cwd: input.cwd,
+              mcpServers: [...input.mcpServers],
+              ...setup.metaArg,
+              ...(backend.framework.id === 'open-science-agent'
+                ? {
+                    _meta: {
+                      ...setup.metaArg._meta,
+                      [HARNESS_OWNER]: {
+                        projectId: snapshot.projectId,
+                        sessionId: input.sessionId
                       }
                     }
-                  : {})
-              },
-              signal,
-              (error) =>
-                backend.framework.id === 'codex' &&
-                isCodexThreadClosing(error, attachment.providerSessionId),
-              checkpoint
-            )
-          } catch (error) {
-            if (closeBeforeResume && this.deps.registry.detach(attachment, 'connection'))
-              attachment.session.dispose()
-            throw error
-          }
+                  }
+                : {})
+            },
+            signal,
+            (error) =>
+              backend.framework.id === 'codex' &&
+              isCodexThreadClosing(error, attachment.providerSessionId),
+            checkpoint
+          )
           checkpoint()
           if (
             response &&
@@ -363,7 +362,16 @@ export class AcpProviderSessionResumer {
         timeoutMessage: () =>
           'Notebook execution authority refresh timed out. Execution was not started; retry the new user operation after repairing the Agent runtime.'
       }
-    )
+    ).catch((error: unknown) => {
+      // A timeout can win even when the underlying close never settles. The next send
+      // must reacquire the writer and its credentials through normal resume admission.
+      if (closeStarted && this.deps.registry.detach(attachment, 'connection')) {
+        this.deps.capabilities.revokeSession(input.sessionId)
+        this.disposeProvisional(attachment.session, 'Notebook refresh writer disposal failed')
+        this.deps.emitState()
+      }
+      throw error
+    })
   }
 
   async resume(
@@ -380,7 +388,9 @@ export class AcpProviderSessionResumer {
         this.pendingResumeTransfers.set(request.sessionId, writerTransfer)
       }
     }
-    const attached = this.deps.registry.lookup(request.sessionId)?.attachment
+    const entry = this.deps.registry.lookup(request.sessionId)
+    if (entry?.deleting) throw new Error('ACP Session deletion is in progress.')
+    const attached = entry?.attachment
     if (attached) {
       writeSendAttempt({ phase: 'bind-session', result: 'completed', detail: 'reuse-live' })
       this.pendingResumeTransfers.delete(request.sessionId)
@@ -459,6 +469,7 @@ export class AcpProviderSessionResumer {
   async reconfigure(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse> {
     this.assertNoPendingWriterRelease(request.sessionId)
     const entry = this.deps.registry.lookup(request.sessionId)
+    if (entry?.deleting) throw new Error('ACP Session deletion is in progress.')
     const attachment = entry?.attachment
     const snapshot = entry?.aggregate.snapshot()
     const providerSessionId = attachment?.providerSessionId ?? request.providerSessionId
@@ -652,6 +663,7 @@ export class AcpProviderSessionResumer {
         if (!isPermissionCurrent()) throw new Error('Permission profile refresh was superseded.')
         const current = this.deps.registry.lookup(request.sessionId)
         if (
+          current?.deleting ||
           current?.attachment?.generation !== attachment.generation ||
           current.attachment.session !== attachment.session
         ) {
@@ -804,11 +816,15 @@ export class AcpProviderSessionResumer {
     writerTransfer?: AcpSessionWriterTransfer,
     knownWriterConnection?: ClientConnection
   ): Promise<AcpCreateSessionResponse> {
-    const aggregate = this.deps.registry.lookup(request.sessionId)?.aggregate
+    const entry = this.deps.registry.lookup(request.sessionId)
+    const aggregate = entry?.aggregate
     const affinity = aggregate?.snapshot()
     if (compatibleOnly || writerTransfer || request.specialistId !== undefined)
       aggregate?.clearFreshMainContext()
-    const persistedProviderSessionId = affinity?.providerSessionId ?? request.providerSessionId
+    const persistedProviderSessionId =
+      affinity?.providerSessionId ??
+      entry?.pendingDeletion?.providerSessionId ??
+      request.providerSessionId
     const backend = this.deps.currentBackend()
     if (requiresTaskRunTracing(request)) {
       await assertTaskRunTracingReady(backend.framework.id, connection)
@@ -826,7 +842,11 @@ export class AcpProviderSessionResumer {
       })
       return this.adopt(request, connection, cwd, projectId, identity, 'requested-fresh')
     }
-    if (compatibleOnly && persistedProviderSessionId) {
+    if (
+      compatibleOnly &&
+      persistedProviderSessionId &&
+      !isLocalBranchId(persistedProviderSessionId)
+    ) {
       return this.resumeCompatible(
         request,
         connection,
@@ -904,6 +924,17 @@ export class AcpProviderSessionResumer {
     writerTransfer?: AcpSessionWriterTransfer,
     knownWriterConnection?: ClientConnection
   ): Promise<AcpCreateSessionResponse> {
+    // The app ID is already reserved. Claim a distinct Codex thread before closing or resuming it.
+    if (
+      request.sessionId !== providerSessionId &&
+      this.deps.currentBackend().framework.id === 'codex'
+    ) {
+      const claim = this.deps.registry.reserve({
+        reservation: identity,
+        sessionIds: [providerSessionId]
+      })
+      if (claim.collision) throw claim.collision
+    }
     let capability: SessionCapabilityProvision | undefined
     let provisionalSession: ActiveSession | undefined
     try {
@@ -1067,6 +1098,7 @@ export class AcpProviderSessionResumer {
           currentFrameworkId: backend.framework.id,
           currentModelRoute: backend.modelRoute,
           providerSessionIdPersisted,
+          providerSessionId,
           effectiveCodexProviderId: backend.codexConnection?.effectiveProviderId
         })
         const codex = backend.codexConnection

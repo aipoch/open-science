@@ -12,6 +12,7 @@ import { SessionCatalogRecoveryAlert } from '@/components/SessionCatalogRecovery
 import type { SessionCatalogRecovery } from '@/lib/session-persistence/session-persistence'
 import { DeleteProjectDialog } from '@/pages/home/DeleteProjectDialog'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
+import { sessionDeletionError } from '@/stores/session-actionability'
 import { DeleteSessionDialog } from '@/pages/workspace/DeleteSessionDialog'
 import { useArchiveUndoStore } from '@/stores/archive-undo-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -67,7 +68,7 @@ const ArchivedPanel = ({
     matches(projects.find((project) => project.id === session.projectId)?.name ?? '')
   const [projectDeleteError, setProjectDeleteError] = useState<string | undefined>()
   const [sessionDeleteError, setSessionDeleteError] = useState<
-    'runtime' | 'persistence' | 'unknown' | undefined
+    ReturnType<typeof sessionDeletionError> | 'unknown' | undefined
   >()
 
   const archivedProjects = useMemo(
@@ -158,7 +159,7 @@ const ArchivedPanel = ({
       })
       .then((result) => {
         if (result.status === 'failed') {
-          setSessionDeleteError(result.reason)
+          setSessionDeleteError(sessionDeletionError(result))
           return
         }
         if (result.cleanupPending)

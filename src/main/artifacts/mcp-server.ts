@@ -4,7 +4,8 @@ import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/s
 import { installToolErrorRecovery, TOOL_ARGUMENT_RECOVERY } from '../../shared/tool-error-recovery'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
 import { z } from 'zod'
 
 import type { ArtifactFile, ArtifactWriteSource } from '../../shared/artifacts'
@@ -22,7 +23,7 @@ import { ARTIFACT_MCP_SERVER_ARG } from '../mcp-server-args'
 import { fetchLocalRpc } from '../local-rpc-transport'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ArtifactRepository } from './repository'
-import { inlineDecodedSize } from '../bounded-file-io'
+import { canReuseFileDigest, inlineDecodedSize } from '../bounded-file-io'
 
 const ARTIFACT_MCP_SERVER_NAME = 'open-science-artifacts'
 
@@ -168,8 +169,10 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 // Reads the app-owned per-turn run context instead of accepting ids/paths from the model tool call.
-const readCurrentRunContext = async (currentRunFile: string): Promise<ArtifactRunContext> => {
-  const rawContext = await readFile(currentRunFile, 'utf8')
+const readCurrentRunContext = async (currentRunFile: string): Promise<ArtifactRunContext> =>
+  parseRunContext(await readFile(currentRunFile, 'utf8'))
+
+const parseRunContext = (rawContext: string): ArtifactRunContext => {
   const context = JSON.parse(rawContext) as unknown
   const artifactRunId =
     isRecord(context) && typeof context.artifactRunId === 'string'
@@ -226,6 +229,43 @@ const readCurrentRunContext = async (currentRunFile: string): Promise<ArtifactRu
   }
 }
 
+// Never share a turn capability between MCP environments. Every invocation
+// still opens the handoff for reading and the RPC server checks live ownership.
+const writeContexts = new WeakMap<
+  ArtifactMcpEnvironment,
+  { path: string; info: BigIntStats; context: ArtifactRunContext }
+>()
+const MAX_CACHED_HANDOFF_BYTES = 64 * 1024
+
+const readArtifactWriteContext = async (
+  environment: ArtifactMcpEnvironment
+): Promise<ArtifactRunContext> => {
+  const path = environment.currentRunFile
+  if (process.platform === 'win32') return readCurrentRunContext(path)
+  const file = await open(path, 'r').catch((error: unknown) => {
+    writeContexts.delete(environment)
+    throw error
+  })
+  try {
+    const info = await file.stat({ bigint: true })
+    const cached = writeContexts.get(environment)
+    if (cached?.path === path && canReuseFileDigest(cached.info, info)) return cached.context
+    const raw = await file.readFile('utf8')
+    const context = parseRunContext(raw)
+    if (
+      info.isFile() &&
+      info.size <= MAX_CACHED_HANDOFF_BYTES &&
+      context.rpcCapabilityToken &&
+      Buffer.byteLength(raw) === Number(info.size)
+    )
+      writeContexts.set(environment, { path, info, context })
+    else writeContexts.delete(environment)
+    return context
+  } finally {
+    await file.close()
+  }
+}
+
 type ArtifactRpcResponse<Result> = { result?: Result | null; error?: string }
 
 // The model cannot repair the app-owned run capability or RPC wiring, so it must not loop on them.
@@ -271,6 +311,8 @@ const callArtifactRpc = async (
   const payload = (await response.json()) as ArtifactRpcResponse<ArtifactVersionFile>
 
   if (response.status === 401) {
+    const cached = writeContexts.get(environment)
+    if (cached?.context.rpcCapabilityToken === capabilityToken) writeContexts.delete(environment)
     throw new Error(
       'Artifact publication authorization has expired or is no longer active. Start a new conversation turn and retry publishing the existing file, preserving any producerRunId. Do not regenerate the file or drop provenance to retry. ' +
         (payload.error ?? 'Artifact RPC authentication failed.')
@@ -326,7 +368,7 @@ const writeArtifactFileForCurrentRun = async (
   invocation: ArtifactWriteInvocation = {}
 ): Promise<ArtifactVersionFile> => {
   const projectId = resolveProjectId(environment)
-  const context = await readCurrentRunContext(environment.currentRunFile)
+  const context = await readArtifactWriteContext(environment)
   const artifactStorageSessionId = context.artifactStorageSessionId ?? environment.sessionId
   const source = normalizeArtifactToolWriteInput(
     input,

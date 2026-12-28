@@ -7,6 +7,7 @@
     "src/main/session-package/archive.test.ts",
     "src/main/session-package/capacity.test.ts",
     "src/main/session-package/archive.ts",
+    "src/main/session-package/attachment-archive-index.ts",
     "src/main/session-package/capacity.ts",
     "src/main/session-package/cleanup.ts",
     "src/main/session-package/deletion.test.ts",

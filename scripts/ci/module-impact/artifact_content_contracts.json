@@ -2,6 +2,7 @@
   "ownerPaths": [
     "src/main/artifacts/content-type.test.ts",
     "src/main/artifacts/content-type.ts",
+    "src/main/artifacts/provenance-canonical.test.ts",
     "src/main/artifacts/provenance-canonical.ts",
     "src/main/artifacts/provenance-version-kind.test.ts",
     "src/main/artifacts/provenance-version-kind.ts"
@@ -46,6 +47,7 @@
   "testFiles": {
     "owner": [
       "src/main/artifacts/content-type.test.ts",
+      "src/main/artifacts/provenance-canonical.test.ts",
       "src/main/artifacts/provenance-version-kind.test.ts"
     ],
     "contract": [

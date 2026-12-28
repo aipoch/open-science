@@ -12,6 +12,10 @@ describe('getFileIconKind', () => {
     ['figure.png', undefined, 'image'],
     ['diagram.svg', undefined, 'vector'],
     ['archive.tar.gz', undefined, 'archive'],
+    ['study.science', undefined, 'science'],
+    ['研究.2026.ScIeNcE', 'application/zip', 'science'],
+    ['study.science.zip', undefined, 'archive'],
+    ['science', undefined, 'unknown'],
     ['config.json', undefined, 'data'],
     ['analysis.ipynb', undefined, 'notebook'],
     ['sequence.fasta', undefined, 'sequence'],
@@ -34,7 +38,7 @@ describe('getFileIconKind', () => {
     ['extensionless', 'text/tab-separated-values', 'spreadsheet'],
     ['__proto__', 'application/octet-stream', 'unknown'],
     ['extensionless', 'application/octet-stream', 'unknown']
-  ])('%s resolves to %s', (name, mimeType, expected) => {
+  ])('classifies %s with MIME type %s as %s', (name, mimeType, expected) => {
     expect(getFileIconKind(name, mimeType)).toBe(expected)
   })
 })

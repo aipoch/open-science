@@ -62,6 +62,7 @@ import {
 } from './attachment-content'
 import {
   exactUploadVersion,
+  replayedPromptUpload,
   type FileReferenceResolver,
   type TrustedFileReferenceLease
 } from './file-reference-resolver'
@@ -114,6 +115,8 @@ type PrepareAcpPromptContentInput = {
 
 type AcpPromptTurnInputs = {
   uploads: UploadedAttachment[]
+  // Ordered subset belonging to the original user prompt when provider history is present.
+  currentUploads?: UploadedAttachment[]
   references: FileReference[]
 }
 
@@ -570,11 +573,15 @@ class AcpPromptContentOwner {
     }
 
     const preparedContent = this.attachCodexSkillInputs(content, input.codexSkillInputs)
-    const turnInputUploads = promptUploads.filter(
-      (upload, index) =>
-        !skippedHistoryIndexes.has(index) &&
-        (index >= input.historyUploads.length || upload.versionId)
-    )
+    // Classify by the original position but retain the resolved Version actually sent.
+    const turnInputUploads: UploadedAttachment[] = []
+    const currentTurnUploads: UploadedAttachment[] = []
+    for (const [index, upload] of promptUploads.entries()) {
+      const history = input.historyUploads[index]
+      if (skippedHistoryIndexes.has(index) || (history && !upload.versionId)) continue
+      turnInputUploads.push(upload)
+      if (!history || replayedPromptUpload in history) currentTurnUploads.push(upload)
+    }
     const hasTurnInputs = turnInputUploads.length > 0 || resolvedReferences.length > 0
 
     return {
@@ -591,6 +598,7 @@ class AcpPromptContentOwner {
         ? {
             turnInputs: {
               uploads: turnInputUploads,
+              ...(input.historyUploads.length ? { currentUploads: currentTurnUploads } : {}),
               references: resolvedReferences
             }
           }

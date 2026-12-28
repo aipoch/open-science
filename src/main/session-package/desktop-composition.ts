@@ -8,6 +8,7 @@ import type { NativeTranslator } from '../locale/main-process-messages'
 import type { SensitiveContentEvidence, SessionPackageRequest } from '../../shared/session-package'
 import type { PackageSensitiveContentSource } from './sensitive-content'
 import {
+  type DataRootWriteOptions,
   isMigrationInProgress,
   isMigrationPending,
   withDataRootWrite
@@ -49,8 +50,8 @@ export const createSessionPackageDesktop = ({
     cancelBrowserTransfer,
     translate,
     withDataRootWrite,
-    withPackageCleanupWrite: (operationId, work) =>
-      withDataRootWrite(work, { owner: 'session-package-cleanup', operationId }),
+    withPackageCleanupWrite: (operationId, work, options?: DataRootWriteOptions) =>
+      withDataRootWrite(work, { owner: 'session-package-cleanup', operationId }, options),
     assertCanStart: () => {
       if (isPackageHandoffHeld() || isMigrationInProgress() || isMigrationPending())
         throw new Error('Wait for the application handoff to finish before transferring research.')

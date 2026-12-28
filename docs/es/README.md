@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.6 — Novedades
+### 💡 AIPOCH Open-Science v1.4.7 — Novedades
 
-_20 de diciembre de 2026_
+_22 de diciembre de 2026_
 
-- **Actualizaciones del equipo en su centro de mensajes**: lea los anuncios del equipo, reciba notificaciones sobre nuevas habilidades del equipo y casos del equipo compartidos, y consulte las actualizaciones o eliminaciones de sus habilidades del equipo instaladas con sincronización en tiempo real.
-- **Escenas de recursos 3D sin conexión**: utilice herramientas de JavaScript en la habilidad integrada 3D Assets para crear escenas HTML editables y autónomas a partir de las figuras, los datos y los resultados del Notebook de su sesión.
-- **Ajustes predefinidos de narración con MiniMax**: configure voces Speech 2.8 HD o Turbo para las regiones de China o Global para narrar películas de investigación en ocho idiomas.
-- **Previsualización de archivos adjuntos desde la lista de literatura**: abra los PDF directamente y explore los archivos adjuntos que no son PDF agrupados en tablas, imágenes y otros archivos.
-- **Paquetes y permisos de carpetas más fluidos**: importe introducciones desde carpetas de archivos adjuntos y suelte paquetes `.science` en cualquier parte del espacio de trabajo. Al revocar o restringir el acceso a una carpeta, el cambio se aplica de inmediato a las tareas nuevas. Los Notebooks en ejecución siguen funcionando y pueden conservar los permisos anteriores hasta que se cierren o se reinicien en reposo.
+- **Claude Opus 5.6 y Sonnet 5.6**: las nuevas conexiones de Anthropic utilizan Sonnet 5.6 de forma predeterminada, junto a Opus 5.6; ambas con contexto de 1M y salida máxima de 128K.
+- **Dos nuevos proveedores de narración**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, tres regiones) y Volcengine (Seed TTS 3.0) se suman a MiniMax y a los servicios personalizados para narrar películas de investigación, cada uno con voces seleccionadas e ID de voz personalizados.
+- **Habilidades de más de un marketplace**: suscriba fuentes de habilidades adicionales en Configuración, explore cada catálogo con su procedencia intacta e instale con almacenamiento cifrado de tokens.
+- **Una puerta de enlace, muchos modelos**: una conexión de puerta de enlace personalizada ahora incluye varios modelos obtenidos bajo demanda, con búsqueda, filtros y entrada manual alternativa.
+- **Paquetes que comprueban sus propias presentaciones**: el editor de fuentes compartido señala los enlaces locales que faltan en el borrador de adjuntos, y la barra de herramientas de PDF añade ajustes predefinidos de zoom del 50 % al 300 %.
 
-[Notas completas v1.4.6](https://github.com/aipoch/open-science/releases/tag/v1.4.6)
+[Notas completas v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
 
 <a id="share-your-research"></a>
 

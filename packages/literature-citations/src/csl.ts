@@ -88,6 +88,14 @@ type CslItem = Readonly<{
   edition?: string
 }>
 
+type CslProjectionOptions = Readonly<{
+  preservePageLeadingZeros?: boolean
+}>
+
+// citeme-engine treats numeric page segments as numbers. The inserted space is removed by the
+// engine while preventing it from stripping meaningful leading zeroes during formatting.
+const pageForCitation = (page: string): string => page.replace(/(^|[^0-9])0(?=\d)/gu, '$10 ')
+
 const creatorName = (creator: LiteratureCreatorInput): CslName =>
   creator.nameMode === 'organization'
     ? { literal: creator.literalName }
@@ -175,7 +183,11 @@ const typeField = (item: BibliographicRecord, key: string): string | undefined =
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
-const toCslItem = (id: string, item: BibliographicRecord): CslItem => {
+const toCslItem = (
+  id: string,
+  item: BibliographicRecord,
+  options: CslProjectionOptions = {}
+): CslItem => {
   const author = creatorsFor(item.creators, 'author')
   const editor = creatorsFor(item.creators, 'editor')
   const translator = creatorsFor(item.creators, 'translator')
@@ -190,6 +202,7 @@ const toCslItem = (id: string, item: BibliographicRecord): CslItem => {
   const volume = typeField(item, 'volume')
   const issue = typeField(item, 'issue')
   const page = typeField(item, 'pages')
+  const projectedPage = page && options.preservePageLeadingZeros ? pageForCitation(page) : page
   const publisher = typeField(item, 'publisher')
   const publisherPlace = typeField(item, 'publisherPlace')
   const edition = typeField(item, 'edition')
@@ -218,7 +231,7 @@ const toCslItem = (id: string, item: BibliographicRecord): CslItem => {
     ...(ISSN ? { ISSN } : {}),
     ...(volume ? { volume } : {}),
     ...(issue ? { issue } : {}),
-    ...(page ? { page } : {}),
+    ...(projectedPage ? { page: projectedPage } : {}),
     ...(publisher ? { publisher } : {}),
     ...(publisherPlace ? { 'publisher-place': publisherPlace } : {}),
     ...(edition ? { edition } : {})

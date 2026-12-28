@@ -9,7 +9,10 @@ import { WorkspaceAssistantTurnCompletion } from './WorkspaceMessageItem'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const renderGroup = (teamTurnBilling?: TeamTurnBilling): ReturnType<typeof render> =>
+const renderGroup = (
+  teamTurnBilling?: TeamTurnBilling,
+  onReadAloud?: (messageId: string, content: string) => void
+): ReturnType<typeof render> =>
   render(
     <TooltipProvider delayDuration={200} skipDelayDuration={300}>
       {['first', 'second'].map((id) => (
@@ -30,6 +33,7 @@ const renderGroup = (teamTurnBilling?: TeamTurnBilling): ReturnType<typeof rende
           }}
           canBranchInNewSession
           onBranchInNewSession={() => {}}
+          onReadAloud={onReadAloud}
         />
       ))}
     </TooltipProvider>
@@ -131,4 +135,41 @@ it('opens Calls on click or keyboard focus and dismisses it with Escape', async 
   expect(document.querySelector('[data-slot="turn-token-usage-popover"]')).toBeNull()
   fireEvent.focus(calls)
   expect(document.querySelector('[data-slot="turn-token-usage-popover"]')).not.toBeNull()
+})
+
+it('forwards read aloud from the standalone turn completion footer', async () => {
+  const onReadAloud = vi.fn()
+  const view = renderGroup(undefined, onReadAloud)
+  const buttons = view.getAllByRole('button', { name: 'Read aloud' })
+
+  fireEvent.click(buttons[0])
+
+  expect(onReadAloud).toHaveBeenCalledWith('first', 'Done')
+})
+
+it.each([
+  ['loading', 'Cancel reading', 'animate-spin'],
+  ['playing', 'Stop reading', 'animate-pulse']
+] as const)('distinguishes %s state in the read aloud control', (readStatus, label, animation) => {
+  const view = render(
+    <TooltipProvider>
+      <WorkspaceAssistantTurnCompletion
+        message={{
+          id: 'state-message',
+          role: 'agent',
+          content: 'Done',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1710000000000,
+          updatedAt: 1710000001000,
+          completedAt: 1710000001000
+        }}
+        onReadAloud={() => {}}
+        readStatus={readStatus}
+      />
+    </TooltipProvider>
+  )
+
+  const button = view.getByRole('button', { name: label })
+  expect(button.querySelector(`.${animation}`)).not.toBeNull()
 })

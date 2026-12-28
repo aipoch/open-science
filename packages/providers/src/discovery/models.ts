@@ -33,6 +33,7 @@ export type ListModelsTarget = {
   knownModelIds?: readonly string[]
 }
 export type ListModelsOptions = {
+  allowInsecureHttp?: boolean
   signal?: AbortSignal
   timeoutMs?: number
   limits?: Partial<typeof DEFAULT_LIMITS>
@@ -148,6 +149,7 @@ export const listProviderModels = async (
   target: ListModelsTarget,
   {
     fetchImpl = fetch,
+    allowInsecureHttp = false,
     timeoutMs = 15_000,
     limits: overrides,
     signal: callerSignal
@@ -214,6 +216,7 @@ export const listProviderModels = async (
       signal.throwIfAborted()
       const response = await fetchProviderRequest(fetchImpl, url.toString(), {
         method: 'GET',
+        allowInsecureHttp,
         headers,
         signal
       })

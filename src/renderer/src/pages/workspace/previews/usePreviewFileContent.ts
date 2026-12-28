@@ -3,12 +3,14 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import { PreviewInitialPosition } from './PreviewInitialPosition'
 import { usePreviewResourceGeneration } from './usePreviewResourceGeneration'
 
-import type {
-  ArtifactPreviewResult,
-  ReadArtifactPreviewRequest
+import {
+  MAX_PREVIEW_BYTES,
+  type ArtifactPreviewResult,
+  type ReadArtifactPreviewRequest
 } from '../../../../../shared/artifacts'
 import {
   PACKAGE_NOTE_FILENAME,
+  isPendingAttachmentPreview,
   packageAttachmentKey,
   safePackageAttachmentName
 } from '../../../../../shared/package-attachment'
@@ -23,7 +25,6 @@ import {
 } from './preview-errors'
 
 export const PREVIEW_TEXT_MAX_BYTES = 1024 * 1024
-const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
 const PACKAGE_NOTE_BOUNDARY_BYTES = 8 * 1024
 const PUBLICATION_RETRY_DELAY_MS = 200
 const PUBLICATION_RETRY_LIMIT = 4
@@ -165,7 +166,7 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
-  if (request.source === 'packageAttachment' || request.source === 'caseAttachment') {
+  if (!owner && (request.source === 'packageAttachment' || request.source === 'caseAttachment')) {
     return request.paginatePackageNote &&
       Number.isSafeInteger(request.maxBytes) &&
       request.maxBytes > 0
@@ -367,7 +368,10 @@ export const usePreviewFileContent = ({
         offset,
         signal: abortController.signal
       },
-      source === 'artifact' || source === 'upload' || source === 'compute-output'
+      source === 'artifact' ||
+        source === 'upload' ||
+        source === 'compute-output' ||
+        (source === 'packageAttachment' && isPendingAttachmentPreview(path))
         ? resourceOwnerRef.current
         : undefined
     )

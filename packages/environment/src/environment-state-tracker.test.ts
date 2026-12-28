@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, win32, posix } from 'node:path'
 import { promisify } from 'node:util'
@@ -1238,6 +1238,30 @@ describe('EnvironmentStateTracker', () => {
     })
     expect(second.inventory).toMatchObject({ source: 'cache-reused', validation: 'best-effort' })
     expect(inspectInstalled).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks replaced inventories and edited bindings between inspections', async () => {
+    dataRoot = await mkdtemp(join(tmpdir(), 'open-science-env-replace-'))
+    const tracker = new EnvironmentStateTracker({
+      dataRoot,
+      inspectInstalled: async () => ({ runtimeVersion: '3.13.2', packages: [] }),
+      captureFingerprint: async () => 'stable'
+    })
+    await tracker.inspectPackages(target, ['numpy'])
+    const binding = await bindingPath(dataRoot)
+    const directory = join(dirname(binding), 'inventories')
+    const inventory = join(directory, (await readdir(directory))[0])
+    const original = await readFile(inventory, 'utf8')
+    await writeFile(inventory + '.tmp', original.replace('3.13.2', '3.13.3'))
+    await rename(inventory + '.tmp', inventory)
+    const changed = await tracker.inspectPackages(target, ['numpy'])
+    expect(changed.inventory.source).toBe('unavailable')
+
+    const text = await readFile(binding, 'utf8')
+    await writeFile(binding, text.replace('schemaVersion', 'brokenVersion'))
+    await expect(tracker.prepareRun(target)).rejects.toThrow(
+      'Invalid environment inventory binding'
+    )
   })
 
   it('inspects an R GitHub spec by repository and ref', async () => {

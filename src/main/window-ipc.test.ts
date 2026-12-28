@@ -20,8 +20,10 @@ vi.mock('./dictation/windows', () => ({
   isDictationWindow: (sender: { trusted?: boolean }) => sender.trusted === true
 }))
 
-const { registerWindowIpcHandlers, registerMicrophoneIpcHandlers } = await import('./window-ipc')
+const { registerWindowIpcHandlers, registerWindowZoomIpcHandler, registerMicrophoneIpcHandlers } =
+  await import('./window-ipc')
 const { WINDOW_CLOSE_CHANNEL } = await import('../shared/window-controls')
+const READY_CHANNEL = 'window:interface-scale-shortcut-ready'
 const ZOOM_CHANNEL = 'window:set-zoom-factor'
 
 const invoke = (sender: unknown): unknown => handlers.get(WINDOW_CLOSE_CHANNEL)!({ sender })
@@ -32,6 +34,24 @@ describe('window IPC handler', () => {
     registerWindowIpcHandlers()
     expect(handlers.has(WINDOW_CLOSE_CHANNEL)).toBe(true)
     expect(handlers.has(ZOOM_CHANNEL)).toBe(true)
+    expect(handlers.has(READY_CHANNEL)).toBe(true)
+  })
+
+  it('registers readiness when the production zoom entry point is used', () => {
+    handlers.clear()
+    registerWindowZoomIpcHandler()
+
+    expect(handlers.has(READY_CHANNEL)).toBe(true)
+  })
+
+  it('records renderer readiness for keyboard shortcut fallback', async () => {
+    handlers.clear()
+    const sender = {}
+    registerWindowIpcHandlers()
+    handlers.get(READY_CHANNEL)!({ sender })
+
+    const { isInterfaceScaleShortcutReady } = await import('./interface-scale-shortcut-readiness')
+    expect(isInterfaceScaleShortcutReady(sender as never)).toBe(true)
   })
 
   it('prompts only for an undetermined request from the dictation main frame', async () => {

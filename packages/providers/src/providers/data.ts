@@ -616,6 +616,13 @@ const definitions: readonly OfficialVendor[] = [
         maxOutputTokens: 1_048_576,
         reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
       },
+      // Moonshot lists this ID for sales access. Use the effort levels documented by Kimi Code.
+      // https://platform.kimi.com/docs/pricing/chat
+      {
+        id: 'kimi-k3.2-flash',
+        contextWindow: 1_048_576,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
       { id: 'kimi-k3', contextWindow: 1_000_000, maxOutputTokens: 1_048_576 },
       {
         id: 'kimi-k3.1-pro-highspeed',
@@ -628,7 +635,9 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'kimi-k2.5', contextWindow: 256_000 }
     ],
     // Vision arrives with the k3 generation; older k2.x chat models are text-only.
-    multimodal: { multimodalModels: ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'] }
+    multimodal: {
+      multimodalModels: ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k3.2-flash']
+    }
   },
   {
     id: 'kimiforcode',
@@ -643,9 +652,10 @@ const definitions: readonly OfficialVendor[] = [
     chatCompletionsBaseUrl: 'https://api.kimi.com/coding/v1',
     apiKeyUrl: 'https://www.kimi.com/code/docs',
     models: [
-      // The coding subscription uses an unprefixed ID and grants up to 1M context by plan.
+      // The coding subscription uses unprefixed IDs for K3.1 Pro and K3.2 Flash.
       // https://www.kimi.com/code/docs/en/kimi-code/models.html
       { id: 'k3.1-pro', contextWindow: 1_048_576 },
+      { id: 'k3.2-flash', contextWindow: 1_048_576 },
       {
         id: 'kimi-k3',
         contextWindow: 1_000_000,
@@ -654,7 +664,7 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'kimi-for-coding', contextWindow: 1_048_576, maxOutputTokens: 32_768 },
       { id: 'kimi-for-coding-highspeed', contextWindow: 256_000, maxOutputTokens: 32_768 }
     ],
-    multimodal: { multimodalModels: ['k3.1-pro', 'kimi-k3', 'kimi-for-coding'] }
+    multimodal: { multimodalModels: ['k3.1-pro', 'k3.2-flash', 'kimi-k3', 'kimi-for-coding'] }
   },
   {
     id: 'minimax',

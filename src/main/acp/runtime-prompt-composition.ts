@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import * as acp from '@agentclientprotocol/sdk'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { randomUUID } from 'node:crypto'
@@ -162,7 +163,8 @@ const composeAcpRuntimePromptOwners = (
   const openArtifact = async (
     sessionId: string,
     executionId: string,
-    provenanceContext: AcpPromptRequest['provenanceContext']
+    provenanceContext: AcpPromptRequest['provenanceContext'],
+    packageState?: PackageTurnState
   ): Promise<ArtifactTurnHandle | undefined> => {
     if (!base.artifactTurns) return undefined
     return base.artifactTurns.openRootExecution({
@@ -173,6 +175,7 @@ const composeAcpRuntimePromptOwners = (
         base.sessionCapabilities.artifactRoutingIdFor(sessionId) ?? sessionId,
       projectId: projectId(sessionId),
       agentName: currentFramework().displayName,
+      ...(packageState ? { packageState } : {}),
       provenanceContext
     })
   }
@@ -954,6 +957,8 @@ const composeAcpRuntimePromptOwners = (
               .lookup(request.sessionId)
               ?.aggregate.snapshot()
             const backend = base.backendGeneration.current
+            // A bridge may use a different model ID for the native session.
+            const agentModel = backend.context.model ?? backend.session.model
             const scope = {
               projectId: projectId(request.sessionId),
               sessionId: request.sessionId,
@@ -974,7 +979,7 @@ const composeAcpRuntimePromptOwners = (
                   : {}),
                 agentFrameworkId: backend.framework.id,
                 ...(backend.backendId ? { agentBackendId: backend.backendId } : {}),
-                ...(backend.session.model ? { agentModel: backend.session.model } : {}),
+                ...(agentModel ? { agentModel } : {}),
                 reviewOwner,
                 ...(planDeliveryCommandId ? { planDeliveryCommandId } : {}),
                 ...(delegatedMessageId ? { delegatedMessageId } : {}),

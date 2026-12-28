@@ -26,6 +26,7 @@ import {
   getProjectArtifactDir
 } from './repository'
 import { claimPendingStagingSuffix } from './pending-file-transaction'
+import { ArtifactStorageAccess } from './storage-access'
 
 let storageRoot: string | undefined
 
@@ -416,7 +417,7 @@ describe('artifact repository', () => {
     const displacedPath = join(allowedRoot, 'displaced.bin')
     await mkdir(allowedRoot, { recursive: true })
     await writeFile(sourcePath, 'old!')
-    const fixedTimestamp = new Date('2020-01-01T00:00:00.000Z')
+    const fixedTimestamp = 1_577_836_800.123456
     await utimes(sourcePath, fixedTimestamp, fixedTimestamp)
     const sourceStat = await stat(sourcePath)
     await writeFile(replacementPath, 'new!')
@@ -427,7 +428,7 @@ describe('artifact repository', () => {
     })
     const repository = new ArtifactRepository(root)
 
-    const artifact = await repository.writePendingFile(
+    const artifact = await repository.withPendingFileTransaction(
       {
         projectId: 'default-project',
         sessionId: 'session-1',
@@ -443,6 +444,10 @@ describe('artifact repository', () => {
           return { id: 'reservation-1', fileBytes }
         },
         releaseFileReservation: async () => undefined
+      },
+      async (file, observation) => {
+        expect(observation?.mtimeMs).toBe(sourceStat.mtimeMs)
+        return file
       }
     )
 
@@ -938,6 +943,38 @@ describe('artifact repository', () => {
     await expect(readFile(liveHandoff, 'utf8')).resolves.toContain('artifact-run-100-3')
   })
 
+  it.each([false, true])('checks late delegation (existing .runs: %s)', async (existing) => {
+    const root = await createStorageRoot()
+    const repository = new ArtifactRepository(root)
+    const session = join(getProjectArtifactDir(root, 'project'), 'storage')
+    if (existing) await mkdir(join(session, '.runs'), { recursive: true })
+    for (const runId of 'abcdefghijklmnop') {
+      const run = join(session, '.pending', runId)
+      await mkdir(run, { recursive: true })
+      await writeFile(join(run, 'result.txt'), runId)
+    }
+
+    const readFiles = ArtifactStorageAccess.prototype.readFileEntries
+    const scan = vi.spyOn(ArtifactStorageAccess.prototype, 'readFileEntries')
+    scan.mockImplementationOnce(async function (this: ArtifactStorageAccess, directory) {
+      if (!existing) await mkdir(join(session, '.runs'))
+      await writeFile(
+        join(session, '.runs', 'a.json'),
+        JSON.stringify({ sessionId: 'owner', messageId: 'message' })
+      )
+      return readFiles.call(this, directory)
+    })
+    try {
+      const runs = await repository.listPendingRunPublications('project')
+      expect(runs.find(({ runId }) => runId === 'a')?.marker).toEqual({
+        sessionId: 'owner',
+        messageId: 'message'
+      })
+    } finally {
+      scan.mockRestore()
+    }
+  })
+
   it('marks a corrupt pending publication marker as an incomplete scan', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
@@ -958,16 +995,20 @@ describe('artifact repository', () => {
     )
     await mkdir(dirname(markerPath), { recursive: true })
     await writeFile(markerPath, '{not-json', 'utf8')
-
     await expect(repository.listPendingRunPublications('default-project')).rejects.toBeInstanceOf(
       ArtifactCompatibilityScanIncompleteError
     )
   })
 
-  it('marks duplicate project-scoped pending run ids as an incomplete scan', async () => {
+  it('rejects a duplicate pending run across batches of storage sessions', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
-    for (const sessionId of ['storage-session-1', 'storage-session-2']) {
+    const project = getProjectArtifactDir(root, 'default-project')
+    for (let i = 0; i < 20; i++) {
+      await mkdir(join(project, 'storage-session-' + i), { recursive: true })
+    }
+    const sessions = await readdir(project)
+    for (const sessionId of [sessions[0], sessions[sessions.length - 1]]) {
       await repository.writePendingFile({
         projectId: 'default-project',
         sessionId,
@@ -1423,6 +1464,7 @@ describe('artifact repository', () => {
       sessionId: 'session-1',
       runId: 'run-1',
       filename: 'alpha.txt',
+      mimeType: 'text/plain',
       source: createInlineSource('a')
     })
     await repository.writePendingFile({
@@ -1430,6 +1472,7 @@ describe('artifact repository', () => {
       sessionId: 'session-1',
       runId: 'run-1',
       filename: 'zeta.txt',
+      mimeType: 'text/plain',
       source: createInlineSource('z')
     })
     await mkdir(messageDir, { recursive: true })
@@ -1442,7 +1485,10 @@ describe('artifact repository', () => {
       messageId: 'message-1'
     })
 
-    expect(files.map((file) => file.name)).toEqual(['alpha.txt', 'zeta.txt'])
+    expect(files).toMatchObject([
+      { name: 'alpha.txt', mimeType: 'text/plain' },
+      { name: 'zeta.txt', mimeType: 'text/plain' }
+    ])
     await expect(readFile(join(messageDir, 'alpha.txt'), 'utf8')).resolves.toBe('a')
     await expect(readFile(join(messageDir, 'zeta.txt'), 'utf8')).resolves.toBe('z')
   })
@@ -1514,9 +1560,14 @@ describe('artifact repository', () => {
     })
   })
 
-  it('rejects a conflicting Version route for existing pending bytes', async () => {
+  it('reuses a verified pending route on retry and rejects conflicting versions', async () => {
     const root = await createStorageRoot()
-    const repository = new ArtifactRepository(root)
+    const syncFile = vi.fn(async () => undefined)
+    const syncDirectory = vi.fn(async () => undefined)
+    const repository = new ArtifactRepository(root, {
+      syncFile,
+      syncDirectory
+    })
     const content = 'immutable pending bytes'
     const pending = await repository.writePendingFile({
       projectId: 'default-project',
@@ -1528,7 +1579,7 @@ describe('artifact repository', () => {
     })
     const checksum = sha256(content)
 
-    await repository.ensurePendingVersionRouting({
+    const request = {
       projectId: 'default-project',
       sessionId: 'storage-session-1',
       runId: 'artifact-run-1',
@@ -1542,23 +1593,44 @@ describe('artifact repository', () => {
         checksum,
         mimeType: 'text/plain'
       }
-    })
+    }
+    // Legacy payloads can lack the entire routing directory.
+    await rm(join(dirname(pending.path), '.metadata'), { recursive: true })
+    await repository.ensurePendingVersionRouting(request)
+    syncFile.mockClear()
+    syncDirectory.mockClear()
+    const retry = (): Promise<void> =>
+      repository.ensurePendingVersionRouting({ ...request, replaceUnroutedBytes: true })
+    await retry()
+    const directory = join(dirname(pending.path), '.metadata')
+    const stats = await stat(directory, { bigint: true })
+    await retry()
+    const trackable =
+      process.platform !== 'win32' && stats.ino !== 0n && stats.ctimeNs % 1_000_000n !== 0n
+    expect(syncDirectory).toHaveBeenCalledTimes(trackable ? 1 : 2)
+
+    await utimes(directory, 1, 1)
+    syncDirectory.mockClear().mockRejectedValueOnce(new Error('route sync failed'))
+    await expect(retry()).rejects.toThrow('route sync failed')
+    await retry()
+    expect(syncDirectory).toHaveBeenCalledTimes(2)
+    expect(syncFile).not.toHaveBeenCalled()
+
+    const route = join(directory, 'result.txt.json')
+    const original = await readFile(route, 'utf8')
+    const conflict = original.replace('version-1', 'version-2')
+    await writeFile(route, conflict)
+    await expect(retry()).rejects.toThrow('Artifact pending routing conflicts')
+    await writeFile(route, original)
+    await retry()
+    await rm(route)
+    await retry()
+    expect(JSON.parse(await readFile(route, 'utf8'))).toMatchObject(request.routing)
 
     await expect(
       repository.ensurePendingVersionRouting({
-        projectId: 'default-project',
-        sessionId: 'storage-session-1',
-        runId: 'artifact-run-1',
-        filename: 'result.txt',
-        sourcePath: pending.path,
-        routing: {
-          artifactId: 'artifact-1',
-          versionId: 'version-2',
-          versionNumber: 2,
-          artifactRunId: 'artifact-run-1',
-          checksum,
-          mimeType: 'text/plain'
-        }
+        ...request,
+        routing: { ...request.routing, versionId: 'version-2', versionNumber: 2 }
       })
     ).rejects.toThrow('Artifact pending routing conflicts with an existing Version.')
 

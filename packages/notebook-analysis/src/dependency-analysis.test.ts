@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1502,6 +1502,48 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     ])
   })
 
+  it('preserves UTF-8 history when extending a sidecar and when its clone source changes', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-dependencies-'))
+    temporaryRoots.push(storageRoot)
+    const runs = Array.from({ length: 20 }, (_, i) =>
+      run(
+        'run-' + i,
+        'cell-' + i,
+        'from pathlib import Path\n路径 = Path("结果.csv").read_bytes().split()\nPath("报告").write_text(str(路径))',
+        i
+      )
+    )
+    const request = { projectId: 'p', sessionId: 's' }
+    const path = join(storageRoot, 'notebooks', 'p', 's', 'cache', 'dependency-analysis.json')
+    let clones = 0
+    const analyzer = new NotebookDependencyAnalyzer({
+      storageRoot,
+      repository: { readSessionRuns: async () => runs },
+      cloneFileExclusive: async (source, destination) => {
+        if (++clones === 2) {
+          const contents = await readFile(source, 'utf8')
+          await rename(source, source + '.old')
+          await writeFile(source, contents.replace('run-0', 'bad-0'))
+        }
+        await copyFile(source, destination)
+      }
+    })
+    await analyzer.project(request)
+    const original = JSON.parse(await readFile(path, 'utf8'))
+    for (const i of [20, 21]) {
+      const info = await stat(path, { bigint: true })
+      const before = clones
+      expect(info.size).toBeGreaterThan(128n * 1024n)
+      runs.push(run('run-' + i, 'cell-' + i, '大小 = len(路径)', i))
+      await analyzer.project(request)
+      if (process.platform !== 'win32' && info.ino && info.ctimeNs % 1_000_000n)
+        expect(clones).toBe(before + 1)
+      const saved = JSON.parse(await readFile(path, 'utf8'))
+      expect(Object.keys(saved.runs)).toEqual(runs.map((r) => r.runId))
+      expect(saved.runs['run-0']).toEqual(original.runs['run-0'])
+    }
+  })
+
   it('persists facts and accepts a v1 sidecar without projection snapshots', async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-dependencies-'))
     temporaryRoots.push(storageRoot)
@@ -2337,7 +2379,8 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     expect(repository.readSessionRuns).toHaveBeenCalledTimes(2)
     expect(repository.readSessionRuns).toHaveBeenNthCalledWith(1, 'default-project', 'session-1')
     expect(repository.readSessionRuns).toHaveBeenNthCalledWith(2, 'default-project', 'session-1', {
-      includeEnvironmentManifests: true
+      includeEnvironmentManifests: true,
+      deferEnvironmentManifest: expect.any(Function)
     })
     expect(refreshedSidecar.runs['run-1']?.checksum).not.toBe('stale-revision-checksum')
     expect(refreshedSidecar.runs['current-run']).toBeUndefined()
@@ -2848,15 +2891,6 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-corrupt-dependencies-'))
     temporaryRoots.push(storageRoot)
     const cacheRoot = join(storageRoot, 'notebooks', 'default-project', 'session-1', 'cache')
-    await mkdir(cacheRoot, { recursive: true })
-    await writeFile(
-      join(cacheRoot, 'dependency-analysis.json'),
-      JSON.stringify({
-        version: 1,
-        analyzerVersion: 1,
-        runs: { 'run-1': { checksum: 'corrupt', facts: 'not-an-object' } }
-      })
-    )
     const analyzedRun = run('run-1', 'prepare', 'x = 1', 1)
     const analyze = vi.fn(async () => [
       { state: 'available' as const, definedNames: ['x'], usedNames: [], mutatedNames: [] }
@@ -2867,9 +2901,20 @@ describe('projectNotebookDependencies', { timeout: 60_000 }, () => {
       analyze
     })
 
-    await analyzer.project({ projectId: 'default-project', sessionId: 'session-1' })
+    const request = { projectId: 'default-project', sessionId: 'session-1' }
+    await analyzer.project(request)
+    const path = join(cacheRoot, 'dependency-analysis.json')
+    const bytes = await readFile(path)
+    const corrupt = JSON.stringify({
+      version: 1,
+      analyzerVersion: 1,
+      runs: { 'run-1': { checksum: 'corrupt', facts: 'not-an-object' } }
+    })
+    await writeFile(path, corrupt.padEnd(bytes.length))
+    await analyzer.project(request)
 
-    expect(analyze).toHaveBeenCalledOnce()
+    expect(analyze).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(await readFile(path, 'utf8')).runs['run-1']).toBeDefined()
   })
 
   it.each(['aliases', 'possiblyMutatedNames', 'safeCallNames', 'safeCallArgumentNames'])(

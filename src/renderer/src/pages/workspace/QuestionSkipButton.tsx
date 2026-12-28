@@ -48,7 +48,7 @@ export const QuestionSkipButton = ({
         </SplitButtonPrimary>
         <SplitButtonTrigger
           ref={triggerRef}
-          className="border-0 bg-transparent hover:bg-surface-control-hover focus-visible:z-10 aria-expanded:bg-transparent aria-expanded:hover:bg-surface-control-hover"
+          className="border-0 bg-transparent hover:bg-surface-control-hover focus-visible:z-10"
           variant="secondary"
           size="icon"
           aria-label={t('More skip options')}

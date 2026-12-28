@@ -1995,42 +1995,49 @@ describe('workspace session controller', () => {
     }
   )
 
-  it('keeps a background Session dialog open with a retryable persistence error', async () => {
-    const active = session({ id: 'session-active' })
-    const background = session({ id: 'session-background' })
-    const deleteSession = vi
-      .fn()
-      .mockResolvedValueOnce({
-        status: 'failed',
-        reason: 'persistence',
-        runtimeDetached: true
+  it.each([
+    ['persistence', true, 'persistence'],
+    ['runtime', true, 'detached'],
+    ['runtime', false, 'runtime']
+  ] as const)(
+    'keeps a retryable %s failure open with runtimeDetached=%s',
+    async (reason, runtimeDetached, error) => {
+      const active = session({ id: 'session-active' })
+      const background = session({ id: 'session-background' })
+      const deleteSession = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: 'failed',
+          reason,
+          runtimeDetached
+        })
+        .mockResolvedValueOnce({ status: 'deleted', runtimeDetached: true })
+      const settleSessionDeletion = vi.fn()
+      const hook = renderController({
+        activeSession: active,
+        deleteSession,
+        settleSessionDeletion
       })
-      .mockResolvedValueOnce({ status: 'deleted', runtimeDetached: true })
-    const settleSessionDeletion = vi.fn()
-    const hook = renderController({
-      activeSession: active,
-      deleteSession,
-      settleSessionDeletion
-    })
-    mounted.push(hook)
+      mounted.push(hook)
 
-    act(() => hook.result.current.actions.openDelete(background))
-    await act(async () => hook.result.current.actions.confirmDelete())
+      act(() => hook.result.current.actions.openDelete(background))
+      await act(async () => hook.result.current.actions.confirmDelete())
 
-    expect(hook.result.current.view.dialogs.delete).toMatchObject({
-      session: { id: background.id },
-      isDeleting: false,
-      error: 'persistence'
-    })
-    expect(settleSessionDeletion).toHaveBeenLastCalledWith(background.id, false)
+      expect(hook.result.current.view.dialogs.delete).toMatchObject({
+        session: { id: background.id },
+        isDeleting: false,
+        error
+      })
+      expect(settleSessionDeletion).toHaveBeenLastCalledWith(background.id, false)
 
-    await act(async () => hook.result.current.actions.confirmDelete())
+      await act(async () => hook.result.current.actions.confirmDelete())
 
-    expect(deleteSession).toHaveBeenNthCalledWith(2, {
-      projectId: background.projectId,
-      sessionId: background.id
-    })
-    expect(settleSessionDeletion).toHaveBeenLastCalledWith(background.id, true)
-    expect(hook.result.current.view.dialogs.delete).toBeNull()
-  })
+      expect(deleteSession).toHaveBeenNthCalledWith(2, {
+        projectId: background.projectId,
+        sessionId: background.id
+      })
+      expect(settleSessionDeletion).toHaveBeenLastCalledWith(background.id, true)
+      expect(hook.result.current.view.dialogs.delete).toBeNull()
+    }
+  )
 })

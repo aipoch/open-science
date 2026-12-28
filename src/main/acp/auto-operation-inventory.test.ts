@@ -175,10 +175,10 @@ describe('Auto operation completeness against real tool registrations', () => {
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: errors name a code and next step, and legacy top-level content/encoding is
-        // rejected in favor of source. Allow-once disposition and owner-checked source access are unchanged.
+        // Reviewed: writes reopen the turn file and reuse context only for the same environment
+        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
         'artifacts/mcp-server.ts':
-          '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
+          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
@@ -236,8 +236,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
         // Reviewed: missing receipts and ambiguous 5xx responses require lookup after dispatch.
         // Auto classifications, accepted inputs and execution permissions are unchanged.
+        // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
+        // Only the compact result exposes installer state, reason and verification failure stage.
         'notebook/mcp-server.ts':
-          '668937dd078ca070b53b8618d2dc3963fc84833f9fa6f13528a6e67cf49fa465',
+          'a7d15294a83ae4155a4c124f260761cb0056f0b2986eb5cb59d3bec71507a15f',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

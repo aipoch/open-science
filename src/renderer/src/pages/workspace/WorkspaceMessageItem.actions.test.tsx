@@ -93,6 +93,9 @@ const renderItem = async (
     >['onPreviewMentionArtifact']
     canBranchInNewSession?: boolean
     onBranchInNewSession?: (messageId: string) => void
+    reading?: boolean
+    readError?: boolean
+    onReadAloud?: (messageId: string, content: string, retry?: boolean) => void
     subsequentTurns?: number
     revisionNavigation?: {
       index: number
@@ -121,6 +124,9 @@ const renderItem = async (
         onEditAnnotationTargetChange={options.onEditAnnotationTargetChange}
         canBranchInNewSession={options.canBranchInNewSession}
         onBranchInNewSession={options.onBranchInNewSession}
+        reading={options.reading}
+        readError={options.readError}
+        onReadAloud={options.onReadAloud}
         subsequentTurns={options.subsequentTurns ?? 0}
         revisionNavigation={options.revisionNavigation}
         reviewerCorrectionState={options.reviewerCorrectionState}
@@ -1163,6 +1169,40 @@ describe('WorkspaceMessageItem user message actions', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows read aloud for a completed assistant message and forwards the message content', async () => {
+    const onReadAloud = vi.fn()
+    await renderItem(
+      createMessage({
+        id: 'assistant-message',
+        role: 'agent',
+        content: 'Read this answer.',
+        completedAt: 1710000001000
+      }),
+      { onReadAloud }
+    )
+
+    expect(getButton('Read aloud')).not.toBeNull()
+    await click(getButton('Read aloud'))
+    expect(onReadAloud).toHaveBeenCalledWith('assistant-message', 'Read this answer.')
+  })
+
+  it('retries failed read aloud with one click', async () => {
+    const onReadAloud = vi.fn()
+    await renderItem(
+      createMessage({
+        id: 'assistant-message',
+        role: 'agent',
+        content: 'Read this answer.',
+        completedAt: 1710000001000
+      }),
+      { onReadAloud, reading: true, readError: true }
+    )
+
+    expect(getButton('Read aloud')).not.toBeNull()
+    await click(getButton('Read aloud'))
+    expect(onReadAloud).toHaveBeenCalledWith('assistant-message', 'Read this answer.', true)
   })
 
   it('keeps the editor closed while the run has not settled', async () => {

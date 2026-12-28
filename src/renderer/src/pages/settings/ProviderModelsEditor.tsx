@@ -32,6 +32,8 @@ type ProviderModelsEditorProps = {
   syncedCatalog?: readonly CatalogModel[]
   showCapabilities?: boolean
   refreshButton?: React.ReactNode
+  listNotice?: React.ReactNode
+  allowSyncedDefaults?: boolean
   modelIdLabel?: string
   modelIdPlaceholder?: string
   contextPlaceholder?: (modelId: string) => string | undefined
@@ -55,6 +57,8 @@ export function ProviderModelsEditor({
   syncedCatalog,
   showCapabilities = false,
   refreshButton,
+  listNotice,
+  allowSyncedDefaults = showCapabilities,
   modelIdLabel,
   modelIdPlaceholder,
   contextPlaceholder,
@@ -97,6 +101,7 @@ export function ProviderModelsEditor({
           </Button>
         </div>
       </div>
+      {listNotice}
       {rows.length > 0 && (
         <div
           className={`${rowGrid} hidden text-xs text-muted-foreground md:grid`}
@@ -114,7 +119,8 @@ export function ProviderModelsEditor({
         const hasOverrides = hasProviderModelFormRowOverrides(row)
         const hasSyncedReasoning = showCapabilities && synced?.reasoningEffort !== undefined
         const reasoningSelectValue =
-          row.reasoningEffortPreset ?? (showCapabilities ? SYNCED_REASONING_VALUE : 'unsupported')
+          row.reasoningEffortPreset ??
+          (allowSyncedDefaults ? SYNCED_REASONING_VALUE : 'unsupported')
         const syncedReasoningLabel = synced?.reasoningEffort?.supported
           ? t('Synced ({{levels}})', {
               levels: synced.reasoningEffort.values.map(formatEffortLabel).join(' / ')
@@ -179,7 +185,7 @@ export function ProviderModelsEditor({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {showCapabilities ? (
+                  {allowSyncedDefaults ? (
                     <SelectItem value={SYNCED_REASONING_VALUE}>
                       {hasSyncedReasoning ? syncedReasoningLabel : t('Use provider default')}
                     </SelectItem>

@@ -41,6 +41,7 @@ import {
   PackageOpen,
   X
 } from 'lucide-react'
+import { SciencePackageIcon } from '@/components/app-icons/custom-glyphs'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { Label } from '@/components/ui/label'
@@ -74,7 +75,10 @@ import type {
 } from '../../../shared/session-package'
 
 import { PackageFileSelection } from './PackageFileSelection'
-import type { PackageAttachmentSize } from './PackageAttachmentSelection'
+import type {
+  PackageAttachmentPreviewDialog,
+  PackageAttachmentSize
+} from './PackageAttachmentSelection'
 import {
   formatPackageBytes as bytes,
   PACKAGE_IO_RATE_OPTIONS,
@@ -480,6 +484,12 @@ const BrowserTransferRow = ({
   )
 }
 
+const OPERATION_FALLBACK_ICONS = {
+  export: SciencePackageIcon,
+  import: SciencePackageIcon,
+  fork: PackageOpen
+}
+
 export const PackageExportProgressButton = ({
   iconOnly = false
 }: {
@@ -513,7 +523,7 @@ export const PackageExportProgressButton = ({
           ? Check
           : busy
             ? LoaderCircle
-            : PackageOpen
+            : OPERATION_FALLBACK_ICONS[operation.kind]
   return (
     <Button
       variant="ghost"
@@ -582,7 +592,7 @@ export const PackageOperationIndicator = ({
         ? Clock3
         : busy
           ? LoaderCircle
-          : PackageOpen
+          : OPERATION_FALLBACK_ICONS[operation.kind]
   const action = configuringExport ? t('Continue setup') : t('View progress')
   return (
     <span role="group" aria-label={t('Package progress')} className="inline-flex shrink-0">
@@ -653,9 +663,11 @@ const WebPackageDownloadButton = ({ filePath }: { filePath: string }): React.JSX
 }
 
 export const SessionPackageOperation = ({
-  deferImports = false
+  deferImports = false,
+  attachmentPreviewDialog
 }: {
   deferImports?: boolean
+  attachmentPreviewDialog?: PackageAttachmentPreviewDialog
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const speedId = useId()
@@ -902,7 +914,13 @@ export const SessionPackageOperation = ({
   const showAttachmentSizeWarning =
     attachmentBytes > 10 * 1024 ** 2 && attachmentWarningDismissedFor !== operation.id
   const OperationIcon =
-    operation.state === 'succeeded' ? Check : waiting ? Clock3 : busy ? LoaderCircle : PackageOpen
+    operation.state === 'succeeded'
+      ? Check
+      : waiting
+        ? Clock3
+        : busy
+          ? LoaderCircle
+          : OPERATION_FALLBACK_ICONS[operation.kind]
   const respond = async (request: PackageOperationRequest): Promise<void> => {
     setError(undefined)
     if (request.action === 'confirm-import')
@@ -1601,6 +1619,7 @@ export const SessionPackageOperation = ({
                   key={operation.id}
                   operationId={operation.id}
                   attachmentDraft={operation.packageAttachmentDraft}
+                  attachmentPreviewDialog={attachmentPreviewDialog}
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}

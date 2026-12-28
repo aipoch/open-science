@@ -17,7 +17,7 @@ import {
 } from '../../shared/conversation-graph'
 import { hasDurableRuntimeSessionAdmission } from '../../shared/runtime-session-admission'
 import { buildSessionHistoryReplay } from '../../shared/session-history-replay'
-import { taskUploadReference } from './file-reference-resolver'
+import { replayedPromptUpload, taskUploadReference } from './file-reference-resolver'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
 import { sessionPdfContextToFileReferences } from '../../shared/session-pdf-context'
 import {
@@ -25,7 +25,7 @@ import {
   sanitizeSessionReferences,
   type PersistedChatSession
 } from '../../shared/session-persistence'
-import { toRuntimeUploadedAttachment } from '../../shared/uploads'
+import { toRuntimeUploadedAttachment, uploadIdentityKey } from '../../shared/uploads'
 import { notebookUserOperation, withNotebookUserOperation } from '../notebook/execution-intent'
 import type { TaskNotificationService } from '../notifications/task-notifications'
 
@@ -285,6 +285,17 @@ const buildContinuationRequest = (
         : prompt.uploads
             ?.filter((upload) => !upload.taskInput)
             .map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
+  if (replay && !resendOriginal && prompt.uploads?.length) {
+    // The interrupted prompt is the last user turn. Earlier occurrences of the same
+    // Version must not change the order of its immutable Notebook inputs.
+    const latest = new Map(
+      replay.historyAttachments.map((upload) => [uploadIdentityKey(upload), upload])
+    )
+    for (const upload of prompt.uploads) {
+      const selected = latest.get(uploadIdentityKey(upload))
+      if (selected) Object.assign(selected, { [replayedPromptUpload]: true })
+    }
+  }
   const retainedPromptImages = contextReset && !resendOriginal ? undefined : prompt.images
 
   const continuationRequest: AcpPromptRequest = {

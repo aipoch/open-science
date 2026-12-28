@@ -1344,13 +1344,9 @@ test('recovers a post-fence receipt persistence failure as uncertain after proce
       'Reliable post-fence source turn completed.',
       120_000
     )
-    // The fault can disconnect the desktop runtime before another sessions:list call.
-    const row = page
-      .getByRole('navigation', { name: 'Sessions' })
-      .locator('[data-session-id]')
-      .filter({ hasText: RELIABLE_FAILURE_PROMPT.slice(0, 36) })
-    const id = await row.getAttribute('data-session-id')
-    if (!id) throw new Error('The post-fence Session row is missing its identity.')
+    // The fault can disconnect the runtime and put the sidebar behind a modal.
+    const id = await page.getByTestId('workspace-file-drop-zone').getAttribute('data-session-id')
+    if (!id) throw new Error('The post-fence conversation is missing its Session identity.')
     sessionId = id
     await expect
       .poll(async () => {

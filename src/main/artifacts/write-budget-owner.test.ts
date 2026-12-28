@@ -1,5 +1,4 @@
-import type { PrismaClient } from '@prisma/client'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { ArtifactFile } from '../../shared/artifacts'
 import type { ReserveArtifactWriteRequest } from '../../shared/artifact-provenance'
@@ -33,11 +32,7 @@ const artifactFile = (overrides: Partial<ArtifactFile> = {}): ArtifactFile => ({
 
 const createOwner = (
   options: {
-    findUnique?: (args: unknown) => Promise<{ sizeBytes: bigint } | null>
-    findMany?: (args: unknown) => Promise<Array<{ writeOperationId: string }>>
-    aggregate?: (args: { where: Record<string, unknown> }) => Promise<{
-      _sum: { sizeBytes: bigint | null }
-    }>
+    usage?: () => { turnBytes: bigint; sessionBytes: bigint }
     publications?: Array<{
       sourceSessionId: string
       runId: string
@@ -55,21 +50,26 @@ const createOwner = (
     }
   } = {}
 ): ArtifactWriteBudgetOwner => {
-  const client = {
-    artifactVersion: {
-      findUnique: options.findUnique ?? vi.fn(async () => null),
-      findMany: options.findMany ?? vi.fn(async () => []),
-      aggregate: options.aggregate ?? vi.fn(async () => ({ _sum: { sizeBytes: 0n } }))
-    }
-  } as unknown as PrismaClient
   const compatibilityRepository = {
-    listPendingRunPublications: vi.fn(async () => options.publications ?? []),
-    listPendingRunFiles: vi.fn(async () => options.files ?? [])
+    listPendingRunPublications: async () => options.publications ?? [],
+    listPendingRunBudgetFiles: async ({ sessionId, runId }: { sessionId: string; runId: string }) =>
+      (options.files ?? [])
+        .filter((file) => file.sessionId === sessionId && file.runId === runId)
+        .map((file) => ({
+          name: file.name,
+          size: async () => file.size,
+          isVersioned: async () => !!file.versionId
+        }))
   }
 
   return new ArtifactWriteBudgetOwner({
     storageRoot: '/managed',
-    getClient: async () => client,
+    readReservationUsage: async () => ({
+      operationBytes: null,
+      turnBytes: 0n,
+      sessionBytes: 0n,
+      ...options.usage?.()
+    }),
     compatibilityRepository: compatibilityRepository as never,
     getAvailableBytes: async () => options.availableBytes ?? 1_000_000,
     now: options.now,
@@ -108,35 +108,22 @@ describe('ArtifactWriteBudgetOwner', () => {
     ).resolves.toMatchObject({ fileBytes: 5 })
   })
 
-  it('does not count a persisted Version and its outstanding reservation twice', async () => {
-    let persisted = false
+  it('counts current-run files even when the turn check stops early', async () => {
     const owner = createOwner({
-      aggregate: vi.fn(async () => ({
-        _sum: { sizeBytes: persisted ? 6n : 0n }
-      })),
-      findMany: vi.fn(async () => (persisted ? [{ writeOperationId: 'operation-1' }] : [])),
-      budgets: {
-        artifactFileBytes: 100,
-        artifactTurnBytes: 11,
-        artifactSessionBytes: 11,
-        diskReserveBytes: 1_000
-      }
+      usage: () => ({ turnBytes: 0n, sessionBytes: 12n }),
+      publications: [{ sourceSessionId: 'storage-session-1', runId: 'run-1' }],
+      files: [artifactFile({ name: 'native.txt', size: 2, versionId: 'v1' }), artifactFile()]
     })
-    await owner.reserve(request())
-    persisted = true
 
-    await expect(
-      owner.reserve(
-        request({ writeOperationId: 'operation-2', filename: 'second.txt', fileBytes: 5 })
-      )
-    ).resolves.toMatchObject({ fileBytes: 5 })
+    await expect(owner.reserve(request())).rejects.toMatchObject({
+      dimension: 'session',
+      observedBytes: 21
+    })
   })
 
   it('counts native rows and unversioned compatibility files against the Session budget', async () => {
     const owner = createOwner({
-      aggregate: vi.fn(async ({ where }) => ({
-        _sum: { sizeBytes: 'artifactRunId' in where ? 1n : 4n }
-      })),
+      usage: () => ({ turnBytes: 1n, sessionBytes: 4n }),
       publications: [
         { sourceSessionId: 'storage-session-1', runId: 'run-1' },
         { sourceSessionId: 'other-storage-session', runId: 'run-1' }
@@ -157,9 +144,7 @@ describe('ArtifactWriteBudgetOwner', () => {
 
   it('counts marked compatibility files from another storage handoff in the logical Session', async () => {
     const owner = createOwner({
-      aggregate: vi.fn(async ({ where }) => ({
-        _sum: { sizeBytes: 'artifactRunId' in where ? 0n : 4n }
-      })),
+      usage: () => ({ turnBytes: 0n, sessionBytes: 4n }),
       publications: [
         {
           sourceSessionId: 'delegated-storage-session',

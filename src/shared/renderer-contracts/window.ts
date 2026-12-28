@@ -14,7 +14,7 @@ import type {
   WindowsTitleBarMenuRequest
 } from '../window-controls'
 
-import type { InterfaceScale } from '../interface-scale'
+import type { InterfaceScale, InterfaceScaleShortcut } from '../interface-scale'
 
 import {
   callable,
@@ -104,6 +104,14 @@ export const contracts = {
   'window.onInterfaceScaleShortcut': callable<
     (listener: (scale: InterfaceScale) => void) => RemoveListener
   >()('window', ['shortcut:interface-scale', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onInterfaceScaleShortcutIntent': callable<
+    (listener: (shortcut: InterfaceScaleShortcut) => void) => RemoveListener
+  >()('window', ['shortcut:interface-scale-intent', ELECTRON_EVENT], { optionalMember: true }),
+  'window.announceInterfaceScaleShortcutReady': callable<() => Promise<void>>()(
+    'window',
+    ['window:interface-scale-shortcut-ready', ELECTRON],
+    { optionalMember: true }
+  ),
   'window.onCloseConfirmDismiss': callable<
     (listener: (payload: CloseConfirmDismissal) => void) => RemoveListener
   >()('window', ['window:close-confirm-dismiss', ELECTRON_EVENT], { optionalMember: true }),

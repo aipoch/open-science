@@ -350,7 +350,9 @@ export function createResearchVideoPresentationOwner(options: {
     if (hostSelection && options.speechModels) {
       state.narration =
         (activeMatches && active?.narration) ||
-        (await options.speechModels.selection().catch(() => ({ kind: 'unavailable' as const })))
+        (await options.speechModels
+          .selection('film')
+          .catch(() => ({ kind: 'unavailable' as const })))
       if (!block && state.narration.kind !== 'unavailable')
         state.languagePlan = (activeMatches && active?.languagePlan) || {
           spoken: state.narration.kind === 'external' ? (state.narration.language ?? 'en') : 'en'
@@ -823,7 +825,8 @@ export function createResearchVideoPresentationOwner(options: {
         if (
           speechRequest.expected ||
           (speechModels &&
-            (await checkFilmReadiness(() => speechModels.selection(), signal)).kind !== 'local')
+            (await checkFilmReadiness(() => speechModels.selection('film'), signal)).kind !==
+              'local')
         )
           throw new Error(SPEECH_CHANGED)
         if (active?.key === key) active.narration = { kind: 'local' }
@@ -922,7 +925,7 @@ export function createResearchVideoPresentationOwner(options: {
         const target =
           speechModels && !installNarration
             ? await checkFilmReadiness(
-                () => speechModels.resolve().catch(() => ({ kind: 'unavailable' as const })),
+                () => speechModels.resolve('film').catch(() => ({ kind: 'unavailable' as const })),
                 signal
               )
             : { kind: 'local' as const }

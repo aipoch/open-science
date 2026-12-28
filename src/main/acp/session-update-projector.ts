@@ -1,4 +1,4 @@
-import type { SessionNotification } from '@agentclientprotocol/sdk'
+import type { SessionNotification, ToolCallContent } from '@agentclientprotocol/sdk'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import type { AcpContextUsage } from '../../shared/acp-usage-contract'
@@ -68,7 +68,37 @@ type AcpToolFailureDiagnostic = Readonly<{
   toolCallId?: string
   sessionId: string
   reason?: string
+  httpStatus?: number
+  errorCode?: string | number
 }>
+
+// Codex prefixes startup errors with a long Rust transport type. Read the status before
+// ordinary tool text is truncated, without logging the URL, headers or response body.
+const mcpStartupFailure = (
+  content: ToolCallContent[] | undefined
+): Pick<AcpToolFailureDiagnostic, 'reason' | 'httpStatus' | 'errorCode'> => {
+  let message = ''
+  for (const item of content ?? []) {
+    if (item.type === 'content' && item.content.type === 'text') {
+      message += item.content.text.slice(0, 8192 - message.length)
+      if (message.length >= 8192) break
+    }
+  }
+  const status = /\bHTTP (?:status(?: (?:client|server) error)?|error)?[:(\s]*([45]\d{2})\b/i.exec(
+    message
+  )
+  const osError = /\bos error (\d{1,5})\b/i.exec(message)
+  const code = /\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND)\b/.exec(
+    message
+  )
+  return {
+    reason: message.includes('handshaking with MCP server failed')
+      ? 'MCP handshake failed.'
+      : 'MCP startup failed.',
+    httpStatus: status ? Number(status[1]) : undefined,
+    errorCode: osError ? Number(osError[1]) : code?.[1]
+  }
+}
 
 type AcpSessionUpdateProjectorOptions = Readonly<{
   webToolOperationFor?: (sessionId: string, identity: string) => 'search' | 'fetch' | undefined
@@ -441,7 +471,9 @@ class AcpSessionUpdateProjector {
             tool: canonicalTool ?? event.providerToolName ?? event.toolKind,
             toolCallId: event.toolCallId,
             sessionId: routed.sessionId,
-            reason: extractToolFailureText(event.toolContent, event.rawOutput)
+            ...(routing.framework === 'codex' && event.toolCallId?.startsWith('mcp_startup.')
+              ? mcpStartupFailure(event.toolContent)
+              : { reason: extractToolFailureText(event.toolContent, event.rawOutput) })
           })
         )
       }

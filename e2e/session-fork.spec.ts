@@ -164,8 +164,7 @@ test('changes branch permissions before the first follow-up without changing sou
     exact: true
   })
   await expect(divider).toBeVisible()
-  // Isolated OpenCode Sessions start a new process. Wait for the temporary branch identity to bind
-  // before opening a menu that is remounted when the durable Session id replaces it.
+  // The durable branch must be usable before it owns a provider thread.
   await expect
     .poll(async () =>
       page.evaluate(
@@ -173,6 +172,7 @@ test('changes branch permissions before the first follow-up without changing sou
           (await window.api.sessions.loadAll()).sessions.some(
             (session) =>
               session.branchSource?.sessionId === sourceId &&
+              session.providerSessionId === undefined &&
               session.pendingHistoryReplay?.kind === 'all'
           ),
         source.id
@@ -210,7 +210,11 @@ test('changes branch permissions before the first follow-up without changing sou
         async ({ sourceId, profile }) => {
           const { sessions } = await window.api.sessions.loadAll()
           const child = sessions.find((session) => session.branchSource?.sessionId === sourceId)
-          return child?.permissionProfile === profile && child.pendingHistoryReplay === undefined
+          return (
+            child?.permissionProfile === profile &&
+            Boolean(child.providerSessionId) &&
+            child.pendingHistoryReplay === undefined
+          )
         },
         { sourceId: source.id, profile }
       )

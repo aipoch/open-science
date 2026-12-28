@@ -23,7 +23,7 @@ type DeleteSessionDialogProps = {
   projectName?: string
   canDelete: boolean
   isDeleting?: boolean
-  error?: 'runtime' | 'persistence' | 'unknown'
+  error?: 'runtime' | 'detached' | 'persistence' | 'unknown'
   onCancel: () => void
   onConfirmDelete: () => void
 }
@@ -42,6 +42,20 @@ const DeleteSessionDialog = ({
   onConfirmDelete
 }: DeleteSessionDialogProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const errorMessage =
+    error &&
+    {
+      unknown: t('Could not confirm the deletion result. Please try again.'),
+      persistence: t(
+        "The agent was stopped, but Open-Science couldn't delete the saved Session. The Session, draft, and attachments were kept. Please try again."
+      ),
+      detached: t(
+        'The Session was not deleted. Your messages are still available. You can retry or cancel.'
+      ),
+      runtime: t(
+        "Open-Science couldn't stop the agent for this Session. The Session was not deleted. Please try again."
+      )
+    }[error]
   const dialogSession = useRetainedDialogValue(session)
   const childCount = useSessionStore((state) =>
     dialogSession
@@ -130,15 +144,7 @@ const DeleteSessionDialog = ({
             ) : null}
             {error ? (
               <p className="mt-3 text-sm text-destructive" role="alert">
-                {error === 'unknown'
-                  ? t('Could not confirm the deletion result. Please try again.')
-                  : error === 'persistence'
-                    ? t(
-                        "The agent was stopped, but Open-Science couldn't delete the saved Session. The Session, draft, and attachments were kept. Please try again."
-                      )
-                    : t(
-                        "Open-Science couldn't stop the agent for this Session. The Session was not deleted. Please try again."
-                      )}
+                {errorMessage}
               </p>
             ) : null}
           </div>

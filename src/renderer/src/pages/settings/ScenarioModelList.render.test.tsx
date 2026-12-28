@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
+import { waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -79,9 +80,11 @@ describe('ScenarioModelList', () => {
     expect(getSnapshot).not.toHaveBeenCalled()
     await act(async () => rowButton('Text to speech')!.click())
     expect(getSnapshot).toHaveBeenCalledExactlyOnceWith('research-narration')
-    expect(
-      document.querySelector('[aria-label="Text to speech"] [role="status"]')?.textContent
-    ).toBe(label)
+    await waitFor(() =>
+      expect(
+        document.querySelector('[aria-label="Default voice"] [role="status"]')?.textContent
+      ).toBe(label)
+    )
     expect(document.body.textContent?.includes('Install before first use.')).toBe(
       label === 'Not installed'
     )
@@ -94,6 +97,48 @@ describe('ScenarioModelList', () => {
     act(() => root.unmount())
   })
 
+  it.each(['legacy', 'assistant', 'default'])(
+    'discloses only external AI answer routing (%s)',
+    async (target) => {
+      const binding = { serviceId: 'service', choiceId: 'voice' }
+      vi.stubGlobal('api', {
+        settings: {
+          ...window.api.settings,
+          getSpeechModels: async () => ({
+            services: [
+              {
+                id: 'service',
+                name: 'Voice lab',
+                configured: true,
+                choices: [{ id: 'voice', modelId: 'demo', voiceId: 'first', language: 'en' }]
+              }
+            ],
+            ...(target === 'legacy'
+              ? { binding }
+              : target === 'assistant'
+                ? { defaultBinding: null, assistantBinding: binding }
+                : { defaultBinding: binding, binding })
+          })
+        },
+        localModels: {
+          getSnapshot: async () => ({ availability: 'ready', recommendedRevision: 'current' })
+        }
+      })
+      const root = renderList(vi.fn())
+      await act(async () => rowButton('Text to speech')!.click())
+      expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain(
+        target === 'default' ? 'Voice lab' : 'Local Kokoro'
+      )
+      expect(document.body.textContent?.includes('Reading aloud sends the AI answer text')).toBe(
+        target !== 'legacy'
+      )
+      expect(document.querySelector('[aria-label="Research film voice"]')?.textContent).toContain(
+        target === 'legacy' ? 'Voice lab' : 'Same as default voice'
+      )
+      act(() => root.unmount())
+    }
+  )
+
   it('does not fall back to Kokoro when an external binding is missing', async () => {
     const getSnapshot = vi.fn()
     vi.stubGlobal('api', {
@@ -101,7 +146,7 @@ describe('ScenarioModelList', () => {
         ...window.api.settings,
         getSpeechModels: async () => ({
           services: [],
-          binding: { serviceId: 'missing', choiceId: 'voice' }
+          defaultBinding: { serviceId: 'missing', choiceId: 'voice' }
         })
       },
       localModels: { getSnapshot }

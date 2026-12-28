@@ -261,6 +261,12 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     contextWindow: provider.contextWindow?.toString() ?? '',
     maxInputTokens: provider.maxInputTokens?.toString() ?? '',
     maxOutputTokens: provider.maxOutputTokens?.toString() ?? '',
+    originalEndpoints:
+      provider.type === 'custom' &&
+      !provider.localPresetId &&
+      (provider.apiEndpoints?.length ?? 0) > 1
+        ? provider.apiEndpoints
+        : undefined,
     apiEndpoint: provider.apiEndpoints?.[0] ?? 'messages',
     supportsImageInput: provider.supportsImageInput,
     reasoningEffortPreset: provider.reasoningEffortPreset ?? 'standard-5',
@@ -277,18 +283,19 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
       provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
         ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))
         : undefined,
-    localModels: provider.localPresetId
-      ? (provider.localModels?.map(providerModelFormRow) ??
-        (provider.model
-          ? [
-              providerModelFormRow({
-                id: provider.model,
-                contextWindow: provider.contextWindow,
-                reasoningEffortPreset: provider.reasoningEffortPreset
-              })
-            ]
-          : []))
-      : undefined,
+    localModels:
+      provider.localPresetId || provider.localModels
+        ? (provider.localModels?.map(providerModelFormRow) ??
+          (provider.model
+            ? [
+                providerModelFormRow({
+                  id: provider.model,
+                  contextWindow: provider.contextWindow,
+                  reasoningEffortPreset: provider.reasoningEffortPreset
+                })
+              ]
+            : []))
+        : undefined,
     catalogParameters: provider.catalogParameters
   })
 
@@ -1189,13 +1196,16 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     formValue.vendorId,
     formValue.region,
     formValue.localPresetId,
-    formValue.localPresetId ? formValue.baseUrl : undefined,
+    formValue.type === 'custom' ? formValue.baseUrl : undefined,
     parameters,
     formValue.key
   ])
   const visibleCatalogPreview =
     catalogPreview?.signature === catalogSignature ? catalogPreview.result : undefined
-  const visibleModelCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  // A custom gateway can open the picker only from a preview for the current draft.
+  const gatewayDraft = formValue.type === 'custom' && !formValue.localPresetId
+  const visibleModelCatalog =
+    visibleCatalogPreview?.catalog ?? (gatewayDraft ? undefined : catalogSource?.modelCatalog)
   const saveEmptyLocalModels =
     modelView.kind === 'edit' && hasConfirmedEmptyLocalModelList(formValue, visibleModelCatalog)
   const formErrors = getProviderFormErrors(formValue, {
@@ -1425,7 +1435,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setIsRefreshingModels(true)
     const localPresetId = formValue.localPresetId
     const refreshSavedProvider =
-      !localPresetId &&
+      formValue.type !== 'custom' &&
       modelView.kind === 'edit' &&
       Boolean(editingProvider?.id) &&
       !providerFormDirty

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { i18next } from '@/i18n'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
+import { PackageRecoveryProvider } from './PackageRecovery'
+import { registerPressureCompute } from '@/stores/notebook-memory-notice-store'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -550,6 +552,329 @@ describe('WorkspaceActivityGroup i18n', () => {
     expect(rows[0]?.textContent).toContain('2.0.0')
   })
 
+  const prepare = vi.fn()
+  const exportDiagnostics = vi.fn()
+  const session = { sessionId: '405', projectId: 'project', workspaceCwd: 'C:/project' }
+  const controls = { session, prepare, exportDiagnostics }
+  const button = (name: string): HTMLButtonElement | undefined =>
+    Array.from(container.querySelectorAll('button')).find((b) => b.textContent === name)
+
+  const renderInstall = (
+    rawOutput: unknown,
+    status: 'completed' | 'in_progress' = 'completed',
+    cancelled = false,
+    operation = 'install',
+    recovery?: React.ComponentProps<typeof PackageRecoveryProvider>['value']
+  ): void => {
+    act(() =>
+      root.render(
+        <PackageRecoveryProvider value={recovery}>
+          <WorkspaceActivityGroup
+            group={{
+              id: 'packages',
+              type: 'activity-group',
+              createdAt: 1,
+              sortIndex: 1,
+              activities: [
+                {
+                  id: 'install',
+                  kind: 'tool',
+                  title: 'open-science-notebook.manage_packages',
+                  status,
+                  eventIds: [],
+                  sortIndex: 1,
+                  createdAt: 1,
+                  updatedAt: 2,
+                  ...(cancelled ? { toolDisposition: 'cancelled' as const } : {}),
+                  rawInput: { language: 'python', packages: ['boltons==24.0.0'], operation },
+                  rawOutput
+                }
+              ]
+            }}
+            isExpanded
+            onToggleGroup={vi.fn()}
+            expansionOverrides={{ install: true }}
+            onToggleRow={vi.fn()}
+          />
+        </PackageRecoveryProvider>
+      )
+    )
+  }
+
+  const refusal = {
+    ok: false,
+    reason: 'kernel_cleanup_unverified',
+    installerStarted: false,
+    needsRestart: false,
+    target: {
+      language: 'python',
+      selection: 'implicit-default',
+      runtimeSource: 'managed',
+      environmentName: 'default-python',
+      label: 'Python',
+      runtimeId: 'C:/python.exe'
+    },
+    error: '230 64d14ddb-2e78-4705-81ee-58fdb1a3676f token=secret print(private)'
+  }
+
+  it('ends progress on a refused install and keeps private diagnostics out of the card', () => {
+    renderInstall({ structuredContent: refusal }, 'in_progress')
+    expect(container.textContent).toContain('Installation has not started')
+    expect(container.textContent).toContain('default-python')
+    expect(container.textContent).toContain('24.0.0')
+    expect(container.innerHTML).not.toMatch(
+      /230|64d14ddb|secret|private|Installing|install-progress-indeterminate/
+    )
+  })
+
+  it('explains unreadable records without claiming a conflict, and dismissal keeps the refusal', () => {
+    renderInstall({ ...refusal, reason: 'kernel_record_unreadable' })
+    expect(container.textContent).toContain('The kernel record could not be read.')
+    expect(container.textContent).not.toMatch(/Open Compute|Recheck|Runtimes/)
+    const close = container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')
+    expect(close).toBeTruthy()
+    act(() => close?.click())
+    expect(container.textContent).not.toContain('The kernel record could not be read.')
+    expect(container.textContent).toContain('Installation has not started')
+    expect(container.innerHTML).not.toMatch(/64d14ddb|secret|private/)
+  })
+
+  it('opens diagnostics and exposes local Compute only for confirmed conflicts with monitor access', () => {
+    const open = vi.fn()
+    const unregister = registerPressureCompute(open)
+    try {
+      vi.stubGlobal('api', { notebook: { getProcessMonitor: vi.fn() } })
+      renderInstall(refusal, 'completed', false, 'install', controls)
+      expect(button('Open Compute')).toBeUndefined()
+      button('Export diagnostics')?.click()
+      expect(exportDiagnostics).toHaveBeenCalledOnce()
+      renderInstall(
+        { ...refusal, reason: 'kernel_in_use' },
+        'completed',
+        false,
+        'install',
+        controls
+      )
+      button('Open Compute')?.click()
+      expect(open).toHaveBeenCalledOnce()
+      vi.stubGlobal('api', {})
+      renderInstall(
+        { ...refusal, reason: 'kernel_in_use' },
+        'completed',
+        false,
+        'install',
+        controls
+      )
+      expect(button('Open Compute')).toBeUndefined()
+    } finally {
+      unregister()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  const runtime = {
+    language: 'python',
+    envId: 'C:/python.exe',
+    label: 'default-python',
+    runnable: true,
+    provenance: 'app-managed'
+  }
+  const enablement = { enabled: {}, installAuthorized: {} }
+  const stubRuntime = (): {
+    state: ReturnType<typeof vi.fn>
+    listEnvironments: ReturnType<typeof vi.fn>
+  } => {
+    const state = vi.fn().mockResolvedValue({ sessionId: '405' })
+    const listEnvironments = vi.fn().mockResolvedValue({ python: [runtime] })
+    vi.stubGlobal('api', {
+      notebook: { state },
+      runtime: { listEnvironments, getEnablement: async () => enablement }
+    })
+    return { state, listEnvironments }
+  }
+
+  it.each([false, true])('renders CodeBuddy text blocks (encoded: %s)', (encoded) => {
+    stubRuntime()
+    const wrap = (result: unknown): unknown => {
+      const blocks = [{ type: 'text', text: JSON.stringify(result) }]
+      return encoded ? JSON.stringify(blocks) : blocks
+    }
+    try {
+      renderInstall(wrap(refusal), 'completed', false, 'install', controls)
+      expect(container.textContent).toContain('Installation has not started')
+      expect(button('Recheck')).toBeTruthy()
+      expect(button('Export diagnostics')).toBeTruthy()
+      expect(container.textContent).not.toMatch(/secret|private|installerStarted/)
+      renderInstall(
+        wrap({ ok: true, needsRestart: false, method: 'pip', environmentName: 'default-python' })
+      )
+      expect(container.textContent).toContain('Installed')
+      expect(container.textContent).not.toContain('needsRestart')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('accepts the same managed default bound by the first Notebook execution', async () => {
+    const { state } = stubRuntime()
+    prepare.mockClear()
+    try {
+      const binding = { ...runtime, runtimeId: runtime.envId, source: 'managed' }
+      state.mockResolvedValue({ sessionId: '405', runtimeBindings: { python: binding } })
+      renderInstall(refusal, 'completed', false, 'install', controls)
+      await act(async () => button('Recheck')?.click())
+      expect(button('default-python')).toBeTruthy()
+      state.mockResolvedValue({
+        sessionId: '405',
+        runtimeBindings: { python: { ...binding, status: 'revoking' } }
+      })
+      await act(async () => button('default-python')?.click())
+      expect(prepare).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('This environment is unavailable.')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('checks the binding and prepares one exact request for review despite double clicks', async () => {
+    const { state } = stubRuntime()
+    prepare.mockClear()
+    try {
+      renderInstall(
+        { content: [{ type: 'text', text: JSON.stringify(refusal) }] },
+        'completed',
+        false,
+        'install',
+        controls
+      )
+      await act(async () => {
+        button('Recheck')?.click()
+        button('Recheck')?.click()
+      })
+      expect(state).toHaveBeenCalledOnce()
+      expect(prepare).not.toHaveBeenCalled()
+      await act(async () => {
+        button('default-python')?.click()
+        button('default-python')?.click()
+      })
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
+      expect(prepare.mock.calls[0][0]).not.toMatch(/python.exe|manage_packages|[{}]/)
+      expect(prepare.mock.calls[0][1]).toContain('C:/python.exe')
+      expect(prepare.mock.calls[0][2]).toEqual({ language: 'python', runtimeId: 'C:/python.exe' })
+      expect(prepare.mock.calls[0][0]).not.toMatch(/secret|private|64d14ddb/)
+      state.mockResolvedValue({
+        sessionId: '405',
+        runtimeBindings: { python: { runtimeId: 'changed' } }
+      })
+      await act(async () => button('default-python')?.click())
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain('This environment is unavailable.')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('offers only usable alternatives, warns before switching and drops late checks on cancellation', async () => {
+    const { state, listEnvironments } = stubRuntime()
+    prepare.mockClear()
+    const other = {
+      ...runtime,
+      label: 'analysis',
+      envId: 'D:/analysis/python.exe',
+      provenance: 'agent-created'
+    }
+    listEnvironments.mockResolvedValue({
+      python: [
+        runtime,
+        other,
+        { ...other, label: 'offline', runnable: false, envId: 'offline' },
+        { ...other, label: 'private', provenance: 'user-own', envId: 'private' }
+      ]
+    })
+    try {
+      renderInstall(refusal, 'completed', false, 'install', controls)
+      await act(async () => button('Recheck')?.click())
+      expect(button('Runtimes')).toBeTruthy()
+      expect(button('private')).toBeUndefined()
+      expect(button('offline')).toBeUndefined()
+      expect(container.textContent).toContain(
+        'Switching may restart the kernel and clear in-memory variables.'
+      )
+      expect(prepare).not.toHaveBeenCalled()
+      await act(async () => button('analysis')?.click())
+      expect(prepare.mock.calls[0][1]).toContain('D:/analysis/python.exe')
+      expect(prepare.mock.calls[0][2]).toEqual({
+        language: 'python',
+        runtimeId: 'D:/analysis/python.exe'
+      })
+      expect(prepare.mock.calls[0][1]).toContain('notebook_bind_runtime')
+      expect(prepare.mock.calls[0][0]).toContain('boltons==24.0.0')
+      let finish!: () => void
+      state.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve({ sessionId: '405' })
+        })
+      )
+      const selected = button('analysis')!
+      act(() => selected.click())
+      expect(selected.getAttribute('aria-busy')).toBe('true')
+      expect(selected.querySelector('.button-feedback')?.textContent).toBe('Checking…')
+      expect(button('Recheck')?.getAttribute('aria-busy')).toBe('false')
+      renderInstall(refusal, 'completed', true, 'install', controls)
+      await act(async () => finish())
+      expect(prepare).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('treats the exact legacy cleanup error as unverified and preserves a real installer failure', () => {
+    renderInstall({
+      ok: false,
+      error: 'Notebook processes using this environment could not be stopped.'
+    })
+    expect(container.textContent).toContain(
+      'Could not verify whether the kernel released this environment.'
+    )
+    expect(container.textContent).not.toMatch(/Open Compute|Installing|Installed/)
+    renderInstall({
+      ok: false,
+      method: 'pip',
+      attempts: [{ status: 'failed' }],
+      error: 'Network unreachable'
+    })
+    expect(container.textContent).toContain('Installer failed')
+    expect(container.textContent).toContain('Network unreachable')
+  })
+
+  it('identifies a refused removal without showing installation status', () => {
+    renderInstall(refusal, 'completed', false, 'uninstall')
+    expect(container.textContent).toContain('Removal has not started')
+    expect(container.textContent).not.toMatch(/Install|Removing|Removed|secret/)
+  })
+
+  it('preserves ordinary install progress until an explicit check signal', () => {
+    renderInstall(undefined, 'in_progress')
+    expect(container.textContent).toContain('Installing 1 package')
+    renderInstall({ installerStarted: false }, 'in_progress')
+    expect(container.textContent).toContain('Checking environment…')
+  })
+
+  it('distinguishes missing receipts, verification failure and late success after cancellation', () => {
+    renderInstall('Tool call finished')
+    expect(container.textContent).toContain('Installation unconfirmed')
+    expect(container.textContent).not.toMatch(/Installed|Open Compute/)
+    renderInstall({
+      ok: false,
+      failureStage: 'verification',
+      error: 'Inventory unavailable'
+    })
+    expect(container.textContent).toContain('Package verification failed')
+    renderInstall({ ok: true, environmentName: 'analysis' }, 'completed', true)
+    expect(container.textContent).not.toMatch(/Installed|Recheck/)
+  })
+
   it('renders a completed tool with ok false as a package failure', () => {
     act(() => {
       root.render(
@@ -591,7 +916,7 @@ describe('WorkspaceActivityGroup i18n', () => {
     })
 
     const progress = container.querySelector('[data-testid="manage-packages-progress"]')
-    expect(progress?.textContent).toContain('Installing 1 package')
+    expect(progress?.textContent).toContain('Installation failed')
     expect(progress?.textContent).toContain('The analysis environment is read-only.')
     expect(progress?.querySelector('.text-status-failure-foreground')).not.toBeNull()
     expect(progress?.querySelector('.text-status-success-foreground')).toBeNull()

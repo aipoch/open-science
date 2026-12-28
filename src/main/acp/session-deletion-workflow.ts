@@ -13,7 +13,7 @@ import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpSessionCapabilityOwner } from './session-capability-owner'
 import type { AcpSessionInteractionOwner } from './session-interaction-owner'
 import type {
-  AcpSessionAttachment,
+  SessionDeletionTarget,
   AcpSessionRegistry,
   AcpSessionRegistryEntry
 } from './session-registry'
@@ -54,7 +54,7 @@ class AcpProviderSessionDeletionTimeoutError extends Error {
 }
 
 type AcpSessionDeletionWorkflowDependencies = Readonly<{
-  registry: Pick<AcpSessionRegistry, 'beginDelete' | 'lookup' | 'detach'>
+  registry: Pick<AcpSessionRegistry, 'beginDelete' | 'lookup' | 'detach' | 'clearPendingDeletion'>
   withOperation: OperationLease
   currentConnection: () => ClientConnection | undefined
   currentGeneration: () => number
@@ -113,16 +113,9 @@ class AcpSessionDeletionWorkflow {
           this.deps.elicitation.cancelForSession(appSessionId)
           this.deps.clearUserChoiceProvenanceForSession(appSessionId)
           this.deps.appContinuations.delete(appSessionId)
-          this.deps.permission.clearSession(appSessionId)
-          this.deps.interactions.supersedeCurrent(appSessionId)
-          this.deps.capabilities.revokeSession(appSessionId)
           this.deps.registry.detach(attachment, 'connection')
+          this.releaseRuntimeResources(appSessionId)
           attachment.session.dispose()
-          this.deps.promptContent.resetSession(appSessionId)
-          this.deps.releasePromptResourcesForSession(appSessionId)
-          this.deps.handoff.clearSession(appSessionId)
-          this.deps.contextUsage.deleteSession(appSessionId)
-          this.deps.projector.clearSession(appSessionId)
           this.deps.emitState()
         })
         .catch((error) => {
@@ -185,25 +178,70 @@ class AcpSessionDeletionWorkflow {
     if (generation !== this.deps.currentGeneration()) {
       throw new Error('ACP Session deletion connection was superseded.')
     }
-    if (attachment) {
+    const providerTarget = attachment ?? target?.pendingDeletion
+    if (target && providerTarget) {
+      const connection = this.deps.currentConnection()
+      const method = this.deps.supportsSessionDelete()
+        ? acp.methods.agent.session.delete
+        : this.deps.supportsSessionClose()
+          ? acp.methods.agent.session.close
+          : undefined
+      if (
+        target.pendingDeletion &&
+        (!connection || !method || target.pendingDeletion.connectionEpoch !== generation)
+      ) {
+        throw new Error('ACP Session archive retry requires the original provider connection.')
+      }
+      const connectionIsCurrent = (): boolean =>
+        generation === this.deps.currentGeneration() && connection === this.deps.currentConnection()
       reportStage('provider-request-started')
-      await this.deleteProviderSession(attachment)
+      try {
+        if (connection && method) {
+          await this.requestProviderDeletion(connection, method, providerTarget)
+        } else {
+          await connection?.agent.notify(acp.methods.agent.session.cancel, {
+            sessionId: providerTarget.providerSessionId
+          })
+        }
+        if (!connectionIsCurrent()) {
+          throw new Error('ACP Session deletion connection was superseded.')
+        }
+      } catch (error) {
+        // Codex closes the writer before archiving. Only the original connection can retry.
+        if (
+          attachment &&
+          connection &&
+          method &&
+          target.aggregate.snapshot().frameworkId === 'codex' &&
+          this.deps.registry.detach(
+            attachment,
+            connectionIsCurrent() ? { failedDeletionEpoch: generation } : 'connection'
+          )
+        ) {
+          this.publishFailedDetach(appSessionId, () => attachment.session.dispose())
+        }
+        throw error
+      }
+      if (target.pendingDeletion) this.deps.registry.clearPendingDeletion(target.pendingDeletion)
       reportStage('provider-request-completed')
     }
 
-    if (attachment) {
-      attachment.session.dispose()
-      this.deps.registry.detach(attachment, 'provider')
+    // Provider teardown has committed. Local SDK or setup cleanup failures cannot
+    // restore the writer, and retries must not delete the provider thread again.
+    const detached = attachment && this.deps.registry.detach(attachment, 'provider')
+    try {
+      attachment?.session.dispose()
+      if (!this.stillOwnsTarget(appSessionId, target)) {
+        deletion.finish(target)
+        return this.deps.getSnapshot()
+      }
+      reportStage('setup-authority-cleanup')
+      await this.deps.capabilities.forgetSetupSession?.(appSessionId)
+    } catch (error) {
+      if (detached && this.stillOwnsTarget(appSessionId, target))
+        this.publishFailedDetach(appSessionId)
+      throw error
     }
-
-    // Forget durable setup authority only after provider deletion and a proven app identity. Recheck
-    // after the durable write so a stale captured generation cannot erase replacement-owned state.
-    if (!this.stillOwnsTarget(appSessionId, target)) {
-      deletion.finish(target)
-      return this.deps.getSnapshot()
-    }
-    reportStage('setup-authority-cleanup')
-    await this.deps.capabilities.forgetSetupSession?.(appSessionId)
     // No await occurs between this ownership check and local cleanup. A stale captured generation
     // may dispose its own provider object, but cannot erase app-keyed state owned by a replacement.
     if (!this.stillOwnsTarget(appSessionId, target)) {
@@ -211,15 +249,8 @@ class AcpSessionDeletionWorkflow {
       return this.deps.getSnapshot()
     }
 
-    this.deps.permission.clearSession(appSessionId)
-    this.deps.interactions.supersedeCurrent(appSessionId)
-    this.deps.capabilities.revokeSession(appSessionId)
+    this.releaseRuntimeResources(appSessionId)
     const removal = deletion.finish(target)
-    this.deps.promptContent.resetSession(appSessionId)
-    this.deps.releasePromptResourcesForSession(appSessionId)
-    this.deps.handoff.clearSession(appSessionId)
-    this.deps.contextUsage.deleteSession(appSessionId)
-    this.deps.projector.clearSession(appSessionId)
 
     reportStage('runtime-cleanup-completed')
     if (removal.wasActive) {
@@ -235,30 +266,36 @@ class AcpSessionDeletionWorkflow {
     return this.deps.getSnapshot()
   }
 
-  private async deleteProviderSession(attachment: AcpSessionAttachment): Promise<void> {
-    const connection = this.deps.currentConnection()
-    const generation = this.deps.currentGeneration()
-    if (connection && this.deps.supportsSessionDelete()) {
-      await this.requestProviderDeletion(connection, acp.methods.agent.session.delete, attachment)
-    } else if (connection && this.deps.supportsSessionClose()) {
-      await this.requestProviderDeletion(connection, acp.methods.agent.session.close, attachment)
-    } else {
-      await connection?.agent.notify(acp.methods.agent.session.cancel, {
-        sessionId: attachment.providerSessionId
-      })
+  private publishFailedDetach(sessionId: string, dispose?: () => void): void {
+    // Keep independent cleanup steps running without masking the original error.
+    for (const cleanup of [
+      () => this.releaseRuntimeResources(sessionId),
+      dispose,
+      this.deps.emitState
+    ]) {
+      try {
+        cleanup?.()
+      } catch (error) {
+        reportDeletion({ sessionId, phase: 'failed-deletion-cleanup' }, error)
+      }
     }
-    if (
-      generation !== this.deps.currentGeneration() ||
-      connection !== this.deps.currentConnection()
-    ) {
-      throw new Error('ACP Session deletion connection was superseded.')
-    }
+  }
+
+  private releaseRuntimeResources(appSessionId: string): void {
+    this.deps.permission.clearSession(appSessionId)
+    this.deps.interactions.supersedeCurrent(appSessionId)
+    this.deps.capabilities.revokeSession(appSessionId)
+    this.deps.promptContent.resetSession(appSessionId)
+    this.deps.releasePromptResourcesForSession(appSessionId)
+    this.deps.handoff.clearSession(appSessionId)
+    this.deps.contextUsage.deleteSession(appSessionId)
+    this.deps.projector.clearSession(appSessionId)
   }
 
   private async requestProviderDeletion(
     connection: ClientConnection,
     method: typeof acp.methods.agent.session.delete | typeof acp.methods.agent.session.close,
-    attachment: AcpSessionAttachment
+    attachment: SessionDeletionTarget
   ): Promise<void> {
     const { appSessionId, providerSessionId } = attachment
     const cancellation = new AbortController()
@@ -290,11 +327,12 @@ class AcpSessionDeletionWorkflow {
           )
             throw error
           await new Promise((resolve) => setTimeout(resolve, CODEX_ARCHIVE_RETRY_MS))
+          const current = this.deps.registry.lookup(appSessionId)
           if (
             cancellation.signal.aborted ||
             this.deps.currentGeneration() !== generation ||
             this.deps.currentConnection() !== connection ||
-            this.deps.registry.lookup(appSessionId)?.attachment !== attachment
+            (current?.attachment ?? current?.pendingDeletion) !== attachment
           )
             throw error
           return send()

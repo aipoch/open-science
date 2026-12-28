@@ -67,6 +67,22 @@ it('rejects an exact symlink entry instead of accepting it as an artifact file',
   )
 })
 
+it.skipIf(process.platform === 'win32')(
+  'rechecks the entry type after a directory change without a separate file stat',
+  async () => {
+    const parent = { isDirectory: () => true, ino: 1n, ctimeNs: 1n }
+    filesystem.lstat.mockResolvedValueOnce(parent).mockResolvedValueOnce({ ...parent, ctimeNs: 2n })
+    filesystem.readdir
+      .mockResolvedValueOnce([{ name: filename, isFile: () => true }])
+      .mockResolvedValueOnce([{ name: filename, isFile: () => false }])
+    await expect(access.resolveArtifactFilename(directory, filename, true)).resolves.toBe(filename)
+    await expect(access.resolveArtifactFilename(directory, filename, true)).rejects.toThrow(
+      'Artifact filename alias is unsupported.'
+    )
+    expect(filesystem.lstat.mock.calls.map(([path]) => path)).toEqual([directory, directory])
+  }
+)
+
 it('propagates permission errors instead of creating a different metadata identity', async () => {
   const error = Object.assign(new Error('access denied'), { code: 'EACCES' })
   filesystem.readdir.mockRejectedValue(error)

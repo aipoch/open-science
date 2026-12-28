@@ -126,6 +126,14 @@ describe('Artifact save durability across process termination', () => {
           ).toBe('first crash-safe bytes')
         } else if (phase === 'staging' || phase === 'committed') {
           expect(result.replayedVersionId).toBe(result.versions[0].id)
+          const metadata = join(
+            root,
+            'artifacts/project-1/artifact-session-1/.pending/artifact-run-1/.metadata/first.txt.json'
+          )
+          expect(JSON.parse(await readFile(metadata, 'utf8'))).toMatchObject({
+            mimeType: 'text/plain',
+            versionId: result.versions[0].id
+          })
           expect(result.versions).toEqual([
             expect.objectContaining({ state: 'pending', messageId: null })
           ])

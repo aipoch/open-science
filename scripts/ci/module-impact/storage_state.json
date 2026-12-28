@@ -663,5 +663,6 @@
   },
   "consumerModules": [],
   "capabilityOverlays": ["e2e_delegation", "e2e_regressions", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Content blob publication now uses Prisma at runtime to identify unique constraint violations. Retain full CI validation until the expanded dependency boundary is reviewed."
 }

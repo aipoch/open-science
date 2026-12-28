@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto'
-import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
-import { chmod, copyFile, open, rm, stat, type FileHandle } from 'node:fs/promises'
+import {
+  constants,
+  createReadStream,
+  createWriteStream,
+  type BigIntStats,
+  type Stats
+} from 'node:fs'
+import { chmod, copyFile, lstat, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
-import { paceFileIo, pacedFileTransform } from './file-io-pacing'
+import type { FileDurability } from '@aipoch/durable-files'
+import { isFileIoPaced, paceFileIo, pacedFileTransform } from './file-io-pacing'
 
 import { ResourceBudgetExceededError, assertWithinResourceBudget } from './resource-budget'
 
@@ -61,6 +68,23 @@ const sameFileObservation = (left: FileObservation, right: FileObservation): boo
   left.modifiedAtMs === right.modifiedAtMs &&
   left.changedAtMs === right.changedAtMs
 
+// Coarse timestamps and Windows change times cannot reliably distinguish
+// a same-size rewrite from an unchanged file.
+export const canTrackFileDigest = (stats: BigIntStats): boolean =>
+  process.platform !== 'win32' &&
+  stats.isFile() &&
+  stats.ino !== 0n &&
+  stats.ctimeNs % 1_000_000n !== 0n
+
+export const canReuseFileDigest = (before: BigIntStats, after: BigIntStats): boolean =>
+  canTrackFileDigest(before) &&
+  after.isFile() &&
+  before.dev === after.dev &&
+  before.ino === after.ino &&
+  before.size === after.size &&
+  before.mtimeNs === after.mtimeNs &&
+  before.ctimeNs === after.ctimeNs
+
 const assertFileObservation = (
   actual: FileObservation,
   expected: FileObservation,
@@ -108,20 +132,33 @@ const createdFileMode = (): number => (cachedCreatedFileMode ??= 0o666 & ~proces
 // clone path there would only add a second read pass for hashing. Keep the single-pass stream.
 const canCloneFiles = (): boolean => process.platform !== 'win32'
 
+// Amortize async reads and writes for large copies. Paced transfers bound their
+// burst by one chunk, so keep their original granularity.
+const DEFAULT_CHUNK_BYTES = 64 * 1024
+const LARGE_COPY_CHUNK_BYTES = 512 * 1024
+const STAGED_READ_BYTES = 2 * 1024 * 1024
+const HINTED_READ_MAX_BYTES = 16 * 1024 * 1024
+
+// Size hints only select a buffer. Read to EOF and charge the actual bytes.
+const copyChunkBytes = (size: number): number =>
+  size >= LARGE_COPY_CHUNK_BYTES && !isFileIoPaced() ? LARGE_COPY_CHUNK_BYTES : DEFAULT_CHUNK_BYTES
+
 /**
  * Clone-first copy shares extents on APFS/btrfs/XFS where supported and
- * falls back to an ordinary copy elsewhere. The digest is taken from the written target, so it
- * describes exactly the bytes the caller will publish, and the budget applies to both the source
- * observed before copying and the bytes actually written.
+ * falls back to an ordinary copy elsewhere. Only reuse a verified digest for
+ * an unchanged source. Otherwise hash the staged target within the budget.
  */
 const cloneFileWithinBudget = async (
   sourcePath: string,
   targetPath: string,
   maxBytes: number,
-  sourceSizeBytes: number,
+  source: Stats | BigIntStats,
   signal?: AbortSignal,
-  onProgress?: (sizeBytes: number) => void
-): Promise<FileDigest> => {
+  onProgress?: (sizeBytes: number) => void,
+  durability?: Pick<FileDurability, 'syncFile'>,
+  expectedDigest?: FileDigest
+): Promise<FileDigest | undefined> => {
+  const sourceSizeBytes = Number(source.size)
   assertWithinResourceBudget('file', sourceSizeBytes, maxBytes)
   signal?.throwIfAborted()
   try {
@@ -135,22 +172,56 @@ const cloneFileWithinBudget = async (
     // copyFile reports `path` = source for every failure, including target-side ones (EEXIST,
     // ENOTDIR, EACCES), and callers attribute errors by `error.path`. Replay through the stream
     // copy, which fails on the side that is actually broken (or succeeds where copyFile cannot).
-    return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress)
+    return undefined
   }
   try {
-    await chmod(targetPath, createdFileMode())
-    const hash = createHash('sha256')
-    let sizeBytes = 0
-    for await (const chunk of createReadStream(targetPath, { signal }) as AsyncIterable<Buffer>) {
-      // The stream path charges read + write bytes per chunk; keep the same long-run transfer rate.
-      await paceFileIo(chunk.byteLength * 2, signal)
-      sizeBytes += chunk.byteLength
-      assertWithinResourceBudget('file', sizeBytes, maxBytes)
-      hash.update(chunk)
-      onProgress?.(sizeBytes)
+    const mode = createdFileMode()
+    if (
+      !onProgress &&
+      !isFileIoPaced() &&
+      expectedDigest &&
+      typeof source.size === 'bigint' &&
+      expectedDigest.sizeBytes === sourceSizeBytes &&
+      canTrackFileDigest(source as BigIntStats)
+    ) {
+      const currentSource = await lstat(sourcePath, { bigint: true })
+      const cloned = await lstat(targetPath, { bigint: true })
+      signal?.throwIfAborted()
+      if (
+        canReuseFileDigest(source as BigIntStats, currentSource) &&
+        cloned.isFile() &&
+        Number(cloned.size) === expectedDigest.sizeBytes
+      ) {
+        if ((Number(cloned.mode) & 0o7777) !== mode) await chmod(targetPath, mode)
+        await durability?.syncFile(targetPath)
+        return expectedDigest
+      }
+      await rm(targetPath, { force: true })
+      return undefined
     }
-    signal?.throwIfAborted()
-    return { sizeBytes, checksum: hash.digest('hex') }
+    await chmod(targetPath, mode)
+    const file = await open(targetPath, durability ? 'r+' : 'r')
+    try {
+      const hash = createHash('sha256')
+      const buffer = Buffer.allocUnsafe(DEFAULT_CHUNK_BYTES)
+      let sizeBytes = 0
+      while (true) {
+        signal?.throwIfAborted()
+        const { bytesRead } = await file.read(buffer)
+        signal?.throwIfAborted()
+        if (!bytesRead) break
+        // Charge both the read and write, as for the streaming fallback.
+        await paceFileIo(bytesRead * 2, signal)
+        sizeBytes += bytesRead
+        assertWithinResourceBudget('file', sizeBytes, maxBytes)
+        hash.update(buffer.subarray(0, bytesRead))
+        onProgress?.(sizeBytes)
+      }
+      if (durability) await durability.syncFile(targetPath, file)
+      return { sizeBytes, checksum: hash.digest('hex') }
+    } finally {
+      await file.close()
+    }
   } catch (error) {
     await rm(targetPath, { force: true }).catch(() => undefined)
     throw error
@@ -163,33 +234,76 @@ const copyFileWithinBudget = async (
   maxBytes: number,
   signal?: AbortSignal,
   onProgress?: (sizeBytes: number) => void,
-  onChunk?: (chunk: Buffer) => void
+  onChunk?: (chunk: Buffer) => void,
+  // Only supply the source stat from immediately before this call, with no intervening I/O.
+  sourceStat?: Stats | BigIntStats,
+  durability?: Pick<FileDurability, 'syncFile'>,
+  expectedDigest?: FileDigest
 ): Promise<FileDigest> => {
+  let sourceSizeBytes = Number(sourceStat?.size ?? 0)
   // `onChunk` observes source bytes as they stream, which a clone cannot provide.
   if (canCloneFiles() && !onChunk) {
     signal?.throwIfAborted()
-    const source = await stat(sourcePath)
+    const source = sourceStat ?? (await stat(sourcePath))
     if (source.isFile()) {
-      return cloneFileWithinBudget(
+      sourceSizeBytes = Number(source.size)
+      const cloned = await cloneFileWithinBudget(
         sourcePath,
         targetPath,
         maxBytes,
-        source.size,
+        source,
         signal,
-        onProgress
+        onProgress,
+        durability,
+        expectedDigest
       )
+      if (cloned) return cloned
     }
   }
-  return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress, onChunk)
+
+  const highWaterMark =
+    onProgress || onChunk ? DEFAULT_CHUNK_BYTES : copyChunkBytes(sourceSizeBytes)
+  let digest: FileDigest | undefined
+  let targetOpened = false
+  const target = createWriteStream(targetPath, { flags: 'wx' })
+  target.once('open', () => {
+    targetOpened = true
+  })
+  try {
+    await pipeline(
+      createReadStream(sourcePath, { highWaterMark }),
+      pacedFileTransform(signal, 2),
+      countingHashTransform(
+        maxBytes,
+        (value) => {
+          digest = value
+        },
+        onProgress,
+        onChunk
+      ),
+      target,
+      { signal }
+    )
+    await durability?.syncFile(targetPath)
+  } catch (error) {
+    if (targetOpened) await rm(targetPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+  if (!digest) throw new Error('Artifact file copy completed without a digest.')
+  return digest
 }
 
-const streamFileWithinBudget = async (
-  sourcePath: string,
+// A numeric hint only sizes buffers. The checked form requires the caller to
+// revalidate the same handle's size, mtime and copied byte count before publication.
+type OpenFileSize = number | { recheckedSizeBytes: number }
+
+const copyOpenFileWithinBudget = async (
+  sourceHandle: Pick<FileHandle, 'read'>,
   targetPath: string,
   maxBytes: number,
   signal?: AbortSignal,
-  onProgress?: (sizeBytes: number) => void,
-  onChunk?: (chunk: Buffer) => void
+  onChunk?: (chunk: Buffer) => void,
+  sourceSize: OpenFileSize = 0
 ): Promise<FileDigest> => {
   let digest: FileDigest | undefined
   let targetOpened = false
@@ -199,14 +313,13 @@ const streamFileWithinBudget = async (
   })
   try {
     await pipeline(
-      createReadStream(sourcePath),
-      pacedFileTransform(signal, 2),
+      Readable.from(readOpenFileChunks(sourceHandle, signal, sourceSize)),
       countingHashTransform(
         maxBytes,
         (value) => {
           digest = value
         },
-        onProgress,
+        undefined,
         onChunk
       ),
       target,
@@ -220,50 +333,43 @@ const streamFileWithinBudget = async (
   return digest
 }
 
-const copyOpenFileWithinBudget = async (
-  sourceHandle: Pick<FileHandle, 'read'>,
-  targetPath: string,
-  maxBytes: number,
-  signal?: AbortSignal
-): Promise<FileDigest> => {
-  let digest: FileDigest | undefined
-  let targetOpened = false
-  const target = createWriteStream(targetPath, { flags: 'wx' })
-  target.once('open', () => {
-    targetOpened = true
-  })
-  try {
-    await pipeline(
-      Readable.from(readOpenFileChunks(sourceHandle)),
-      countingHashTransform(maxBytes, (value) => {
-        digest = value
-      }),
-      target,
-      { signal }
-    )
-  } catch (error) {
-    if (targetOpened) await rm(targetPath, { force: true }).catch(() => undefined)
-    throw error
-  }
-  if (!digest) throw new Error('Artifact file copy completed without a digest.')
-  return digest
-}
-
 const readOpenFileChunks = async function* (
   sourceHandle: Pick<FileHandle, 'read'>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sourceSize: OpenFileSize = 0
 ): AsyncGenerator<Buffer> {
-  const chunkBytes = 64 * 1024
+  const sourceSizeBytes =
+    typeof sourceSize === 'number' ? sourceSize : sourceSize.recheckedSizeBytes
+  const paced = isFileIoPaced()
+  // A hint only sizes buffers; a stale hint still has to reach EOF before the copy ends.
+  const hinted =
+    typeof sourceSize !== 'number' && !paced && sourceSizeBytes > 0 ? sourceSizeBytes : 0
+  const chunkBytes = hinted
+    ? Math.min(hinted, HINTED_READ_MAX_BYTES)
+    : copyChunkBytes(sourceSizeBytes)
+  const single = hinted > 0 && hinted <= HINTED_READ_MAX_BYTES
   let position = 0
   while (true) {
     signal?.throwIfAborted()
-    const chunk = Buffer.allocUnsafe(chunkBytes)
-    const { bytesRead } = await sourceHandle.read(chunk, 0, chunk.byteLength, position)
+    const length = single && position === 0 ? hinted + 1 : chunkBytes
+    const chunk = Buffer.allocUnsafe(length)
+    const { bytesRead } = await sourceHandle.read(chunk, 0, length, position)
     await paceFileIo(bytesRead, signal)
     signal?.throwIfAborted()
     if (bytesRead === 0) return
     position += bytesRead
     yield chunk.subarray(0, bytesRead)
+    if (hinted && position === hinted && bytesRead < length) return
+    if (position === hinted) {
+      // Confirm EOF without another full chunk.
+      const probe = Buffer.allocUnsafe(1)
+      const next = await sourceHandle.read(probe, 0, 1, position)
+      if (next.bytesRead) {
+        position += next.bytesRead
+        yield probe.subarray(0, next.bytesRead)
+      }
+      return
+    }
   }
 }
 
@@ -290,8 +396,9 @@ const inlineChunks = function* (
   }
 
   let carry = ''
-  for (let offset = 0; offset < content.length; offset += 64 * 1024) {
-    const normalized = carry + content.slice(offset, offset + 64 * 1024).replace(/\s/gu, '')
+  for (let offset = 0; offset < content.length; offset += DEFAULT_CHUNK_BYTES) {
+    const normalized =
+      carry + content.slice(offset, offset + DEFAULT_CHUNK_BYTES).replace(/\s/gu, '')
     const completeLength = normalized.length - (normalized.length % 4)
     if (completeLength > 0) {
       yield Buffer.from(normalized.slice(0, completeLength), 'base64')
@@ -301,11 +408,44 @@ const inlineChunks = function* (
   if (carry) yield Buffer.from(carry, 'base64')
 }
 
-const inlineDecodedSize = (content: string | Buffer, encoding: 'utf8' | 'base64'): number => {
-  if (typeof content !== 'string') return content.length
+const countInlineBytes = (chunks: Iterable<Buffer>, onChunk?: (chunk: Buffer) => void): number => {
   let sizeBytes = 0
-  for (const chunk of inlineChunks(content, encoding)) sizeBytes += chunk.byteLength
+  for (const chunk of chunks) {
+    sizeBytes += chunk.byteLength
+    onChunk?.(chunk)
+  }
   return sizeBytes
+}
+
+const digestInlineContent = (
+  content: string | Buffer,
+  encoding: 'utf8' | 'base64',
+  onChunk?: (chunk: Buffer) => void
+): FileDigest => {
+  const hash = createHash('sha256')
+  const sizeBytes = countInlineBytes(inlineChunks(content, encoding), (chunk) => {
+    hash.update(chunk)
+    onChunk?.(chunk)
+  })
+  return { sizeBytes, checksum: hash.digest('hex') }
+}
+
+const inlineDecodedSize = (
+  content: string | Buffer,
+  encoding: 'utf8' | 'base64',
+  onChunk?: (chunk: Buffer) => void
+): number => {
+  if (!onChunk) {
+    if (typeof content !== 'string') return content.length
+    if (encoding === 'utf8' && content.isWellFormed()) return Buffer.byteLength(content)
+    if (
+      encoding === 'base64' &&
+      content.length % 4 === 0 &&
+      /^[A-Za-z0-9+/]*={0,2}$/u.test(content)
+    )
+      return Buffer.byteLength(content, 'base64')
+  }
+  return countInlineBytes(inlineChunks(content, encoding), onChunk)
 }
 
 const writeInlineWithinBudget = async (
@@ -313,42 +453,69 @@ const writeInlineWithinBudget = async (
   content: string | Buffer,
   encoding: 'utf8' | 'base64',
   maxBytes: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onChunk?: (chunk: Buffer) => void
 ): Promise<FileDigest> => {
   const declaredBytes = inlineDecodedSize(content, encoding)
   assertWithinResourceBudget('file', declaredBytes, maxBytes)
 
-  let digest: FileDigest | undefined
-  let targetOpened = false
-  const target = createWriteStream(targetPath, { flags: 'wx' })
-  target.once('open', () => {
-    targetOpened = true
-  })
+  // Batch decoded chunks into a few large writes without extra copies.
+  const batchLimit = STAGED_READ_BYTES + 256 * 1024
+  const batches = Math.max(1, Math.ceil(declaredBytes / (batchLimit + DEFAULT_CHUNK_BYTES)))
+  const batchBytes = Math.max(1, Math.min(batchLimit, Math.ceil(declaredBytes / batches)))
+  const hash = createHash('sha256')
+  let sizeBytes = 0
+  const target = await open(targetPath, 'wx')
   try {
-    await pipeline(
-      Readable.from(inlineChunks(content, encoding)),
-      countingHashTransform(maxBytes, (value) => {
-        digest = value
-      }),
-      target,
-      { signal }
-    )
+    const pending = Buffer.allocUnsafe(Math.min(declaredBytes, batchBytes))
+    let filled = 0
+    const flush = async (): Promise<void> => {
+      let written = 0
+      while (written < filled) {
+        signal?.throwIfAborted()
+        const result = await target.write(pending, written, filled - written)
+        if (!result.bytesWritten) throw new Error('Artifact inline write made no progress.')
+        written += result.bytesWritten
+      }
+      filled = 0
+    }
+    for (const chunk of inlineChunks(content, encoding)) {
+      signal?.throwIfAborted()
+      sizeBytes += chunk.byteLength
+      assertWithinResourceBudget('file', sizeBytes, maxBytes)
+      hash.update(chunk)
+      onChunk?.(chunk)
+      let offset = 0
+      while (offset < chunk.length) {
+        const take = Math.min(pending.length - filled, chunk.length - offset)
+        chunk.copy(pending, filled, offset, offset + take)
+        filled += take
+        offset += take
+        if (filled === pending.length) await flush()
+      }
+    }
+    if (filled) await flush()
   } catch (error) {
-    if (targetOpened) await rm(targetPath, { force: true }).catch(() => undefined)
+    await target.close().catch(() => undefined)
+    await rm(targetPath, { force: true }).catch(() => undefined)
     throw error
   }
-  if (!digest) throw new Error('Artifact inline write completed without a digest.')
-  return digest
+  await target.close()
+  return { sizeBytes, checksum: hash.digest('hex') }
 }
 
 const digestFileWithinBudget = async (
   path: string,
   maxBytes: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sourceSizeBytes = 0
 ): Promise<FileDigest> => {
   const hash = createHash('sha256')
   let sizeBytes = 0
-  for await (const chunk of createReadStream(path, { signal })) {
+  for await (const chunk of createReadStream(path, {
+    signal,
+    highWaterMark: copyChunkBytes(sourceSizeBytes)
+  })) {
     await paceFileIo(chunk.byteLength, signal)
     sizeBytes += chunk.byteLength
     assertWithinResourceBudget('file', sizeBytes, maxBytes)
@@ -491,7 +658,9 @@ export {
   assertDiskReserve,
   copyFileWithinBudget,
   copyOpenFileWithinBudget,
+  createdFileMode,
   digestFileWithinBudget,
+  digestInlineContent,
   FileObservationMismatchError,
   inlineDecodedSize,
   observeFile,

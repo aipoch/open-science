@@ -103,7 +103,9 @@ const composeAcpRuntimeLifecycleOwners = (
     },
     detachSessionConnections: (clearPermissionProfile) => {
       for (const entry of session.sessionRegistry.entries()) {
-        // Physical teardown keeps context evidence parked until a verified native resume.
+        // Archive retries expire with the connection. Keep context evidence for a verified resume.
+        if (entry.pendingDeletion)
+          session.sessionRegistry.clearPendingDeletion(entry.pendingDeletion)
         if (entry.attachment) session.sessionRegistry.detach(entry.attachment, 'connection', true)
         else entry.aggregate.detachConnection(true)
         if (clearPermissionProfile) entry.aggregate.setPermissionProfile(undefined)

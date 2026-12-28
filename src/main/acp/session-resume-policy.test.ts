@@ -1,9 +1,31 @@
 import { describe, expect, it } from 'vitest'
+import { AGENT_FRAMEWORK_ID_VALUES } from '../../shared/agent-framework-id'
 import { RequestError } from '@agentclientprotocol/sdk'
 
-import { AcpSessionResumePolicy } from './session-resume-policy'
+import {
+  AcpSessionResumePolicy,
+  type AcpSessionResumeFailureClassification
+} from './session-resume-policy'
 
 describe('ACP Session resume policy', () => {
+  it.each(AGENT_FRAMEWORK_ID_VALUES)(
+    'never resumes a local branch ID on %s',
+    (currentFrameworkId) => {
+      const policy = new AcpSessionResumePolicy()
+      const input = {
+        appSessionId: 'branch-local-206ef5b4-3801-40e7-b477-fe4a8438c955',
+        currentFrameworkId,
+        resumeCapabilityAdvertised: true
+      }
+      expect(policy.decide(input)).toMatchObject({ action: 'adopt', contextReset: true })
+      const providerSessionId = '1bed0aeb-be51-4e97-a43d-35abafac35f2'
+      expect(policy.decide({ ...input, providerSessionId })).toMatchObject({
+        action: 'resume',
+        providerSessionId
+      })
+    }
+  )
+
   it('recovers the pinned Pi adapter missing-session error', () => {
     expect(
       new AcpSessionResumePolicy().classifyFailure(
@@ -460,6 +482,27 @@ describe('ACP Session resume policy', () => {
       })
     }
   )
+
+  it('only replaces the exact Codex thread confirmed archived by the provider', () => {
+    const policy = new AcpSessionResumePolicy()
+    const id = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
+    const other = '019fb8c8-6c66-7f22-9653-17b5b287dbbc'
+    const classify = (target: string, commandId: string): AcpSessionResumeFailureClassification =>
+      policy.classifyFailure(
+        {
+          code: -32603,
+          message: 'Internal error',
+          data: {
+            details: `session ${target} is archived. Run \`codex unarchive ${commandId}\` to unarchive it first.`
+          }
+        },
+        { currentFrameworkId: 'codex', providerSessionId: id, providerSessionIdPersisted: true }
+      )
+
+    expect(classify(id, id)).toEqual({ disposition: 'adoptable', reason: 'codex-session-archived' })
+    expect(classify(other, other).disposition).toBe('authoritative')
+    expect(classify(id, other).disposition).toBe('authoritative')
+  })
 
   it('classifies Codex missing-rollout details as adoptable', () => {
     const policy = new AcpSessionResumePolicy()

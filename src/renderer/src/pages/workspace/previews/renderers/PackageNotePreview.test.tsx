@@ -241,11 +241,9 @@ describe('Package note preview', () => {
         .mockReturnValueOnce('blob:original')
         .mockReturnValue('blob:replacement')
       const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      const markdown = Array.from(
-        { length: 33 },
-        (_, i) =>
-          `![Figure ${i}](${attachmentPathPrefixes[i % attachmentPathPrefixes.length]}${encodeURIComponent(plot.name)})`
-      ).join('\n\n')
+      const markdown = attachmentPathPrefixes
+        .map((prefix, i) => `![Figure ${i}](${prefix}${encodeURIComponent(plot.name)})`)
+        .join('\n\n')
       const preview = (sha256: string): React.JSX.Element => (
         <PackageNoteMarkdown
           content={markdown}
@@ -254,11 +252,11 @@ describe('Package note preview', () => {
         />
       )
       const { rerender, unmount } = render(preview(plot.sha256))
-      await screen.findByRole('img', { name: 'Figure 32' })
+      await screen.findByRole('img', { name: 'Figure 3' })
       expect(acquire).toHaveBeenCalledOnce()
       expect(readRange).toHaveBeenCalledOnce()
       expect(screen.getAllByRole('img').map((image) => image.getAttribute('src'))).toEqual(
-        Array(33).fill('blob:original')
+        attachmentPathPrefixes.map(() => 'blob:original')
       )
       rerender(preview(plot.sha256))
       expect(acquire).toHaveBeenCalledOnce()
@@ -268,7 +266,7 @@ describe('Package note preview', () => {
       expect(readRange).toHaveBeenCalledTimes(2)
       expect(createUrl).toHaveBeenCalledTimes(2)
       expect(revokeUrl.mock.calls).toEqual([['blob:original']])
-      expect(screen.getByRole('img', { name: 'Figure 32' }).getAttribute('src')).toBe(
+      expect(screen.getByRole('img', { name: 'Figure 3' }).getAttribute('src')).toBe(
         'blob:replacement'
       )
       unmount()
@@ -278,6 +276,90 @@ describe('Package note preview', () => {
           { resourceId: packageAttachmentPreviewPath(plot.id, digest.repeat(64)) }
         ])
       )
+    }
+  )
+
+  it.each(['rich', 'fallback'])(
+    'renders presentation images without a business action in %s Markdown',
+    async (mode) => {
+      if (mode === 'fallback') failRichMarkdown()
+      const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:decorative')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const open = vi.fn(() => true)
+      const asset = {
+        path: 'assets/logo.png',
+        size: 3,
+        mimeType: 'image/png',
+        file: new File(['png'], 'logo.png')
+      }
+      const { unmount } = render(
+        <PackageNoteMarkdown
+          content={'![Logo](./assets/logo.png)\n\n[![Icon](assets/logo.png)](./report.csv)'}
+          assets={[asset]}
+          onOpenLink={open}
+        />
+      )
+      expect((await screen.findByRole('img', { name: 'Logo' })).closest('button')).toBeNull()
+      fireEvent.click(screen.getByRole('img', { name: 'Icon' }))
+      expect(open).toHaveBeenCalledExactlyOnceWith('./report.csv')
+      expect(url).toHaveBeenCalledOnce()
+      unmount()
+      expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:decorative')
+    }
+  )
+
+  it.each(['before leaving', 'while leaving'])(
+    'does not remount a revoked URL when the read finishes %s the viewport',
+    async (timing) => {
+      let intersect!: (visible: boolean) => void
+      vi.stubGlobal(
+        'IntersectionObserver',
+        class {
+          constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+            intersect = (visible) => callback([{ isIntersecting: visible }])
+          }
+          observe = vi.fn()
+          disconnect = vi.fn()
+        }
+      )
+      const created = Promise.withResolvers<void>()
+      vi.spyOn(URL, 'createObjectURL')
+        .mockImplementationOnce(() => {
+          created.resolve()
+          return 'blob:first'
+        })
+        .mockReturnValue('blob:next')
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      const first = Promise.withResolvers<typeof plot>()
+      acquire.mockReturnValueOnce(first.promise)
+      render(
+        <PackageNoteMarkdown
+          content={`![Chart](${packageNoteFileDestination(plot.name)})`}
+          onOpenLink={() => false}
+          resolveImage={resolveIntroductionImage(group.index)}
+        />
+      )
+      await waitFor(() => expect(intersect).toBeDefined())
+      await act(async () => intersect(true))
+      if (timing === 'before leaving') {
+        await act(async () => first.resolve(plot))
+        expect(screen.getByRole('img').getAttribute('src')).toBe('blob:first')
+        await act(async () => intersect(false))
+      } else {
+        await act(async () => {
+          intersect(false)
+          first.resolve(plot)
+          // Let the pending read finish before React commits the visibility change.
+          await created.promise
+        })
+      }
+      expect(revoke).toHaveBeenCalledWith('blob:first')
+      const pending = Promise.withResolvers<typeof plot>()
+      acquire.mockReturnValueOnce(pending.promise)
+      await act(async () => intersect(true))
+      expect(screen.queryByRole('img')).toBeNull()
+      await act(async () => pending.resolve(plot))
+      expect(screen.getByRole('img').getAttribute('src')).toBe('blob:next')
     }
   )
 
@@ -327,7 +409,7 @@ describe('Package note preview', () => {
       projectId: group.index.projectId,
       sessionId: group.index.sessionId,
       path: plotPath,
-      maxBytes: plot.size,
+      imagePreview: true,
       mimeType: plot.mimeType
     })
     const imageLink = screen.getByRole('link', { name: 'Verified chart' })
