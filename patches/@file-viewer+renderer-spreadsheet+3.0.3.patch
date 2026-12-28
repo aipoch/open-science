@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..266b983 100644
+index 02d3607..b033ab2 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,29 @@ const seriesDashArray = (series) => {
@@ -614,7 +614,7 @@ index 02d3607..266b983 100644
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +472,123 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +472,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -774,10 +774,14 @@ index 02d3607..266b983 100644
 -            };
 +    if (options.drawLabels !== false) {
 +        categories.forEach((category, index) => {
-+            svg.appendChild(svgText(documentRef, category, plot.left - 8, plot.top + (index + 0.5) * groupHeight + 4, {
++            const label = formatAxisValue(category, chart.categoryAxisFormatCode || '');
++            const labelElement = svgText(documentRef, label, plot.left - 8, plot.top + (index + 0.5) * groupHeight + 4, {
 +                anchor: 'end',
 +                size: 10
-+            }));
++            });
++            labelElement.classList.add('excel-chart-category-label');
++            labelElement.dataset.categoryIndex = `${index}`;
++            svg.appendChild(labelElement);
          });
 -        if (!points.length) {
 +    }
@@ -817,7 +821,7 @@ index 02d3607..266b983 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +599,154 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +603,155 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -886,9 +890,10 @@ index 02d3607..266b983 100644
 +                return;
 +            }
 +            const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex);
++            const baselineY = plot.bottom - ((baselineValue(domain) - domain.min) / domain.span) * plot.height;
 +            drawLineSegments(documentRef, svg, chart, series, color, points, fillArea, (point) => ({
 +                x: point.x,
-+                y: plot.bottom
++                y: baselineY
 +            }));
 +        });
 +    });
@@ -974,7 +979,7 @@ index 02d3607..266b983 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +770,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +775,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -991,7 +996,7 @@ index 02d3607..266b983 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +789,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +794,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1009,7 +1014,7 @@ index 02d3607..266b983 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +808,34 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +813,34 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1035,7 +1040,7 @@ index 02d3607..266b983 100644
 +    const rightLegendTop = pieLegendLayout ? (chart.title ? 54 : 42) : 72;
 +    const rightLegendBottom = pieLegendLayout ? 340 : rightLegendTop + Math.max(0, pieLegend.length - 1) * 28;
 +    const rightLegendRowHeight = pieLegend.length > 1
-+        ? Math.max(14, Math.min(28, (rightLegendBottom - rightLegendTop) / (pieLegend.length - 1)))
++        ? Math.min(28, (rightLegendBottom - rightLegendTop) / (pieLegend.length - 1))
 +        : 28;
 +    pieLegend.forEach((entry, legendIndex) => {
 +        const series = entry.series;
@@ -1049,7 +1054,7 @@ index 02d3607..266b983 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +862,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +867,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1062,7 +1067,7 @@ index 02d3607..266b983 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +900,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +905,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);

@@ -683,7 +683,7 @@ describe('spreadsheet chart fidelity', () => {
   })
 
   it('keeps every pie legend entry within the SVG viewport', () => {
-    const categories = Array.from({ length: 12 }, (_, index) => `Category ${index + 1}`)
+    const categories = Array.from({ length: 24 }, (_, index) => `Category ${index + 1}`)
     const chart = renderSpreadsheetChart(document, {
       id: 'large-pie-legend',
       type: 'pie',
@@ -703,6 +703,44 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(labels.every((label) => Number(label.getAttribute('y')) <= 340)).toBe(true)
     expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+  })
+
+  it('fills vertical areas to the value-axis zero baseline', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'area-zero-baseline',
+      type: 'area',
+      valueAxisMin: -10,
+      valueAxisMax: 10,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Delta', categories: ['A', 'B'], values: [-5, 5] }]
+    })
+    const fill = chart.querySelector('path[opacity="0.2"]')?.getAttribute('d') || ''
+    expect(fill).toMatch(/L\d+(?:\.\d+)?,175(?:\.\d+)? L\d+(?:\.\d+)?,175(?:\.\d+)? Z$/)
+  })
+
+  it('formats horizontal bar category labels with the category axis format', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'horizontal-date-categories',
+      type: 'bar',
+      barDirection: 'bar',
+      categoryAxisFormatCode: 'yyyy-mm-dd',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Visits', categories: ['46000', '46001'], values: [1, 2] }]
+    })
+    expect(chart.textContent).toContain('2025-12-09')
+    expect(chart.textContent).toContain('2025-12-10')
   })
 
   it('samples large lines while retaining a missing-point break', () => {
