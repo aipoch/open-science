@@ -59,7 +59,12 @@ it('persists only encrypted values, reloads the grant and removes it with the se
   const { root, broker, path, cipher } = setup(true)
   vi.stubEnv(envVar, 'unrelated-host-value')
   try {
-    const waiting = broker.request(scope, 'user', input, signal)
+    const waiting = broker.request(
+      scope,
+      'user',
+      { ...input, hostHint: 'example.test:443' },
+      signal
+    )
     const { id } = broker.replayPending().pending[0]
     expect(JSON.stringify(broker.command({ action: 'respond', id, value }))).not.toContain(value)
     expect(await waiting).toEqual({ status: 'granted', envVar })
@@ -147,12 +152,17 @@ it('checks live grants again when a queued command reaches dispatch', async () =
     broker.dispose()
   }
 })
-it('requires a desktop surface and refuses reserved names before asking', async () => {
+it('requires a desktop surface and refuses reserved names and invalid host hints before asking', async () => {
   const { broker } = setup(false, false)
   expect(await broker.request(scope, 'id', input, signal)).toMatchObject({
     status: 'requires-user',
     reason: 'approval-surface-unavailable'
   })
+  for (const hostHint of ['host:0', 'host:65536', 'host:', 'user@host:80', 'host:80/path']) {
+    expect((await broker.request(scope, 'id', { ...input, hostHint }, signal)).status).toBe(
+      'denied'
+    )
+  }
   for (const key of [
     'TZ',
     'OMP_NUM_THREADS',

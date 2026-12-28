@@ -50,8 +50,14 @@ const validPurpose = (value: unknown): value is string =>
   !!value.trim() &&
   value.length <= 300 &&
   !/[\p{Cc}\p{Cf}]/u.test(value)
-const validHostHint = (value: unknown): value is string | undefined =>
-  value === undefined || (typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value))
+function validHostHint(value: unknown): value is string | undefined {
+  if (value === undefined) return true
+  if (typeof value !== 'string' || value.length > 253) return false
+  const match = /^[a-z0-9.-]+(?::([0-9]{1,5}))?$/i.exec(value)
+  if (!match) return false
+  const port = match[1]
+  return port === undefined || (Number(port) >= 1 && Number(port) <= 65535)
+}
 
 const commandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }).strict(),

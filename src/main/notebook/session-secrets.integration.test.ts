@@ -110,13 +110,17 @@ it.skipIf(process.platform === 'win32')(
           arguments: {
             envVar,
             purpose: 'Test the local endpoint',
-            hostHint: '127.0.0.1',
+            hostHint: new URL(url).host,
             reason: 'missing'
           }
         })
         await vi.waitFor(() => expect(broker.replayPending().pending).toHaveLength(1))
         const request = broker.replayPending().pending[0]
-        expect(request).toMatchObject({ ...scope, sourceMessageId: 'prompt' })
+        expect(request).toMatchObject({
+          ...scope,
+          sourceMessageId: 'prompt',
+          hostHint: new URL(url).host
+        })
         broker.command({ action: 'respond', id: request.id, value: secret })
         const response = await pending
         expect(JSON.stringify(response)).not.toContain(secret)
