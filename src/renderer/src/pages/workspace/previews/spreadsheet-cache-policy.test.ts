@@ -435,6 +435,7 @@ describe('spreadsheet chart fidelity', () => {
     expect(date.categoryAxisFormatCode).toBe('yyyy-mm-dd')
     expect(date.valueAxisMin).toBe(36)
     expect(date.valueAxisMax).toBe(38)
+    expect(date.series[0]?.categories).toEqual(['46000', '46002'])
 
     const hiddenFalseZip = await JSZip.loadAsync(bytes)
     const comboXml = await hiddenFalseZip.file('xl/charts/chart1.xml')!.async('text')
@@ -582,6 +583,35 @@ describe('spreadsheet chart fidelity', () => {
       .filter((label) => Number(label.getAttribute('x')) > 492)
       .map((label) => label.textContent)
     expect(secondaryLabels).toContain('100')
+
+    const reversed = renderSpreadsheetChart(document, {
+      id: 'dual-axis-reversed',
+      type: 'line',
+      legendPosition: 'right',
+      valueAxisId: '2',
+      valueAxes: [
+        { id: '2', type: 'valAx', min: 0, max: 10, formatCode: '0' },
+        { id: '3', type: 'valAx', min: 0, max: 100, formatCode: '0' }
+      ],
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Secondary', valueAxisId: '3', categories: ['A'], values: [90] },
+        { name: 'Primary', valueAxisId: '2', categories: ['A'], values: [1] }
+      ]
+    })
+    const leftAxisLabels = [...reversed.querySelectorAll('text')]
+      .filter((label) => Number(label.getAttribute('x')) < 58)
+      .map((label) => label.textContent)
+    const rightAxisLabels = [...reversed.querySelectorAll('text')]
+      .filter((label) => Number(label.getAttribute('x')) > 492)
+      .map((label) => label.textContent)
+    expect(leftAxisLabels).toContain('10')
+    expect(rightAxisLabels).toContain('100')
   })
 
   it('uses category rows for horizontal mixed line series and preserves area fills', () => {
@@ -752,6 +782,26 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(labels.every((label) => Number(label.getAttribute('y')) <= 340)).toBe(true)
     expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+  })
+
+  it('keeps large bottom pie legends inside the SVG viewport', () => {
+    const categories = Array.from({ length: 100 }, (_, index) => `Category ${index + 1}`)
+    const chart = renderSpreadsheetChart(document, {
+      id: 'large-bottom-pie-legend',
+      type: 'pie',
+      legendPosition: 'bottom',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Distribution', categories, values: categories.map(() => 1) }]
+    })
+    const labels = [...chart.querySelectorAll<SVGTextElement>('.excel-chart-legend-label')]
+    expect(labels).toHaveLength(categories.length)
+    expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+    expect(labels.every((label) => Number(label.getAttribute('y')) <= 342)).toBe(true)
   })
 
   it('fills vertical areas to the value-axis zero baseline', () => {
