@@ -2150,6 +2150,29 @@ const definitions: readonly OfficialVendor[] = [
     }
   },
   {
+    id: 'xindu',
+    label: 'Xindu',
+    baseUrl: 'https://xindu.xyz/v1',
+    apiKeyUrl: 'https://xindu.xyz',
+    modelsListUrl: 'https://xindu.xyz/v1/models',
+    modelsList: bearerCatalog,
+    supportsAnonymousAccess: false,
+    apiEndpoints: ['chat-completions'],
+    reasoningEffort: { supported: false },
+    // Keep a Chat Completions model first for frameworks without native Responses support.
+    models: [
+      // https://docs.cloud.google.com/gemini/platform/models/gemini/4-argon
+      { id: 'gemini-4-argon', contextWindow: 1_048_576 },
+      // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+      {
+        id: 'gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        apiEndpoint: 'responses'
+      }
+    ]
+  },
+  {
     id: 'cloudflare-ai-gateway',
     label: 'Cloudflare AI Gateway',
     cloudProvider: true,

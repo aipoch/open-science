@@ -31,6 +31,7 @@ export type OfficialVendorId =
   | 'opencode'
   | 'openrouter'
   | 'requesty'
+  | 'xindu'
   | 'kilo'
   | 'cloudflare-ai-gateway'
   | 'aws-bedrock'

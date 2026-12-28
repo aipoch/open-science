@@ -362,6 +362,10 @@ describe('provider-kind helpers', () => {
   })
 
   it('chooses a directly compatible official model before onboarding validation', () => {
+    const xindu = createEmptyProviderFormValue({ type: 'official', vendorId: 'xindu' })
+    expect(providerFormModelForFramework(xindu, ['chat-completions'])).toBe('gemini-4-argon')
+    expect(providerFormModelForFramework(xindu, ['responses'])).toBe('gpt-6.3-astra')
+
     const zen = createEmptyProviderFormValue({ type: 'official', vendorId: 'opencode' })
 
     const messagesModel = providerFormModelForFramework(zen, ['messages'])!

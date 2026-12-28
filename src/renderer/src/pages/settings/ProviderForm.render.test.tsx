@@ -303,6 +303,36 @@ describe('ProviderForm field switching', () => {
     expect(container.textContent).not.toContain('Not usable with')
   })
 
+  it('links to Xindu and keeps discovery disabled until a key is supplied', () => {
+    const value = createEmptyProviderFormValue(providerKindPatch('official:xindu'))
+    const onRefreshModels = vi.fn()
+    const renderWithKey = (key: string): void => {
+      act(() =>
+        root.render(
+          <ProviderForm
+            value={{ ...value, key }}
+            onChange={vi.fn()}
+            onRefreshModels={onRefreshModels}
+          />
+        )
+      )
+    }
+    renderWithKey('')
+
+    expect(container.querySelector('a[href="https://xindu.xyz"]')?.textContent).toBe(
+      'Get an API key'
+    )
+    const refresh = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Refresh model list'
+    )
+    expect(refresh?.disabled).toBe(true)
+    renderWithKey('fixture')
+    expect(refresh?.disabled).toBe(false)
+    expect(onRefreshModels).not.toHaveBeenCalled()
+    act(() => refresh?.click())
+    expect(onRefreshModels).toHaveBeenCalledOnce()
+  })
+
   it('shows the expanded SenseNova chat catalog and links directly to API keys', () => {
     render(createEmptyProviderFormValue({ type: 'official', vendorId: 'sensenova' }))
 

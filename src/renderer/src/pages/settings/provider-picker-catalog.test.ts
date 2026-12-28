@@ -34,6 +34,7 @@ describe('providerPickerEntries', () => {
       category: 'gateway',
       host: 'openrouter.ai'
     })
+    expect(entries.get('official:xindu')).toMatchObject({ category: 'gateway', host: 'xindu.xyz' })
     expect(entries.get('custom')?.category).toBe('custom')
     expect(entries.get('local:ollama')).toMatchObject({
       category: 'local',
@@ -82,6 +83,7 @@ describe('matchesProviderPickerQuery', () => {
   it('matches names, hosts and local-language aliases ignoring case and spaces', () => {
     expect(keysMatching('DeepSeek')).toContain('official:deepseek')
     expect(keysMatching('openrouter.ai')).toEqual(['official:openrouter'])
+    expect(keysMatching('星渡')).toEqual(['official:xindu'])
     expect(keysMatching('智谱')).toEqual(
       expect.arrayContaining(['official:zhipu', 'official:glmcodingplan'])
     )

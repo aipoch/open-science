@@ -174,7 +174,8 @@ const PROVIDER_ACCENTS: Partial<Record<OfficialVendorId, string>> = {
   'opencode-go': '#b9b9b9',
   opencode: '#b9b9b9',
   openrouter: '#7624f4',
-  requesty: '#1677ff'
+  requesty: '#1677ff',
+  xindu: '#f26322'
 }
 
 const QUICK_SUBSCRIPTIONS: Partial<

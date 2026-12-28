@@ -55,6 +55,7 @@ const VENDOR_CATEGORY: Record<
   opencode: 'gateway',
   openrouter: 'gateway',
   requesty: 'gateway',
+  xindu: 'gateway',
   kilo: 'gateway',
   vectrust: 'gateway'
 }
@@ -75,6 +76,7 @@ const VENDOR_SEARCH_ALIASES: Partial<Record<OfficialVendorId, readonly string[]>
   anthropic: ['claude'],
   xai: ['grok'],
   deepseek: ['深度求索'],
+  xindu: ['星渡'],
   bailian: ['百炼', '阿里云', '阿里雲', 'alibaba', 'aliyun', 'dashscope', 'qwen', '通义', '千问'],
   bailianplan: ['百炼', '阿里云', '阿里雲', 'alibaba', 'aliyun', 'qwen', 'coding plan'],
   zhipu: ['智谱', '智譜', 'glm', 'bigmodel', 'z.ai'],

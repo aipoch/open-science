@@ -54,6 +54,12 @@ describe('ProviderKindIcon', () => {
     expect(html).not.toContain('text-muted-foreground')
   })
 
+  it('renders the bundled Xindu provider logo', () => {
+    const html = renderToStaticMarkup(<ProviderKindIcon kindKey="official:xindu" />)
+    expect(html).toContain('<img')
+    expect(html).toContain('%23F26322')
+  })
+
   it('renders Anthropic inline so the onboarding card does not depend on an image request', () => {
     const html = renderToStaticMarkup(<ProviderKindIcon kindKey="official:anthropic" />)
 

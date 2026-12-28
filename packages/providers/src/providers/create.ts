@@ -94,6 +94,8 @@ export function createProvider(configuration: ProviderConfiguration): Provider {
     },
     textGenerationModel(modelId: string) {
       requireId(modelId)
+      if (definition?.textGeneration?.supportsAnonymousAccess === false && !key?.trim())
+        throw new TypeError('API key is required.')
       return createTextGenerationModel(
         id,
         { ...resolveTextConnection(id, modelId, region, text), key },

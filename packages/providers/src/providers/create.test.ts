@@ -343,6 +343,22 @@ it.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1])(
 
 it.each([
   ['openai', undefined, 'https://api.openai.com/v1/responses', 'responses', 'authorization'],
+  [
+    'xindu',
+    undefined,
+    'https://xindu.xyz/v1/responses',
+    'responses',
+    'authorization',
+    'gpt-6.3-astra'
+  ],
+  [
+    'xindu',
+    undefined,
+    'https://xindu.xyz/v1/chat/completions',
+    'openai',
+    'authorization',
+    'gemini-4-argon'
+  ],
   ['anthropic', undefined, 'https://api.anthropic.com/v1/messages', 'anthropic', 'x-api-key'],
   [
     'deepseek',
@@ -360,7 +376,7 @@ it.each([
   ]
 ])(
   'invokes built-in %s with just connection identity and a prompt',
-  async (id, region, url, protocol, header) => {
+  async (id, region, url, protocol, header, modelId = 'new-model') => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () =>
       Response.json(
         protocol === 'responses'
@@ -381,7 +397,7 @@ it.each([
       )
     )
     const model = createProvider({ id: id!, region, key: 'secret', fetch }).textGenerationModel(
-      'new-model'
+      modelId
     )
     expect(await model.generate({ prompt: 'hello' })).toEqual({
       text: 'answer',
@@ -395,6 +411,14 @@ it.each([
     )
   }
 )
+
+it.each([undefined, '', '   '])('does not contact Xindu with a missing key (%j)', async (key) => {
+  const fetch = vi.fn()
+  const provider = createProvider({ id: 'xindu', key, fetch })
+  await expect(provider.listModels()).resolves.toMatchObject({ ok: false, code: 'missing-key' })
+  expect(() => provider.textGenerationModel('gemini-4-argon')).toThrow('API key is required.')
+  expect(fetch).not.toHaveBeenCalled()
+})
 
 it('resolves model-specific protocols and preserves explicit endpoints without mutating the connection', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () =>
@@ -509,6 +533,7 @@ it('preserves classification cancellation and response transport errors rather t
 })
 
 it.each([
+  ['xindu', undefined, 'https://xindu.xyz/v1/models', 'authorization'],
   ['deepseek', undefined, 'https://api.deepseek.com/v1/models', 'authorization'],
   ['anthropic', undefined, 'https://api.anthropic.com/v1/models', 'x-api-key'],
   ['stepfun', 'global', 'https://api.stepfun.ai/v1/models', 'authorization']

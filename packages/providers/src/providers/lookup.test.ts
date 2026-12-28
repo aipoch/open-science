@@ -845,6 +845,15 @@ describe('provider registry', () => {
     expect(resolveVendorModelsUrl('openrouter')).toBeUndefined()
   })
 
+  it('uses Chat by default and native Responses for GPT-6.3 Astra on Xindu', () => {
+    expect(getVendorModelIds('xindu')).toEqual(['gemini-4-argon', 'gpt-6.3-astra'])
+    expect(resolveVendorBaseUrl('xindu')).toBe('https://xindu.xyz/v1')
+    expect(resolveVendorApiKeyUrl('xindu')).toBe('https://xindu.xyz')
+    expect(resolveVendorModelApiEndpoints('xindu', 'gemini-4-argon')).toEqual(['chat-completions'])
+    expect(resolveVendorModelApiEndpoints('xindu', 'gpt-6.3-astra')).toEqual(['responses'])
+    expect(resolveVendorModelApiEndpoints('xindu', 'claude-opus-5-6')).toEqual(['chat-completions'])
+  })
+
   it('routes Requesty through both APIs after OpenRouter with a curated catalog', () => {
     const openRouterIndex = OFFICIAL_VENDORS.findIndex((vendor) => vendor.id === 'openrouter')
 
