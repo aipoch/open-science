@@ -175,7 +175,11 @@ it.runIf(executable).each([false, true])(
           await ctx
             .buildSession({ cwd: workspace, mcpServers: [] })
             .withSession(async (session) => {
-              gateway?.bind(session.sessionId, [], new AbortController().signal)
+              gateway?.bind(session.sessionId, [], new AbortController().signal, {
+                cwd: workspace,
+                paths: [],
+                protectedRoots: [opencodeStorageDir(root)]
+              })
               session.prompt('Load sci-article-workflow and read its two reference documents.')
               for (;;) {
                 const update = await session.nextUpdate()

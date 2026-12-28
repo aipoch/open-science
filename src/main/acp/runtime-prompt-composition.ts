@@ -22,7 +22,10 @@ import {
 } from './prompt-turn-workflow'
 import type { AcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeOptions } from './runtime-contract'
-import type { AcpRuntimeSessionOwners } from './runtime-session-composition'
+import {
+  runtimeProtectedReadRoots,
+  type AcpRuntimeSessionOwners
+} from './runtime-session-composition'
 import {
   NotebookExecutionIntent,
   markNotebookExecutionIntent,
@@ -778,7 +781,10 @@ const composeAcpRuntimePromptOwners = (
           providerSessionId,
           gateway.readsOnly ? [] : base.sessionCapabilities.mcpServersFor(appSessionId),
           signal,
-          notebookInputs
+          notebookInputs && {
+            ...notebookInputs,
+            protectedRoots: runtimeProtectedReadRoots(options)
+          }
         )
         const promptMessageId = request.provenanceContext?.promptMessageId
         const releaseNotebookRoute =

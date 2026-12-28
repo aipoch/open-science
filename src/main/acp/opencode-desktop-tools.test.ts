@@ -165,22 +165,48 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       (ext) => 'inputs/data.' + ext
     )
     otherInputs.push('inputs/README', 'inputs/measurements.custom-format')
-    gateway.bind('A', [], abort.signal, { cwd, paths: [pdf, ...otherInputs] })
-    gateway.bind('B', [], new AbortController().signal)
+    const privateRoot = join(root, 'protected')
+    await mkdir(privateRoot)
+    await writeFile(join(privateRoot, 'secret'), 'private')
+    await symlink(privateRoot, join(cwd, 'private-link'), 'junction')
+    const scope = { cwd, paths: [], protectedRoots: [privateRoot] }
+    gateway.bind('A', [], abort.signal, { ...scope, paths: [pdf, ...otherInputs] })
+    gateway.bind('B', [], new AbortController().signal, scope)
     const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
       await fetch(gateway.endpoint + '/prepare', {
         method: 'POST',
         headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
         body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
       })
+    const unavailable = async (sessionID: string, path: string, id: string): Promise<void> => {
+      const result = await prepare(sessionID, path, id)
+      expect(result.status).toBe(422)
+      expect(await result.json()).toEqual({ error: 'read-unavailable' })
+      expect(await gateway.takeRead(sessionID, id, cwd, [])).toBeUndefined()
+      expect((await prepare(sessionID, 'local', id)).status).toBe(403)
+    }
     expect((await prepare('unknown', 'local')).status).toBe(403)
+    for (const path of [
+      'absent',
+      'local/child',
+      join(cwd, 'absent'),
+      join(privateRoot, 'secret'),
+      join(privateRoot, 'missing'),
+      join('private-link', 'secret')
+    ])
+      await unavailable('A', path, 'unavailable-' + path)
+    await writeFile(join(cwd, 'removed'), 'temporary')
+    expect((await prepare('A', 'removed', 'before-delete')).status).toBe(204)
+    await unlink(join(cwd, 'removed'))
+    expect(await gateway.takeRead('A', 'before-delete', cwd, [])).toBeUndefined()
+    await unavailable('A', 'removed', 'after-delete')
     for (const path of otherInputs) {
       const redirected = await prepare('A', path, path)
       expect(redirected.status).toBe(422)
       expect(await redirected.json()).toEqual({ error: 'notebook-input' })
       expect(await gateway.takeRead('A', path, cwd, [])).toBeUndefined()
       expect((await prepare('A', join(cwd, path), 'absolute-' + path)).status).toBe(422)
-      expect((await prepare('B', path, path)).status).toBe(204)
+      await unavailable('B', path, path)
     }
     await writeFile(join(cwd, 'other.csv'), 'ordinary')
     expect((await prepare('A', 'other.csv', 'native-csv')).status).toBe(204)
@@ -188,12 +214,12 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       local: true,
       path: await fs.realpath(join(cwd, 'other.csv'))
     })
-    expect((await prepare('A', 'inputs/other.csv', 'unregistered')).status).toBe(204)
+    await unavailable('A', 'inputs/other.csv', 'unregistered')
     const followUp = 'inputs/later.csv'
-    expect((await prepare('A', followUp, 'before-follow-up')).status).toBe(204)
+    await unavailable('A', followUp, 'before-follow-up')
     gateway.appendNotebookInputs('A', [followUp])
     expect((await prepare('A', followUp, 'after-follow-up')).status).toBe(422)
-    expect((await prepare('B', followUp, 'different-session')).status).toBe(204)
+    await unavailable('B', followUp, 'different-session')
     const denied = await prepare('A', pdf, 'relative')
     expect(denied.status).toBe(422)
     expect(await denied.json()).toEqual({ error: 'notebook-input' })
@@ -206,8 +232,12 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       ['absolute-case', join(cwd, pdf).toUpperCase()],
       ['backslash-case', 'INPUTS\\测试 Paper-123.PDF']
     ]) {
-      expect((await prepare('A', path, id)).status).toBe(caseStatus)
-      if (caseStatus === 422) expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
+      const response = await prepare('A', path, id)
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: caseStatus === 422 ? 'notebook-input' : 'read-unavailable'
+      })
+      expect(await gateway.takeRead('A', id, cwd, [])).toBeUndefined()
     }
     if (process.platform !== 'win32') {
       const literal = pdf.replaceAll('/', '\\')
@@ -236,12 +266,14 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     } finally {
       lookup.mockRestore()
     }
-    expect((await prepare('A', '../' + pdf, 'outside')).status).toBe(204)
-    expect((await prepare('A', 'other/' + pdf, 'different-directory')).status).toBe(204)
+    await unavailable('A', '../' + pdf, 'outside')
+    await unavailable('A', 'other/' + pdf, 'different-directory')
     expect(await gateway.takeRead('A', 'relative', cwd, [])).toBeUndefined()
     expect(await gateway.takeRead('A', 'absolute', cwd, [])).toBeUndefined()
-    expect((await prepare('B', pdf, 'other-session')).status).toBe(204)
-    expect((await prepare('A', 'inputs/other.pdf', 'other-file')).status).toBe(204)
+    // A real file may exist under this name on a case-insensitive volume.
+    if (sameFile) expect((await prepare('B', pdf, 'other-session')).status).toBe(204)
+    else await unavailable('B', pdf, 'other-session')
+    await unavailable('A', 'inputs/other.pdf', 'other-file')
     const protectedAlias = join(root, 'private')
     await symlink(other, protectedAlias, 'junction')
     const protectedRoots = [join(root, 'not-created'), protectedAlias, join(cwd, 'local')]
@@ -283,7 +315,7 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     expect(await read?.isCurrent()).toBe(false)
     expect((await prepare('B', 'local', 'pending')).status).toBe(204)
     const pending = await gateway.takeRead('B', 'pending', cwd, [])
-    gateway.bind('B', [], new AbortController().signal)
+    gateway.bind('B', [], new AbortController().signal, scope)
     expect(await pending?.isCurrent()).toBe(false)
     expect((await prepare('A', 'local', 'later')).status).toBe(204)
     abort.abort()
@@ -329,7 +361,11 @@ it('allows only each OpenCode process to read its admitted managed Skill package
     const shared = sharedHost.openCodeReadGateway!
     const dedicated = dedicatedHost.openCodeReadGateway!
     for (const gateway of [shared, dedicated]) {
-      gateway.bind('same-native-session', [], new AbortController().signal)
+      gateway.bind('same-native-session', [], new AbortController().signal, {
+        cwd,
+        paths: [],
+        protectedRoots: [storage]
+      })
     }
     let callNumber = 0
     const read = async (gateway: OpenCodeDesktopTools, filePath: string, roots = [storage]) => {
@@ -340,6 +376,11 @@ it('allows only each OpenCode process to read its admitted managed Skill package
         headers: { authorization: 'Bearer ' + gateway.token, 'content-type': 'application/json' },
         body: JSON.stringify({ tool: 'read', sessionID, callID, filePath })
       })
+      if (response.status === 422) {
+        expect(await response.json()).toEqual({ error: 'read-unavailable' })
+        expect(await gateway.takeRead(sessionID, callID, cwd, [])).toBeUndefined()
+        return undefined
+      }
       expect(response.status).toBe(204)
       return gateway.takeRead(sessionID, callID, cwd, roots)
     }

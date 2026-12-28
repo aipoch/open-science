@@ -39,6 +39,7 @@ export function desktopToolsPlugin(): string {
       if (read && result.status === 422) {
         if (result.headers.get("content-type")?.includes("application/json")) {
           const body = await result.json()
+          if (body.error === "read-unavailable") throw new Error("File unavailable in this session. Check the path and current attachments. The file may be missing or inaccessible.")
           if (body.error === "notebook-input") throw new Error(${JSON.stringify(notebookReadGuidance)})
         }
         throw new Error("Desktop tool is unavailable for this Session")
