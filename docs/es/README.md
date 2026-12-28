@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.7 — Novedades
+### 💡 AIPOCH Open-Science v1.4.8 — Novedades
 
-_22 de diciembre de 2026_
+_28 de diciembre de 2026_
 
-- **Claude Opus 5.6 y Sonnet 5.6**: las nuevas conexiones de Anthropic utilizan Sonnet 5.6 de forma predeterminada, junto a Opus 5.6; ambas con contexto de 1M y salida máxima de 128K.
-- **Dos nuevos proveedores de narración**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, tres regiones) y Volcengine (Seed TTS 3.0) se suman a MiniMax y a los servicios personalizados para narrar películas de investigación, cada uno con voces seleccionadas e ID de voz personalizados.
-- **Habilidades de más de un marketplace**: suscriba fuentes de habilidades adicionales en Configuración, explore cada catálogo con su procedencia intacta e instale con almacenamiento cifrado de tokens.
-- **Una puerta de enlace, muchos modelos**: una conexión de puerta de enlace personalizada ahora incluye varios modelos obtenidos bajo demanda, con búsqueda, filtros y entrada manual alternativa.
-- **Paquetes que comprueban sus propias presentaciones**: el editor de fuentes compartido señala los enlaces locales que faltan en el borrador de adjuntos, y la barra de herramientas de PDF añade ajustes predefinidos de zoom del 50 % al 300 %.
+- **Respuestas de IA leídas en voz alta**: escuche las respuestas completadas del asistente con su servicio de voz configurado —elija una voz para respuestas de IA dedicada, detenga o reintente la reproducción, y reproduzca en streaming el audio de Bailian y Volcengine con caché en memoria para repeticiones instantáneas.
+- **Previsualice los adjuntos del paquete antes de exportar**: abra los adjuntos guardados y recién subidos —incluidas las carpetas anidadas y el contenido de los ZIP— directamente desde el borrador de exportación.
+- **Presentaciones que llevan sus recursos**: las presentaciones de paquetes exportados pueden conservar sus carpetas de imágenes y recursos, con las imágenes cargándose bajo demanda mientras lee.
+- **Coincidencias de búsqueda resaltadas en las previsualizaciones de literatura**: los términos coincidentes destacan en títulos, resúmenes y notas, de modo que ve de un vistazo por qué coincide un artículo.
+- **Lectura de PDF centrada**: los atajos de teclado de zoom ahora cambian el tamaño del PDF que está leyendo sin alterar el resto de la interfaz, y LaTeX sobrevive en las previsualizaciones Markdown del agente.
 
-[Notas completas v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
+[Notas completas v1.4.8](https://github.com/aipoch/open-science/releases/tag/v1.4.8)
 
 <a id="share-your-research"></a>
 
