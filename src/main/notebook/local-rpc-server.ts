@@ -10,7 +10,7 @@ import type { ArtifactProducerInputScope } from '../managed-file-versions/read-p
 import type { ImageModelBinding } from '../../shared/image-model-settings'
 import type { AuthorizedDirectoriesSnapshot } from '../local-fs/authorized-directories'
 import { createHash, randomUUID } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, relative, sep } from 'node:path'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import {
   NotebookExecutionStopError,
@@ -150,7 +150,11 @@ import {
   resolveNotebookLocalRpcHandler,
   type NotebookLocalRpcCapability
 } from './local-rpc-notebook-adapter'
-import type { NotebookRpcConnection } from './mcp-server'
+import {
+  notebookExecutionProofHeader,
+  type ManagedNotebookTurn,
+  type NotebookRpcConnection
+} from './mcp-server'
 import {
   withNotebookExecutionIntent,
   notebookExecutionIntent,
@@ -485,6 +489,13 @@ type NotebookRpcSessionBinding = {
   executionCwd?: string
   isControl?: true
   executionReady?: boolean
+  managedProofs?: Map<
+    string,
+    NotebookExecutionAuthorization & {
+      method: NotebookExecutionRpcMethod
+      turn: BoundArtifactTurn | NonNullable<NotebookRpcSessionBinding['delegatedNotebook']>
+    }
+  >
   dispatchScoped?: boolean
   dispatchArtifactTurn?: BoundArtifactTurn
   executionIntent?: NotebookExecutionIntent
@@ -828,6 +839,17 @@ const notebookExecutionInputFingerprint = (
       ])
     )
     .digest('hex')
+}
+
+// Managed MCP sends flat tool inputs. The wider local RPC also accepts legacy
+// envelopes and per-cell overrides that notebook_execute never offers for approval.
+const managedExecutionFingerprint = (
+  method: NotebookExecutionRpcMethod,
+  input: unknown
+): string | undefined => {
+  if (!isRecord(input) || 'arguments' in input) return undefined
+  if (method === 'execute' && ('timeoutMs' in input || 'environment' in input)) return undefined
+  return notebookExecutionInputFingerprint(method, input)
 }
 
 // Writes one JSON response with an explicit HTTP status code.
@@ -1727,6 +1749,62 @@ class NotebookLocalRpcServer {
     return this.service.resolveExecutionIntent?.(scope, promptId)
   }
 
+  private bindManagedTurn(
+    owner: NotebookRpcSessionBinding,
+    token: string,
+    promptMessageId: string
+  ): ManagedNotebookTurn {
+    // The provider may have adopted a canonical Session id since this connection was issued.
+    const currentSessionId = this.sessionAliases.get(owner.sessionId) ?? owner.sessionId
+    // Delegates own an independent Attempt. Its parent prompt can differ from
+    // the provider prompt checked by the route, and can finish before the child.
+    const delegate = owner.delegatedNotebook
+    const turn = delegate ?? this.activeArtifactTurnBindings.get(currentSessionId)
+    const proofs: NonNullable<NotebookRpcSessionBinding['managedProofs']> = new Map()
+    let closed = false
+    owner.managedProofs?.clear()
+    owner.managedProofs = proofs
+    return {
+      grant: (approval) => {
+        if (
+          closed ||
+          !turn ||
+          delegate?.revoked ||
+          (!delegate && turn.provenanceContext.promptMessageId !== promptMessageId) ||
+          owner.managedProofs !== proofs ||
+          owner !== this.sessionRpcCapabilities.get(token) ||
+          turn !== (delegate ?? this.activeArtifactTurnBindings.get(currentSessionId))
+        )
+          return undefined
+        const inputFingerprint = managedExecutionFingerprint(
+          approval.method,
+          approval.executionInput
+        )
+        if (!inputFingerprint) return undefined
+        const proof = randomUUID()
+        proofs.set(proof, {
+          turn,
+          method: approval.method,
+          toolCallId: approval.toolCallId,
+          executionInvocationId: approval.executionInvocationId,
+          inputFingerprint,
+          promptMessageId
+        })
+        return {
+          proof,
+          release: () => {
+            proofs.delete(proof)
+          }
+        }
+      },
+      close: () => {
+        closed = true
+        proofs.clear()
+        if (owner.managedProofs === proofs) delete owner.managedProofs
+      }
+    }
+  }
+
   async issueSessionConnection(
     sessionId: string,
     projectId: string,
@@ -1785,6 +1863,7 @@ class NotebookLocalRpcServer {
         endpoint: connection.endpoint,
         socketPath: connection.socketPath,
         token,
+        bindManagedTurn: (promptMessageId) => this.bindManagedTurn(binding, token, promptMessageId),
         prepareInitialExecution: (executionIntent, preserveSessionIntent) => {
           if (this.sessionRpcCapabilities.get(token) !== binding)
             throw new Error('Notebook execution capability was superseded.')
@@ -1960,6 +2039,8 @@ class NotebookLocalRpcServer {
       endpoint: connection.endpoint,
       socketPath: connection.socketPath,
       token,
+      bindManagedTurn: (promptMessageId: string) =>
+        this.bindManagedTurn(binding, token, promptMessageId),
       prepareInitialExecution: (nextIntent: NotebookExecutionIntent) => {
         const assertCurrent = (): void => {
           if (delegatedNotebook.revoked || this.sessionRpcCapabilities.get(token) !== binding)
@@ -1995,10 +2076,8 @@ class NotebookLocalRpcServer {
         for (const ownedToken of ownedTokens) this.revokeSessionCapability(ownedToken, true)
         ownedTokens.clear()
         ownedTokens.add(nextToken)
-        this.sessionRpcCapabilities.set(nextToken, {
-          ...binding,
-          executionIntent: nextIntent
-        })
+        const refreshed = { ...binding, managedProofs: undefined, executionIntent: nextIntent }
+        this.sessionRpcCapabilities.set(nextToken, refreshed)
         this.service.rememberExecutionIntent?.(
           { projectId: scope.projectId, sessionId: scope.sessionId },
           `notebook-capability:${nextToken}`,
@@ -2009,6 +2088,8 @@ class NotebookLocalRpcServer {
             endpoint: connection.endpoint,
             socketPath: connection.socketPath,
             token: nextToken,
+            bindManagedTurn: (promptMessageId: string) =>
+              this.bindManagedTurn(refreshed, nextToken, promptMessageId),
             release: () => {
               ownedTokens.delete(nextToken)
               this.revokeSessionCapability(nextToken)
@@ -2934,6 +3015,7 @@ class NotebookLocalRpcServer {
       // A session capability can outlive its turn. Snapshot before reading the body so a
       // slow request cannot acquire a later turn's authority after cleanup has returned.
       const initialSessionBinding = this.sessionRpcCapabilities.get(bearerToken)
+      const initialProofs = initialSessionBinding?.managedProofs
       const executionReady = initialSessionBinding?.executionReady !== false
       const controlNonce = request.headers['x-open-science-control-invocation']
       const controlAuthority =
@@ -3439,18 +3521,46 @@ class NotebookLocalRpcServer {
       }
       if (
         authenticatedBinding &&
-        !authenticatedBinding.delegatedNotebook &&
         !authenticatedBinding.isControl &&
-        authenticatedBinding.delegatedWorkRole === 'main' &&
-        !authenticatedBinding.allowedMethods &&
+        ((authenticatedBinding.delegatedWorkRole === 'main' &&
+          !authenticatedBinding.allowedMethods) ||
+          authenticatedBinding.delegatedNotebook) &&
         typeof resolvedParams.sessionId === 'string' &&
         (method === 'execute' || method === 'executeControl' || method === 'executeShell')
       ) {
-        const executionInvocationId = this.claimExecutionAuthorization(
-          resolvedParams.sessionId,
-          method,
-          resolvedParams
-        )
+        let executionInvocationId: string | undefined
+        const proofs = authenticatedBinding.managedProofs
+        // A request already in flight cannot switch authorization modes while its body arrives.
+        if (proofs !== initialProofs)
+          throw new RpcHttpError(
+            409,
+            'Notebook execution authority changed before request admission.'
+          )
+        if (proofs) {
+          const proof = request.headers[notebookExecutionProofHeader]
+          const grant = typeof proof === 'string' ? proofs.get(proof) : undefined
+          if (
+            !grant ||
+            typeof proof !== 'string' ||
+            this.sessionRpcCapabilities.get(bearerToken) !== authenticatedBinding ||
+            grant.method !== method ||
+            (authenticatedBinding.delegatedNotebook ??
+              this.activeArtifactTurnBindings.get(resolvedParams.sessionId)) !== grant.turn ||
+            managedExecutionFingerprint(method, resolvedParams) !== grant.inputFingerprint
+          )
+            throw new RpcHttpError(403, 'No current approval for this call.')
+          proofs.delete(proof)
+          executionInvocationId = grant.executionInvocationId
+        } else {
+          if (request.headers[notebookExecutionProofHeader] !== undefined)
+            throw new RpcHttpError(403, 'No current approval for this call.')
+          if (!authenticatedBinding.delegatedNotebook)
+            executionInvocationId = this.claimExecutionAuthorization(
+              resolvedParams.sessionId,
+              method,
+              resolvedParams
+            )
+        }
         if (executionInvocationId) {
           resolvedParams = { ...resolvedParams, executionInvocationId }
         }
@@ -3787,10 +3897,20 @@ class NotebookLocalRpcServer {
     const request = schema.passthrough().parse(params)
     if (!this.inputRegistry?.openRetainedInput)
       throw new Error('Registered Notebook inputs are unavailable.')
+    // REPL path.resolve() expands an attachment alias against the bound execution directory.
+    // Keep traversal visible to the registry, which opens only registered immutable versions.
+    let notebookPath = request.path
+    if (request.executionCwd && isAbsolute(request.path)) {
+      const segments = request.path.replaceAll(sep, '/').split('/')
+      const alias = relative(request.executionCwd, request.path).replaceAll(sep, '/')
+      // The registry accepts portable aliases. Leave ambiguous POSIX filenames
+      // absolute so a literal backslash cannot select a different registered file.
+      if (!segments.includes('..') && !alias.includes('\\')) notebookPath = alias
+    }
     const lease = await this.inputRegistry.openRetainedInput(
       request.projectId,
       request.sessionId,
-      request.path
+      notebookPath
     )
     try {
       let bytes: Promise<Uint8Array> | undefined

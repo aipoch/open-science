@@ -395,7 +395,8 @@ class AgentMcpHttpHost {
       appSessionId,
       promptMessageId,
       this.urlFor('notebook', routingId),
-      this.token
+      this.token,
+      this.sessions.get(routingId)?.notebook?.bindManagedTurn?.(promptMessageId)
     )
   }
 
