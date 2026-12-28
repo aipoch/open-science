@@ -234,12 +234,12 @@ describe('Auto operation completeness against real tool registrations', () => {
         // and environment listing retain their existing RPC methods and Auto classifications.
         // Reviewed: the managed route forwards a per-call proof through internal metadata.
         // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
-        // Reviewed: missing receipts and ambiguous 5xx responses require lookup after dispatch.
+        // Reviewed: missing or incomplete receipts and ambiguous 5xx responses require lookup.
         // Auto classifications, accepted inputs and execution permissions are unchanged.
         // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
         // Only the compact result exposes installer state, reason and verification failure stage.
         'notebook/mcp-server.ts':
-          'a7d15294a83ae4155a4c124f260761cb0056f0b2986eb5cb59d3bec71507a15f',
+          '0d52e43f6617ad07ef3b619e7bfbacc49423ab5d1ab77d1f920079734c336f3e',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

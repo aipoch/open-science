@@ -33,7 +33,7 @@ const releaseOwnership = configureTestRuntimeMetadata(() => ({
 // Supply the executable and its installed plugin dependencies; the model endpoint is local.
 it
   .runIf(
-    process.platform === 'win32' &&
+    (process.platform === 'win32' || process.platform === 'darwin') &&
       process.env.OPENCODE_ACP_PATH &&
       process.env.OPENCODE_TEST_PLUGIN_DEPENDENCIES
   )
@@ -46,7 +46,8 @@ it
     home = root
     const data = join(root, 'storage')
     vi.stubEnv('OPEN_SCIENCE_E2E_STORAGE_ROOT', data)
-    const sandbox = await createWindowsStandardProcessSandbox()
+    const sandbox =
+      process.platform === 'win32' ? await createWindowsStandardProcessSandbox() : undefined
     const projectId = 'project'
     const repo = new NotebookRunRepository(data)
     const service = new NotebookRuntimeService({
@@ -54,7 +55,7 @@ it
       configRoot: data,
       projectId,
       repository: repo,
-      processSandbox: sandbox.port,
+      ...(sandbox && { processSandbox: sandbox.port }),
       memoryPolicy: healthyNotebookMemoryPolicy()
     })
     const rpc = new NotebookLocalRpcServer(service, {
@@ -107,6 +108,7 @@ it
       INIT_B:
         'var sessionValue="B"; require("node:fs").unlinkSync("owned-marker.txt"); console.log("DONE_"+sessionValue)'
     }
+    const parallelCode = 'console.log("PARALLEL_A")'
     const issued = new Set<string>()
     const malformed = [
       { name: 'bash_execute', field: 'command', input: { def: { command: 'Get-Location' } } },
@@ -163,17 +165,15 @@ it
               role: 'assistant',
               ...(properties?.code?.type === 'string'
                 ? {
-                    tool_calls: [
-                      {
-                        index: 0,
-                        id: 'call_' + marker,
-                        type: 'function',
-                        function: {
-                          name: declaration.name,
-                          arguments: JSON.stringify({ code: codes[marker] })
-                        }
-                      }
-                    ]
+                    tool_calls: (processRoute && marker === 'INIT_A'
+                      ? [codes[marker], parallelCode]
+                      : [codes[marker]]
+                    ).map((code, index) => ({
+                      index,
+                      id: 'call_' + marker + '_' + index,
+                      type: 'function',
+                      function: { name: declaration.name, arguments: JSON.stringify({ code }) }
+                    }))
                   }
                 : { content: 'Notebook tool declaration has no string code field.' })
             }
@@ -255,6 +255,30 @@ it
       invocationId: string | undefined
       accepted: boolean
     }[] = []
+    if (processRoute) {
+      // ACP can serialize permission replies. Hold dispatch at the MCP boundary
+      // instead, so both grants must exist before the first RPC can claim one.
+      const bind = processRoute.bindTurn.bind(processRoute)
+      vi.spyOn(processRoute, 'bindTurn').mockImplementation(
+        (nativeId, appId, promptId, client, ...rest) => {
+          if (appId === 'app-A') {
+            const dispatch = client.callTool.bind(client)
+            client.callTool = async (...args) => {
+              await vi.waitFor(
+                () => {
+                  expect(
+                    authorizations.filter((a) => a.sessionId === appId && a.accepted)
+                  ).toHaveLength(2)
+                },
+                { timeout: 15000 }
+              )
+              return dispatch(...args)
+            }
+          }
+          return bind(nativeId, appId, promptId, client, ...rest)
+        }
+      )
+    }
     const permissionContext = new AcpPermissionContext({
       routing: {
         resolveAppSessionId: (id) => sessionIds.get(id) ?? id,
@@ -405,7 +429,7 @@ it
       )
       expect(errors).toEqual([])
       if (processRoute) {
-        expect(providerRequests).toBe(2)
+        expect(providerRequests).toBe(3)
         for (const { name, field } of malformed) {
           expect(parameters.get(name)).toMatchObject({
             properties: { [field]: { type: 'string' } },
@@ -428,18 +452,34 @@ it
       }
       expect(children).toHaveLength(mode === 'managed' ? 1 : 2)
       expect(decisionsSeen).toHaveLength(2)
-      expect(authorizations).toHaveLength(2)
+      expect(authorizations).toHaveLength(processRoute ? 3 : 2)
       for (const row of observed) {
         const { label } = row
         const id = 'app-' + label
-        const approval = authorizations.find((a) => a.sessionId === id)
+        const approval = authorizations.find(
+          (a) => a.sessionId === id && a.callId === 'call_INIT_' + label + '_0'
+        )
         expect(approval).toMatchObject({
           method: 'executeControl',
           accepted: true,
           preview: { code: codes['INIT_' + label] }
         })
-        expect(row.runs).toHaveLength(1)
-        const run = row.runs[0]
+        const overlap = processRoute && label === 'A'
+        expect(row.runs).toHaveLength(overlap ? 2 : 1)
+        if (overlap) {
+          const other = authorizations.find((a) => a.callId === 'call_INIT_A_1')
+          expect(other).toMatchObject({
+            sessionId: id,
+            accepted: true,
+            preview: { code: parallelCode }
+          })
+          expect(other!.invocationId).not.toBe(approval!.invocationId)
+          expect(row.runs.find((r) => r.invocation === other!.invocationId)).toMatchObject({
+            status: 'completed',
+            stdout: expect.stringContaining('PARALLEL_A')
+          })
+        }
+        const run = row.runs.find((r) => r.invocation === approval!.invocationId)!
         expect(run.frame).toBe('root-frame-' + id)
         expect(run.invocation).toBe(approval!.invocationId)
         expect(row.reason).toBe('end_turn')
@@ -469,7 +509,7 @@ it
       await host.close()
       await rpc.close()
       await service.dispose()
-      await sandbox.dispose()
+      await sandbox?.dispose()
       await releaseOwnership()
       vi.unstubAllEnvs()
       await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

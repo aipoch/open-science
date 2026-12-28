@@ -834,6 +834,17 @@ const notebookExecutionInputFingerprint = (
     .digest('hex')
 }
 
+// Managed MCP sends flat tool inputs. The wider local RPC also accepts legacy
+// envelopes and per-cell overrides that notebook_execute never offers for approval.
+const managedExecutionFingerprint = (
+  method: NotebookExecutionRpcMethod,
+  input: unknown
+): string | undefined => {
+  if (!isRecord(input) || 'arguments' in input) return undefined
+  if (method === 'execute' && ('timeoutMs' in input || 'environment' in input)) return undefined
+  return notebookExecutionInputFingerprint(method, input)
+}
+
 // Writes one JSON response with an explicit HTTP status code.
 const writeJson = (response: ServerResponse, statusCode: number, payload: unknown): void => {
   response.writeHead(statusCode, { 'content-type': 'application/json' })
@@ -1809,7 +1820,7 @@ class NotebookLocalRpcServer {
                 turn !== this.activeArtifactTurnBindings.get(currentSessionId)
               )
                 return undefined
-              const inputFingerprint = notebookExecutionInputFingerprint(
+              const inputFingerprint = managedExecutionFingerprint(
                 approval.method,
                 approval.executionInput
               )
@@ -3516,7 +3527,7 @@ class NotebookLocalRpcServer {
             this.sessionRpcCapabilities.get(bearerToken) !== authenticatedBinding ||
             grant.method !== method ||
             this.activeArtifactTurnBindings.get(resolvedParams.sessionId) !== grant.turn ||
-            notebookExecutionInputFingerprint(method, resolvedParams) !== grant.inputFingerprint
+            managedExecutionFingerprint(method, resolvedParams) !== grant.inputFingerprint
           )
             throw new RpcHttpError(403, 'No current approval for this call.')
           proofs.delete(proof)

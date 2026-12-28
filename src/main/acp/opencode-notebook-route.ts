@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -57,7 +58,14 @@ type Turn = {
   catalog?: Promise<Set<string>>
   pending: Map<
     string,
-    | { tool: string; arguments: Record<string, unknown>; proof?: string; release?: () => void }
+    | { tool: string; arguments: Record<string, unknown> }
+    | {
+        tool: string
+        executionInvocationId: string
+        arguments: Record<string, unknown>
+        proof: string
+        release(): void
+      }
     | { executionInvocationId: string; tool: string }
     | 'spent'
   >
@@ -206,9 +214,19 @@ export class OpenCodeNotebookRoute {
     const input = notebookArguments.safeParse(approval.executionInput)
     if (pending.tool !== tool || !input.success) return { status: 'rejected' }
     const executionInvocationId = pending.executionInvocationId
+    if ('arguments' in pending) {
+      return isDeepStrictEqual(pending.arguments, input.data)
+        ? { status: 'authorized', executionInvocationId }
+        : { status: 'rejected' }
+    }
     const grant = turn.managed?.grant({ ...approval, executionInvocationId })
     if (!grant) return { status: 'rejected' }
-    turn.pending.set(approval.toolCallId, { tool, arguments: input.data, ...grant })
+    turn.pending.set(approval.toolCallId, {
+      tool,
+      executionInvocationId,
+      arguments: input.data,
+      ...grant
+    })
     return { status: 'authorized', executionInvocationId }
   }
 
@@ -300,11 +318,11 @@ export class OpenCodeNotebookRoute {
         approved.tool,
         approved.arguments,
         disconnected.signal,
-        approved.proof
+        'proof' in approved ? approved.proof : undefined
       )
     } finally {
       response.off('close', onClose)
-      approved.release?.()
+      if ('release' in approved) approved.release()
     }
   }
 

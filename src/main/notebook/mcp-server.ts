@@ -343,6 +343,19 @@ const terminationNotices = new WeakMap<object, string>()
 
 class UnknownNotebookReceipt extends Error {}
 
+const hasExecutionReceipt = (raw: unknown, params: unknown): boolean => {
+  const run = asRecord(raw)
+  if (!run) return false
+  const background = asRecord(params)?.background === true
+  const { status, runId } = run
+  const failed = status === 'failed' || status === 'timeout' || status === 'interrupted'
+  // A foreground failure is definitive even if no Run was created.
+  if (!background && failed) return true
+  if (typeof runId !== 'string' || !runId.trim()) return false
+  if (status === 'completed' || status === 'cancelled') return true
+  return background && (status === 'queued' || status === 'running' || failed)
+}
+
 const callNotebookRpc = async (
   environment: NotebookMcpEnvironment,
   method: string,
@@ -393,7 +406,12 @@ const callNotebookRpc = async (
   // carry a definitive disposition without a run receipt.
   if (executionProof && response.status >= 500 && !notebookExecutionStop(payload?.error))
     throw new UnknownNotebookReceipt()
-  if (executionProof && response.ok && !payload?.error && !asRecord(payload?.result))
+  if (
+    executionProof &&
+    response.ok &&
+    !payload?.error &&
+    !hasExecutionReceipt(payload?.result, params)
+  )
     throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
     ? 'User manually requested kernel termination. Comments are user-provided feedback. Account for this before recreating kernels.\n' +

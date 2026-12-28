@@ -332,7 +332,22 @@ it.each([
   expect(invoke).toHaveBeenCalledTimes(2)
 })
 
-it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed', 'refused'])(
+const managedReceiptCases = [
+  'decode',
+  'disconnect',
+  'missing',
+  'empty',
+  'empty-background',
+  'queued-background',
+  'no-id',
+  'no-status',
+  'server-error',
+  'declined',
+  'failed',
+  'refused'
+]
+
+it.each(managedReceiptCases)(
   'distinguishes lost receipts from known failures through managed MCP (%s)',
   async (callID) => {
     const host = new AgentMcpHttpHost()
@@ -343,6 +358,12 @@ it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed'
       if (callID === 'decode') return response.end('private truncated response')
       if (callID === 'disconnect') return response.destroy()
       if (callID === 'missing') return response.end('{}')
+      if (callID.startsWith('empty')) return response.end(JSON.stringify({ result: {} }))
+      if (callID === 'queued-background')
+        return response.end(JSON.stringify({ result: { runId: 'queued-123', status: 'queued' } }))
+      if (callID === 'no-id')
+        return response.end(JSON.stringify({ result: { status: 'completed' } }))
+      if (callID === 'no-status') return response.end(JSON.stringify({ result: { runId: 'run' } }))
       if (callID === 'server-error')
         return response.writeHead(500).end(JSON.stringify({ error: 'private server error' }))
       if (callID === 'declined')
@@ -376,7 +397,10 @@ it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed'
         })
       )
       const entry = (await notebookCatalog(invoke)).open_science_notebook_bash_execute
-      const input = { command: 'pwd', background: callID === 'disconnect' }
+      const input = {
+        command: 'pwd',
+        background: callID === 'disconnect' || callID.endsWith('-background')
+      }
       let id: string | undefined
       const result = entry.execute(input, {
         sessionID: 's',
@@ -392,6 +416,11 @@ it.each(['decode', 'disconnect', 'missing', 'server-error', 'declined', 'failed'
           if (approval.status === 'authorized') id = approval.executionInvocationId
         }
       })
+      if (callID === 'queued-background') {
+        await expect(result).resolves.toContain('queued-123')
+        expect(requests).toBe(1)
+        return
+      }
       await expect(result).rejects.not.toThrow(/private/)
       expect(id).toBeTypeOf('string')
       if (callID === 'declined') {

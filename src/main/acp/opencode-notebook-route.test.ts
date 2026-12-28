@@ -63,7 +63,15 @@ it('dispatches the approved Notebook arguments once in the registered Session an
   expect(processRoute.authorizeManaged({ ...approval, sessionId: 'unbound' })).toEqual({
     status: 'unmanaged'
   })
-  expect(processRoute.authorizeManaged(approval)).toMatchObject({ status: 'authorized' })
+  const decision = processRoute.authorizeManaged(approval)
+  expect(decision).toEqual({ status: 'authorized', executionInvocationId: a.executionInvocationId })
+  expect(processRoute.authorizeManaged(structuredClone(approval))).toEqual(decision)
+  expect(
+    processRoute.authorizeManaged({
+      ...approval,
+      executionInput: { ...approval.executionInput, background: true }
+    })
+  ).toEqual({ status: 'rejected' })
   expect((await post('provider-B', 'call', b.turn)).status).toBe(403)
   expect((await post('provider-A', 'call', a.turn)).status).toBe(200)
   expect(client.callTool).toHaveBeenCalledWith(
@@ -77,6 +85,8 @@ it('dispatches the approved Notebook arguments once in the registered Session an
   )
   expect((await post('provider-A', 'call', a.turn)).status).toBe(403)
   expect((await post('provider-A', 'call')).status).toBe(409)
+  expect(processRoute.authorizeManaged(approval)).toEqual({ status: 'rejected' })
+  expect(client.callTool).toHaveBeenCalledTimes(1)
 
   const replacement = processRoute.bindTurn(
     'provider-A',

@@ -1879,7 +1879,11 @@ describe('notebook local RPC server', () => {
       }
       const grant = turn.grant(approved)!
       expect(grant.proof).not.toEqual(approved.executionInvocationId)
-      const post = (proof?: string, code = 'print(1)'): Promise<Response> =>
+      const post = (
+        proof?: string,
+        code = 'print(1)',
+        extra: Record<string, unknown> = {}
+      ): Promise<Response> =>
         fetchLocalRpc(
           connection,
           {
@@ -1891,7 +1895,7 @@ describe('notebook local RPC server', () => {
             },
             body: JSON.stringify({
               method: 'execute',
-              params: { code, workspaceCwd: '/workspace' }
+              params: { code, workspaceCwd: '/workspace', ...extra }
             })
           },
           'Managed execution contract'
@@ -1899,6 +1903,16 @@ describe('notebook local RPC server', () => {
       expect((await post()).status).toBe(403)
       expect((await post(approved.executionInvocationId)).status).toBe(403)
       expect((await post(grant.proof, 'print(2)')).status).toBe(403)
+      for (const extra of [
+        { timeoutMs: 1234 },
+        { environment: 'other' },
+        { arguments: approved.executionInput, code: 'print(2)' }
+      ]) {
+        expect(
+          turn.grant({ ...approved, executionInput: { ...approved.executionInput, ...extra } })
+        ).toBeUndefined()
+        expect((await post(grant.proof, undefined, extra)).status).toBe(403)
+      }
       expect(execute).not.toHaveBeenCalled()
       expect((await post(grant.proof)).status).toBe(200)
       expect((await post(grant.proof)).status).toBe(403)
