@@ -578,6 +578,10 @@ describe('spreadsheet chart fidelity', () => {
     expect(paths).toHaveLength(2)
     expect(Number(paths[0]?.match(/,([\d.]+)/)?.[1])).toBeCloseTo(295.8, 1)
     expect(Number(paths[1]?.match(/,([\d.]+)/)?.[1])).toBeCloseTo(54.2, 1)
+    const secondaryLabels = [...chart.querySelectorAll('text')]
+      .filter((label) => Number(label.getAttribute('x')) > 492)
+      .map((label) => label.textContent)
+    expect(secondaryLabels).toContain('100')
   })
 
   it('uses category rows for horizontal mixed line series and preserves area fills', () => {
@@ -609,6 +613,11 @@ describe('spreadsheet chart fidelity', () => {
       Number(match[2])
     ])
     expect(points.map(([, y]) => y)).toEqual([99.5, 250.5])
+    expect(
+      [...horizontal.querySelectorAll('line')].filter(
+        (line) => line.getAttribute('x1') === line.getAttribute('x2')
+      ).length
+    ).toBeGreaterThan(0)
 
     const area = renderSpreadsheetChart(document, {
       id: 'mixed-area',

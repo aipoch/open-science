@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..13a3cbc 100644
+index 02d3607..0a435c3 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,29 @@ const seriesDashArray = (series) => {
@@ -366,36 +366,102 @@ index 02d3607..13a3cbc 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,12 +224,18 @@ const createPlot = (chart) => {
+@@ -189,26 +224,84 @@ const createPlot = (chart) => {
          bottom
      };
  };
 -const drawValueGrid = (documentRef, svg, plot, domain) => {
-+const drawValueGrid = (documentRef, svg, chart, plot, domain, formatCode = chart.valueAxisFormatCode) => {
++const formatAxisValue = (value, formatCode = '') => {
++    const percentFormat = formatCode.split(';')[0];
++    const percentDecimals = percentFormat.match(/[.,]([0#]+)%/)?.[1].length || 0;
++    return /%/.test(formatCode)
++        ? `${(value * 100).toFixed(percentDecimals)}%`
++        : Number.isInteger(value) ? `${value}` : value.toFixed(1);
++};
++const drawValueGrid = (documentRef, svg, chart, plot, domain, formatCode = chart.valueAxisFormatCode, options = {}) => {
      const tickCount = 5;
++    const labelSide = options.labelSide || 'left';
++    const drawGrid = options.drawGrid !== false;
      for (let index = 0; index <= tickCount; index += 1) {
          const ratio = index / tickCount;
          const y = plot.bottom - ratio * plot.height;
          const value = domain.min + ratio * domain.span;
-+        const axisFormatCode = formatCode || '';
-+        const percentFormat = axisFormatCode.split(';')[0];
-+        const percentDecimals = percentFormat.match(/[.,]([0#]+)%/)?.[1].length || 0;
-+        const formattedValue = /%/.test(axisFormatCode)
-+            ? `${(value * 100).toFixed(percentDecimals)}%`
-+            : Number.isInteger(value) ? `${value}` : value.toFixed(1);
-         svg.appendChild(svgElement(documentRef, 'line', {
-             x1: plot.left,
-             y1: y,
-@@ -203,7 +244,7 @@ const drawValueGrid = (documentRef, svg, plot, domain) => {
-             stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
-             'stroke-width': 1
+-        svg.appendChild(svgElement(documentRef, 'line', {
+-            x1: plot.left,
+-            y1: y,
+-            x2: plot.left + plot.width,
+-            y2: y,
+-            stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
+-            'stroke-width': 1
++        if (drawGrid) {
++            svg.appendChild(svgElement(documentRef, 'line', {
++                x1: plot.left,
++                y1: y,
++                x2: plot.left + plot.width,
++                y2: y,
++                stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
++                'stroke-width': 1
++            }));
++        }
++        const labelX = labelSide === 'right' ? plot.left + plot.width + 8 : plot.left - 8;
++        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode || ''), labelX, y + 4, {
++            anchor: labelSide === 'right' ? 'start' : 'end',
++            size: 10
          }));
 -        svg.appendChild(svgText(documentRef, Number.isInteger(value) ? `${value}` : value.toFixed(1), plot.left - 8, y + 4, {
-+        svg.appendChild(svgText(documentRef, formattedValue, plot.left - 8, y + 4, {
-             anchor: 'end',
+-            anchor: 'end',
++    }
++};
++const drawHorizontalValueGrid = (documentRef, svg, plot, domain, formatCode = '', options = {}) => {
++    const tickCount = 5;
++    const labelSide = options.labelSide || 'bottom';
++    const drawGrid = options.drawGrid !== false;
++    for (let index = 0; index <= tickCount; index += 1) {
++        const ratio = index / tickCount;
++        const x = plot.left + ratio * plot.width;
++        const value = domain.min + ratio * domain.span;
++        if (drawGrid) {
++            svg.appendChild(svgElement(documentRef, 'line', {
++                x1: x,
++                y1: plot.top,
++                x2: x,
++                y2: plot.bottom,
++                stroke: index === 0 ? '#9ca3af' : '#e5e7eb',
++                'stroke-width': 1
++            }));
++        }
++        const labelY = labelSide === 'top' ? plot.top - 6 : plot.bottom + 17;
++        svg.appendChild(svgText(documentRef, formatAxisValue(value, formatCode), x, labelY, {
++            anchor: 'middle',
              size: 10
          }));
-@@ -235,114 +276,130 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+     }
+ };
++const drawSecondaryValueAxisLabels = (documentRef, svg, chart, plot, horizontal = false) => {
++    const groups = groupSeriesByAxis(chart, chart.series);
++    groups.slice(1).forEach((group) => {
++        if (!group.axis) {
++            return;
++        }
++        const domain = valueDomain(chart, group.series, group.axis);
++        if (horizontal) {
++            drawHorizontalValueGrid(documentRef, svg, plot, domain, group.axis.formatCode, {
++                drawGrid: false,
++                labelSide: 'top'
++            });
++        }
++        else {
++            drawValueGrid(documentRef, svg, chart, plot, domain, group.axis.formatCode, {
++                drawGrid: false,
++                labelSide: 'right'
++            });
++        }
++    });
++};
+ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
+     const categories = categoryLabels(chart);
+     if (!categories.length) {
+@@ -235,114 +328,123 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -428,6 +494,7 @@ index 02d3607..13a3cbc 100644
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot);
 +    }
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
@@ -489,7 +556,12 @@ index 02d3607..13a3cbc 100644
 -            stroke: '#e5e7eb',
 -            'stroke-width': 1
 -        }));
--    }
++    if (options.drawGrid !== false) {
++        const primarySeries = primaryAxisSeries(chart, seriesList);
++        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
++        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
+     }
 -    chart.series.forEach((series, seriesIndex) => {
 -        series.values.forEach((value, valueIndex) => {
 -            const valueX = plot.left + ((value - domain.min) / domain.span) * plot.width;
@@ -501,20 +573,7 @@ index 02d3607..13a3cbc 100644
 -                height: Math.max(1, slotHeight - 2),
 -                fill: seriesColor(series, seriesIndex),
 -                rx: 1
-+    if (options.drawGrid !== false) {
-+        for (let index = 0; index <= 5; index += 1) {
-+            const ratio = index / 5;
-+            const x = plot.left + ratio * plot.width;
-+            svg.appendChild(svgElement(documentRef, 'line', {
-+                x1: x,
-+                y1: plot.top,
-+                x2: x,
-+                y2: plot.bottom,
-+                stroke: '#e5e7eb',
-+                'stroke-width': 1
-             }));
-+        }
-+    }
+-            }));
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
 +        const zeroX = plot.left + ((baselineValue(domain) - domain.min) / domain.span) * plot.width;
@@ -605,7 +664,7 @@ index 02d3607..13a3cbc 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +410,150 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +455,154 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -618,9 +677,10 @@ index 02d3607..13a3cbc 100644
 +        if (!point) {
 +            drawSegment();
 +            return;
-+        }
+         }
 +        segment.push(point);
-+    });
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    drawSegment();
 +};
 +const hasMissingPointBetween = (values, start, end) => {
@@ -637,7 +697,7 @@ index 02d3607..13a3cbc 100644
 +    pointIndexes.forEach((index) => {
 +        if (previousIndex !== undefined && index > previousIndex + 1 && hasMissingPointBetween(series.values, previousIndex, index)) {
 +            points.push(undefined);
-         }
++        }
 +        const value = series.values[index];
 +        if (!Number.isFinite(value)) {
 +            points.push(undefined);
@@ -658,6 +718,7 @@ index 02d3607..13a3cbc 100644
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot);
 +    }
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
@@ -706,8 +767,7 @@ index 02d3607..13a3cbc 100644
 +                y: point.y
 +            }));
 +        });
-     });
--    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    });
 +};
 +const drawMixedBarLineChart = (documentRef, svg, chart, plot) => {
 +    const barSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'bar');
@@ -715,8 +775,9 @@ index 02d3607..13a3cbc 100644
 +    const horizontal = barSeries.some((series) => (series.barDirection || chart.barDirection) === 'bar');
 +    const primarySeries = primaryAxisSeries(chart, chart.series);
 +    const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
-+    drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
 +    if (horizontal) {
++        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
 +        drawHorizontalBarChart(documentRef, svg, chart, plot, {
 +            series: barSeries,
 +            layoutSeries: barSeries,
@@ -729,6 +790,8 @@ index 02d3607..13a3cbc 100644
 +        });
 +    }
 +    else {
++        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode);
++        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot);
 +        drawColumnChart(documentRef, svg, chart, plot, {
 +            series: barSeries,
 +            layoutSeries: barSeries,
@@ -758,7 +821,7 @@ index 02d3607..13a3cbc 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +577,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +626,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -775,7 +838,7 @@ index 02d3607..13a3cbc 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +596,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +645,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -793,7 +856,7 @@ index 02d3607..13a3cbc 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +615,26 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +664,26 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -825,7 +888,7 @@ index 02d3607..13a3cbc 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,7 +661,7 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,7 +710,7 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -834,7 +897,7 @@ index 02d3607..13a3cbc 100644
          svg.appendChild(svgText(documentRef, label, x + 18, y, { size: 10 }));
      });
  };
-@@ -473,30 +697,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +746,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
