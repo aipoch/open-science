@@ -261,6 +261,9 @@
     "Wait for the application handoff to finish before transferring research.": "请等待应用交接完成后再传输研究内容。"
   },
   "renderer": {
+    "Add to Science package attachments?": "添加到研究包附件？",
+    "These files can be exported with the Session “{{title}}”.": "这些文件可随会话“{{title}}”一起导出。",
+    "Root folder": "根目录",
     "Fetching models…": "获取中…",
     "Could not fetch the model list.": "无法获取模型列表",
     "You can still add models manually.": "你仍可手动添加模型。",

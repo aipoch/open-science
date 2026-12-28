@@ -157,7 +157,7 @@ type AcpRuntimeArtifacts = {
 }
 
 type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
-  readForkAttachments?: AcpRuntimeOptions['readForkAttachments']
+  readSessionAttachments?: AcpRuntimeOptions['readSessionAttachments']
   schedules?: import('../schedules/mcp').ScheduleMcp
   appVersion: string
   mcpEntryPath: string
@@ -293,7 +293,7 @@ const isPdfAttachmentVersion = (version: { filename: string; contentType: string
 
 // Composes the compatibility façade while the coordinator remains the cross-generation Session owner.
 const createAcpRuntime = ({
-  readForkAttachments,
+  readSessionAttachments,
   schedules,
   appVersion,
   mcpEntryPath,
@@ -1277,7 +1277,7 @@ const createAcpRuntime = ({
           : {}),
         callbacks: runtimeCallbacks,
         sideChatRelays,
-        readForkAttachments: delegateMode ? undefined : readForkAttachments,
+        readSessionAttachments: delegateMode ? undefined : readSessionAttachments,
         prepareSessionReading:
           !delegateMode && sessionPersistenceCoordinator
             ? (request) =>

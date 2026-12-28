@@ -85,7 +85,7 @@ export type AcpRuntimeCallbacks = SessionRuntimeCallbacks & {
 export type AcpRuntimeOptions = {
   trackTaskContinuation?: TaskContinuationTracker
   schedules?: import('../schedules/mcp').ScheduleMcp
-  readForkAttachments?: import('./session-reference-prompt').ReadForkAttachments
+  readSessionAttachments?: import('./session-reference-prompt').ReadSessionAttachments
   prepareSessionReading?: PrepareSessionReading
   classifySkills?: import('../../shared/classification').ClassifySkills
   classifyReadingRoute?: import('../../shared/classification').ClassifyReadingRoute

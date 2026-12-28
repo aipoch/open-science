@@ -18,6 +18,8 @@ const registrations: Record<
   'allow_once' | 'host_web' | 'inner_authorization' | 'legacy' | 'operations' | 'review'
 > = {
   "artifacts/mcp-server.ts:'write_artifact_file'": 'allow_once',
+  "artifacts/mcp-server.ts:'list_session_attachments'": 'allow_once',
+  "artifacts/mcp-server.ts:'add_session_attachment'": 'inner_authorization',
   "image-model/mcp-server.ts:'generate_image'": 'allow_once',
   "image-model/mcp-server.ts:'edit_image'": 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_SEARCH_TOOL_NAME': 'allow_once',
@@ -171,14 +173,17 @@ describe('Auto operation completeness against real tool registrations', () => {
       planSchema: digest(z.toJSONSchema(generatePlanToolSchema)),
       planValidation: digest(readSource(join(mainRoot, '../shared/session-plan/contract.ts'))),
       activityDeclaration: digest(readSource(join(mainRoot, '../shared/activity-groups.ts'))),
+      attachmentTools: digest(
+        readSource(join(mainRoot, 'session-package/agent-attachment-tools.ts'))
+      ),
       webTools: digest(readSource(join(mainRoot, '../shared/web-tools.ts')))
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: writes reopen the turn file and reuse context only for the same environment
-        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
+        // Reviewed: the list projects saved metadata. The add operation requires a separate
+        // one-time human approval on the host, even under Full. Artifact saves are unchanged.
         'artifacts/mcp-server.ts':
-          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
+          'e73e132c1fce46e10454885d765c13c63c04dd2ec6bb1738a06ff641cb89314c',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
@@ -268,6 +273,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Reviewed: web_fetch accepts empty inactive fields and refresh:false for continuation.
         // URL requests keep public-target checks. Continuation verifies a signed cursor and
         // committed snapshot ownership before reading locally. The host route still gates access.
+        attachmentTools: '6dafaa7fcd08f03e71b00718170c17285394eb21bb8faacdc64ca78516847708',
         webTools: 'fb8fc3c59c7b643e1e755a1e14065742475effd45c2bd237ced48593a029f589'
       }
     })

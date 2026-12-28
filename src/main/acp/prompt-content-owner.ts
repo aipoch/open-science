@@ -118,6 +118,7 @@ type AcpPromptTurnInputs = {
   // Ordered subset belonging to the original user prompt when provider history is present.
   currentUploads?: UploadedAttachment[]
   references: FileReference[]
+  currentSessionReferences?: FileReference[]
 }
 
 type PreparedAcpPromptContent = {
@@ -329,6 +330,7 @@ class AcpPromptContentOwner {
     let promptUploads: UploadedAttachment[] = []
     const skippedHistoryIndexes = new Set<number>()
     const resolvedReferences: FileReference[] = []
+    const currentSessionReferences: FileReference[] = []
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
     const unreadableUploads = new Map<string, { id: string; versionId?: string }>()
@@ -563,6 +565,7 @@ class AcpPromptContentOwner {
           !resolved.reference.pdfContextDocumentId
         ) {
           resolvedReferences.push(resolved.reference)
+          if (resolved.currentSessionVersion) currentSessionReferences.push(resolved.reference)
         }
         for (const block of resolved.blocks) {
           appendBlock(block, this.imageOverflowResourceLink(block, reference.name))
@@ -599,6 +602,7 @@ class AcpPromptContentOwner {
             turnInputs: {
               uploads: turnInputUploads,
               ...(input.historyUploads.length ? { currentUploads: currentTurnUploads } : {}),
+              ...(currentSessionReferences.length ? { currentSessionReferences } : {}),
               references: resolvedReferences
             }
           }
@@ -939,7 +943,11 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>
-  ): Promise<{ blocks: ContentBlock[]; reference: FileReference }> {
+  ): Promise<{
+    blocks: ContentBlock[]
+    reference: FileReference
+    currentSessionVersion?: boolean
+  }> {
     const resolvedReference = await this.options.fileReferenceResolver.resolve(
       {
         sessionId: input.appSessionId,
@@ -971,6 +979,7 @@ class AcpPromptContentOwner {
       }
       await resolvedReference.trustedLease.close()
       return {
+        currentSessionVersion: sourceSessionId === input.appSessionId,
         blocks: taskImageReference
           ? [taskImageReferenceBlock(name, sourceFileId, versionId)]
           : [
@@ -1059,7 +1068,10 @@ class AcpPromptContentOwner {
       throw error
     }
     await resolvedReference.trustedLease?.close()
-    return prepared
+    return {
+      ...prepared,
+      currentSessionVersion: !!versionId && !!sourceFileId && sourceSessionId === input.appSessionId
+    }
   }
 
   private async readPromptFileBytes(descriptor: ResolvedPromptFile): Promise<Buffer> {

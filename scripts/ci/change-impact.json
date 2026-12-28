@@ -620,6 +620,7 @@
         "e2e/message-tool-order.spec.ts",
         "e2e/preview-context-menu.spec.ts",
         "e2e/artifact-long-filenames.spec.ts",
+        "e2e/session-attachment-tools.spec.ts",
         "e2e/source-preview-storage.spec.ts",
         "e2e/reproducibility-preview.spec.ts",
         "e2e/skill-permission-card.spec.ts",

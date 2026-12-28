@@ -264,6 +264,9 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "Add to Science package attachments?": "Добавить во вложения научного пакета?",
+    "These files can be exported with the Session “{{title}}”.": "Эти файлы можно экспортировать вместе с сеансом «{{title}}».",
+    "Root folder": "Корневая папка",
     "Fetching models…": "Загрузка моделей…",
     "Could not fetch the model list.": "Не удалось получить список моделей.",
     "You can still add models manually.": "Вы по-прежнему можете добавлять модели вручную.",

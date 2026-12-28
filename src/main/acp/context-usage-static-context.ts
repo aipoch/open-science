@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { attachmentTools } from '../session-package/agent-attachment-tools'
 import { ARTIFACT_MCP_SERVER_NAME, writeArtifactFileToolDefinition } from '../artifacts/mcp-server'
 import { NOTEBOOK_MCP_SERVER_NAME, NOTEBOOK_RPC_TOOLS } from '../notebook/mcp-server'
 import {
@@ -70,7 +71,11 @@ const contextUsageMcpSections = (
   if (options.artifacts) {
     sections.push(
       serializeToolDefinitions(frameworkId, codexBridgeAliases, ARTIFACT_MCP_SERVER_NAME, [
-        { name: 'write_artifact_file', definition: writeArtifactFileToolDefinition }
+        { name: 'write_artifact_file', definition: writeArtifactFileToolDefinition },
+        ...Object.entries(attachmentTools).map(([name, definition]) => ({
+          name,
+          definition: { ...definition, inputSchema: definition.inputSchema.shape }
+        }))
       ])
     )
   }

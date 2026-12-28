@@ -35,6 +35,7 @@ import {
   getPackageIntroductionFormat,
   isPackageIntroductionFilename,
   type PackageNotePage,
+  packageAttachmentDraftFromIndex,
   packageAttachmentDraftNames,
   packageAttachmentCategoryPath,
   packageAttachmentIndexSchema,
@@ -141,6 +142,15 @@ async function writeEditedNote(
     await output.close()
   }
 }
+export type ApprovedAttachmentVersion = {
+  originalName: string
+  size: number
+  checksum: string
+  mimeType: string
+  categoryId: string | null
+  copyTo(destination: string): Promise<void>
+}
+
 export class PackageAttachmentStore {
   private readonly previewCache = new PackageAttachmentPreviewCache()
   private previewClosing = false
@@ -737,6 +747,32 @@ export class PackageAttachmentStore {
       }
     })
   }
+  // The host owns the source handles. Never register them as export or composer transfers.
+  async appendVersions(
+    identity: SessionPackageRequest,
+    index: PackageAttachmentIndex | null,
+    versions: ApprovedAttachmentVersion[],
+    assertActive: () => void,
+    signal?: AbortSignal
+  ): Promise<PackageAttachmentIndex> {
+    const draft = packageAttachmentDraftFromIndex(index)
+    const sources = new Map<string, ApprovedAttachmentVersion>()
+    for (const version of versions) {
+      const pendingId = randomUUID()
+      const { originalName, size, categoryId } = version
+      sources.set(pendingId, version)
+      draft.files.push({ pendingId, originalName, size, categoryId, canonicalName: originalName })
+    }
+    const append = {
+      sources,
+      assertActive,
+      result: undefined as PackageAttachmentIndex | undefined
+    }
+    await this.commitDraft(identity, '', draft, 'save', undefined, signal, append)
+    if (!append.result) throw new Error('Attachment publication was not confirmed.')
+    return append.result
+  }
+
   async commit(
     identity: SessionPackageRequest,
     operationId: string,
@@ -745,10 +781,26 @@ export class PackageAttachmentStore {
     prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>,
     signal?: AbortSignal
   ): Promise<PreparedAttachmentExport | undefined> {
+    return this.commitDraft(identity, operationId, draft, mode, prepared, signal)
+  }
+
+  private async commitDraft(
+    identity: SessionPackageRequest,
+    operationId: string,
+    draft: PackageAttachmentDraft,
+    mode: 'save' | 'lock-for-export' | 'stage-format-change' = 'save',
+    prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>,
+    signal?: AbortSignal,
+    append?: {
+      sources: Map<string, ApprovedAttachmentVersion>
+      assertActive(): void
+      result?: PackageAttachmentIndex
+    }
+  ): Promise<PreparedAttachmentExport | undefined> {
     const dir = this.directory(identity)
     return this.serial(dir, async () => {
       signal?.throwIfAborted()
-      if (this.preparedExports.has(dir))
+      if (this.preparedExports.has(dir) || (append && this.exports.has(dir)))
         throw new Error('This session is being exported. Try again when it finishes.')
       const stored = (await this.readCurrentIndex(identity, dir, true)) ?? undefined
       const old = stored && filterInactivePackageIntroduction(stored)
@@ -806,7 +858,9 @@ export class PackageAttachmentStore {
           draft.files.map(async (row) => {
             const upload =
               !row.deleted && row.pendingId
-                ? await pendingPackageAttachment(operationId, row.pendingId)
+                ? append
+                  ? append.sources.get(row.pendingId)
+                  : await pendingPackageAttachment(operationId, row.pendingId)
                 : undefined
             return { ...row, originalName: upload?.originalName ?? row.originalName, upload }
           })
@@ -847,7 +901,8 @@ export class PackageAttachmentStore {
             throw new Error('Invalid package attachment replacement.')
           const id = existing?.id ?? `att_${randomUUID()}`
           const staged = join(incoming, id)
-          await linkOrCopyPackageAttachment(upload.path, staged)
+          if ('copyTo' in upload) await upload.copyTo(staged)
+          else await linkOrCopyPackageAttachment(upload.path, staged)
           await defaultFileDurability.syncFile(staged)
           const sha256 = await fileChecksum(staged, signal)
           if (sha256 !== upload.checksum) throw new Error('Pending package attachment changed.')
@@ -1106,7 +1161,9 @@ export class PackageAttachmentStore {
               discard: () => finish(false)
             }
           }
+          append?.assertActive()
           await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))
+          if (append) append.result = filterInactivePackageIntroduction(index)
         }
       } finally {
         if (!this.preparedExports.has(dir)) {

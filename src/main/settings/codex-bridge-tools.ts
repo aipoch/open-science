@@ -45,6 +45,7 @@ import {
 import { requestSkillImportToolSchema } from '../skills/mcp-server'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
 import { IMAGE_MCP_SERVER_NAME, imageMcpToolDefinitions } from '../image-model/mcp-server'
+import { attachmentTools } from '../session-package/agent-attachment-tools'
 import { ARTIFACT_MCP_SERVER_NAME, writeArtifactFileToolSchema } from '../artifacts/mcp-server'
 import { proposePptxOperationsInput, readPptxOutlineInput } from '../pptx-edit/agent-tools'
 import {
@@ -283,6 +284,9 @@ const ARTIFACT_TOOLS: ResponsesNamespacedTool[] = [
     'write_artifact_file',
     'Attach a generated image, chart, report, data export, or archive to the current Open-Science response. Pass source {kind:"localPath", path} for a saved file or {kind:"inline", content} for small text; a localPath file must already exist.',
     z.object(writeArtifactFileToolSchema)
+  ),
+  ...Object.entries(attachmentTools).map(([name, definition]) =>
+    tool(ARTIFACT_MCP_SERVER_NAME, name, definition.description, definition.inputSchema)
   )
 ]
 

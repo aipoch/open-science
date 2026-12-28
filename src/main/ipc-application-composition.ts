@@ -114,6 +114,7 @@ import {
 } from './session-persistence/flush-protocol'
 import type { SettingsDocumentStore } from './settings/document-store'
 import type { WindowSettingsCapabilities } from './settings/service-capabilities'
+import { createSessionAttachmentHandler } from './session-package/agent-attachments'
 import { detectActiveSessions } from './storage/detect-active'
 import {
   isMigrationInProgress,
@@ -654,6 +655,53 @@ export const createApplicationModules = async (
     mainEntryPath
   })
   const notebookBridge = await composeNotebookBridge({
+    sessionAttachments: createSessionAttachmentHandler({
+      store: sessionPackages.sessionPackageService.packageAttachments,
+      catalog: sessionAuthority.projectFilesRepository,
+      versions: uploadStorage.managedFileVersionService,
+      session: async ({ projectId, sessionId }) => {
+        const session =
+          await sessionAuthority.sessionPersistenceCoordinator.findSessionForContinuation(
+            projectId,
+            sessionId
+          )
+        const project = await sessionPackages.projectRepository.get(projectId)
+        if (
+          !project ||
+          project.archivedAt !== undefined ||
+          !session ||
+          session.projectId !== projectId ||
+          session.archivedAt !== undefined ||
+          session.packageOrigin
+        )
+          throw new Error('Session unavailable.')
+        return session.title
+      },
+      approve: async (sessionId, attachmentReview, signal) => {
+        const selection = await runtimeRef.current?.requestAppPermission({
+          sessionId,
+          attachmentReview,
+          signal,
+          title: 'Add to Science package attachments',
+          rawInput: null,
+          options: [
+            { optionId: 'add', kind: 'allow_once', name: 'Add', scope: 'once' },
+            { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' }
+          ]
+        })
+        return selection === 'add'
+      },
+      write: ({ projectId, sessionId }, operation) =>
+        withDataRootWrite(() =>
+          projectLifecycle.archiveCoordinator.withSessionAvailable(projectId, sessionId, operation)
+        ),
+      changed: (projectId) =>
+        applicationEvents.publish('project-files:changed', {
+          projectId,
+          sources: [],
+          kind: 'upsert'
+        })
+    }),
     restrictedInferencePool,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -709,8 +757,8 @@ export const createApplicationModules = async (
     publishScheduleChange
   )
   const agentRuntime = await composeAgentRuntime({
-    readForkAttachments: (scope) =>
-      sessionPackages.sessionPackageService.packageAttachments.readForkIndex(scope),
+    readSessionAttachments: (scope) =>
+      sessionPackages.sessionPackageService.packageAttachments.read(scope),
     schedules: new ScheduleMcp(schedules),
     sandboxNetworkApprovalOwner: sessionProjection.sandboxNetworkApprovalOwner,
     ...settingsBootstrap,

@@ -58,6 +58,7 @@ const imageWriteOperationId = (invocationId: string): string =>
   `image-${createHash('sha256').update(invocationId).digest('hex')}`
 
 export async function composeNotebookBridge({
+  sessionAttachments,
   wslSetupSessions,
   wslSetup,
   settingsService,
@@ -92,6 +93,7 @@ export async function composeNotebookBridge({
   modules,
   composition
 }: {
+  sessionAttachments: import('../session-package/agent-attachments').SessionAttachmentHandler
   wslSetupSessions: WslSetupSessionOwner
   wslSetup: WslSetupOwner
   settingsService: SettingsService
@@ -311,6 +313,7 @@ export async function composeNotebookBridge({
         return runtime.requestUserInput(request)
       },
       artifactProvenance: {
+        sessionAttachments,
         saveVersion: (request, sourceScope, signal, onMetadataBytes) =>
           artifactProvenanceRepository.saveVersion(request, sourceScope, signal, onMetadataBytes),
         reserveWrite: (request) => artifactProvenanceRepository.reserveWrite(request),

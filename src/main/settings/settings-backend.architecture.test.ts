@@ -636,6 +636,8 @@ describe('Settings backend ownership architecture', () => {
 
   it('locks the complete Notebook local-RPC capability inventory', () => {
     expect(stringSetValues(settingsPaths.notebookLocalRpcServer, 'ARTIFACT_RPC_METHODS')).toEqual([
+      'list_session_attachments',
+      'add_session_attachment',
       'artifactSaveVersion',
       'imageGenerate',
       'artifactReserveWrite',

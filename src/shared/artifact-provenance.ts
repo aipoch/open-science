@@ -141,6 +141,8 @@ export type ReplayArtifactVersionRequest = {
 }
 
 export type ArtifactRpcMethod =
+  | 'list_session_attachments'
+  | 'add_session_attachment'
   | 'artifactSaveVersion'
   | 'imageGenerate'
   | 'artifactReserveWrite'

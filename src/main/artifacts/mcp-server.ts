@@ -1,3 +1,4 @@
+import { attachmentTools, type AttachmentMethod } from '../session-package/agent-attachment-tools'
 import { nodeRuntimeEnvironmentEntries } from '../node-process-host'
 import type { McpServerStdio } from '@agentclientprotocol/sdk'
 import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -30,6 +31,7 @@ const ARTIFACT_MCP_SERVER_NAME = 'open-science-artifacts'
 type ArtifactMcpEnvironment = ProjectIdScope & {
   storageRoot: string
   sessionId: string
+  sessionAttachments?: boolean
   currentRunFile: string
   allowedImportRoots: string[]
   rpcEndpoint?: string
@@ -491,6 +493,49 @@ const createArtifactMcpServer = (
     }
   )
 
+  if (environment.sessionAttachments) {
+    const callAttachment =
+      (name: AttachmentMethod) => async (input: unknown, extra: { signal: AbortSignal }) => {
+        const { rpcCapabilityToken, artifactRunId } = await readArtifactWriteContext(
+          environment
+        ).catch(() => {
+          throw new Error('No active Session attachment capability.')
+        })
+        if (!environment.rpcEndpoint || !rpcCapabilityToken)
+          throw new Error('No active Session attachment capability.')
+        const response = await fetchLocalRpc(
+          { endpoint: environment.rpcEndpoint, socketPath: environment.rpcSocketPath },
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${rpcCapabilityToken}`,
+              'content-type': 'application/json'
+            },
+            body: JSON.stringify({ method: name, params: { artifactRunId, input } }),
+            signal: extra.signal
+          },
+          'Session attachment RPC'
+        ).catch(() => {
+          throw new Error('Attachment result unavailable. Check the list before retrying.')
+        })
+        const payload = (await response.json()) as ArtifactRpcResponse<unknown>
+        if (!response.ok || payload.error || !payload.result)
+          throw new Error(
+            payload.error ?? 'Attachment result unavailable. Check the list before retrying.'
+          )
+        return { content: [{ type: 'text' as const, text: JSON.stringify(payload.result) }] }
+      }
+    server.registerTool(
+      'list_session_attachments',
+      attachmentTools.list_session_attachments,
+      callAttachment('list_session_attachments')
+    )
+    server.registerTool(
+      'add_session_attachment',
+      attachmentTools.add_session_attachment,
+      callAttachment('add_session_attachment')
+    )
+  }
   return server
 }
 
@@ -503,6 +548,9 @@ const createArtifactMcpServerConfig = (request: ArtifactMcpServerConfigRequest):
     args: [request.entryPath, ARTIFACT_MCP_SERVER_ARG],
     env: [
       ...nodeRuntimeEnvironmentEntries(),
+      ...(request.sessionAttachments
+        ? [{ name: 'OPEN_SCIENCE_SESSION_ATTACHMENTS', value: '1' }]
+        : []),
       { name: 'OPEN_SCIENCE_ARTIFACT_STORAGE_ROOT', value: request.storageRoot },
       { name: 'OPEN_SCIENCE_ARTIFACT_PROJECT_ID', value: projectId },
       { name: 'OPEN_SCIENCE_ARTIFACT_SESSION_ID', value: request.sessionId },
@@ -549,6 +597,7 @@ const createArtifactMcpEnvironmentFromProcess = (
   }
   const projectId = resolveProjectId({ projectId: currentProjectId ?? legacyProjectId })
   return {
+    ...(env.OPEN_SCIENCE_SESSION_ATTACHMENTS === '1' ? { sessionAttachments: true } : {}),
     storageRoot: requireEnvironmentVariable(env, 'OPEN_SCIENCE_ARTIFACT_STORAGE_ROOT'),
     projectId,
     sessionId: requireEnvironmentVariable(env, 'OPEN_SCIENCE_ARTIFACT_SESSION_ID'),

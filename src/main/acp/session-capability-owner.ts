@@ -2047,7 +2047,8 @@ export class AcpSessionCapabilityOwner {
           createArtifactMcpServerConfig({
             command: this.options.artifacts.mcpCommand ?? process.execPath,
             entryPath: this.options.artifacts.mcpEntryPath,
-            ...environment
+            ...environment,
+            sessionAttachments: request.policy.role === 'primary' && !request.delegate
           })
         )
       }
@@ -2155,7 +2156,10 @@ export class AcpSessionCapabilityOwner {
         request.delegate
       )
       if (environment && this.canPublishHttpRoute(request)) {
-        host.registerArtifact(request.routingIds.artifact, environment)
+        host.registerArtifact(request.routingIds.artifact, {
+          ...environment,
+          sessionAttachments: request.policy.role === 'primary' && !request.delegate
+        })
         servers.push({
           type: 'http',
           name: ARTIFACT_MCP_SERVER_NAME,

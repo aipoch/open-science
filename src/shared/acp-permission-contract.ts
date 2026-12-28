@@ -12,7 +12,20 @@ export type AcpPermissionOption = {
   scope?: AcpPermissionScope
 }
 
+export type SessionAttachmentReview = {
+  sessionTitle: string
+  files: Array<{
+    name: string
+    kind: 'artifact' | 'upload'
+    version: number
+    size: number
+    folders: string[]
+    existing: boolean
+  }>
+}
+
 export type AcpPermissionRequest = {
+  attachmentReview?: SessionAttachmentReview
   requestId: string
   sessionId: string
   toolCallId: string

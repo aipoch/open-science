@@ -954,7 +954,8 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.artifacts.open).toHaveBeenCalledWith(
       's1',
       expect.any(String),
-      admittedProvenance
+      admittedProvenance,
+      false
     )
     expect(activeInteractionProvenance).toEqual(admittedProvenance)
   })
@@ -1427,9 +1428,14 @@ describe('AcpPromptTurnWorkflow', () => {
       stopReason: 'cancelled'
     })
 
-    expect(harness.artifacts.open).toHaveBeenCalledWith('s1', expect.any(String), {
-      promptMessageId: 'message-1'
-    })
+    expect(harness.artifacts.open).toHaveBeenCalledWith(
+      's1',
+      expect.any(String),
+      {
+        promptMessageId: 'message-1'
+      },
+      false
+    )
     expect(harness.preparation).not.toHaveBeenCalled()
     expect(harness.executor).not.toHaveBeenCalled()
     const [handles, outcome] = harness.finalizer.mock.calls[0]

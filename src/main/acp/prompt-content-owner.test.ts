@@ -1469,6 +1469,7 @@ describe('AcpPromptContentOwner', () => {
       imageReferencesOnly: true
     })
 
+    expect(result.turnInputs?.currentSessionReferences).toEqual([reference])
     expect(result.turnInputs?.references).toEqual([reference])
     expect(result.content).toEqual([
       { type: 'text', text: 'Change the region to blue' },
@@ -1505,6 +1506,7 @@ describe('AcpPromptContentOwner', () => {
             name: 'head.csv',
             mimeType: 'text/csv',
             allowSkillImportReference: false,
+            sourceSessionId: 'other-session',
             sourceFileId: 'artifact-file',
             versionId: 'artifact-version-2',
             checksum: '2'.repeat(64)
@@ -1533,6 +1535,7 @@ describe('AcpPromptContentOwner', () => {
       skillImportEnabled: false
     })
 
+    expect(result.turnInputs?.currentSessionReferences).toBeUndefined()
     expect(result.turnInputs?.references).toEqual([
       {
         id: 'stale-row',

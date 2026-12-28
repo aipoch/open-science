@@ -1545,6 +1545,49 @@ describe('ACP permission broker', () => {
     await expect(declined).resolves.toBe(false)
   })
 
+  it.each(['ask', 'auto', 'full'] as const)(
+    'requires a human one-time attachment decision under %s',
+    async (profile) => {
+      const broker = new AcpPermissionBroker(() => {})
+      await broker.applyPermissionProfile('session', {
+        selectedProfile: profile,
+        effectiveProfile: profile,
+        availableModeIds: [],
+        fullAccessAvailable: true,
+        autoReviewStrategy: 'conservative'
+      })
+      const decision = broker.requestAppPermission({
+        sessionId: 'session',
+        title: 'Attachments',
+        rawInput: null,
+        attachmentReview: {
+          sessionTitle: 'Lab',
+          files: [
+            {
+              name: 'report.pdf',
+              kind: 'artifact',
+              version: 1,
+              size: 5,
+              folders: [],
+              existing: false
+            }
+          ]
+        },
+        options: [
+          { optionId: 'add', kind: 'allow_once', scope: 'once', name: 'Add' },
+          { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' }
+        ]
+      })
+      const [pending] = broker.getPendingRequests()
+      expect(pending.attachmentReview?.sessionTitle).toBe('Lab')
+      expect(broker.getTaskPermissions('session', 'prompt')).toEqual([])
+      const response = { requestId: pending.requestId, optionId: 'add' }
+      await expect(broker.respond(response)).resolves.toBe(true)
+      await expect(decision).resolves.toBe('add')
+      await expect(broker.respond(response)).resolves.toBe(false)
+    }
+  )
+
   it('returns custom app-owned decisions and cancels them with their command lifecycle', async () => {
     const emitted: EmittedPermissionRequest[] = []
     const broker = new AcpPermissionBroker((request) => emitted.push(request))

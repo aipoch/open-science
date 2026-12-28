@@ -263,6 +263,9 @@
     "Wait for the application handoff to finish before transferring research.": "Espere a que finalice la transferencia de la aplicación antes de transferir datos de investigación."
   },
   "renderer": {
+    "Add to Science package attachments?": "¿Añadir a los archivos adjuntos del paquete de investigación?",
+    "These files can be exported with the Session “{{title}}”.": "Estos archivos se pueden exportar con la sesión «{{title}}».",
+    "Root folder": "Carpeta raíz",
     "Fetching models…": "Obteniendo modelos…",
     "Could not fetch the model list.": "No se pudo obtener la lista de modelos.",
     "You can still add models manually.": "Puede seguir añadiendo modelos manualmente.",

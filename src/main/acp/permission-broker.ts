@@ -114,6 +114,7 @@ type TaskPermissionDecision = Readonly<{
 }>
 
 type AppPermissionRequest = Readonly<{
+  attachmentReview?: AcpPermissionRequest['attachmentReview']
   onNetworkAddressesApproved?: (addresses: readonly string[]) => void
   requestId?: string
   durable?: true
@@ -1284,6 +1285,7 @@ class AcpPermissionBroker {
       ...(input.durable ? { durable: true } : {}),
       requestId,
       sessionId: input.sessionId,
+      ...(input.attachmentReview ? { attachmentReview: input.attachmentReview } : {}),
       toolCallId: `app-approval:${requestId}`,
       title: input.title,
       appOwned: true,

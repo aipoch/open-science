@@ -1,3 +1,4 @@
+import { canUseSessionAttachments } from './session-reference-prompt'
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
@@ -210,7 +211,8 @@ type AcpPromptTurnArtifacts = Readonly<{
   open: (
     sessionId: string,
     executionId: string,
-    provenance: AcpPromptRequest['provenanceContext']
+    provenance: AcpPromptRequest['provenanceContext'],
+    sessionAttachments: boolean
   ) => Promise<ArtifactTurnHandle | undefined>
   promptMessageIdFor: (artifact: ArtifactTurnHandle | undefined) => string | undefined
   publish: (
@@ -839,7 +841,16 @@ class AcpPromptTurnWorkflow {
       teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
     }
     const execute = async (): Promise<ProviderPromptOutcome> => {
-      artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
+      const sessionAttachments =
+        turn.mode.kind === 'user' &&
+        turn.mode.runtimeReviewOwner !== 'task' &&
+        canUseSessionAttachments(request, env.role?.())
+      artifact = await artifacts.open(
+        sessionId,
+        turnToken,
+        request.provenanceContext,
+        sessionAttachments
+      )
       if ((await this.checkpoint(interaction)) === 'cancelled') {
         return Object.freeze({ kind: 'not-dispatched' })
       }
@@ -1072,7 +1083,8 @@ class AcpPromptTurnWorkflow {
               artifact = await artifacts.open(
                 sessionId,
                 turnToken,
-                request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined)
+                request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined),
+                sessionAttachments
               )
             }
             await env.beforePromptDispatch?.({

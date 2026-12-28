@@ -523,6 +523,24 @@ describe('permission policy', () => {
     ).toBeUndefined()
   })
 
+  it.each(['list_session_attachments', 'add_session_attachment'])(
+    'admits %s only on the app server for host-side processing',
+    (name) => {
+      const ctx = {
+        profile: 'ask' as const,
+        mcpServerNames: ['open-science-artifacts', 'external']
+      }
+      for (const server of ctx.mcpServerNames) {
+        const req = createPermissionRequest('other', undefined, {
+          providerToolName: 'mcp__' + server + '__' + name
+        })
+        expect(resolveAutomaticPermission(req, ctx)).toBe(
+          server === 'external' ? undefined : 'allow'
+        )
+      }
+    }
+  )
+
   it('auto-approves only the server-qualified Artifact save capability without prompting', () => {
     for (const providerToolName of [
       'mcp__open-science-artifacts__write_artifact_file',
