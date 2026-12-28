@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..2ab3c41 100644
+index 02d3607..f64c08f 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,37 @@ const seriesDashArray = (series) => {
@@ -377,7 +377,7 @@ index 02d3607..2ab3c41 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +235,247 @@ const createPlot = (chart) => {
+@@ -189,26 +235,251 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -514,7 +514,10 @@ index 02d3607..2ab3c41 100644
 +    const maximumFractionDigits = (fractionPattern.match(/[0#?]/g) || []).length;
 +    let rendered;
 +    if (exponential) {
-+        rendered = Math.abs(scaledValue).toExponential(exponential[2].length).replace('e', exponential[1] === '-' ? 'E-' : 'E+');
++        const exponentialValue = Math.abs(scaledValue).toExponential(exponential[2].length);
++        const [mantissa, exponentValue] = exponentialValue.split('e');
++        const exponentDigits = exponentValue.replace(/^[+-]/, '').padStart(exponential[2].length, '0');
++        rendered = `${mantissa}${exponential[1] === '-' ? 'E-' : 'E+'}${exponentDigits}`;
 +    }
 +    else {
 +        rendered = new Intl.NumberFormat('en-US', {
@@ -524,10 +527,11 @@ index 02d3607..2ab3c41 100644
 +            maximumFractionDigits
 +        }).format(Math.abs(scaledValue));
 +    }
-+    const firstPlaceholder = format.search(/[0#?]/);
-+    const lastPlaceholder = Math.max(...Array.from(format).map((character, index) => /[0#?]/.test(character) ? index : -1));
-+    const prefix = firstPlaceholder >= 0 ? format.slice(0, firstPlaceholder) : '';
-+    const suffix = lastPlaceholder >= 0 ? format.slice(lastPlaceholder + 1) : '';
++    const formatWithoutExponent = exponential ? format.replace(exponential[0], '') : format;
++    const firstPlaceholder = formatWithoutExponent.search(/[0#?]/);
++    const lastPlaceholder = Math.max(...Array.from(formatWithoutExponent).map((character, index) => /[0#?]/.test(character) ? index : -1));
++    const prefix = firstPlaceholder >= 0 ? formatWithoutExponent.slice(0, firstPlaceholder) : '';
++    const suffix = lastPlaceholder >= 0 ? formatWithoutExponent.slice(lastPlaceholder + 1) : '';
 +    const negativePrefix = value < 0 && !prefix.includes('-') && !/[()]/.test(prefix + suffix) ? '-' : '';
 +    return `${negativePrefix}${prefix}${rendered}${suffix}`;
 +};
@@ -635,7 +639,7 @@ index 02d3607..2ab3c41 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -219,7 +486,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +490,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -644,7 +648,7 @@ index 02d3607..2ab3c41 100644
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +502,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +506,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -851,7 +855,7 @@ index 02d3607..2ab3c41 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +633,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +637,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1026,7 +1030,7 @@ index 02d3607..2ab3c41 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +822,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +826,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1043,7 +1047,7 @@ index 02d3607..2ab3c41 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +841,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +845,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1061,7 +1065,7 @@ index 02d3607..2ab3c41 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +860,40 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +864,40 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1107,7 +1111,7 @@ index 02d3607..2ab3c41 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +920,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +924,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1120,7 +1124,7 @@ index 02d3607..2ab3c41 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +958,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +962,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
@@ -1333,7 +1337,7 @@ index e9f2179..fb0e356 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..8240809 100644
+index 7798a11..c10cf0f 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -81,6 +81,12 @@ const textContent = (element) => {
@@ -1400,7 +1404,7 @@ index 7798a11..8240809 100644
 +        if (resolvedValues !== null && plotVisibleOnly) {
 +            return resolvedValues;
 +        }
-+        if (resolvedValues !== null && resolvedValues.length && (formatted || resolvedValues.some((value) => value !== ''))) {
++        if (resolvedValues !== null && resolvedValues.some((value) => value !== '')) {
 +            return resolvedValues;
 +        }
 +    }

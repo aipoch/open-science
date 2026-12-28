@@ -469,6 +469,23 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(hiddenFalseCharts.Data?.[0]?.series[0]?.values).toEqual([1, 2, 3])
 
+    const emptyWorkbookZip = await JSZip.loadAsync(bytes)
+    const emptyComboXml = await emptyWorkbookZip.file('xl/charts/chart1.xml')!.async('text')
+    emptyWorkbookZip.file(
+      'xl/charts/chart1.xml',
+      emptyComboXml.replace('<c:plotVisOnly val="1"/>', '<c:plotVisOnly val="false"/>')
+    )
+    const emptyWorkbookCharts = await parseSpreadsheetCharts(
+      await emptyWorkbookZip.generateAsync({ type: 'arraybuffer' }),
+      { SheetNames: ['Data'], Sheets: { Data: { '!data': [[], [], [], []] } } } as never
+    )
+    expect(emptyWorkbookCharts.Data?.[0]?.series[0]?.values).toEqual([1, 2, 3])
+    expect(emptyWorkbookCharts.Data?.[0]?.series[0]?.categories).toEqual([
+      '46000',
+      '46001',
+      '46002'
+    ])
+
     const hiddenAllWorkbook = {
       ...workbook,
       Sheets: {
@@ -766,6 +783,24 @@ describe('spreadsheet chart fidelity', () => {
       series: [{ name: 'Rate', categories: ['A', 'B'], values: [0.25, 0.75] }]
     })
     expect(chart.textContent).toContain('20.00%')
+
+    const scientific = renderSpreadsheetChart(document, {
+      id: 'scientific-axis',
+      type: 'line',
+      valueAxisFormatCode: '0.00E+00',
+      valueAxisMin: 0,
+      valueAxisMax: 1,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Scientific', categories: ['A'], values: [1] }]
+    })
+    expect(scientific.textContent).toContain('1.00E+00')
+    expect(scientific.textContent).not.toContain('E+00E+00')
   })
 
   it('applies Excel value and category axis format codes', () => {
