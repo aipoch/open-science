@@ -49,8 +49,8 @@ const NOTEBOOK_TOOL_REJECTION_GUIDANCE = 'After refusal, wait for a new user mes
 // guidance concise; the prompt and complete MCP schema share the tested static context budget.
 const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '<open_science_notebook_instructions>',
-  'Never solicit secrets in chat, hardcode or print them. Foreground requiredEnvVars: needed grants only.',
   'Guidance only applies when using open-science-notebook tools.',
+  'Never solicit secrets in chat, hardcode or print them. Foreground requiredEnvVars: needed grants only.',
   'For materially different interpretations, use app-owned `ask_user_question` first; do not inspect or use other tools first. Send all 1-3 known questions in one call. Infer reversible details.',
   'Notebook preview is for code/results; keep explanations and diagnosis in chat.',
   'One `notebook_execute` per Python/R cell; reuse `cellId`. Idle/capacity reclamation loses variables; persist data. Repeat kernelSkillIds for dependent cells; call Skills directly, never import. Connectors use `repl_execute`; respect `host.capabilities()`.',

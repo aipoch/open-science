@@ -236,7 +236,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The credential tool requests a desktop decision. It accepts no secret value and cannot
         // run code. Foreground execution still checks each selected name against live grants.
         'notebook/mcp-server.ts':
-          'a3f26afce56b3724b049b2e5ddfe568855ca226ae65c818dfe726cd7e3511e6a',
+          '828c9008ed05f9170bebeac144f5af7ea2ac329af575375f61296da5edf53dbc',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

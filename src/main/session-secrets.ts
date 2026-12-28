@@ -1,7 +1,8 @@
-import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createLogger } from '@aipoch/diagnostics/node'
+import { z } from 'zod'
 import {
   isSecureStorageAvailable,
   protectedSafeStorage,
@@ -13,6 +14,8 @@ import type {
   PendingSecret,
   SessionSecretScope
 } from '../shared/session-secrets'
+
+const log = createLogger('session-secrets')
 
 type Scope = SessionSecretScope
 type Grant = SecretRequest & { storageMode: 'persisted' | 'memory-only'; ciphertextBase64?: string }
@@ -103,7 +106,7 @@ export class SessionSecretVault {
         // Preserve the original file and never use a partially loaded grant set.
         this.grants.clear()
         this.storageReadable = false
-        console.warn('Session credential store unreadable. Using memory-only storage.')
+        log.warn('Session credential store unreadable. Using memory-only storage.')
       }
     }
   }
