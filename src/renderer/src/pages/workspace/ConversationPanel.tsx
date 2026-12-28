@@ -395,6 +395,7 @@ type ConversationPanelView = {
   sendPreparing?: boolean
   persistenceBlocked?: boolean
   persistenceIssue?: SessionWriteIssue
+  actionErrorOccurredAt?: number
   actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
@@ -1337,7 +1338,11 @@ const ConversationPanel = ({
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
-        occurredAt: operationDiagnostic?.occurredAt
+        occurredAt:
+          view.actionErrorOccurredAt ??
+          (actionError === composerError
+            ? composer.view.errorOccurredAt
+            : operationDiagnostic?.occurredAt)
       },
       {
         id: attachmentNotice ? 'attachment' : 'composer',
@@ -1348,6 +1353,7 @@ const ConversationPanel = ({
             ? composerError
             : undefined,
         failure: attachmentNotice ? { category: 'internal', diagnostics: {} } : composerFailure,
+        occurredAt: composer.view.errorOccurredAt,
         detail: composerErrorDetail
       },
       {

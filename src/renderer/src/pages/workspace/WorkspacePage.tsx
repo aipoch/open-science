@@ -190,6 +190,7 @@ type WorkspacePageProps = {
 type ManualReviewRequestState = Readonly<{
   pending: boolean
   error: string | null
+  errorOccurredAt?: number
 }>
 
 const newConversationDraftKeyFor = (projectId: string): string => `new:${projectId}`
@@ -1321,6 +1322,7 @@ const WorkspaceConversationOwner = ({
     activeSession.runtimeContext?.permission?.state === 'pending'
       ? (activeSession.error ?? activeSessionOperationError)
       : null
+  // ConversationPanel keeps the composer notice separately and orders it against the export by time.
   const visibleActionError =
     activeManualReviewRequest?.error ??
     sessionController.view.exportError ??
@@ -1840,9 +1842,10 @@ const WorkspaceConversationOwner = ({
         error = t('Review could not start. Try again.')
       } finally {
         manualReviewPendingSessionIdsRef.current.delete(sessionId)
+        const errorOccurredAt = error ? Date.now() : undefined
         setManualReviewRequests((current) => {
           if (error) {
-            return { ...current, [sessionId]: { pending: false, error } }
+            return { ...current, [sessionId]: { pending: false, error, errorOccurredAt } }
           }
           const next = { ...current }
           delete next[sessionId]
@@ -2171,6 +2174,9 @@ const WorkspaceConversationOwner = ({
           persistenceBlocked: persistenceBlockedSessionIds.includes(activeSession?.id ?? ''),
           persistenceIssue,
           actionError: visibleActionError,
+          actionErrorOccurredAt:
+            activeManualReviewRequest?.errorOccurredAt ??
+            sessionController.view.exportErrorOccurredAt,
           actionErrorCode:
             !activeSession && visibleActionError === actionError
               ? runtime.actionErrorCode
