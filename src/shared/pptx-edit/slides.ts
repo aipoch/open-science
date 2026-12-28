@@ -68,7 +68,10 @@ export const deleteSlide = (ctx: EditContext, op: Op<'deleteSlide'>): void => {
   removePart(ctx, slide.part)
 }
 
-const serialize = (doc: Document): string => new XMLSerializer().serializeToString(doc)
+type XmlNode = Parameters<InstanceType<typeof XMLSerializer>['serializeToString']>[0]
+
+const serialize = (doc: Document): string =>
+  new XMLSerializer().serializeToString(doc as unknown as XmlNode)
 
 const baseName = (part: string): string => part.slice(part.lastIndexOf('/') + 1)
 
