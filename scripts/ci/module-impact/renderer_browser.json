@@ -4,7 +4,6 @@
     "src/renderer/src/pages/workspace/previews/BrowserNavigation.tsx",
     "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
     "src/renderer/src/pages/workspace/previews/HostedBrowser.tsx",
-    "src/renderer/src/pages/workspace/previews/SourceWebview.tsx",
     "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
     "src/renderer/src/pages/workspace/previews/browser-maintenance.ts",
     "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx",
@@ -14,7 +13,6 @@
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/BrowserSurface.tsx",
-    "src/renderer/src/pages/workspace/previews/SourceWebview.tsx",
     "src/renderer/src/pages/workspace/previews/browser-file-context.ts",
     "src/renderer/src/pages/workspace/previews/browser-maintenance.ts"
   ],
