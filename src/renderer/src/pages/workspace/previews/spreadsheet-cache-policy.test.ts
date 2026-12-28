@@ -486,12 +486,13 @@ describe('spreadsheet chart fidelity', () => {
       '46002'
     ])
 
+    const workbookData = workbook.Sheets.Data as Record<string, unknown>
     const hiddenAllWorkbook = {
       ...workbook,
       Sheets: {
         ...workbook.Sheets,
         Data: {
-          ...workbook.Sheets.Data,
+          ...workbookData,
           '!rows': Array.from({ length: 4 }, () => ({ hidden: true }))
         }
       }
