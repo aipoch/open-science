@@ -254,8 +254,7 @@ const sameBrowserTarget = (a: BrowserDocument, b: BrowserDocument): boolean =>
 const browserForItem = (item: PreviewItem, previous?: BrowserTab): BrowserTab | undefined => {
   const entry = browserDocumentForItem(item)
   if (!entry) return
-  if (!previous || !sameBrowserTarget(previous.entry, entry))
-    return createBrowserTab(item.id, entry)
+  if (!previous || !sameBrowserTarget(previous.entry, entry)) return createBrowserTab(entry)
   return previous
 }
 

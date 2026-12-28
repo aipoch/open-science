@@ -1,3 +1,4 @@
+import { useShallow } from 'zustand/react/shallow'
 import { checkApplicationLinks } from '../workspace/previews/browser-links'
 import { useCallback, useState, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -52,7 +53,7 @@ import type { BrowserDataResult, BrowserDataRequest } from '../../../../shared/b
 import { openPlace, type BrowserPlace } from '../workspace/previews/browser-places'
 import {
   useDownloadSyncFailed,
-  subscribeBrowserLibrary,
+  useBrowserLibrary,
   readBrowserLibrary,
   updateBrowserLibrary,
   type BrowserLibrary,
@@ -66,12 +67,14 @@ import {
 } from '../workspace/previews/browser-maintenance'
 
 const PAGE_SIZE = 20
+const noPlaces: BrowserPlace[] = []
 
 type Tab = 'preferences' | 'history' | 'bookmarks' | 'sites' | 'applications'
 type Target = { id: string; app: boolean; pages: BrowserPlace[] }
 type Action = {
   kind: 'clear' | 'cache' | 'cookies' | 'history'
   targets: Target[]
+  tabs?: string[][]
 }
 const targetInput = (target: Target): { app: string } | { site: string } =>
   target.app ? { app: target.id } : { site: target.id }
@@ -251,7 +254,19 @@ export default function BrowserPanel(): React.JSX.Element {
     !target ? 'preferences' : target.startsWith('http') ? 'sites' : 'applications'
   )
   const downloadFailed = useDownloadSyncFailed()
-  const [lib, setLib] = useState(readBrowserLibrary)
+  const lib = useBrowserLibrary(
+    useShallow((state: BrowserLibrary) => ({
+      linkTarget: state.linkTarget,
+      zoom: state.zoom,
+      download: state.download,
+      restore: state.restore,
+      history: tab === 'history' ? state.history : noPlaces,
+      closed: tab === 'history' ? state.closed : noPlaces,
+      bookmarks: tab === 'bookmarks' ? state.bookmarks : noPlaces,
+      applications: tab === 'applications' ? state.applications : noPlaces,
+      sites: tab === 'sites' ? state.sites : noPlaces
+    }))
+  )
   const [query, search] = useState('')
   const [page, setPage] = useState(0)
   const [selected, select] = useState<string[]>([])
@@ -312,25 +327,22 @@ export default function BrowserPanel(): React.JSX.Element {
   )
   useEffect(() => {
     sessionStorage.removeItem('browser-settings-target')
-    const stop = subscribeBrowserLibrary(setLib)
-    const unsubscribe = subscribeMaintenance((id) => {
+    return subscribeMaintenance((id) => {
       if (id === 'refresh') refresh((v) => v + 1)
     })
-    return () => {
-      stop()
-      unsubscribe()
-    }
   }, [])
   // A history write also recreates the site list. Only inspect new targets
   // until the user explicitly refreshes or a maintenance operation completes.
   const inspected = useRef(new Set<string>())
+  // A hosted profile can service only one maintenance request at a time.
+  const inspection = useRef(Promise.resolve())
   useEffect(() => {
     inspected.current.clear()
   }, [tab, revision])
   useEffect(() => {
-    if (!visibleTargets || busy) return
+    if (!visibleTargets || busy || action) return
     let stopped = false
-    void (async () => {
+    inspection.current = inspection.current.then(async () => {
       for (const item of visibleTargets) {
         if (stopped) return
         if (inspected.current.has(item.id)) continue
@@ -344,11 +356,11 @@ export default function BrowserPanel(): React.JSX.Element {
           if (!stopped) setStatus((old) => ({ ...old, [item.id]: { tabs: [], error: 'failed' } }))
         }
       }
-    })()
+    })
     return () => {
       stopped = true
     }
-  }, [visibleTargets, revision, busy])
+  }, [visibleTargets, revision, busy, action])
   const run = async (work: () => Promise<void>): Promise<void> => {
     setError('')
     setNotice('')
@@ -368,12 +380,32 @@ export default function BrowserPanel(): React.JSX.Element {
     if (incomplete) setError(failed)
     else if (!missing.length) setNotice(t('No results'))
   }
+  // Row metadata is cached and paginated. A destructive decision needs a
+  // fresh list for every selected target, including pages in other windows.
+  const inspectTabs = async (targets: Target[]): Promise<string[][]> => {
+    await inspection.current
+    const tabs: string[][] = []
+    for (const item of targets) {
+      const info = await browserData({ type: 'data', action: 'inspect', ...targetInput(item) })
+      if (info.error) throw Error()
+      tabs.push(info.tabs.map((title) => title.trim() || t('Open')).sort())
+    }
+    return tabs
+  }
+  const requestClear = (kind: 'clear' | 'cookies', targets: Target[]): void => {
+    void run(async () => ask({ kind, targets, tabs: await inspectTabs(targets) }))
+  }
   const confirm = async (a: Action): Promise<void> => {
     if (a.kind === 'history') {
       if (!change({ history: [], closed: [] })) return
     } else if (a.kind === 'cache') {
-      await clearBrowserCache(apps.map((x) => x.id))
+      await clearBrowserCache(groups(readBrowserLibrary().applications).map((x) => x.id))
     } else {
+      const tabs = await inspectTabs(a.targets)
+      if (JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
+        ask({ ...a, tabs })
+        return
+      }
       const failures: string[] = []
       for (const item of a.targets) {
         try {
@@ -385,7 +417,6 @@ export default function BrowserPanel(): React.JSX.Element {
           const result = await browserData(input)
           if (!result || result.error) throw Error()
           setStatus((old) => ({ ...old, [item.id]: result }))
-          select((old) => old.filter((id) => id !== item.id))
           if (a.kind === 'clear' && item.app)
             if (
               !updateBrowserLibrary((l) => ({
@@ -394,6 +425,7 @@ export default function BrowserPanel(): React.JSX.Element {
               }))
             )
               throw Error()
+          select((old) => old.filter((id) => id !== item.id))
         } catch {
           failures.push(item.pages[0].title)
         }
@@ -520,7 +552,7 @@ export default function BrowserPanel(): React.JSX.Element {
             disabled={busy}
             aria-label={t('Clear selected')}
             className="text-danger-000 hover:bg-danger-000/10 hover:text-danger-000"
-            onClick={() => ask({ kind: 'clear', targets: selectedApps })}
+            onClick={() => requestClear('clear', selectedApps)}
           >
             <Trash2 />
           </Button>
@@ -610,6 +642,7 @@ export default function BrowserPanel(): React.JSX.Element {
                   ? 'flex-auto bg-background text-foreground shadow-sm hover:bg-background'
                   : 'flex-1 hover:bg-muted'
               )}
+              disabled={busy}
               aria-pressed={id === tab}
               onClick={() => {
                 setTab(id)
@@ -787,7 +820,7 @@ export default function BrowserPanel(): React.JSX.Element {
                                 icon={Cookie}
                                 destructive
                                 disabled={busy}
-                                onClick={() => ask({ kind: 'cookies', targets: [item] })}
+                                onClick={() => requestClear('cookies', [item])}
                               />
                             )}
                             <RowAction
@@ -795,7 +828,7 @@ export default function BrowserPanel(): React.JSX.Element {
                               label={item.app ? t('Delete') : t('Clear site data')}
                               icon={Trash2}
                               disabled={busy}
-                              onClick={() => ask({ kind: 'clear', targets: [item] })}
+                              onClick={() => requestClear('clear', [item])}
                             />
                           </RowActions>
                         </div>
@@ -854,12 +887,12 @@ export default function BrowserPanel(): React.JSX.Element {
             }}
           >
             <div className="max-h-56 overflow-auto [overflow-wrap:anywhere] text-sm">
-              {action.targets.map((item) => (
+              {action.targets.map((item, index) => (
                 <div key={item.id}>
                   {item.pages.map((p) =>
                     placeSummary(p, undefined, item.app ? undefined : item.id)
                   )}
-                  {status[item.id]?.tabs.join(', ')}
+                  {action.tabs?.[index].join(', ')}
                 </div>
               ))}
             </div>

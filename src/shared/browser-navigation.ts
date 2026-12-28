@@ -6,15 +6,13 @@ export type BrowserDocument =
 // The engine owns its session history. The workbench only needs the visible
 // document for tab matching, titles and safe restart.
 export type BrowserTab = {
-  tabId: string
   generation: number
   entry: BrowserDocument
   current?: { document: BrowserDocument; title?: string }
 }
 
 let nextGeneration = 0
-export const createBrowserTab = (tabId: string, entry: BrowserDocument): BrowserTab => ({
-  tabId,
+export const createBrowserTab = (entry: BrowserDocument): BrowserTab => ({
   entry,
   generation: ++nextGeneration
 })
@@ -50,12 +48,22 @@ export function replayableAddress(doc: BrowserDocument): string | undefined {
       )
     )
       return
-    if (
-      /(?:token|secret|signature|password|credential|session|ticket|bearer|api[_-]?key|(?:^|[?&#/;])(?:code|key|sig|state|auth|jwt)=)/i.test(
-        decodeURIComponent(url.search + url.hash)
+    // Match parameter names, including encoded callbacks and fragment routes.
+    // A paper's query text or section name may itself mention a session or token.
+    const query = decodeURIComponent(url.search + url.hash)
+    const decoded = query.replace(/(?:%[\da-f]{2})+/gi, (value) => decodeURIComponent(value))
+    for (const part of decoded.split(/[?&#/;]/)) {
+      const separator = part.indexOf('=')
+      if (separator < 0) continue
+      const name = part.slice(0, separator).trim()
+      if (
+        /token|secret|signature|password|credential|session|ticket|bearer|api[_-]?key|^(code|key|sig|state|auth|jwt)$/i.test(
+          name
+        )
       )
-    )
-      return
+        return
+    }
+    if (/\bbearer[+\s]+[\w.-]+|\beyJ[\w-]+\.[\w-]+\.[\w-]+/i.test(decoded)) return
   } catch {
     return
   }

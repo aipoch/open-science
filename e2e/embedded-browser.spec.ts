@@ -1,9 +1,12 @@
-import { sourceScroll, browserSurface, guestPage, clickBrowserRow } from './fixtures/preview-source'
-import 'reflect-metadata'
-import { webcrypto } from 'node:crypto'
+import {
+  previewTlsCertificate,
+  sourceScroll,
+  browserSurface,
+  guestPage,
+  clickBrowserRow
+} from './fixtures/preview-source'
 import { createServer as createTlsServer } from 'node:tls'
 import { connect } from 'node:net'
-import { X509CertificateGenerator } from '@peculiar/x509'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -406,34 +409,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
 async function forwardRemote(
   port: number
 ): Promise<{ server: import('node:tls').Server; url: string }> {
-  const keys = await webcrypto.subtle.generateKey(
-    {
-      name: 'RSASSA-PKCS1-v1_5',
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: 'SHA-256'
-    },
-    true,
-    ['sign', 'verify']
-  )
-  const certificate = await X509CertificateGenerator.createSelfSigned(
-    {
-      serialNumber: '01',
-      name: 'CN=127.0.0.1',
-      notBefore: new Date(Date.now() - 60_000),
-      notAfter: new Date(Date.now() + 86_400_000),
-      signingAlgorithm: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      keys
-    },
-    webcrypto as unknown as Crypto
-  )
-  const pem = certificate.toString('pem')
-  const key = Buffer.from(await webcrypto.subtle.exportKey('pkcs8', keys.privateKey))
-  const privateKey = `-----BEGIN PRIVATE KEY-----\n${key
-    .toString('base64')
-    .match(/.{1,64}/g)!
-    .join('\n')}\n-----END PRIVATE KEY-----\n`
-  const server = createTlsServer({ cert: pem, key: privateKey }, (socket) => {
+  const server = createTlsServer(await previewTlsCertificate(), (socket) => {
     const upstream = connect(port, '127.0.0.1')
     socket.on('error', () => upstream.destroy())
     upstream.on('error', () => socket.destroy())
@@ -2264,10 +2240,11 @@ for (const platform of ['Desktop', 'Web'] as const)
       const origin = await listenLocal(site)
       const project = 'Optical measurements',
         prompt = 'Review these pages: ' + origin + '/start'
-      const web =
+      const context =
         platform === 'Web'
-          ? await browser.newPage({ viewport: { width: 1380, height: 920 } })
+          ? await browser.newContext({ viewport: { width: 1380, height: 920 } })
           : undefined
+      const web = await context?.newPage()
       try {
         const desktop = await startProject(app, project)
         await sendPrompt(desktop, prompt, 'Reading list:')
@@ -2275,6 +2252,26 @@ for (const platform of ['Desktop', 'Web'] as const)
         if (web) {
           await enterWeb(app, web, project, prompt)
         }
+        await page.evaluate((origin) => {
+          const key = 'open-science-browser-library-v1'
+          const lib = JSON.parse(localStorage.getItem(key) || '{}')
+          lib.sites = [{ key: origin, url: origin + '/', title: origin, time: Date.now() }]
+          localStorage.setItem(key, JSON.stringify(lib))
+          window.dispatchEvent(new StorageEvent('storage', { key }))
+        }, origin)
+        const other = web ? await web.context().newPage() : await app.openAdditionalRenderer()
+        if (web) await other.goto(await app.authenticatedWebUrl())
+        const { openGeneralSettings } = await import('./fixtures/settings-preferences')
+        const panel = await openGeneralSettings(other)
+        await panel.getByRole('combobox', { name: 'Search settings' }).fill('Built-in browser')
+        await panel.getByRole('option').filter({ hasText: 'Built-in browser' }).first().click()
+        await panel.getByRole('button', { name: 'Website data', exact: true }).click()
+        const rowBefore = panel
+          .locator('[data-browser-row-actions]')
+          .locator('..')
+          .filter({ hasText: origin })
+        await expect(rowBefore).toContainText('Cookies: 0')
+        await page.bringToFront()
         await page.getByRole('link', { name: 'Read /start' }).click()
         const bar = page.locator('[data-browser-navigation]:visible')
         const field = bar.getByRole('textbox')
@@ -2286,6 +2283,21 @@ for (const platform of ['Desktop', 'Web'] as const)
         await view.click({ position: { x: 50, y: 28 } })
         await expect(field).toHaveValue(origin + '/article')
         await expect.poll(() => states.length).toBeGreaterThan(1)
+        await other.bringToFront()
+        await rowBefore.hover()
+        await rowBefore.getByRole('button', { name: 'Clear site data' }).click()
+        const warning = other.getByRole('alertdialog')
+        await expect(warning).toContainText('Optics journal', { timeout: 5500 })
+        await other.screenshot({
+          animations: 'disabled',
+          path: join(root, platform + '-fresh-inspection.png')
+        })
+        await warning.getByRole('button', { name: 'Cancel' }).click()
+        await expect(view).toBeVisible()
+        await expect(field).toHaveValue(origin + '/article')
+        if (web) await other.close()
+        else await other.keyboard.press('Escape')
+        await page.bringToFront()
         const menu = async (name: string): Promise<void> => {
           await bar.getByRole('button', { name: 'More browser actions' }).click()
           await page.getByRole('menuitem', { name, exact: true }).click()
@@ -2375,7 +2387,7 @@ for (const platform of ['Desktop', 'Web'] as const)
           expect(await readFile(csv, 'utf8')).toContain('1,37')
         }
       } finally {
-        await web?.close()
+        await context?.close()
         site.close()
       }
     }

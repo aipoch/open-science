@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { saveBrowserSession } from '../../pages/workspace/previews/browser-session'
+import {
+  readBrowserSession,
+  saveBrowserSession
+} from '../../pages/workspace/previews/browser-session'
 import { openWorkspaceTab, previewTab, useWorkspaceTabs } from '../../stores/workspace-tabs-store'
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { act } from 'react'
@@ -857,6 +860,50 @@ describe('usePreviewPersistence per-project save/restore', () => {
       expect(useWorkspaceTabs.getState().projects[project].preview.active).toBe(previewTab(file.id))
     }
   )
+
+  it('preserves saved pages across a rapid switch and edits during the next load', async () => {
+    const projectId = 'incoming'
+    const page = {
+      type: 'source' as const,
+      id: 'study',
+      sessionId: 's',
+      projectId,
+      title: 'Study',
+      url: 'https://research.example/study',
+      restored: true
+    }
+    saveBrowserSession(projectId, [page], page.id)
+    const switchTo = async (id: string): Promise<void> => {
+      await act(async () => {
+        usePreviewWorkbenchStore.getState().activateProject(id)
+        root.render(<PersistenceHarness projectId={id} />)
+      })
+    }
+    await switchTo('outgoing')
+    const first = createDeferred<PreviewStateSnapshot | null>()
+    load.mockReturnValueOnce(first.promise)
+    await switchTo(projectId)
+    await switchTo('outgoing')
+    await act(async () => first.resolve(null))
+    expect(readBrowserSession(projectId).items).toEqual([page])
+    expect(save).not.toHaveBeenCalled()
+    const second = createDeferred<PreviewStateSnapshot | null>()
+    load.mockReturnValueOnce(second.promise)
+    await switchTo(projectId)
+    const store = usePreviewWorkbenchStore.getState
+    act(() => store().upsertAndActivateItem({ ...page, id: 'new', url: page.url + '2' }))
+    await act(async () => second.resolve(null))
+    expect(store().items.map((item) => item.id)).toEqual(['study', 'new'])
+    expect(store().activeItemId).toBe('new')
+    act(() => {
+      store().removeItem('new')
+      store().removeItem('study')
+    })
+    await switchTo('outgoing')
+    await switchTo(projectId)
+    expect(store().items).toHaveLength(0)
+    expect(readBrowserSession(projectId).items).toHaveLength(0)
+  })
 
   it('does not save a collapsed placeholder when the composer syncs before browser restore', async () => {
     const projectId = 'restore-browser'

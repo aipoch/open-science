@@ -9,7 +9,7 @@ const sockets: Socket[] = []
 class Socket {
   static OPEN = 1
   readyState = 1
-  sent: string[] = []
+  messages: { type: string }[] = []
   onopen?: () => void
   onmessage?: (e: { data: string }) => void
   onclose?: (e: { code: number }) => void
@@ -17,7 +17,7 @@ class Socket {
     sockets.push(this)
   }
   send(data: string): void {
-    this.sent.push(JSON.parse(data).type)
+    this.messages.push(JSON.parse(data))
   }
   close(): void {
     this.readyState = 3
@@ -28,7 +28,7 @@ class Socket {
   }
 }
 
-function mount(): {
+function mount(zoom = 100): {
   socket: Socket
   controls: React.RefObject<HostedControls | null>
   onBrowserEvent: ReturnType<typeof vi.fn>
@@ -47,6 +47,7 @@ function mount(): {
   const onState = vi.fn()
   render(
     <HostedBrowser
+      zoom={zoom}
       title="Paper"
       controls={controls}
       sourceUrl="https://example.test/"
@@ -77,7 +78,7 @@ it('reattaches and retries after a network failure followed by a transport loss'
   })
   expect(sockets).toHaveLength(2)
   act(() => sockets[1].onopen!())
-  expect(sockets[1].sent).toEqual(['attach', 'reload'])
+  expect(sockets[1].messages.map((m) => m.type)).toEqual(['attach', 'reload'])
 })
 it('keeps both completed downloads until each has been decided', () => {
   localStorage.setItem('open-science-browser-library-v1', JSON.stringify({ download: 'ask' }))
@@ -112,4 +113,34 @@ it('rejects an out-of-range host history before forwarding it to the workbench',
   expect(onState).toHaveBeenCalledWith(
     expect.objectContaining({ phase: 'failed', failure: 'process-gone' })
   )
+})
+
+it('maps input and context menus through the capped hosted viewport', () => {
+  const { socket, onBrowserEvent } = mount(50)
+  const node = document.querySelector('canvas')!
+  Object.defineProperties(node, { clientWidth: { value: 2560 }, clientHeight: { value: 1200 } })
+  node.getBoundingClientRect = () => new DOMRect(20, 30, 2560, 1200)
+  fireEvent.mouseDown(node, { clientX: 2120, clientY: 630 })
+  expect(socket.messages.at(-1)).toMatchObject({ x: 3360, y: 1200 })
+  expect(document.querySelector('textarea')!.style.left).toBe('2100px')
+  act(() => socket.event({ type: 'page-menu', x: 3360, y: 1200 }))
+  expect(onBrowserEvent).toHaveBeenCalledWith(expect.objectContaining({ x: 2100, y: 600 }))
+})
+
+it('ignores blank searches and clears failed results when closing Find', () => {
+  const { socket, controls } = mount()
+  act(() => controls.current!.find())
+  const find = (): HTMLElement => screen.getByRole('textbox', { name: 'Find' })
+  fireEvent.keyDown(find(), { key: 'Enter' })
+  expect(socket.messages.map((m) => m.type)).not.toContain('find')
+  fireEvent.change(find(), { target: { value: 'missing' } })
+  fireEvent.keyDown(find(), { key: 'Enter' })
+  act(() => socket.event({ type: 'found', found: false }))
+  expect(find().getAttribute('aria-invalid')).toBe('true')
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(document.activeElement).toBe(document.querySelector('textarea'))
+  act(() => controls.current!.find())
+  expect(find().getAttribute('aria-invalid')).not.toBe('true')
+  fireEvent.keyDown(find(), { key: 'Escape' })
+  expect(document.activeElement).toBe(document.querySelector('textarea'))
 })

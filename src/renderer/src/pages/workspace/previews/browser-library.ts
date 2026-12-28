@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { createStore } from 'zustand/vanilla'
 import { browserAddress } from '../../../../../shared/browser-navigation'
@@ -112,16 +113,21 @@ export function subscribeBrowserLibrary(listener: (state: BrowserLibrary) => voi
     }
   }
 }
+export function useBrowserLibrary<T>(select: (state: BrowserLibrary) => T): T {
+  return useSyncExternalStore(subscribeBrowserLibrary, () => select(readBrowserLibrary()))
+}
 export function updateBrowserLibrary(update: (state: BrowserLibrary) => BrowserLibrary): boolean {
   try {
-    const updated = update(refreshLibrary())
-    const raw = JSON.stringify(updated)
-    localStorage.setItem(libraryKey, raw)
-    if (!updated.restore)
+    const previous = refreshLibrary()
+    const updated = update(previous)
+    if (previous.restore && !updated.restore)
       for (let n = localStorage.length - 1; n >= 0; n--) {
         const name = localStorage.key(n)
         if (name?.startsWith(libraryKey + ':tabs:')) localStorage.removeItem(name)
       }
+    if (updated === previous) return true
+    const raw = JSON.stringify(updated)
+    localStorage.setItem(libraryKey, raw)
     snapshot = raw
     library.setState(updated, true)
     if (listening) syncDownloads(updated.download)
@@ -139,7 +145,13 @@ export function recordVisit(place: BrowserPlace | undefined, url = place?.url): 
     : undefined
   const sites = (all: BrowserPlace[]): BrowserPlace[] =>
     site ? [site, ...all.filter((p) => p.key !== site.key)] : all
-  if (!place) return Boolean(site) && updateBrowserLibrary((s) => ({ ...s, sites: sites(s.sites) }))
+  if (!place)
+    return (
+      !!site &&
+      updateBrowserLibrary((s) =>
+        s.sites[0]?.key === site.key ? s : { ...s, sites: sites(s.sites) }
+      )
+    )
   const local = place.applicationId && place.file?.source === 'local'
   const sameFile = (p: BrowserPlace): boolean =>
     p.key === place.key || Boolean(local && p.applicationId === place.applicationId)
@@ -149,7 +161,9 @@ export function recordVisit(place: BrowserPlace | undefined, url = place?.url): 
       ? { applications: [place, ...s.applications.filter((p) => !sameFile(p))] }
       : {}),
     sites: sites(s.sites),
-    bookmarks: s.bookmarks.map((p) => (sameFile(p) ? { ...place, time: p.time } : p)),
+    bookmarks: s.bookmarks.some(sameFile)
+      ? s.bookmarks.map((p) => (sameFile(p) ? { ...place, time: p.time } : p))
+      : s.bookmarks,
     history: [{ ...place, time: Date.now() }, ...s.history.filter((p) => !sameFile(p))].slice(
       0,
       500
@@ -167,15 +181,20 @@ export function recordApplicationPage(
   const place = {
     key: JSON.stringify([applicationId, pagePath]),
     pagePath,
-    title,
+    title: title.slice(0, 512),
     applicationId,
     projectId,
     time: Date.now()
   }
-  return updateBrowserLibrary((state) => ({
-    ...state,
-    applications: [place, ...state.applications.filter((p) => p.key !== place.key)]
-  }))
+  return updateBrowserLibrary((state) => {
+    const first = state.applications[0]
+    if (first?.key === place.key && first.title === place.title && first.projectId === projectId)
+      return state
+    return {
+      ...state,
+      applications: [place, ...state.applications.filter((p) => p.key !== place.key)]
+    }
+  })
 }
 export function rememberClosed(item: BrowserItem): void {
   const place = currentPlace(item)
@@ -194,4 +213,27 @@ export function removeBrowserPlace(
     ...state,
     [group]: state[group].filter((p) => p.key !== key)
   }))
+}
+
+export function browserSuggestions(
+  bookmarks: BrowserPlace[],
+  history: BrowserPlace[],
+  projectId: string | undefined,
+  query: string
+): BrowserPlace[] {
+  const matches: BrowserPlace[] = []
+
+  const seen = new Set<string>()
+
+  for (const group of [bookmarks, history]) {
+    for (const place of group) {
+      if (!place.url || (place.projectId && place.projectId !== projectId) || seen.has(place.key))
+        continue
+      seen.add(place.key)
+      if ((place.title + ' ' + place.url).toLowerCase().includes(query)) matches.push(place)
+      if (matches.length === 6) break
+    }
+    if (matches.length === 6) break
+  }
+  return matches
 }

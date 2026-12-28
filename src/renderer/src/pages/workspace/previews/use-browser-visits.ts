@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PreviewFileItem, PreviewSourceItem } from '@/stores/preview-workbench-contract'
 import { browserAddress } from '../../../../../shared/browser-navigation'
 import { type BrowserPlace, onlinePlace, filePlace } from './browser-places'
@@ -23,8 +23,9 @@ export function useBrowserVisits({
   file: boolean
   item: PreviewFileItem | PreviewSourceItem
   online?: string
-}): BrowserPlace | undefined {
+}): { place?: BrowserPlace; failed: boolean; retry: () => void } {
   const entry = current.history?.entries[current.history.index]
+  const [failedEntry, setFailedEntry] = useState<typeof entry>()
   const place = useMemo(() => {
     if (online) {
       const safe = onlinePlace(online, entry?.title || online, item.projectId, entry?.method)
@@ -35,7 +36,7 @@ export function useBrowserVisits({
   }, [online, entry, item, file, applicationId])
 
   const last = useRef<string | undefined>(undefined)
-  useEffect(() => {
+  const visit = useCallback(() => {
     // A paused guest still has its old history. Only a fresh commit can
     // register it again after maintenance removed the application's data.
     if (current.paused || !entry) {
@@ -47,15 +48,16 @@ export function useBrowserVisits({
       active === 'file' && !place && entry.url.startsWith(origin + '/') ? applicationId : undefined
     const key = chapter ? entry.url : (place?.key ?? browserAddress(entry.url)?.origin)
     if (!key || key === last.current) return
-    last.current = key
-    if (chapter) {
-      recordApplicationPage(
-        chapter,
-        new URL(entry.url).pathname.slice(1),
-        entry.title || item.title,
-        item.projectId
-      )
-    } else recordVisit(place, entry.url)
+    const saved = chapter
+      ? recordApplicationPage(
+          chapter,
+          new URL(entry.url).pathname.slice(1),
+          entry.title || item.title,
+          item.projectId
+        )
+      : recordVisit(place, entry.url)
+    last.current = saved ? key : undefined
+    queueMicrotask(() => setFailedEntry(saved ? undefined : entry))
   }, [
     active,
     activeTab,
@@ -67,5 +69,6 @@ export function useBrowserVisits({
     item.title,
     item.projectId
   ])
-  return place
+  useEffect(visit, [visit])
+  return { place, failed: !!entry && !current.paused && failedEntry === entry, retry: visit }
 }

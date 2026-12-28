@@ -22,9 +22,9 @@ import {
   useLayoutEffect,
   type ReactNode
 } from 'react'
-import { X, FolderPlus, FileArchive, Minimize } from 'lucide-react'
+import { FolderPlus, FileArchive, Minimize } from 'lucide-react'
 import { useSettingsStore } from '@/stores/settings-store'
-import { BrowserNavigation, type BrowserStep } from './BrowserNavigation'
+import { BrowserFind, BrowserNavigation, type BrowserStep } from './BrowserNavigation'
 import { BrowserFileContext } from './browser-file-context'
 import { useBrowserBranches, type Engine, type Context, type History } from './use-browser-branches'
 import { useBrowserVisits } from './use-browser-visits'
@@ -33,7 +33,6 @@ import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'
 import { useTranslation } from 'react-i18next'
 import type { WebviewTag } from 'electron'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Alert } from '@/components/ui/alert'
 import {
   browserDocumentForItem,
@@ -169,7 +168,11 @@ function BrowserContent({
     return () => window.removeEventListener('keydown', escape, true)
   }, [webRef, fileRef, reportFailure])
   const online = browserAddress(location)?.href
-  const place = useBrowserVisits({
+  const {
+    place,
+    failed: visitFailed,
+    retry: retryVisit
+  } = useBrowserVisits({
     active,
     activeTab,
     current,
@@ -690,9 +693,9 @@ function BrowserContent({
         )
       }
     },
-    'zoom-out': { disabled: zoom <= 50, execute: () => setZoom(zoom - 10) },
+    'zoom-out': { disabled: zoom <= 50, execute: () => setZoom(Math.max(50, zoom - 10)) },
     'reset-zoom': { execute: () => setZoom(100) },
-    'zoom-in': { disabled: zoom >= 200, execute: () => setZoom(zoom + 10) },
+    'zoom-in': { disabled: zoom >= 200, execute: () => setZoom(Math.min(200, zoom + 10)) },
     fullscreen: {
       ...(document.fullscreenElement ? { labelKey: 'Exit full screen', icon: Minimize } : {}),
       execute: () =>
@@ -783,36 +786,29 @@ function BrowserContent({
       >
         {file && toolbar}
       </BrowserNavigation>
+      {visitFailed && (
+        <Alert
+          role="alert"
+          variant="inline"
+          level="warning"
+          title={t('Could not update browser data. Try again.')}
+          actions={{ primary: { label: t('Try again'), onClick: retryVisit } }}
+        />
+      )}
       {find && (
-        <div data-preview-escape-boundary className="flex items-center gap-1 border-b px-2 py-1">
-          <Input
-            aria-label={t('Find')}
-            autoFocus
-            onKeyDown={(e) => {
-              const guest = (active === 'file' ? fileRef : webRef).current
-              if (e.key === 'Escape') {
-                e.stopPropagation()
-                guest?.stopFindInPage('clearSelection')
-                setFind(false)
-                guest?.focus()
-              }
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.currentTarget.value)
-                guest?.findInPage(e.currentTarget.value, { forward: !e.shiftKey })
-            }}
-          />
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t('Close')}
-            title={t('Close')}
-            onClick={() => {
-              ;(active === 'file' ? fileRef : webRef).current?.stopFindInPage('clearSelection')
-              setFind(false)
-            }}
-          >
-            <X />
-          </Button>
-        </div>
+        <BrowserFind
+          onFind={(text, backwards) =>
+            (active === 'file' ? fileRef : webRef).current?.findInPage(text, {
+              forward: !backwards
+            })
+          }
+          onClose={() => {
+            const guest = (active === 'file' ? fileRef : webRef).current
+            guest?.stopFindInPage('clearSelection')
+            setFind(false)
+            guest?.focus()
+          }}
+        />
       )}
       {clearSite && (
         <ConfirmActionDialog

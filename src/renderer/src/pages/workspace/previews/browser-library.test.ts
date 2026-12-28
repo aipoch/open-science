@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { renderHook, cleanup, act, waitFor } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
+import { useBrowserVisits } from './use-browser-visits'
 import { checkApplicationLinks } from './browser-links'
 import {
   clearBrowserCache,
@@ -11,7 +14,10 @@ import { createBrowserTab } from '../../../../../shared/browser-navigation'
 import { browserLocation, onlinePlace, filePlace, openPlace } from './browser-places'
 import { readBrowserSession, saveBrowserSession } from './browser-session'
 import {
+  browserSuggestions,
   recordVisit,
+  recordApplicationPage,
+  useBrowserLibrary,
   subscribeBrowserLibrary,
   readBrowserLibrary,
   updateBrowserLibrary,
@@ -31,7 +37,7 @@ const tab = (
 ): import('@/stores/preview-workbench-contract').PreviewSourceItem & {
   browser: ReturnType<typeof createBrowserTab>
 } => {
-  const browser = createBrowserTab('tab', { kind: 'web', url, method: 'GET' })
+  const browser = createBrowserTab({ kind: 'web', url, method: 'GET' })
   browser.current = { document: { kind: 'web', url: href, method }, title: 'Study' }
   return {
     type: 'source' as const,
@@ -56,15 +62,9 @@ it('preserves an older active tab within the restart limit', () => {
   expect(restored.items.at(-1)?.id).toBe(items[30].id)
 })
 it('stores only committed and verified GET pages, in this project and device', () => {
-  expect(onlinePlace(url, 'Study', 'p', 'POST')).toBeUndefined()
-  expect(onlinePlace(url, 'Study', 'p', 'unknown')).toBeUndefined()
-  expect(onlinePlace(url, 'Study', 'p', 'GET')?.url).toBe(url)
   for (const item of [
     tab('POST'),
-    tab('unknown'),
     tab('GET', url + '?access_token=private'),
-    tab('GET', url + '/callback'),
-    tab('GET', url + '/download'),
     { ...tab('GET'), browser: undefined }
   ]) {
     saveBrowserSession('p', [item], item.id)
@@ -75,8 +75,6 @@ it('stores only committed and verified GET pages, in this project and device', (
   saveBrowserSession('p', [tab('GET')], 'tab')
   expect(readBrowserSession('p').items).toMatchObject([{ id: 'tab', url, restored: true }])
   expect(readBrowserSession('other').items).toEqual([])
-  updateBrowserLibrary((s) => ({ ...s, restore: false }))
-  expect(readBrowserSession('p').items).toEqual([])
 })
 it('keeps a reopenable file version without a lease, independent from visit history', () => {
   const item = {
@@ -117,9 +115,36 @@ it('keeps addresses out of session identifiers and drops snapshots when restorat
   updateBrowserLibrary((s) => ({ ...s, restore: true }))
   expect(readBrowserSession('p').items).toHaveLength(0)
 })
+it('only scans snapshots when disabling restore and retries a failed cleanup', () => {
+  saveBrowserSession('p', [tab('GET')])
+  const remove = vi.spyOn(localStorage, 'removeItem').mockImplementationOnce(() => {
+    throw Error()
+  })
+  const scan = vi.spyOn(localStorage, 'key')
+  try {
+    const disable = (): boolean => updateBrowserLibrary((s) => ({ ...s, restore: false }))
+    expect(disable()).toBe(false)
+    expect(disable()).toBe(true)
+    scan.mockClear()
+    recordVisit(onlinePlace(url, 'Study', 'p', 'GET'))
+    expect(scan).not.toHaveBeenCalled()
+    updateBrowserLibrary((s) => ({ ...s, restore: true }))
+    expect(readBrowserSession('p').items).toHaveLength(0)
+  } finally {
+    remove.mockRestore()
+    scan.mockRestore()
+  }
+})
+
 it('does not keep the path of a visit in the site-data registry or mix projects in suggestions', () => {
   const place = onlinePlace(url, 'Study', 'p', 'GET')!
   recordVisit(place)
+  const other = onlinePlace(url + '/other', 'Other study', 'other', 'GET')!
+  recordVisit(other)
+  const { history } = readBrowserLibrary()
+  expect(browserSuggestions([other], history, 'p', 'study')).toEqual([
+    expect.objectContaining({ key: place.key })
+  ])
   updateBrowserLibrary((s) => ({ ...s, history: [] }))
   expect(readBrowserLibrary().sites[0].url).toBe('https://research.example/')
   expect(JSON.stringify(readBrowserLibrary())).not.toContain('/paper')
@@ -154,6 +179,13 @@ it('keeps a login-only site manageable without persisting the callback or title'
   expect(library.sites.map((s) => s.url)).toEqual(['https://paper.test/'])
   expect(library.history).toEqual([])
   expect(JSON.stringify(library)).not.toContain('secret')
+  const write = vi.spyOn(localStorage, 'setItem')
+  try {
+    recordVisit(undefined, 'https://paper.test/login?token=another')
+    expect(write).not.toHaveBeenCalled()
+  } finally {
+    write.mockRestore()
+  }
 })
 
 it('keeps matching attachment paths in separate imported sessions across visits and reopen', () => {
@@ -270,4 +302,64 @@ it('batches cache maintenance without exceeding the IPC limit or skipping the on
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('retries a failed visit on the same page after storage becomes writable', async () => {
+  const item = tab('GET')
+  const current = {
+    url,
+    attempt: 0,
+    history: {
+      type: 'history' as const,
+      guestId: 1,
+      index: 0,
+      entries: [{ url, title: 'Study', method: 'GET' as const }]
+    }
+  }
+  const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+    throw new DOMException('Full', 'QuotaExceededError')
+  })
+  try {
+    const hook = renderHook(() =>
+      useBrowserVisits({
+        active: 'web',
+        activeTab: true,
+        current,
+        item,
+        online: url,
+        origin: '',
+        file: false
+      })
+    )
+    expect(readBrowserLibrary().history).toHaveLength(0)
+    write.mockRestore()
+    await waitFor(() => expect(hook.result.current.failed).toBe(true))
+    await act(async () => hook.result.current.retry())
+    expect(hook.result.current.failed).toBe(false)
+    expect(readBrowserLibrary().history).toHaveLength(1)
+  } finally {
+    write.mockRestore()
+    cleanup()
+  }
+})
+
+it('observes a preference written between render and subscription', () => {
+  const hook = renderHook(() => {
+    useLayoutEffect(() => {
+      updateBrowserLibrary((s) => ({ ...s, zoom: 125 }))
+    }, [])
+    return useBrowserLibrary((s) => s.zoom)
+  })
+  try {
+    expect(hook.result.current).toBe(125)
+  } finally {
+    hook.unmount()
+  }
+})
+
+it('updates chapter metadata without duplicating the management index', () => {
+  for (const title of ['First', 'Revised', 'Revised'])
+    recordApplicationPage('app', 'chapter', title, 'p')
+  recordApplicationPage('other', 'chapter', 'Other', 'q')
+  expect(readBrowserLibrary().applications.map((p) => p.title)).toEqual(['Other', 'Revised'])
 })

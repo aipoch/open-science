@@ -15,14 +15,32 @@ it('never restores capabilities, callbacks, forms or attachments as GET navigati
     'https://a.org/#access_token=secret',
     'https://a.org/a?X-Amz-Signature=secret',
     'https://a.org/?%74oken=foo',
+    'https://a.org/?%2574oken=foo',
+    'https://a.org/?q=Bearer%20abcdef123',
+    'https://a.org/?next=%2Fpage%3Fapi_key%3Dhidden',
+    'https://a.org/#/redirect?sessionId=123',
+    'https://a.org/download',
     'http://127.0.0.1:43120/preview/abc/content'
   ]) {
     expect(replayableAddress(page(url))).toBeUndefined()
   }
   expect(replayableAddress({ kind: 'web', url: 'https://a.org/', method: 'POST' })).toBeUndefined()
-  expect(replayableAddress(page('https://a.org/paper?q=trial#figure'))).toBe(
-    'https://a.org/paper?q=trial#figure'
-  )
+  expect(
+    replayableAddress({ kind: 'web', url: 'https://a.org/', method: 'unknown' })
+  ).toBeUndefined()
+})
+
+it('keeps scientific queries and section fragments replayable', () => {
+  for (const part of [
+    '?q=tokenization',
+    '?q=gene+signature',
+    '#session-2',
+    '?q=trial#figure',
+    '?q=50%25'
+  ]) {
+    const url = 'https://a.org/paper' + part
+    expect(replayableAddress(page(url))).toBe(url)
+  }
 })
 
 it('fits Windows IndexedDB files under a real Electron profile without sharing app partitions', () => {

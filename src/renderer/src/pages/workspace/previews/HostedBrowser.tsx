@@ -1,7 +1,7 @@
 import { browserEvent, type BrowserEvent } from '../../../../../shared/browser-event'
 import { HostedDownloads, type PendingDownload } from './hosted-downloads'
 import { copyText } from '@/lib/clipboard'
-import { textLimit, findLimit, type BrowserCommand } from '../../../../../shared/browser-command'
+import { textLimit, type BrowserCommand } from '../../../../../shared/browser-command'
 import {
   useRef,
   useCallback,
@@ -15,9 +15,7 @@ import { readBrowserLibrary } from './browser-library'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { useTranslation } from 'react-i18next'
 import { Alert } from '@/components/ui/alert'
-import { Input } from '@/components/ui/input'
-import { Button } from '@/components/ui/button'
-import { X } from 'lucide-react'
+import { BrowserFind } from './BrowserNavigation'
 import type {
   BrowserGuestEvent,
   SourcePreviewLoadState
@@ -97,7 +95,7 @@ export function HostedBrowser({
   const [ready, setReady] = useState(false)
   const [find, setFind] = useState(false)
   const [uncopied, setUncopied] = useState<string>()
-  const [missing, setMissing] = useState(false)
+  const [found, setFound] = useState<boolean | undefined>()
   const handlers = useRef({ onState, onBrowserEvent })
   useLayoutEffect(() => {
     handlers.current = { onState, onBrowserEvent }
@@ -244,14 +242,17 @@ export function HostedBrowser({
             })
             break
           case 'page-menu':
-          case 'link-menu':
+          case 'link-menu': {
+            const viewport = dimensions(target, scale.current)
+            const bounds = target.getBoundingClientRect()
             handlers.current.onBrowserEvent?.({
               ...event,
               guestId: 0,
-              x: (event.x * scale.current) / 100,
-              y: (event.y * scale.current) / 100
+              x: (event.x * bounds.width) / viewport.width,
+              y: (event.y * bounds.height) / viewport.height
             })
             break
+          }
           case 'file-drag':
           case 'branch':
           case 'chapter':
@@ -274,7 +275,7 @@ export function HostedBrowser({
             setTransferError('clear')
             break
           case 'found':
-            setMissing(!event.found)
+            setFound((previous) => (previous === undefined ? undefined : event.found))
             break
           case 'selection':
             if (event.text) void copyText(event.text).catch(() => setUncopied(event.text))
@@ -365,16 +366,19 @@ export function HostedBrowser({
     // Buttons 3 and 4 belong to BrowserSurface's back/forward handler.
     if ((event === 'mousePressed' || event === 'mouseReleased') && (e.button < 0 || e.button > 2))
       return
-    const bounds = canvas.current!.getBoundingClientRect()
-    const x = Math.min(4096, Math.max(0, ((e.clientX - bounds.left) * 100) / zoom)),
-      y = Math.min(4096, Math.max(0, ((e.clientY - bounds.top) * 100) / zoom))
+    const node = canvas.current!
+    const bounds = node.getBoundingClientRect()
+    if (!bounds.width || !bounds.height) return
+    const viewport = dimensions(node, zoom)
+    const left = Math.min(1, Math.max(0, (e.clientX - bounds.left) / bounds.width))
+    const top = Math.min(1, Math.max(0, (e.clientY - bounds.top) / bounds.height))
     if (event === 'mousePressed' && keyboard.current) {
       if (window.AudioContext) {
         audio.current ??= new AudioContext()
         if (audio.current.state === 'suspended') void audio.current.resume().catch(() => {})
       }
-      keyboard.current.style.left = (x * zoom) / 100 + 'px'
-      keyboard.current.style.top = (y * zoom) / 100 + 'px'
+      keyboard.current.style.left = left * node.clientWidth + 'px'
+      keyboard.current.style.top = top * node.clientHeight + 'px'
       keyboard.current.focus({ preventScroll: true })
     }
     const modifiers =
@@ -382,8 +386,8 @@ export function HostedBrowser({
     send({
       type: 'pointer',
       event,
-      x,
-      y,
+      x: left * viewport.width,
+      y: top * viewport.height,
       button:
         event === 'mouseMoved' || event === 'mouseWheel'
           ? 'none'
@@ -531,36 +535,20 @@ export function HostedBrowser({
         />
       )}
       {find && (
-        <div className="absolute right-2 top-2 flex items-center gap-1 rounded-lg bg-popover p-1 shadow-menu">
-          <Input
-            data-preview-escape-boundary
-            maxLength={findLimit}
-            aria-label={t('Find')}
-            autoFocus
-            aria-invalid={missing}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.stopPropagation()
-                setFind(false)
-                if (!concealed) keyboard.current?.focus()
-              }
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing)
-                send({
-                  type: 'find',
-                  text: event.currentTarget.value.slice(0, findLimit),
-                  backwards: event.shiftKey
-                })
-            }}
-          />
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label={t('Close')}
-            onClick={() => setFind(false)}
-          >
-            <X />
-          </Button>
-        </div>
+        <BrowserFind
+          overlay
+          missing={found === false}
+          onChange={() => setFound(undefined)}
+          onFind={(text, backwards) => {
+            setFound(true)
+            send({ type: 'find', text, backwards })
+          }}
+          onClose={() => {
+            setFound(undefined)
+            setFind(false)
+            if (!concealed) keyboard.current?.focus()
+          }}
+        />
       )}
     </div>
   )

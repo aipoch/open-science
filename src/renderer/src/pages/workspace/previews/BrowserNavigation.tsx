@@ -1,3 +1,4 @@
+import { findLimit } from '../../../../../shared/browser-command'
 import { ActionMenuItems, useActionMenuTarget } from '@/components/action-menu'
 import type { PreviewCapabilityId } from '../preview-actions/preview-action-model'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
@@ -24,11 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Alert } from '@/components/ui/alert'
 import { browserLocation, type BrowserPlace } from './browser-places'
-import {
-  subscribeBrowserLibrary,
-  readBrowserLibrary,
-  updateBrowserLibrary
-} from './browser-library'
+import { browserSuggestions, useBrowserLibrary, updateBrowserLibrary } from './browser-library'
 
 export type BrowserStep = { label: string; engine: 'web' | 'file'; index: number }
 type Step = BrowserStep
@@ -51,12 +48,68 @@ type Props = {
   children?: ReactNode
 }
 
+export function BrowserFind({
+  overlay,
+  missing,
+  onChange,
+  onFind,
+  onClose
+}: {
+  overlay?: boolean
+  missing?: boolean
+  onChange?: () => void
+  onFind: (text: string, backwards: boolean) => void
+  onClose: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <div
+      data-preview-escape-boundary
+      className={
+        overlay
+          ? 'absolute right-2 top-2 flex items-center gap-1 rounded-lg bg-popover p-1 shadow-menu'
+          : 'flex items-center gap-1 border-b px-2 py-1'
+      }
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          onClose()
+        }
+      }}
+    >
+      <Input
+        autoFocus
+        aria-label={t('Find')}
+        maxLength={findLimit}
+        aria-invalid={missing}
+        onChange={onChange}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          const text = event.currentTarget.value.slice(0, findLimit)
+          if (text.trim()) onFind(text, event.shiftKey)
+        }}
+      />
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={t('Close')}
+        title={t('Close')}
+        onClick={onClose}
+      >
+        <X />
+      </Button>
+    </div>
+  )
+}
+
 export function BrowserNavigation(props: Props): React.JSX.Element {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<string>()
   const [invalid, setInvalid] = useState(false)
   const [message, setMessage] = useState<string>()
-  const [library, setLibrary] = useState(readBrowserLibrary)
+  const bookmarks = useBrowserLibrary((state) => state.bookmarks)
+  const history = useBrowserLibrary((state) => (draft === undefined ? undefined : state.history))
   const [list, setList] = useState<string>()
   const [selected, select] = useState(-1)
   const optionsId = useId()
@@ -65,14 +118,8 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
   const addressRef = useRef<HTMLInputElement>(null)
   const actions = useActionMenuTarget<PreviewCapabilityId>()
   const place = props.place
-  const bookmarked = place && library.bookmarks.some((p) => p.key === place.key)
-  useEffect(() => {
-    const stop = subscribeBrowserLibrary(setLibrary)
-    return () => {
-      window.clearTimeout(hold.current)
-      stop()
-    }
-  }, [])
+  const bookmarked = place && bookmarks.some((p) => p.key === place.key)
+  useEffect(() => () => window.clearTimeout(hold.current), [])
   useEffect(() => {
     if (props.blank) addressRef.current?.focus()
   }, [props.blank])
@@ -87,25 +134,14 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
     addressRef.current?.blur()
     props.navigate(url)
   }
-  const matches: BrowserPlace[] = []
-  if (draft !== undefined) {
-    const seen = new Set<string>()
-    const query = (draft === props.address ? '' : draft).toLowerCase()
-    for (const group of [library.bookmarks, library.history]) {
-      for (const place of group) {
-        if (
-          !place.url ||
-          (place.projectId && place.projectId !== props.projectId) ||
-          seen.has(place.key)
-        )
-          continue
-        seen.add(place.key)
-        if ((place.title + ' ' + place.url).toLowerCase().includes(query)) matches.push(place)
-        if (matches.length === 6) break
-      }
-      if (matches.length === 6) break
-    }
-  }
+  const matches = history
+    ? browserSuggestions(
+        bookmarks,
+        history,
+        props.projectId,
+        (draft === props.address ? '' : (draft ?? '')).toLowerCase()
+      )
+    : []
   const icon = 'size-7 shrink-0 text-text-100'
   const historyItems = (steps: Step[]): ReactNode =>
     steps.map((step) => (
