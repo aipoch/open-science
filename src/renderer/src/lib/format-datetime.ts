@@ -91,6 +91,7 @@ const RELATIVE_UNITS: ReadonlyArray<[Intl.RelativeTimeFormatUnit, number]> = [
 
 // Renders how far `value` sits from `now` in the coarsest sensible unit, clamped to "now" for
 // anything under 45 seconds apart so a just-refreshed timestamp reads "now", not "0 seconds ago".
+// Only whole units count: rounding up would read "60 minutes ago" just before the hour.
 // Invalid dates return an empty string, matching formatDateTime.
 export const formatRelativeTime = (
   value: Date | number | string,
@@ -109,7 +110,7 @@ export const formatRelativeTime = (
   if (magnitude < 45) return formatter.format(0, 'second')
 
   for (const [unit, unitSeconds] of RELATIVE_UNITS) {
-    if (magnitude >= unitSeconds) return formatter.format(Math.round(seconds / unitSeconds), unit)
+    if (magnitude >= unitSeconds) return formatter.format(Math.trunc(seconds / unitSeconds), unit)
   }
 
   return formatter.format(seconds, 'second')
