@@ -66,6 +66,7 @@ const notebookOperations: Record<string, 'inner_authorization' | 'legacy' | 'ope
   repl_execute: 'legacy',
   bash_execute: 'legacy',
   request_network_access: 'inner_authorization',
+  request_session_secret: 'inner_authorization',
   notebook_state: 'legacy',
   list_authorized_directories: 'legacy',
   list_notebook_runtimes: 'legacy',
@@ -232,8 +233,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
         // and environment listing retain their existing RPC methods and Auto classifications.
+        // The credential tool requests a desktop decision. It accepts no secret value and cannot
+        // run code. Foreground execution still checks each selected name against live grants.
         'notebook/mcp-server.ts':
-          'e6980b51a833b2306494ebf4fc8a85f4b955aee8f0f5d969a53a6389d1152c36',
+          'a3f26afce56b3724b049b2e5ddfe568855ca226ae65c818dfe726cd7e3511e6a',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
@@ -253,10 +256,11 @@ describe('Auto operation completeness against real tool registrations', () => {
         ask_user_question: '7c4a9484087130798fec4a767b43804bed689aceceaa250db53ef79d6c09f003',
         background_run: '4198921bb3f61261431524f7e57c92d8713bfe5db49c360a30b66b3cc4e027fd',
         manage_environments: '15d33c6e75c14aaddad62bc062f714238ae7c87ab08976d77efd1f77e8641675',
-        request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf'
+        request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf',
+        request_session_secret: 'aedc2eb0253a55052e2d96c74823476a6c6c1db91680958e81be5cfbd446e1f9'
       },
       sharedContracts: {
-        notebookInputs: 'ada85438216b9416c66ce1ec43d40473bb1c76f51e37c775b5f9f7ed15e9baad',
+        notebookInputs: '4a654a6c2e38b3ab7bb35f3a7f79c61da81c4d2bbe796f8a47a1bb9e70dc4be6',
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
         planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',
