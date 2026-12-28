@@ -359,6 +359,14 @@ const chartPart = (kind: 'combo' | 'date' | 'dual'): string => {
   return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea>${plot}${axes}</c:plotArea><c:legend><c:legendPos val="r"/></c:legend><c:plotVisOnly val="${plotVisOnly}"/></c:chart></c:chartSpace>`
 }
 
+const scatterChartPart = (): string => {
+  const categories =
+    '<c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>46000</c:v></c:pt><c:pt idx="1"><c:v>46001</c:v></c:pt><c:pt idx="2"><c:v>46002</c:v></c:pt></c:numCache></c:numRef></c:xVal>'
+  const values =
+    '<c:yVal><c:numRef><c:f>Data!$B$2:$B$4</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>3</c:v></c:pt></c:numCache></c:numRef></c:yVal>'
+  return `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:tx><c:v>Scatter</c:v></c:tx>${categories}${values}</c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="0.0"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:scaling><c:min val="0"/><c:max val="10"/></c:scaling><c:numFmt formatCode="0.00"/></c:valAx></c:plotArea><c:legend><c:legendPos val="r"/></c:legend></c:chart></c:chartSpace>`
+}
+
 const createChartWorkbook = async (): Promise<{
   bytes: ArrayBuffer
   workbook: { SheetNames: string[]; Sheets: Record<string, unknown> }
@@ -472,6 +480,17 @@ describe('spreadsheet chart fidelity', () => {
     expect(mapped?.valueAxisId).toBe('2')
     expect(mapped?.valueAxes).toEqual(dual?.valueAxes)
     expect(mapped?.series.map((series) => series.valueAxisId)).toEqual(['2', '3'])
+
+    const scatterZip = await JSZip.loadAsync(bytes)
+    scatterZip.file('xl/charts/chart1.xml', scatterChartPart())
+    const scatterCharts = await parseSpreadsheetCharts(
+      await scatterZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    const scatter = scatterCharts.Data?.[0]
+    expect(scatter?.valueAxisId).toBe('2')
+    expect(scatter?.valueAxisFormatCode).toBe('0.00')
+    expect(scatter?.series[0]?.valueAxisId).toBe('2')
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {
@@ -665,6 +684,24 @@ describe('spreadsheet chart fidelity', () => {
       ]
     })
     expect(area.querySelectorAll('path[opacity="0.2"]')).toHaveLength(1)
+
+    const mixedLineArea = renderSpreadsheetChart(document, {
+      id: 'mixed-line-area',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Line', chartType: 'line', categories: ['A', 'B'], values: [2, 3] },
+        { name: 'Area', chartType: 'area', categories: ['A', 'B'], values: [1, 4] }
+      ]
+    })
+    expect(mixedLineArea.querySelectorAll('path[opacity="0.2"]')).toHaveLength(1)
+    expect(mixedLineArea.querySelectorAll('.excel-chart-series-line')).toHaveLength(2)
   })
 
   it('formats percentage axes with the precision requested by Excel', () => {
@@ -759,6 +796,21 @@ describe('spreadsheet chart fidelity', () => {
       series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
     })
     expect(time.textContent).toContain('18:30')
+
+    const minuteSecond = renderSpreadsheetChart(document, {
+      id: 'minute-second-categories',
+      type: 'line',
+      categoryAxisFormatCode: 'mm:ss',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Time', categories: ['0.7708333333'], values: [1] }]
+    })
+    expect(minuteSecond.textContent).toContain('30:00')
   })
 
   it('keeps every pie legend entry within the SVG viewport', () => {

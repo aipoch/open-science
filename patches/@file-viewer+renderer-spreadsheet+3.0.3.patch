@@ -291,7 +291,7 @@ index 30a62b9..daad7c3 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..69f2cd7 100644
+index 02d3607..e5e7b59 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -50,6 +50,33 @@ const seriesDashArray = (series) => {
@@ -370,7 +370,7 @@ index 02d3607..69f2cd7 100644
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
      const hasLegend = !!chart.legendPosition;
-@@ -189,26 +228,233 @@ const createPlot = (chart) => {
+@@ -189,26 +228,234 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -413,10 +413,11 @@ index 02d3607..69f2cd7 100644
 +        return `${value}`;
 +    }
 +    const format = cleanExcelFormat(formatCode);
-+    const hasHours = /h/i.test(format);
 +    const hasSeconds = /s/i.test(format);
-+    const minuteFormat = hasHours || hasSeconds;
 +    const uses12HourClock = /am\/pm|a\/p/i.test(format);
++    const isMinuteToken = (index, length) => /h/i.test(format.slice(0, index))
++        || /s/i.test(format.slice(index + length))
++        || (hasSeconds && /:/.test(format));
 +    const hour = date.getUTCHours();
 +    const minute = date.getUTCMinutes();
 +    const second = date.getUTCSeconds();
@@ -440,10 +441,10 @@ index 02d3607..69f2cd7 100644
 +                output += excelMonthShortNames[date.getUTCMonth()];
 +                break;
 +            case 'mm':
-+                output += `${minuteFormat && /h/i.test(format.slice(0, match.index)) ? minute : date.getUTCMonth() + 1}`.padStart(2, '0');
++                output += `${isMinuteToken(match.index, token.length) ? minute : date.getUTCMonth() + 1}`.padStart(2, '0');
 +                break;
 +            case 'm':
-+                output += `${minuteFormat && /h/i.test(format.slice(0, match.index)) ? minute : date.getUTCMonth() + 1}`;
++                output += `${isMinuteToken(match.index, token.length) ? minute : date.getUTCMonth() + 1}`;
 +                break;
 +            case 'dddd':
 +                output += excelWeekdayNames[date.getUTCDay()];
@@ -614,7 +615,7 @@ index 02d3607..69f2cd7 100644
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
      if (!categories.length) {
-@@ -219,7 +465,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,7 +466,7 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -623,7 +624,7 @@ index 02d3607..69f2cd7 100644
          const maxLength = categories.length > 8 ? 8 : 14;
          const label = category.length > maxLength ? `${category.slice(0, maxLength - 1)}…` : category;
          const sourceIndex = (_b = (_a = categorySeries === null || categorySeries === void 0 ? void 0 : categorySeries.sourcePointIndexes) === null || _a === void 0 ? void 0 : _a[index]) !== null && _b !== void 0 ? _b : index;
-@@ -235,114 +481,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -235,114 +482,127 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
          svg.appendChild(labelElement);
      });
  };
@@ -830,7 +831,7 @@ index 02d3607..69f2cd7 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +612,155 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +613,172 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -852,7 +853,7 @@ index 02d3607..69f2cd7 100644
 +    for (let index = start + 1; index < end; index += 1) {
 +        if (!Number.isFinite(values[index])) {
 +            return true;
-+        }
+         }
 +    }
 +    return false;
 +};
@@ -866,7 +867,7 @@ index 02d3607..69f2cd7 100644
 +        const value = series.values[index];
 +        if (!Number.isFinite(value)) {
 +            points.push(undefined);
-         }
++        }
 +        else {
 +            const sourceIndex = series.sourcePointIndexes?.[index] ?? index;
 +            points.push(project(value, sourceIndex));
@@ -936,6 +937,23 @@ index 02d3607..69f2cd7 100644
      });
 -    drawCategoryLabels(documentRef, svg, chart, plot, true);
 +};
++const drawMixedLineFamilyChart = (documentRef, svg, chart, plot) => {
++    const areaSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'area');
++    const regularLineSeries = chart.series.filter((series) => seriesChartType(chart, series) !== 'area');
++    if (regularLineSeries.length) {
++        drawLineChart(documentRef, svg, chart, plot, false, {
++            series: regularLineSeries,
++            drawLabels: !areaSeries.length
++        });
++    }
++    if (areaSeries.length) {
++        drawLineChart(documentRef, svg, chart, plot, true, {
++            series: areaSeries,
++            drawGrid: !regularLineSeries.length,
++            drawLabels: true
++        });
++    }
++};
 +const drawMixedBarLineChart = (documentRef, svg, chart, plot) => {
 +    const barSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'bar');
 +    const lineSeries = chart.series.filter((series) => isLineChartType(seriesChartType(chart, series)));
@@ -988,7 +1006,7 @@ index 02d3607..69f2cd7 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,13 +784,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,13 +802,14 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1005,7 +1023,7 @@ index 02d3607..69f2cd7 100644
          const color = DEFAULT_COLORS[index % DEFAULT_COLORS.length];
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
-@@ -398,6 +803,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +821,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1023,7 +1041,7 @@ index 02d3607..69f2cd7 100644
          angle = nextAngle;
      });
  };
-@@ -406,11 +822,40 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -406,11 +840,40 @@ const drawLegend = (documentRef, svg, chart) => {
          return;
      }
      const right = chart.legendPosition === 'right';
@@ -1069,7 +1087,7 @@ index 02d3607..69f2cd7 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +882,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +900,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1082,7 +1100,7 @@ index 02d3607..69f2cd7 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -473,30 +920,37 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -473,30 +938,44 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          }));
      }
      const plot = createPlot(chart);
@@ -1110,10 +1128,17 @@ index 02d3607..69f2cd7 100644
 -                drawColumnChart(documentRef, svg, chart, plot);
 -            }
 -            break;
++    const chartSeriesTypes = new Set(chart.series.map((series) => seriesChartType(chart, series)));
 +    const hasMixedBarLine = chart.series.some((series) => isLineChartType(seriesChartType(chart, series)))
 +        && chart.series.some((series) => seriesChartType(chart, series) === 'bar');
++    const hasMixedLineFamily = chart.series.length > 1
++        && chart.series.every((series) => isLineChartType(seriesChartType(chart, series)))
++        && chartSeriesTypes.size > 1;
 +    if (hasMixedBarLine) {
 +        drawMixedBarLineChart(documentRef, svg, chart, plot);
++    }
++    else if (hasMixedLineFamily) {
++        drawMixedLineFamilyChart(documentRef, svg, chart, plot);
 +    }
 +    else {
 +        switch (chart.type) {
@@ -1287,7 +1312,7 @@ index e9f2179..2c1d264 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..768d642 100644
+index 7798a11..c67131e 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -81,6 +81,12 @@ const textContent = (element) => {
@@ -1460,7 +1485,7 @@ index 7798a11..768d642 100644
 +            : undefined);
 +    const valueAxisForEntry = (entry) => {
 +        const ids = chartAxisIds(entry.element);
-+        return axes.find((axis) => localName(axis) === 'valAx' && ids.includes(parseAxisId(axis) || ''))
++        return axes.find((axis) => axis !== categoryAxis && localName(axis) === 'valAx' && ids.includes(parseAxisId(axis) || ''))
 +            || axes.find((axis) => axis !== categoryAxis && localName(axis) === 'valAx');
 +    };
 +    const valueAxis = valueAxisForEntry(chartEntry);
