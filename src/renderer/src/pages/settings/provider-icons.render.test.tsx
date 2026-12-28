@@ -54,6 +54,14 @@ describe('ProviderKindIcon', () => {
     expect(html).not.toContain('text-muted-foreground')
   })
 
+  it('renders the bundled TrustedRouter provider logo', () => {
+    const html = renderToStaticMarkup(<ProviderKindIcon kindKey="official:trustedrouter" />)
+
+    expect(html).toContain('<img')
+    expect(html).toContain('%3ctitle%3eTrustedRouter%3c/title%3e')
+    expect(html).not.toContain('text-muted-foreground')
+  })
+
   it('renders Anthropic inline so the onboarding card does not depend on an image request', () => {
     const html = renderToStaticMarkup(<ProviderKindIcon kindKey="official:anthropic" />)
 

@@ -32,6 +32,7 @@ export type OfficialVendorId =
   | 'openrouter'
   | 'requesty'
   | 'kilo'
+  | 'trustedrouter'
   | 'cloudflare-ai-gateway'
   | 'aws-bedrock'
   | 'microsoft-foundry'

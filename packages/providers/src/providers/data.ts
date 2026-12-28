@@ -2287,6 +2287,129 @@ const definitions: readonly OfficialVendor[] = [
         'openrouter/free'
       ]
     }
+  },
+  {
+    id: 'trustedrouter',
+    label: 'TrustedRouter',
+    baseUrl: 'https://api.trustedrouter.com',
+    chatCompletionsBaseUrl: 'https://api.trustedrouter.com/v1',
+    apiEndpoints: ['messages', 'chat-completions'],
+    apiKeyUrl: 'https://trustedrouter.com/console/api-keys?utm_source=open-science',
+    // The full catalog also lists image, audio, and embedding models. Ask for text models in the
+    // compact view, which keeps the response well below the model-list byte limit.
+    modelsListUrl: 'https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact',
+    modelsList: {
+      ...publicCatalog,
+      filter: { path: 'supported_parameters', includes: 'tools' },
+      fields: {
+        name: 'name',
+        contextWindow: 'context_length',
+        maxOutputTokens: 'top_provider.max_completion_tokens',
+        supportsImageInput: { path: 'architecture.input_modalities', includes: 'image' },
+        efforts: 'reasoning.supported_efforts'
+      }
+    },
+    // Unknown ids stay conservative until a refresh supplies their published effort values.
+    reasoningEffort: { supported: false },
+    // Shown before the first refresh. Limits, vision, and effort values are from the URL above
+    // (2026-12-27).
+    models: [
+      {
+        id: 'openai/gpt-6.3-astra',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'anthropic/claude-sonnet-5.6',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'anthropic/claude-opus-5.6',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'anthropic/claude-haiku-5.5',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['none', 'low', 'medium', 'high'] }
+      },
+      {
+        id: 'openai/gpt-6.2-sol',
+        contextWindow: 1_050_000,
+        maxOutputTokens: 128_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'google/gemini-4-neon',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
+      },
+      {
+        id: 'google/gemini-3.8-flash',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 65_536,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
+      },
+      {
+        id: 'x-ai/grok-4.7',
+        contextWindow: 500_000,
+        maxOutputTokens: 450_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh'] }
+      },
+      {
+        id: 'deepseek/deepseek-v4.1-flash',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
+        reasoningEffort: { supported: true, values: ['none', 'low', 'high', 'max'] }
+      },
+      {
+        id: 'moonshotai/kimi-k3.1-pro',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 943_718,
+        reasoningEffort: { supported: true, values: ['none', 'low', 'high', 'max'] }
+      },
+      {
+        id: 'minimax/minimax-m4',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 262_144,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
+      {
+        id: 'z-ai/glm-5.4',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      },
+      {
+        id: 'z-ai/glm-5.3-flash',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        reasoningEffort: { supported: true, values: ['low', 'high', 'max'] }
+      }
+    ],
+    multimodal: {
+      multimodalModels: [
+        'openai/gpt-6.3-astra',
+        'anthropic/claude-sonnet-5.6',
+        'anthropic/claude-opus-5.6',
+        'anthropic/claude-haiku-5.5',
+        'openai/gpt-6.2-sol',
+        'google/gemini-4-neon',
+        'google/gemini-3.8-flash',
+        'x-ai/grok-4.7',
+        'deepseek/deepseek-v4.1-flash',
+        'moonshotai/kimi-k3.1-pro',
+        'minimax/minimax-m4',
+        'z-ai/glm-5.4',
+        'z-ai/glm-5.3-flash'
+      ]
+    }
   }
 ]
 

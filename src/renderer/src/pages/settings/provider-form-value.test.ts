@@ -409,6 +409,7 @@ describe('provider-kind helpers', () => {
     expect(apiKeys).toContain('official:tencenttokenplan')
     expect(apiKeys).toContain('official:nvidia')
     expect(apiKeys).toContain('official:requesty')
+    expect(apiKeys).toContain('official:trustedrouter')
     // The two subscription sign-ins each get their own group, parallel to one another, rather than
     // the Claude one hiding under Official API.
     expect(groupKeys('codex')).toEqual(['codex-subscription'])

@@ -321,6 +321,54 @@ describe('ProviderRuntimeProjectionOwner', () => {
     }
   )
 
+  it.each(['claude-code', 'opencode', 'codex'] as const)(
+    'offers the refreshed TrustedRouter catalog on its own origin for %s',
+    (frameworkId) => {
+      const owner = new ProviderRuntimeProjectionOwner()
+      const framework = getAgentFramework(frameworkId)
+      const stored: StoredProvider = {
+        id: 'trustedrouter',
+        name: 'TrustedRouter',
+        type: 'official',
+        vendorId: 'trustedrouter'
+      }
+      const bundled = owner.toProviderView(stored).models
+      expect(bundled).toContain('anthropic/claude-sonnet-5.6')
+
+      const model = 'vendor/new-model'
+      const refreshed: StoredProvider = {
+        ...stored,
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            {
+              id: model,
+              contextWindow: 262_144,
+              supportsImageInput: true,
+              reasoningEffort: { supported: true, values: ['max', 'high', 'low'] }
+            }
+          ]
+        }
+      }
+      expect(owner.toProviderView(refreshed).models).toEqual([model])
+      expect(
+        owner.resolveRuntimeTarget(refreshed, { kind: 'required', model }, framework)
+      ).toMatchObject({
+        effectiveModel: model,
+        apiEndpoints: ['messages', 'chat-completions'],
+        frameworkCompatible: true,
+        reasoningEffortProfile: { supported: true, slots: ['low', 'high', 'max', 'max', 'max'] },
+        provider: {
+          model,
+          contextWindow: 262_144,
+          supportsImageInput: true,
+          baseUrl: 'https://api.trustedrouter.com',
+          chatCompletionsBaseUrl: 'https://api.trustedrouter.com/v1'
+        }
+      })
+    }
+  )
+
   it('projects DeepSeek native Responses traffic to its documented origin', () => {
     const owner = new ProviderRuntimeProjectionOwner()
     const provider: StoredProvider = {

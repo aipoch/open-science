@@ -56,6 +56,7 @@ const VENDOR_CATEGORY: Record<
   openrouter: 'gateway',
   requesty: 'gateway',
   kilo: 'gateway',
+  trustedrouter: 'gateway',
   vectrust: 'gateway'
 }
 

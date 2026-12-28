@@ -550,6 +550,63 @@ it.each(['opencode', 'opencode-go'])('discovers a new routable chat model on %s'
   })
 })
 
+it('lists TrustedRouter tool models without sending the saved key', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({
+      data: [
+        {
+          id: 'vendor/new-model',
+          name: 'Vendor: New Model',
+          context_length: 1_048_576,
+          architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+          top_provider: { max_completion_tokens: 131_072 },
+          supported_parameters: ['tools', 'reasoning_effort'],
+          reasoning: { supported_efforts: ['max', 'high', 'low'] }
+        },
+        {
+          id: 'vendor/fixed-reasoning',
+          context_length: 200_000,
+          architecture: { input_modalities: ['text'], output_modalities: ['text'] },
+          top_provider: { max_completion_tokens: null },
+          supported_parameters: ['tools'],
+          reasoning: { supported_efforts: [] }
+        },
+        { id: 'vendor/no-tools', context_length: 8_192, supported_parameters: ['max_tokens'] }
+      ]
+    })
+  )
+  const provider = createProvider({ id: 'trustedrouter', key: 'secret', fetch })
+  const result = await provider.listModels()
+
+  expect(result).toMatchObject({
+    ok: true,
+    models: ['vendor/new-model', 'vendor/fixed-reasoning'],
+    catalog: [
+      {
+        id: 'vendor/new-model',
+        name: 'Vendor: New Model',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 131_072,
+        supportsImageInput: true,
+        reasoningEffort: { supported: true, values: ['max', 'high', 'low'] }
+      },
+      {
+        id: 'vendor/fixed-reasoning',
+        contextWindow: 200_000,
+        supportsImageInput: false,
+        reasoningEffort: { supported: false }
+      }
+    ]
+  })
+  expect(result.catalog?.[1]).not.toHaveProperty('maxOutputTokens')
+  expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+    'https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact'
+  ])
+  const [, init] = fetch.mock.calls[0]
+  expect(new Headers(init?.headers).has('authorization')).toBe(false)
+  expect(JSON.stringify(init)).not.toContain('secret')
+})
+
 it('enriches only listed xAI language models with their reported context windows', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()

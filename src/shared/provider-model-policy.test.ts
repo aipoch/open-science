@@ -40,7 +40,7 @@ it('uses the configured size and falls back to 200k when the user leaves it blan
   expect(resolveCustomModelContextWindow(64_000)).toBe(64_000)
   expect(resolveCustomModelContextWindow(undefined)).toBe(200_000)
 })
-it.each(['opencode', 'openrouter', 'requesty'] as const)(
+it.each(['opencode', 'openrouter', 'requesty', 'trustedrouter'] as const)(
   'defaults to the first bundled model for %s',
   (vendor) => {
     const [first] = getOfficialVendorModelIds(vendor)

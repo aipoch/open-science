@@ -189,6 +189,7 @@ describe('provider registry', () => {
     expect(isOfficialVendorId('tencenttokenplan')).toBe(true)
     expect(isOfficialVendorId('nvidia')).toBe(true)
     expect(isOfficialVendorId('requesty')).toBe(true)
+    expect(isOfficialVendorId('trustedrouter')).toBe(true)
     expect(isOfficialVendorId(undefined)).toBe(false)
     expect(isOfficialVendorId(42)).toBe(false)
   })
@@ -871,6 +872,27 @@ describe('provider registry', () => {
     })
   })
 
+  it('routes TrustedRouter through both APIs with a public live catalog', () => {
+    expect(getVendorModelIds('trustedrouter')[0]).toBe('openai/gpt-6.3-astra')
+    expect(resolveVendorApiEndpoints('trustedrouter')).toEqual(['messages', 'chat-completions'])
+    expect(resolveVendorBaseUrl('trustedrouter')).toBe('https://api.trustedrouter.com')
+    expect(resolveVendorChatCompletionsBaseUrl('trustedrouter')).toBe(
+      'https://api.trustedrouter.com/v1'
+    )
+    expect(resolveVendorApiKeyUrl('trustedrouter')).toBe(
+      'https://trustedrouter.com/console/api-keys?utm_source=open-science'
+    )
+    expect(usesVendorMessagesApiKeyHeader('trustedrouter')).toBe(false)
+    expect(resolveVendorModelsUrl('trustedrouter')).toBe(
+      'https://api.trustedrouter.com/v1/models?output_modalities=text&view=compact'
+    )
+    // An unlisted id gets no guessed capability before a refresh describes it.
+    expect(isVendorModelMultimodal('trustedrouter', 'somevendor/unknown-model')).toBe(false)
+    expect(getVendorModelReasoningCapability('trustedrouter', 'somevendor/unknown-model')).toEqual({
+      supported: false
+    })
+  })
+
   it('defaults to GPT-6.3 Astra on both OpenAI-compatible Vectrust protocols', () => {
     const model = 'gpt-6.3-astra'
     const location = 'api.openai-next.com'
@@ -914,7 +936,12 @@ describe('provider registry', () => {
     ['requesty', 'zai/glm-5.3', 1_000_000, true],
     ['requesty', 'zai/glm-5.3-flash', 1_000_000, true],
     ['requesty', 'xiaomi/mimo-v2.6-pro', 1_048_576, true],
-    ['requesty', 'xiaomi/mimo-v2.6-flash', 1_048_576, true]
+    ['requesty', 'xiaomi/mimo-v2.6-flash', 1_048_576, true],
+    ['trustedrouter', 'openai/gpt-6.3-astra', 1_050_000, true],
+    ['trustedrouter', 'anthropic/claude-sonnet-5.6', 1_000_000, true],
+    ['trustedrouter', 'google/gemini-4-neon', 1_048_576, true],
+    ['trustedrouter', 'x-ai/grok-4.7', 500_000, true],
+    ['trustedrouter', 'z-ai/glm-5.4', 1_048_576, true]
   ] as const)(
     'offers %s %s with gateway-specific capabilities',
     (vendor, model, context, vision) => {
@@ -942,7 +969,10 @@ describe('provider registry', () => {
     ['requesty', 'openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
     ['requesty', 'openai/gpt-6-luna', ['low', 'medium', 'high', 'xhigh', 'xhigh']],
     ['requesty', 'anthropic/claude-sonnet-5-5', ['low', 'medium', 'high', 'max', 'max']],
-    ['requesty', 'google/gemini-3.6-flash', ['low', 'medium', 'high', 'high', 'high']]
+    ['requesty', 'google/gemini-3.6-flash', ['low', 'medium', 'high', 'high', 'high']],
+    ['trustedrouter', 'openai/gpt-6.3-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['trustedrouter', 'anthropic/claude-haiku-5.5', ['none', 'low', 'medium', 'high', 'high']],
+    ['trustedrouter', 'deepseek/deepseek-v4.1-flash', ['none', 'low', 'high', 'max', 'max']]
   ] as const)('uses gateway effort semantics for %s %s', (vendor, model, slots) => {
     expect(getVendorModelReasoningCapability(vendor, model)).toEqual({
       supported: true,

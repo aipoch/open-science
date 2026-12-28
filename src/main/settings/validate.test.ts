@@ -171,6 +171,21 @@ describe('validate: request construction', () => {
     expect(bridge.requiresBridgeToolCall).toBe(true)
   })
 
+  it('probes TrustedRouter on its Messages and Chat Completions endpoints', () => {
+    const provider = resolveProviderDraft({
+      type: 'official',
+      vendorId: 'trustedrouter',
+      model: 'openai/gpt-6.3-astra',
+      key: 'synthetic-key'
+    })
+    expect(buildValidationRequest(provider, false, ['messages']).url).toBe(
+      'https://api.trustedrouter.com/v1/messages'
+    )
+    expect(buildValidationRequest(provider, false, ['chat-completions']).url).toBe(
+      'https://api.trustedrouter.com/v1/chat/completions'
+    )
+  })
+
   it('uses the OpenAI endpoint for a both-capable provider and never doubles /v1', () => {
     const request = buildValidationRequest({
       type: 'custom',
