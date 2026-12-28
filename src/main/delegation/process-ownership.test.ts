@@ -13,10 +13,22 @@ import { createProductionFrameWorkspace } from './frame-workspace'
 import { createDeterministicDelegateExecution } from './deterministic-execution'
 import { DelegatedProcessOwnership } from './process-ownership'
 
-// Keep the real filesystem implementation while allowing a scoped procfs inventory in the live test.
+// Keep the real filesystem implementation while allowing a scoped procfs inventory in live tests.
 vi.mock('node:fs', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs')>())
 }))
+
+// An unreadable CI daemon can correctly block a Linux marker scan. process-tree.test.ts
+// covers that refusal. Here, enumerate only the fixture processes and read their real metadata.
+const scopeProcfsToFixture = (...pids: number[]): (() => void) => {
+  const readDirectory = fs.readdirSync
+  const fixturePids = new Set(pids.map(String))
+  const scan = vi.spyOn(fs, 'readdirSync').mockImplementation((path, options) => {
+    const entries = readDirectory(path, options)
+    return path === '/proc' ? entries.filter((entry) => fixturePids.has(String(entry))) : entries
+  })
+  return () => scan.mockRestore()
+}
 
 const scope = {
   projectId: 'project-a',
@@ -336,13 +348,16 @@ describe('durable delegated process ownership', () => {
         })
       )
       const cold = new DelegatedProcessOwnership(directory!)
-      const outcome = cold.assertMainAgentSessionResumeAllowed(
-        scope.frameworkId,
-        'context-with-live-writer'
-      )
-      await expect.poll(() => child.exitCode !== null || child.signalCode !== null).toBe(true)
-      await expect(outcome).resolves.toBeUndefined()
-      expect(cold.receipts(scope)).toHaveLength(1)
+      const restore = scopeProcfsToFixture(child.pid!)
+      try {
+        await expect(
+          cold.assertMainAgentSessionResumeAllowed(scope.frameworkId, 'context-with-live-writer')
+        ).resolves.toBeUndefined()
+        await expect.poll(() => child.exitCode !== null || child.signalCode !== null).toBe(true)
+        expect(cold.receipts(scope)).toHaveLength(1)
+      } finally {
+        restore()
+      }
     }
   )
 
@@ -563,16 +578,7 @@ describe('durable delegated process ownership', () => {
         ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'],
         { stdio: 'pipe' }
       )
-      const readDirectory = fs.readdirSync
-      // The fixture owns these three processes. Ambient CI daemons can be unreadable, in which
-      // case production correctly refuses cold recovery; that boundary is covered in process-tree.test.
-      const fixturePids = new Set([child.pid!, descendantPid, unrelated.pid!].map(String))
-      const scan = vi.spyOn(fs, 'readdirSync').mockImplementation((path, options) => {
-        const entries = readDirectory(path, options)
-        return path === '/proc'
-          ? entries.filter((entry) => fixturePids.has(String(entry)))
-          : entries
-      })
+      const restore = scopeProcfsToFixture(child.pid!, descendantPid, unrelated.pid!)
       try {
         await once(unrelated.stdout, 'data')
         const cold = new DelegatedProcessOwnership(directory!)
@@ -586,7 +592,7 @@ describe('durable delegated process ownership', () => {
         }
         expect(process.kill(unrelated.pid!, 0)).toBe(true)
       } finally {
-        scan.mockRestore()
+        restore()
         const closed = once(unrelated, 'close')
         unrelated.kill('SIGKILL')
         await closed
