@@ -148,9 +148,16 @@ async function matchesNotebookInput(
   }
 }
 
+type ReadProvider = { readonly sessionId: string }
+
 // Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
 type Turn = {
-  readScope?: { cwd: string; paths: readonly string[]; protectedRoots: readonly string[] }
+  readScope?: {
+    provider?: ReadProvider
+    cwd: string
+    paths: readonly string[]
+    protectedRoots: readonly string[]
+  }
   lifetime: AbortController
   mounts: ReadonlyMap<string, Mount>
   calls: Map<string, string | undefined>
@@ -164,6 +171,9 @@ export class OpenCodeDesktopTools {
   readonly token = randomUUID()
   private readonly lifetime = new AbortController()
   private readonly turns = new Map<string, Turn>()
+  // Only routing hints survive a gap between turns. A resumed session with the
+  // same native ID cannot inherit these paths, tickets or read approvals.
+  private readonly lateInputs = new WeakMap<ReadProvider, Set<string>>()
   private readonly tickets = new Map<string, { turn: Turn; tool: string; digest: string }>()
   private readonly transports = new Map<
     string,
@@ -346,12 +356,24 @@ export class OpenCodeDesktopTools {
     )
     signal.addEventListener('abort', release, { once: true })
     if (signal.aborted || this.lifetime.signal.aborted) release()
+    else if (readScope?.provider) {
+      const paths = this.lateInputs.get(readScope.provider)
+      if (paths) {
+        this.lateInputs.delete(readScope.provider)
+        this.appendNotebookInputs(readScope.provider, [...paths])
+      }
+    }
     return release
   }
 
-  appendNotebookInputs(nativeId: string, paths: readonly string[]): void {
-    const turn = this.turns.get(nativeId)
-    if (!turn?.readScope) return
+  appendNotebookInputs(provider: ReadProvider, paths: readonly string[]): void {
+    const turn = this.turns.get(provider.sessionId)
+    if (turn?.readScope?.provider !== provider) {
+      const pending = this.lateInputs.get(provider) ?? new Set<string>()
+      for (const path of paths) pending.add(path)
+      this.lateInputs.set(provider, pending)
+      return
+    }
     const inputs = turn.readScope
     turn.readScope = { ...inputs, paths: [...new Set([...inputs.paths, ...paths])] }
   }

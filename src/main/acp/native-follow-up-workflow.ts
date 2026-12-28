@@ -159,7 +159,9 @@ type NativeFollowUpWorkflowOptions = Readonly<{
     request: AcpSteerFollowUpRequest,
     signal: AbortSignal
   ) => Promise<NativeFollowUpPreparedContent>
-  appendOpenCodeInputs?: (providerSessionId: string, paths: readonly string[]) => void
+  captureOpenCodeInputAppender?: (
+    appSessionId: string
+  ) => ((paths: readonly string[]) => void) | undefined
   prepareTurnInputs?: NativeFollowUpPrepareTurnInputs
   createMessageId?: () => string
   fetchImpl?: typeof fetch
@@ -679,6 +681,10 @@ class AcpNativeFollowUpWorkflow {
       this.options.activeProviderSessionId(request.sessionId) !== providerSessionId
     )
       return refusePrepared('no-live-turn')
+    const appendOpenCodeInputs =
+      frameworkId === 'opencode' && preparedTurnInputs?.inputs.length
+        ? this.options.captureOpenCodeInputAppender?.(request.sessionId)
+        : undefined
     const builtInTurn = builtIn ? live : undefined
     let builtInMessageId: string | undefined
     const transportSignal = this.transportTimeout(route.transport)
@@ -831,16 +837,13 @@ class AcpNativeFollowUpWorkflow {
 
     commitImageBudget?.()
     const sameLivePrompt = this.sameLivePrompt(request.sessionId, live)
-    if (sameLivePrompt) {
+    const commitInputs = (): void => {
       // The provider has accepted the message. Registration cannot start more file work or
       // turn an accepted delivery into a retryable refusal.
       try {
         preparedTurnInputs?.commit()
-        if (frameworkId === 'opencode' && preparedTurnInputs?.inputs.length)
-          this.options.appendOpenCodeInputs?.(
-            providerSessionId,
-            preparedTurnInputs.inputs.map((item) => item.notebookPath)
-          )
+        if (preparedTurnInputs)
+          appendOpenCodeInputs?.(preparedTurnInputs.inputs.map((item) => item.notebookPath))
       } catch (error) {
         log.info('native follow-up notebook registration failed', {
           sessionId: request.sessionId,
@@ -848,14 +851,8 @@ class AcpNativeFollowUpWorkflow {
           reason: error instanceof Error ? error.message : String(error)
         })
       }
-    } else {
-      log.info('native follow-up skipped notebook registration', {
-        sessionId: request.sessionId,
-        reason: 'no-live-turn',
-        transport: route.transport
-      })
-      // The provider accepted a message that names these inputs, so keep them for its later reads.
     }
+    if (sameLivePrompt) commitInputs()
 
     const messageId =
       builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
@@ -878,8 +875,8 @@ class AcpNativeFollowUpWorkflow {
               timestamp: Date.now(),
               level: 'info'
             })
-      if (admission === 'live') this.options.publishUserMessage(message)
-      else if ((await admission) === 'unconfirmed') {
+      const admitted = admission === 'live' ? admission : await admission
+      if (admitted === 'unconfirmed') {
         closePreparedNow()
         log.info('native follow-up persistence unconfirmed', {
           sessionId: request.sessionId,
@@ -887,6 +884,11 @@ class AcpNativeFollowUpWorkflow {
         })
         return { injected: false, reason: 'delivery-unconfirmed', source: 'transport' }
       }
+      // A late upload belongs to the original prompt. Only a confirmed admission
+      // may make its paths available to the next read on this provider session.
+      if (!sameLivePrompt && frameworkId === 'opencode' && preparedTurnInputs?.inputs.length)
+        commitInputs()
+      if (admitted === 'live') this.options.publishUserMessage(message)
     }
     log.info('native follow-up injected', {
       sessionId: request.sessionId,

@@ -563,11 +563,12 @@ class AcpRuntime {
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
       prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
-      appendOpenCodeInputs: (providerSessionId, paths) =>
-        this.options.mcpHttpHost?.openCodeReadGateway?.appendNotebookInputs(
-          providerSessionId,
-          paths
-        ),
+      captureOpenCodeInputAppender: (sessionId) => {
+        const provider = this.activeSessionFor(sessionId)
+        const gateway = this.options.mcpHttpHost?.openCodeReadGateway
+        if (!provider || !gateway) return undefined
+        return (paths) => gateway.appendNotebookInputs(provider, paths)
+      },
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),

@@ -170,7 +170,8 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
     await writeFile(join(privateRoot, 'secret'), 'private')
     await symlink(privateRoot, join(cwd, 'private-link'), 'junction')
     const scope = { cwd, paths: [], protectedRoots: [privateRoot] }
-    gateway.bind('A', [], abort.signal, { ...scope, paths: [pdf, ...otherInputs] })
+    const owner = { sessionId: 'A' }
+    gateway.bind('A', [], abort.signal, { ...scope, provider: owner, paths: [pdf, ...otherInputs] })
     gateway.bind('B', [], new AbortController().signal, scope)
     const prepare = async (sessionID: string, filePath: string, callID = 'same') =>
       await fetch(gateway.endpoint + '/prepare', {
@@ -215,9 +216,22 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       path: await fs.realpath(join(cwd, 'other.csv'))
     })
     await unavailable('A', 'inputs/other.csv', 'unregistered')
+    const provider = { sessionId: 'late' }
+    const release = gateway.bind('late', [], abort.signal, { ...scope, provider })
+    release()
+    gateway.appendNotebookInputs(provider, ['inputs/late.csv'])
+    gateway.bind('late', [], abort.signal, { ...scope, provider: { ...provider } })
+    await unavailable('late', 'inputs/late.csv', 'other-owner')
+    gateway.bind('late', [], abort.signal, { ...scope, provider })
+    expect(await (await prepare('late', 'inputs/late.csv', 'restored')).json()).toEqual({
+      error: 'notebook-input'
+    })
+    expect(await gateway.takeRead('late', 'restored', cwd, [])).toBeUndefined()
+    gateway.bind('late', [], abort.signal, { ...scope, provider })
+    await unavailable('late', 'inputs/late.csv', 'consumed')
     const followUp = 'inputs/later.csv'
     await unavailable('A', followUp, 'before-follow-up')
-    gateway.appendNotebookInputs('A', [followUp])
+    gateway.appendNotebookInputs(owner, [followUp])
     expect((await prepare('A', followUp, 'after-follow-up')).status).toBe(422)
     await unavailable('B', followUp, 'different-session')
     const denied = await prepare('A', pdf, 'relative')

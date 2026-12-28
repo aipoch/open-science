@@ -786,6 +786,7 @@ const composeAcpRuntimePromptOwners = (
           signal,
           notebookInputs && {
             ...notebookInputs,
+            provider,
             protectedRoots: runtimeProtectedReadRoots(options)
           }
         )
