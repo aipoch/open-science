@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { magpieCatalog } from '../providers/catalog-configurations'
+import { bearerCatalog, magpieCatalog } from '../providers/catalog-configurations'
 import {
   hasLocalModelOverrides,
   mergeLocalCatalogModels,
@@ -25,6 +25,41 @@ describe('parseModelIds', () => {
 })
 
 describe('listProviderModels', () => {
+  it('rejects a blank key before contacting an authenticated catalog', async () => {
+    const fetchImpl = vi.fn()
+    const result = await listProviderModels(
+      { url: 'https://gateway.test/v1/models', key: '   ', options: bearerCatalog },
+      { fetchImpl }
+    )
+
+    expect(result).toMatchObject({ ok: false, code: 'missing-key' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('rejects a successful HTTP response carrying an error alongside stale models', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({
+        error: { message: 'Invalid key: test-credential' },
+        request_id: 'req-42',
+        data: [{ id: 'stale-model' }]
+      })
+    )
+    const result = await listProviderModels(
+      { url: 'https://gateway.test/v1/models', key: 'test-credential', options: bearerCatalog },
+      { fetchImpl }
+    )
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 200,
+      code: 'invalid-response',
+      requestId: 'req-42'
+    })
+    expect(result.message).toContain('Invalid key')
+    expect(result.message).not.toContain('test-credential')
+    expect(result.models).toBeUndefined()
+  })
+
   it('requires opt-in for HTTP discovery and keeps the permission out of fetch options', async () => {
     const target = { url: 'http://gateway.test/v1/models' }
     const fetchImpl = vi.fn().mockResolvedValue(Response.json({ data: [{ id: 'model-a' }] }))

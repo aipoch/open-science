@@ -180,7 +180,12 @@ export const listProviderModels = async (
       prefix: target.vendorId === 'anthropic' ? '' : 'Bearer '
     }
   }
-  if (target.options && options.auth !== 'none' && options.auth.required !== false && !target.key)
+  if (
+    target.options &&
+    options.auth !== 'none' &&
+    options.auth.required !== false &&
+    !target.key?.trim()
+  )
     return { ok: false, code: 'missing-key', message: 'API key is required.' }
   const controller = new AbortController()
   const signal = callerSignal
@@ -251,9 +256,14 @@ export const listProviderModels = async (
             response.status
           )
       }
-      if (!response.ok || (options.successPath && at(body, options.successPath) !== true)) {
+      const error = at(body, 'error')
+      if (
+        !response.ok ||
+        error ||
+        (options.successPath && at(body, options.successPath) !== true)
+      ) {
         const raw =
-          at(body, 'error.message') ??
+          (typeof error === 'string' ? error : at(error, 'message')) ??
           at(body, 'message') ??
           (!text.trimStart().startsWith('<') ? text : '')
         const details = providerErrorDetails(
