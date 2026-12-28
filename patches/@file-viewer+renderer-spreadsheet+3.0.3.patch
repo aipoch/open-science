@@ -1,5 +1,5 @@
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
-index 30a62b9..71bec74 100644
+index 30a62b9..daad7c3 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet.js
 @@ -5,6 +5,8 @@ import { buildRows, clampWindowStart, collectWindowStarts, createEmptyVirtualSta
@@ -100,8 +100,8 @@ index 30a62b9..71bec74 100644
 +        if (virtualState.loadedWindows.has(windowStart)) {
 +            virtualState.loadedWindows.delete(windowStart);
 +            virtualState.loadedWindows.add(windowStart);
-             return;
-         }
++            return;
++        }
 +        if (virtualState.loadingWindows.has(windowStart)) {
 +            return;
 +        }
@@ -113,8 +113,8 @@ index 30a62b9..71bec74 100644
 +                    startRow: windowStart,
 +                };
 +            }
-+            return;
-+        }
+             return;
+         }
 +        if (!silent && queuedInitialWindowRequest?.sessionId === sheetSessionId) {
 +            queuedInitialWindowRequest = null;
 +        }
@@ -213,28 +213,36 @@ index 30a62b9..71bec74 100644
          cached.loadingWindows.clear();
          virtualState = cached;
          errorMessage = '';
-@@ -1858,7 +1946,7 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+@@ -1858,20 +1946,34 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
          sheets = list;
          resolveWorkbookReady === null || resolveWorkbookReady === void 0 ? void 0 : resolveWorkbookReady();
          resolveWorkbookReady = null;
 -        const firstSheet = list.find((sheet) => !sheet.hidden) || list[0];
+-        if (firstSheet) {
+-            sheetIndex = firstSheet.id;
 +        const firstSheet = list.find((sheet) => !sheet.hidden);
-         if (firstSheet) {
-             sheetIndex = firstSheet.id;
++        if (!firstSheet) {
++            sheetInitializing = false;
++            loadingState = false;
++            const empty = documentRef.createElement('p');
++            empty.className = 'spreadsheet-empty';
++            empty.setAttribute('role', 'status');
++            empty.textContent = t(list.length ? 'state.empty.message' : 'state.empty.title');
++            tableHost.replaceChildren(empty);
              renderChrome();
-@@ -1868,10 +1956,24 @@ const renderFileViewerSpreadsheet = async (buffer, target, type, context) => {
+-            startSheetSession();
+-            scrollActiveSheetIntoView();
++            setHidden(toolbar, true);
++            hasNotifiedFirstPaint = true;
++            context?.onProgressiveRender?.();
+             return;
          }
-         sheetInitializing = false;
-         loadingState = false;
-+        const empty = documentRef.createElement('p');
-+        empty.className = 'spreadsheet-empty';
-+        empty.setAttribute('role', 'status');
-+        empty.textContent = t(list.length ? 'state.empty.message' : 'state.empty.title');
-+        tableHost.replaceChildren(empty);
+-        sheetInitializing = false;
+-        loadingState = false;
++        sheetIndex = firstSheet.id;
          renderChrome();
-+        setHidden(toolbar, true);
-+        hasNotifiedFirstPaint = true;
-+        context?.onProgressiveRender?.();
++        startSheetSession();
++        scrollActiveSheetIntoView();
      });
      controller.onWorkerEvent('parseSheet', ({ sessionId, sheet, sheetData: ws }) => {
 +        const startRow = ws.meta?.startRow;
@@ -992,10 +1000,10 @@ index d22dea2..f6fdaa5 100644
 +    return Array.from(new Set(result)).sort((left, right) => left - right).slice(0, pointLimit);
  };
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
-index e9f2179..4cbb185 100644
+index e9f2179..2c1d264 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
-@@ -524,6 +524,11 @@ class SheetJsModel {
+@@ -524,6 +524,13 @@ class SheetJsModel {
                  grouping: chart.grouping,
                  scatterStyle: chart.scatterStyle,
                  legendPosition: chart.legendPosition,
@@ -1004,6 +1012,8 @@ index e9f2179..4cbb185 100644
 +                valueAxisFormatCode: chart.valueAxisFormatCode,
 +                valueAxisMin: chart.valueAxisMin,
 +                valueAxisMax: chart.valueAxisMax,
++                valueAxisId: chart.valueAxisId,
++                valueAxes: chart.valueAxes,
                  series: chart.series,
                  left: Math.max(0, left),
                  top: Math.max(0, top),

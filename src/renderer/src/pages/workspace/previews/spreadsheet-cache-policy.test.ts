@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { parseSpreadsheetCharts } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js'
+import SheetJsModel from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js'
 import { extremaPointIndexes } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js'
 import { renderSpreadsheetChart } from '../../../../../../node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js'
 
@@ -463,6 +464,13 @@ describe('spreadsheet chart fidelity', () => {
       ['Primary', '2'],
       ['Secondary', '3']
     ])
+
+    const mapped = SheetJsModel.create(workbook.Sheets.Data, {
+      charts: [dual]
+    }).getCharts()?.[0]
+    expect(mapped?.valueAxisId).toBe('2')
+    expect(mapped?.valueAxes).toEqual(dual?.valueAxes)
+    expect(mapped?.series.map((series) => series.valueAxisId)).toEqual(['2', '3'])
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {
