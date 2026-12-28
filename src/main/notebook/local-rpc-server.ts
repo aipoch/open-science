@@ -150,7 +150,11 @@ import {
   resolveNotebookLocalRpcHandler,
   type NotebookLocalRpcCapability
 } from './local-rpc-notebook-adapter'
-import { notebookExecutionProofHeader, type NotebookRpcConnection } from './mcp-server'
+import {
+  notebookExecutionProofHeader,
+  type ManagedNotebookTurn,
+  type NotebookRpcConnection
+} from './mcp-server'
 import {
   withNotebookExecutionIntent,
   notebookExecutionIntent,
@@ -487,7 +491,10 @@ type NotebookRpcSessionBinding = {
   executionReady?: boolean
   managedProofs?: Map<
     string,
-    NotebookExecutionAuthorization & { method: NotebookExecutionRpcMethod; turn: BoundArtifactTurn }
+    NotebookExecutionAuthorization & {
+      method: NotebookExecutionRpcMethod
+      turn: BoundArtifactTurn | NonNullable<NotebookRpcSessionBinding['delegatedNotebook']>
+    }
   >
   dispatchScoped?: boolean
   dispatchArtifactTurn?: BoundArtifactTurn
@@ -1742,6 +1749,62 @@ class NotebookLocalRpcServer {
     return this.service.resolveExecutionIntent?.(scope, promptId)
   }
 
+  private bindManagedTurn(
+    owner: NotebookRpcSessionBinding,
+    token: string,
+    promptMessageId: string
+  ): ManagedNotebookTurn {
+    // The provider may have adopted a canonical Session id since this connection was issued.
+    const currentSessionId = this.sessionAliases.get(owner.sessionId) ?? owner.sessionId
+    // Delegates own an independent Attempt. Its parent prompt can differ from
+    // the provider prompt checked by the route, and can finish before the child.
+    const delegate = owner.delegatedNotebook
+    const turn = delegate ?? this.activeArtifactTurnBindings.get(currentSessionId)
+    const proofs: NonNullable<NotebookRpcSessionBinding['managedProofs']> = new Map()
+    let closed = false
+    owner.managedProofs?.clear()
+    owner.managedProofs = proofs
+    return {
+      grant: (approval) => {
+        if (
+          closed ||
+          !turn ||
+          delegate?.revoked ||
+          (!delegate && turn.provenanceContext.promptMessageId !== promptMessageId) ||
+          owner.managedProofs !== proofs ||
+          owner !== this.sessionRpcCapabilities.get(token) ||
+          turn !== (delegate ?? this.activeArtifactTurnBindings.get(currentSessionId))
+        )
+          return undefined
+        const inputFingerprint = managedExecutionFingerprint(
+          approval.method,
+          approval.executionInput
+        )
+        if (!inputFingerprint) return undefined
+        const proof = randomUUID()
+        proofs.set(proof, {
+          turn,
+          method: approval.method,
+          toolCallId: approval.toolCallId,
+          executionInvocationId: approval.executionInvocationId,
+          inputFingerprint,
+          promptMessageId
+        })
+        return {
+          proof,
+          release: () => {
+            proofs.delete(proof)
+          }
+        }
+      },
+      close: () => {
+        closed = true
+        proofs.clear()
+        if (owner.managedProofs === proofs) delete owner.managedProofs
+      }
+    }
+  }
+
   async issueSessionConnection(
     sessionId: string,
     projectId: string,
@@ -1800,54 +1863,7 @@ class NotebookLocalRpcServer {
         endpoint: connection.endpoint,
         socketPath: connection.socketPath,
         token,
-        bindManagedTurn: (promptMessageId) => {
-          const owner = binding
-          // The provider may have adopted a canonical Session id since this connection was issued.
-          const currentSessionId = this.sessionAliases.get(owner.sessionId) ?? owner.sessionId
-          const turn = this.activeArtifactTurnBindings.get(currentSessionId)
-          const proofs: NonNullable<NotebookRpcSessionBinding['managedProofs']> = new Map()
-          let closed = false
-          owner.managedProofs?.clear()
-          owner.managedProofs = proofs
-          return {
-            grant: (approval) => {
-              if (
-                closed ||
-                !turn ||
-                turn.provenanceContext.promptMessageId !== promptMessageId ||
-                owner.managedProofs !== proofs ||
-                owner !== this.sessionRpcCapabilities.get(token) ||
-                turn !== this.activeArtifactTurnBindings.get(currentSessionId)
-              )
-                return undefined
-              const inputFingerprint = managedExecutionFingerprint(
-                approval.method,
-                approval.executionInput
-              )
-              if (!inputFingerprint) return undefined
-              const proof = randomUUID()
-              proofs.set(proof, {
-                turn,
-                method: approval.method,
-                toolCallId: approval.toolCallId,
-                executionInvocationId: approval.executionInvocationId,
-                inputFingerprint,
-                promptMessageId
-              })
-              return {
-                proof,
-                release: () => {
-                  proofs.delete(proof)
-                }
-              }
-            },
-            close: () => {
-              closed = true
-              proofs.clear()
-              if (binding.managedProofs === proofs) delete binding.managedProofs
-            }
-          }
-        },
+        bindManagedTurn: (promptMessageId) => this.bindManagedTurn(binding, token, promptMessageId),
         prepareInitialExecution: (executionIntent, preserveSessionIntent) => {
           if (this.sessionRpcCapabilities.get(token) !== binding)
             throw new Error('Notebook execution capability was superseded.')
@@ -2023,6 +2039,8 @@ class NotebookLocalRpcServer {
       endpoint: connection.endpoint,
       socketPath: connection.socketPath,
       token,
+      bindManagedTurn: (promptMessageId: string) =>
+        this.bindManagedTurn(binding, token, promptMessageId),
       prepareInitialExecution: (nextIntent: NotebookExecutionIntent) => {
         const assertCurrent = (): void => {
           if (delegatedNotebook.revoked || this.sessionRpcCapabilities.get(token) !== binding)
@@ -2058,10 +2076,8 @@ class NotebookLocalRpcServer {
         for (const ownedToken of ownedTokens) this.revokeSessionCapability(ownedToken, true)
         ownedTokens.clear()
         ownedTokens.add(nextToken)
-        this.sessionRpcCapabilities.set(nextToken, {
-          ...binding,
-          executionIntent: nextIntent
-        })
+        const refreshed = { ...binding, managedProofs: undefined, executionIntent: nextIntent }
+        this.sessionRpcCapabilities.set(nextToken, refreshed)
         this.service.rememberExecutionIntent?.(
           { projectId: scope.projectId, sessionId: scope.sessionId },
           `notebook-capability:${nextToken}`,
@@ -2072,6 +2088,8 @@ class NotebookLocalRpcServer {
             endpoint: connection.endpoint,
             socketPath: connection.socketPath,
             token: nextToken,
+            bindManagedTurn: (promptMessageId: string) =>
+              this.bindManagedTurn(refreshed, nextToken, promptMessageId),
             release: () => {
               ownedTokens.delete(nextToken)
               this.revokeSessionCapability(nextToken)
@@ -3503,10 +3521,10 @@ class NotebookLocalRpcServer {
       }
       if (
         authenticatedBinding &&
-        !authenticatedBinding.delegatedNotebook &&
         !authenticatedBinding.isControl &&
-        authenticatedBinding.delegatedWorkRole === 'main' &&
-        !authenticatedBinding.allowedMethods &&
+        ((authenticatedBinding.delegatedWorkRole === 'main' &&
+          !authenticatedBinding.allowedMethods) ||
+          authenticatedBinding.delegatedNotebook) &&
         typeof resolvedParams.sessionId === 'string' &&
         (method === 'execute' || method === 'executeControl' || method === 'executeShell')
       ) {
@@ -3526,7 +3544,8 @@ class NotebookLocalRpcServer {
             typeof proof !== 'string' ||
             this.sessionRpcCapabilities.get(bearerToken) !== authenticatedBinding ||
             grant.method !== method ||
-            this.activeArtifactTurnBindings.get(resolvedParams.sessionId) !== grant.turn ||
+            (authenticatedBinding.delegatedNotebook ??
+              this.activeArtifactTurnBindings.get(resolvedParams.sessionId)) !== grant.turn ||
             managedExecutionFingerprint(method, resolvedParams) !== grant.inputFingerprint
           )
             throw new RpcHttpError(403, 'No current approval for this call.')
@@ -3535,11 +3554,12 @@ class NotebookLocalRpcServer {
         } else {
           if (request.headers[notebookExecutionProofHeader] !== undefined)
             throw new RpcHttpError(403, 'No current approval for this call.')
-          executionInvocationId = this.claimExecutionAuthorization(
-            resolvedParams.sessionId,
-            method,
-            resolvedParams
-          )
+          if (!authenticatedBinding.delegatedNotebook)
+            executionInvocationId = this.claimExecutionAuthorization(
+              resolvedParams.sessionId,
+              method,
+              resolvedParams
+            )
         }
         if (executionInvocationId) {
           resolvedParams = { ...resolvedParams, executionInvocationId }

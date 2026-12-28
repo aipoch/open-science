@@ -1847,7 +1847,7 @@ describe('notebook local RPC server', () => {
     }
   })
 
-  it('joins a managed execution once using the proof from its active connection', async () => {
+  it.each(['main', 'delegate'])('claims a %s proof once', async (role) => {
     const execute = vi.fn(async () => ({ status: 'completed' }))
     const server = new NotebookLocalRpcServer({ execute } as never)
     const scope = { projectId: 'project', sessionId: 'session' }
@@ -1863,13 +1863,28 @@ describe('notebook local RPC server', () => {
       }
     })
     try {
-      const connection = await server.issueSessionConnection(
-        scope.sessionId,
-        scope.projectId,
-        'root',
-        true,
-        new NotebookExecutionIntent(scope)
-      )
+      const intent = new NotebookExecutionIntent(scope)
+      const connection =
+        role === 'delegate'
+          ? await server.issueDelegatedNotebookConnection({
+              ...scope,
+              rootFrameId: 'root',
+              agentFrameId: 'child',
+              attemptId: 'attempt',
+              messageBranchId: 'branch',
+              runtimeSegmentId: 'segment',
+              promptMessageId: 'parent',
+              workspaceCwd: '/workspace',
+              executionIntent: intent,
+              isAttemptWritable: () => true
+            })
+          : await server.issueSessionConnection(
+              scope.sessionId,
+              scope.projectId,
+              'root',
+              true,
+              intent
+            )
       const turn = connection.bindManagedTurn!('prompt')
       const approved = {
         method: 'execute' as const,
@@ -1938,7 +1953,9 @@ describe('notebook local RPC server', () => {
       expect((await post()).status).toBe(200)
       expect(execute).toHaveBeenCalledTimes(2)
       expect(execute).toHaveBeenLastCalledWith(
-        expect.objectContaining({ executionInvocationId: legacy }),
+        role === 'delegate'
+          ? expect.not.objectContaining({ executionInvocationId: expect.any(String) })
+          : expect.objectContaining({ executionInvocationId: legacy }),
         expect.any(AbortSignal)
       )
     } finally {

@@ -215,6 +215,15 @@ it.each([false, true])('binds native reads to one live turn, dedicated=%s', asyn
       local: true,
       path: await fs.realpath(join(cwd, 'other.csv'))
     })
+    expect((await prepare('A', 'other.csv', 'pending-csv')).status).toBe(204)
+    expect((await prepare('A', 'other.csv', 'awaiting-csv')).status).toBe(204)
+    const awaiting = await gateway.takeRead('A', 'awaiting-csv', cwd, [])
+    expect(await awaiting?.isCurrent()).toBe(true)
+    gateway.appendNotebookInputs(owner, ['unrelated.csv'])
+    expect(await awaiting?.isCurrent()).toBe(true)
+    gateway.appendNotebookInputs(owner, ['other.csv'])
+    expect(await gateway.takeRead('A', 'pending-csv', cwd, [])).toBeUndefined()
+    expect(await awaiting?.isCurrent()).toBe(false)
     await unavailable('A', 'inputs/other.csv', 'unregistered')
     const provider = { sessionId: 'late' }
     const release = gateway.bind('late', [], abort.signal, { ...scope, provider })

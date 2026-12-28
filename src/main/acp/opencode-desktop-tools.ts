@@ -398,19 +398,29 @@ export class OpenCodeDesktopTools {
     turn.calls.set(callID, undefined)
     const requested = resolve(cwd, file)
     const skillReads = this.skillReadsFor(file)
+    // A follow-up can register this path while native approval is pending. An
+    // append replaces readScope, so also check its identity after async I/O.
+    const validate = async (scope: Turn['readScope']): ReturnType<typeof permittedReadPath> => {
+      if (!scope || (scope.paths.length && (await matchesNotebookInput(scope, file)))) return
+      return permittedReadPath(requested, protectedRoots, skillReads)
+    }
+    const scope = turn.readScope
     const [root, target] = await Promise.all([
       realpath(cwd).catch(() => undefined),
-      permittedReadPath(requested, protectedRoots, skillReads)
+      validate(scope)
     ])
-    if (!root || !target || turn.lifetime.signal.aborted) return undefined
+    if (!root || !target || turn.readScope !== scope || turn.lifetime.signal.aborted)
+      return undefined
     const { path } = target
     return {
       path,
       local: isPathInsideWorkspace(cwd, requested) && isPathInsideWorkspace(root, path),
       // Re-resolve both sides at the final allow-once response to the native read.
       isCurrent: async () => {
-        const current = await permittedReadPath(requested, protectedRoots, skillReads)
+        const latest = turn.readScope
+        const current = await validate(latest)
         return (
+          turn.readScope === latest &&
           current?.path === path &&
           current.revision === target.revision &&
           !turn.lifetime.signal.aborted

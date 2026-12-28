@@ -286,6 +286,8 @@ const executionMethods = {
 } as const
 
 it.each([
+  ['delegated', 'repl_execute'],
+  ['refreshed delegate', 'repl_execute'],
   ['first turn after session adoption', 'repl_execute'],
   ['A first', 'repl_execute'],
   ['B first', 'repl_execute'],
@@ -356,13 +358,34 @@ it.each([
     for (const sessionId of new Set(['main', secondSession])) {
       const agentFrameId = 'root-frame-' + sessionId
       const initialId = scenario === 'first turn after session adoption' ? 'provisional' : sessionId
-      const connection = await rpc.issueSessionConnection(
-        initialId,
-        projectId,
-        'root-frame-' + initialId,
-        true,
-        new NotebookExecutionIntent({ projectId, sessionId })
-      )
+      const intent = new NotebookExecutionIntent({ projectId, sessionId })
+      const delegate =
+        scenario === 'delegated' || scenario === 'refreshed delegate'
+          ? await rpc.issueDelegatedNotebookConnection({
+              sessionId,
+              projectId,
+              rootFrameId: agentFrameId,
+              agentFrameId: 'child',
+              attemptId: 'attempt',
+              messageBranchId: 'branch',
+              runtimeSegmentId: 'segment',
+              promptMessageId: 'parent-prompt',
+              workspaceCwd: process.cwd(),
+              executionIntent: intent,
+              isAttemptWritable: () => true
+            })
+          : undefined
+      const connection = delegate
+        ? scenario === 'refreshed delegate'
+          ? await delegate.refreshExecutionIntent(intent)
+          : delegate
+        : await rpc.issueSessionConnection(
+            initialId,
+            projectId,
+            'root-frame-' + initialId,
+            true,
+            intent
+          )
       if (initialId !== sessionId) rpc.registerSessionAlias(initialId, sessionId)
       rpc.setArtifactTurnBinding(sessionId, {
         ownerExecutionId: 'owner-' + sessionId,
