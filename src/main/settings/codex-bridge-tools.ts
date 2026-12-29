@@ -45,7 +45,7 @@ import {
 import { requestSkillImportToolSchema } from '../skills/mcp-server'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
 import { IMAGE_MCP_SERVER_NAME, imageMcpToolDefinitions } from '../image-model/mcp-server'
-import { attachmentTools } from '../session-package/agent-attachment-tools'
+import { attachmentTools } from '../artifacts/attachment-tools'
 import { ARTIFACT_MCP_SERVER_NAME, writeArtifactFileToolSchema } from '../artifacts/mcp-server'
 import { proposePptxOperationsInput, readPptxOutlineInput } from '../pptx-edit/agent-tools'
 import {
