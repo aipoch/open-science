@@ -271,11 +271,11 @@ function ConfirmPopover({
   const [open, setOpen] = useState(false)
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Hint label={title}>
-        <PopoverTrigger asChild disabled={disabled}>
-          {children}
-        </PopoverTrigger>
-      </Hint>
+      <PopoverTrigger asChild disabled={disabled}>
+        <span className="inline-flex">
+          <Hint label={title}>{children}</Hint>
+        </span>
+      </PopoverTrigger>
       <PopoverPanel
         side="left"
         align="end"

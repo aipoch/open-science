@@ -1605,6 +1605,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await expect(clearSelected).toHaveCount(0)
         await rowActions.getByRole('button', { name: 'Select', exact: true }).click()
         await clearSelected.hover()
+        await expect(page.getByRole('tooltip')).toHaveText('Clear selected')
         await expect(rowActions).toHaveCSS('opacity', '1')
         await rowActions.getByRole('button', { pressed: true }).click()
         await expect(clearSelected).toHaveCount(0)
