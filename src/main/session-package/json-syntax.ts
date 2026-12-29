@@ -88,6 +88,10 @@ export class PackageJsonSyntax {
     }
   }
 
+  get validPrefix(): boolean {
+    return !this.failed
+  }
+
   finish(): boolean {
     if (this.token) this.finishToken()
     return !this.failed && !this.string && this.started && this.stack.length === 0

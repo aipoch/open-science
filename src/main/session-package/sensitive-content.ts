@@ -87,7 +87,7 @@ const credentialKind = (key: string): CredentialKind | undefined => {
   return undefined
 }
 
-// Use the same bounded sample for fields, literals and streamed values. Entropy
+// Use the same bounded sample for text literals and streamed values. Entropy
 // is a heuristic for opaque strings, not a measure of password strength.
 const sampleSize = 256
 const resemblesCredential = (value: string): boolean => {
@@ -115,16 +115,32 @@ const resemblesCredential = (value: string): boolean => {
   return entropy >= 3.2
 }
 
-export const isPrivatePackageField = (key: string, value: string): boolean => {
+const isPrivateTextField = (key: string, value: string): boolean => {
   const kind = credentialKind(key)
   if (!kind) return false
   return kind === 'generic' ? resemblesCredential(value.trim()) : isPrivatePackageValue(value)
 }
 
+// Only typed object members bypass the plain-text value heuristic.
+export const isPrivatePackageField = (key: string, value: string | number): boolean => {
+  if (!credentialKind(key)) return false
+  if (typeof value === 'number') return !/^tokens$/i.test(key.trim())
+  // Preserve serialized pagination and environment references.
+  if (
+    /^token$/i.test(key.trim()) &&
+    /^(?:process\.env\.[\w$]+|[\w$]+\.next_page_token(?:\s*\|\|\s*null)?)$/.test(value.trim())
+  )
+    return false
+  return isPrivatePackageValue(value)
+}
+
+const overlapSize = 8192
 const jsonStringMembers = /("(?:\\.|[^"\\])*")(?:\s*:\s*("(?:\\.|[^"\\])*"))?/g
-// A quote after a backslash cannot open a string in a JSON document. A scan
-// window starting inside a string can otherwise read escaped quotes as new members.
-const structuredStringMembers = new RegExp('(?<!\\\\)' + jsonStringMembers.source, 'g')
+// The syntax validator owns number grammar. Require a boundary after standalone
+// strings so a window starting inside a value cannot swallow the next key.
+// Group 3 marks a quoted value that outlives the current read.
+const structuredMembers =
+  /(?<!\\)("(?:\\.|[^"\\])*")(?:\s*:\s*("(?:\\.|[^"\\])*(?:"|(\\?$))|-?\d[\d.eE+-]*)|(?=\s*[,}\]]|$))/g
 const structuredCredentialHint =
   /(?:api|auth|bearer|cookie|credential|password|passphrase|passwd|pat|secret|token|access|private|oauth|oidc|key|signature)/i
 const escapedAsciiHint = /\\u00(?:[2-7][0-9a-f])/i
@@ -301,14 +317,20 @@ function findJsonMatch(
   inspectEncodedValues: boolean
 ): PackageTextMatch | undefined {
   // Inspect decoded JSON strings in both object fields and array elements.
-  for (const match of text.matchAll(jsonMetadata ? structuredStringMembers : jsonStringMembers)) {
+  for (const match of text.matchAll(jsonMetadata ? structuredMembers : jsonStringMembers)) {
     const literal = match[2] ?? match[1]
     if (!match[2] && !literal.includes('\\')) continue
     try {
-      const value: string = JSON.parse(literal)
-      const field = match[2] && isPrivatePackageField(JSON.parse(match[1]), value)
-      const base = match.index + match[0].lastIndexOf(literal) + 1
-      const raw = literal.slice(1, -1)
+      const key: string | undefined = match[2] && JSON.parse(match[1])
+      const partial = match[3] !== undefined
+      if (partial && literal.length <= overlapSize) continue
+      const value: string | number = partial ? literal.slice(1) : JSON.parse(literal)
+      const field =
+        key &&
+        (jsonMetadata ? isPrivatePackageField(key, value) : isPrivateTextField(key, String(value)))
+      const quoted = typeof value === 'string'
+      const base = match.index + match[0].lastIndexOf(literal) + (quoted ? 1 : 0)
+      const raw = quoted ? literal.slice(1, partial ? undefined : -1) : literal
       if (field)
         return {
           offset: match.index,
@@ -318,7 +340,7 @@ function findJsonMatch(
           rule: 'field',
           label: match[1]
         }
-      if (inspectEncodedValues && raw !== value) {
+      if (inspectEncodedValues && quoted && raw !== value) {
         const inner = scanPackageText(value, true, false)
         if (inner) return sourceMatch(raw, inner, base)
       }
@@ -649,11 +671,11 @@ const scanPackageText = (
 ): PackageTextMatch | undefined => {
   if (!mayContainCredential(text)) return undefined
   const syntax = new PackageJsonSyntax()
-  if (complete) syntax.write(text)
+  syntax.write(text)
   return findPackageTextMatch(
     text,
     complete,
-    !complete || syntax.finish(),
+    complete ? syntax.finish() : syntax.validPrefix,
     '',
     inspectEncodedValues
   )
@@ -668,7 +690,7 @@ type TextFinding = { text: string; match: PackageTextMatch; offset: number }
 
 const retainedWindowStart = (text: string): number => {
   // Keep short identifiers whole so a business key's suffix cannot become a credential.
-  const cut = Math.max(0, text.length - 8192)
+  const cut = Math.max(0, text.length - overlapSize)
   const prefix = text.slice(Math.max(0, cut - 512), cut).match(/[\w%.\\-]+$/)?.[0] ?? ''
   return cut - prefix.length
 }
@@ -744,7 +766,7 @@ export class PackageTextScanner {
     const safe = raw.slice(0, raw.length - pendingEscape)
     if (!this.pendingAssignment && !mayContainCredential(safe)) {
       this.pendingAssignment = ''
-      this.stringTail = closed ? '' : raw.slice(-8192)
+      this.stringTail = closed ? '' : raw.slice(-overlapSize)
       return
     }
     const escaped = safe.includes('\\')
@@ -817,12 +839,13 @@ export class PackageTextScanner {
     if (inspectWindow) {
       if (!this.original) this.original = inspect(false)
       if (!this.structured) {
-        if (this.original) this.structured = inspect(true)
-        else if (text.includes('\\"')) {
-          // Only escaped quotes can reveal a new member in a clean window.
+        if (this.original || this.continuation) this.structured = inspect(true)
+        else if (text.includes('"')) {
+          // Short or numeric JSON fields may be absent from the plain-text result.
           // The syntax callback already inspected each decoded string.
           const match = findJsonMatch(text, true, false)
-          if (match) this.structured = { text, match, offset: base }
+          if (match && (complete || match.offset < start))
+            this.structured = { text, match, offset: base }
         }
       }
     }

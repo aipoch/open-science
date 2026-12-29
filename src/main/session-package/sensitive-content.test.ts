@@ -262,8 +262,8 @@ it.each([
   ['{"credentials":false}\n{"credentials":true}\n', false],
   ['{\n "metadata": {"credentials":false}\n}', false],
   ['{"authorization":true,"cookie":false,"api-key":true}', false],
-  ['{"credentials":"true"}', false],
-  ['{"credentials":123}', false],
+  ['{"credentials":"true"}', true],
+  ['{"credentials":123}', true],
   ['{"credentials":true,"password":"Y6wV3qP9bR2sT8nD"}', true],
   ['{"password":"Y6wV3qP9bR2sT8nD","password":true}', true],
   ['{"credentials":true,"note":"password=Y6wV3qP9bR2sT8nD"}', true],
@@ -308,7 +308,7 @@ it.each(['true', 'false', '"true"', '"Y6wV3qP9bR2sT8nD"', '123456'])(
       const scanner = new PackageTextScanner()
       scanner.write(text.slice(0, 65536))
       scanner.write(text.slice(65536))
-      expect(Boolean(scanner.finish())).toBe(value.includes('Y6wV3qP9bR2sT8nD'))
+      expect(Boolean(scanner.finish())).toBe(!['true', 'false'].includes(value))
     }
   }
 )
@@ -919,6 +919,42 @@ it.each([
   }
 })
 
+it('checks direct credential scalars without applying the text heuristic to JSON', () => {
+  expect(isPrivatePackageField('password', 'spring')).toBe(true)
+  expect(isPrivatePackageField('token', 0)).toBe(true)
+  expect(isPrivatePackageField('tokens', 123)).toBe(false)
+  expect(isPrivatePackageField('credentials', 123)).toBe(true)
+})
+
+it('distinguishes long JSON credentials from snippets inside a long script', () => {
+  const padding = 'a'.repeat(100000)
+  for (const [entry, expected] of [
+    [{ password: padding }, true],
+    [{ script: 'let config = {"password":"abc"}; //' + padding }, false]
+  ] as const) {
+    const text = JSON.stringify(entry)
+    const scanner = new PackageTextScanner()
+    scanner.write(text.slice(0, 65536))
+    scanner.write(text.slice(65536))
+    expect(Boolean(scanner.finish())).toBe(expected)
+    expect(Boolean(findSensitivePackageText(text))).toBe(expected)
+  }
+})
+
+it('preserves the source span of a numeric credential across a JSON stream boundary', () => {
+  const value = '-123.456e+10'
+  const text = '{"name":"' + 'x'.repeat(65510) + '","password":' + value + '}'
+  const scanner = new PackageTextScanner()
+  scanner.write(text.slice(0, 65536))
+  scanner.write(text.slice(65536))
+  const finding = scanner.finish()!
+  expect(finding.offset + finding.match.valueOffset!).toBe(text.indexOf(value))
+  expect(finding.match.valueLength).toBe(value.length)
+  expect(
+    buildSensitiveContentEvidence(finding.text, finding.match, 'config.json').context
+  ).toContain('"password":[redacted]}')
+})
+
 it('distinguishes authentication metadata from credential positions', () => {
   expect(isPrivatePackageField('auth_mode', 'custom-mode')).toBe(false)
   for (const key of ['api_key', 'clientSecret', 'OPENAI_API_KEY', 'accessToken', 'password'])
@@ -1020,7 +1056,16 @@ describe('positive credential evidence', () => {
     ['{"token":"process.env.API_TOKEN"}', false],
     ['{"token":"r.next_page_token||null"}', false],
     ['token=opaque; password=123; secret=example; api_key=changeme', false],
-    ['{"password":"placeholder","token":"aaaaaaaaaaaaabbb1"}', false],
+    ['{"password":"placeholder","token":"aaaaaaaaaaaaabbb1"}', true],
+    ['{"password":"spring"}', true],
+    ['{"token":"opaque"}', true],
+    ['{"credentials":"abc123"}', true],
+    ['{"nested":[{"password":123}]}', true],
+    ['{"token":0}', true],
+    ['{"credentials":-1.23e+4}', true],
+    ['{"password":false,"token":null,"credentials":"[redacted]"}', false],
+    ['{"tokens":124,"contextUsedTokens":450,"next_page_token":"opaque"}', false],
+    ['password=123; token=opaque; credentials=abc123', false],
     ['password="A1A1A1A1A1A1A1A1"', false],
     [`const token=${value}`, true],
     [`token=r.next_page_token || "${value}"`, true],
