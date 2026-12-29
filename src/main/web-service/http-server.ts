@@ -3425,7 +3425,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               channel === 'research-video:acquire-preview') &&
             clientLease.isCurrent()
           )
-            browsers.retain(clientId, result as ManagedPreviewResource)
+            browsers.retain(clientId, result as ManagedPreviewResource, clientPrincipalId)
           if (channel === 'preview-resources:release')
             browsers.release(clientId, (parsed.data.args[0] as { resourceId: string }).resourceId)
           json(

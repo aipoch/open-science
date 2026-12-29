@@ -136,7 +136,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
   browser
 }, info) => {
   test.setTimeout(150_000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   let charts = 0
   const server = createServer((req, res) => {
     if (req.url === '/chart-loaded') {
@@ -274,7 +274,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
   app
 }, info) => {
   test.setTimeout(120000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const site = createServer((request, response) => {
     if (request.url === '/chart.js')
       response
@@ -424,10 +424,13 @@ async function forwardRemote(
   return { server, url: 'https://electron-e2e.r3proxy.com:' + local.port + '/' }
 }
 
-test.use({
-  launchOptions: {
-    args: ['--host-resolver-rules=MAP electron-e2e.r3proxy.com 127.0.0.1', '--no-proxy-server']
-  }
+const hostedTest = test.extend({
+  launchOptions: [
+    {
+      args: ['--host-resolver-rules=MAP electron-e2e.r3proxy.com 127.0.0.1', '--no-proxy-server']
+    },
+    { scope: 'worker' }
+  ]
 })
 function tone(seconds = 1, frequency = 350, amplitude = 4600): Buffer {
   const samples = Math.round(24000 * seconds)
@@ -453,12 +456,12 @@ function tone(seconds = 1, frequency = 350, amplitude = 4600): Buffer {
 }
 
 for (const route of ['local', 'lan', 'remoteit'] as const)
-  test(
+  hostedTest(
     'S04 S05 S09 S12 Web hosts a course and frame-denied site without navigating the workbench ' +
       route,
     async ({ app, browser }, info) => {
       test.setTimeout(120000)
-      const root = join(process.env.EB_EVIDENCE || info.outputDir, route)
+      const root = join(info.outputDir, route)
       await mkdir(root, { recursive: true })
       const requests: string[] = []
       const movie = await readFile(join(__dirname, 'fixtures', 'video-preview', 'landscape.mp4'))
@@ -832,7 +835,7 @@ test('Web service renders an interactive document without a desktop process', as
     const canvas = page.locator('[data-hosted-browser][data-ready=true]:visible')
     await expect(canvas).toBeVisible({ timeout: 20000 })
     await page.screenshot({
-      path: join(process.env.EB_EVIDENCE || info.outputDir, 'Web-standalone.png')
+      path: join(info.outputDir, 'Web-standalone.png')
     })
     const downloaded = page.waitForEvent('download', { timeout: 10000 })
     await canvas.click({ position: { x: 35, y: 100 } })
@@ -855,7 +858,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
   browser
 }, info) => {
   test.setTimeout(150000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const site = createServer((request, response) => {
     if (request.url === '/offline' && !retry) {
       request.socket.destroy()
@@ -1000,7 +1003,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
   browser
 }, info) => {
   test.setTimeout(150000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 900, height: 720 } })
   try {
     const desktop = await startProject(app, 'Browser editions')
@@ -1092,7 +1095,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
   browser
 }, info) => {
   test.setTimeout(180000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
   const log: string[] = []
   const csv = '编号,名称\r\n1,置信区间\r\n'
@@ -1256,7 +1259,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
   browser
 }, info) => {
   test.setTimeout(180000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
   const paperRequests: string[] = []
   const site = createServer((req, res) => {
@@ -1416,7 +1419,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
     'S01 S02 S06 S14 ' + platform + ' checks stored notes after reload, reopen and process restart',
     async ({ app, browser }, info) => {
       test.setTimeout(210000)
-      const root = process.env.EB_EVIDENCE || info.outputDir
+      const root = info.outputDir
       const project = 'Durable course'
       const prompt = 'Remember this exercise'
       const name = 'durable.html'
@@ -1681,7 +1684,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
     'S02 S14 ' + platform + ' restarts on the committed GET without repeating a form or download',
     async ({ app, browser }, info) => {
       test.setTimeout(160000)
-      const root = process.env.EB_EVIDENCE || info.outputDir
+      const root = info.outputDir
       const calls: string[] = []
       const site = createServer((req, res) => {
         if (req.url !== '/favicon.ico') calls.push(req.method + ' ' + req.url)
@@ -1858,7 +1861,7 @@ test.describe('Film', () => {
           )
           test.setTimeout(240000)
           const { execFileSync } = await import('node:child_process')
-          const root = process.env.EB_EVIDENCE || info.outputDir
+          const root = info.outputDir
           const dir = await app.createTestDirectory('films')
           const { playerPath, duration } = await makeFilm(dir)
           const original = await readFile(playerPath)
@@ -2027,7 +2030,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
 }, info) => {
   test.setTimeout(160000)
   const { zipSync } = await import('fflate')
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const project = 'Optics'
   const prompt = 'Load the optics course'
   const name = 'optics.html'
@@ -2228,7 +2231,7 @@ for (const platform of ['Desktop', 'Web'] as const)
       ' manages a frame-denied journal and verifies storage separately from cookies',
     async ({ app, browser }, info) => {
       test.setTimeout(175000)
-      const root = process.env.EB_EVIDENCE || info.outputDir
+      const root = info.outputDir
       const states: string[] = []
       const site = createServer((req, res) => {
         if (req.url === '/data') {
@@ -2418,7 +2421,7 @@ test('S14 settings search synchronizes browser preferences between windows on th
   browser
 }, info) => {
   test.setTimeout(150000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const { openGeneralSettings } = await import('./fixtures/settings-preferences')
   const desktop = await app.completeOnboarding()
   await desktop.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
@@ -2503,7 +2506,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
   browser
 }, info) => {
   test.setTimeout(180000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1370, height: 900 } })
   const log: string[] = []
   const site = createServer((req, res) => {
@@ -2664,7 +2667,7 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
   browser
 }, info) => {
   test.setTimeout(180000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const { execFileSync } = await import('node:child_process')
   const sample = (): { rssKiB: number | null; children: number | null } => {
     if (process.platform === 'win32') return { rssKiB: null, children: null }

@@ -49,6 +49,8 @@ const probeResponse = (): Response =>
   })
 const activeSources = new WeakMap<object, WebContents>()
 const navigationResponse = new WeakMap<WebContents, { url: string; method: string }>()
+const navigationMethod = (method: string | undefined): 'GET' | 'POST' | 'unknown' =>
+  method === 'GET' || method === 'POST' ? method : 'unknown'
 const registeredSourceGuests = new WeakSet<WebContents>()
 const configuredSessions = new WeakSet<Electron.Session>()
 let sourcePreviewSession: Electron.Session | undefined
@@ -105,13 +107,6 @@ export const clearSourcePreviewOriginStorage = async (origin: string): Promise<v
   })
 }
 
-// Deliberately preserve localStorage/IndexedDB. This operation clears only HTTP cache and Cookies.
-export const clearSourcePreviewPartitionData = async (): Promise<void> => {
-  const sourceSession = getSourcePreviewSession()
-  await sourceSession.clearCache()
-  await sourceSession.clearStorageData({ storages: ['cookies'] })
-}
-
 export const getActiveSourceContents = (owner: object): WebContents | undefined => {
   const contents = activeSources.get(owner)
   return contents && !contents.isDestroyed() ? contents : undefined
@@ -164,7 +159,7 @@ const configureSourcePreviewSession = (sourceSession: Electron.Session): void =>
       details.statusCode >= 200 &&
       details.statusCode < 400
     )
-      navigationResponse.set(guest, { url: details.url, method: details.method })
+      navigationResponse.set(guest, { url: details.url, method: navigationMethod(details.method) })
   })
   // Install session policies once, regardless of the number of host windows or source tabs.
   // Let Chromium perform the original request, filename selection and save dialog.
@@ -523,14 +518,19 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
       }
       children.add(child)
       const wc = child.webContents
+      registeredSourceGuests.add(wc)
       const lease = guestLeases.get(guest)
       if (lease) guestLeases.set(wc, lease)
       registerChildren(wc)
       wc.on('will-navigate', (event, url) => {
-        if (url !== 'about:blank' && !permittedUrl(url) && !url.startsWith('blob:'))
-          event.preventDefault()
+        if (url !== 'about:blank' && !permittedUrl(url)) event.preventDefault()
       })
+      wc.on('will-frame-navigate', navigate)
+      wc.on('will-redirect', redirect)
       child.once('closed', () => {
+        registeredSourceGuests.delete(wc)
+        wc.removeListener('will-frame-navigate', navigate)
+        wc.removeListener('will-redirect', redirect)
         children.delete(child)
         if (alive()) guest.focus()
       })
@@ -541,7 +541,9 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
       const response = navigationResponse.get(guest)
       navigationResponse.delete(guest)
       method =
-        response && response.url.split('#')[0] === url.split('#')[0] ? response.method : 'unknown'
+        response && response.url.split('#')[0] === url.split('#')[0]
+          ? navigationMethod(response.method)
+          : 'unknown'
       sendHistory()
     }
     const sendHistory = (): void => {
@@ -816,7 +818,16 @@ async function manageData(
   }
   const tabs = guests
     .filter((w) => !w.isDestroyed())
-    .map((w) => w.getTitle() || new URL(w.getURL()).pathname)
+    .map((w) => {
+      const url = w.getURL()
+      let path = ''
+      try {
+        path = new URL(url).pathname
+      } catch {
+        path = url
+      }
+      return w.getTitle() || path
+    })
   if ('site' in request) {
     const domain = new URL(request.site).hostname
     if (request.action === 'cookies') await removeSourcePreviewCookies(domain)
@@ -833,8 +844,10 @@ async function manageData(
     const view = new WebContentsView({
       webPreferences: { session, sandbox: true, nodeIntegration: false, contextIsolation: true }
     })
+    let debuggerAttached = false
     try {
-      view.webContents.debugger.attach()
+      debuggerAttached = !view.webContents.debugger.isAttached()
+      if (debuggerAttached) view.webContents.debugger.attach()
       const usage = await view.webContents.debugger
         .sendCommand('Storage.getUsageAndQuota', { origin: request.site })
         .catch(() => null)
@@ -871,7 +884,13 @@ async function manageData(
       })
       return { tabs, cookies, bytes }
     } finally {
-      view.webContents.close()
+      if (
+        debuggerAttached &&
+        !view.webContents.isDestroyed() &&
+        view.webContents.debugger.isAttached()
+      )
+        view.webContents.debugger.detach()
+      if (!view.webContents.isDestroyed()) view.webContents.close()
     }
   }
   const url = applicationOrigin(request.app, process.platform) + '/' + randomUUID()
@@ -897,6 +916,6 @@ async function manageData(
   } finally {
     probes.delete(session)
     if (temporary) session.protocol.unhandle(scheme)
-    view.webContents.close()
+    if (!view.webContents.isDestroyed()) view.webContents.close()
   }
 }

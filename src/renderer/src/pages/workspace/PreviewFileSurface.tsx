@@ -346,7 +346,7 @@ const BrowserVersions = ({
           <History />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className="z-[80] max-h-72 overflow-y-auto">
+      <DropdownMenuContent className="z-modal max-h-72 overflow-y-auto">
         <DropdownMenuItem disabled={!index} onSelect={() => select(versions[index - 1].id)}>
           {t('Previous file version')}
         </DropdownMenuItem>
@@ -2672,7 +2672,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   variant="outline"
                   size="sm"
                   data-testid="artifact-literature-entry"
-                  className={`absolute right-3 z-40 gap-1.5 whitespace-nowrap border-border-300/50 bg-bg-000/90 shadow-sm backdrop-blur hover:bg-bg-100 active:bg-bg-200 ${resolvedPreviewItem.format === 'pdf' ? 'bottom-14' : 'bottom-3'}`}
+                  className={`absolute right-3 z-40 gap-1.5 whitespace-nowrap border-border-300/50 bg-bg-000/90 shadow-sm backdrop-blur hover:bg-muted active:bg-bg-200 ${resolvedPreviewItem.format === 'pdf' ? 'bottom-14' : 'bottom-3'}`}
                   aria-label={t('Literature')}
                   onClick={() => updateFileView({ provenanceOpen: true, provenanceTab: 'sources' })}
                 >

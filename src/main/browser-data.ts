@@ -27,7 +27,8 @@ export async function applicationData(
 ): Promise<BrowserDataResult> {
   if (input.action === 'clear') {
     await evaluate(`(async () => {
-      for (const {name} of await indexedDB.databases()) {
+      for (const { name } of await indexedDB.databases()) {
+        if (!name) continue
         await new Promise((resolve, reject) => {
           const request = indexedDB.deleteDatabase(name)
           request.onsuccess = () => resolve()
@@ -42,9 +43,14 @@ export async function applicationData(
     })()`)
   }
   return (await evaluate(`(async () => {
-    const {usage} = await navigator.storage.estimate().catch(() => ({}))
+    const { usage } = await navigator.storage.estimate().catch(() => ({}))
     const local = Object.keys(localStorage).reduce(
-      (sum, key) => sum + (key.length + localStorage.getItem(key).length) * 2, 0)
-    return {tabs: [], bytes: usage === undefined ? undefined : usage + local}
+      (sum, key) => sum + (key.length + (localStorage.getItem(key) ?? '').length) * 2,
+      0
+    )
+    return {
+      tabs: [],
+      bytes: typeof usage === 'number' && Number.isFinite(usage) ? usage + local : undefined
+    }
   })()`)) as BrowserDataResult
 }

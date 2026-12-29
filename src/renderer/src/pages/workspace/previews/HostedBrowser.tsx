@@ -6,6 +6,7 @@ import {
   useRef,
   useCallback,
   useLayoutEffect,
+  useEffect,
   useImperativeHandle,
   useState,
   type RefObject,
@@ -15,6 +16,7 @@ import { readBrowserLibrary } from './browser-library'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { useTranslation } from 'react-i18next'
 import { Alert } from '@/components/ui/alert'
+import { Textarea } from '@/components/ui/textarea'
 import { BrowserFind } from './BrowserNavigation'
 import type {
   BrowserGuestEvent,
@@ -99,9 +101,9 @@ export function HostedBrowser({
   const [uncopied, setUncopied] = useState<string>()
   const [found, setFound] = useState<boolean | undefined>()
   const handlers = useRef({ onState, onBrowserEvent })
-  useLayoutEffect(() => {
+  useEffect(() => {
     handlers.current = { onState, onBrowserEvent }
-  })
+  }, [onState, onBrowserEvent])
   const endDownload = useCallback((): void => {
     if (downloads.empty) handlers.current.onBrowserEvent?.({ type: 'download-ended', guestId: 0 })
   }, [downloads])
@@ -405,7 +407,7 @@ export function HostedBrowser({
     })
   }
   return (
-    <div className="absolute inset-0 overflow-hidden bg-white">
+    <div className="absolute inset-0 overflow-hidden bg-bg-000">
       <canvas
         data-hosted-browser=""
         data-ready={ready}
@@ -505,58 +507,59 @@ export function HostedBrowser({
           }}
         />
       )}
-      {uncopied && (
-        <Alert
-          className="absolute top-2 right-2"
-          role="alert"
-          level="warning"
-          title={t('Could not copy details. Select the text and copy it manually.')}
-          description={
-            <textarea
+      <div className="pointer-events-none absolute end-2 top-2 z-10 flex max-w-[min(28rem,calc(100%-1rem))] flex-col items-end gap-2">
+        {uncopied && (
+          <Alert
+            className="pointer-events-auto"
+            role="alert"
+            level="warning"
+            title={t('Could not copy details. Select the text and copy it manually.')}
+            onDismiss={() => setUncopied(undefined)}
+          >
+            <Textarea
               readOnly
-              autoFocus
               value={uncopied}
+              aria-label={t('Could not copy details. Select the text and copy it manually.')}
               onFocus={(e) => e.currentTarget.select()}
             />
-          }
-          onDismiss={() => setUncopied(undefined)}
-        />
-      )}
-      {transferError && (
-        <Alert
-          className="absolute top-2 right-2"
-          role="alert"
-          level="warning"
-          title={
-            transferError === 'size'
-              ? t('File too large to preview')
-              : transferError === 'paste'
-                ? t('Paste a shorter selection.')
-                : transferError === 'clear'
-                  ? t('Could not clear site data. Close other tabs for this site and try again.')
-                  : transferError === 'upload'
-                    ? t('Upload failed')
-                    : t('Download failed')
-          }
-          actions={{ primary: { label: t('Close'), onClick: () => setTransferError(undefined) } }}
-        />
-      )}
-      {find && (
-        <BrowserFind
-          overlay
-          missing={found === false}
-          onChange={() => setFound(undefined)}
-          onFind={(text, backwards) => {
-            setFound(true)
-            send({ type: 'find', text, backwards })
-          }}
-          onClose={() => {
-            setFound(undefined)
-            setFind(false)
-            if (!concealed) keyboard.current?.focus()
-          }}
-        />
-      )}
+          </Alert>
+        )}
+        {transferError && (
+          <Alert
+            className="pointer-events-auto"
+            role="alert"
+            level="warning"
+            title={
+              transferError === 'size'
+                ? t('File too large to preview')
+                : transferError === 'paste'
+                  ? t('Paste a shorter selection.')
+                  : transferError === 'clear'
+                    ? t('Could not clear site data. Close other tabs for this site and try again.')
+                    : transferError === 'upload'
+                      ? t('Upload failed')
+                      : t('Download failed')
+            }
+            onDismiss={() => setTransferError(undefined)}
+          />
+        )}
+        {find && (
+          <BrowserFind
+            overlay
+            missing={found === false}
+            onChange={() => setFound(undefined)}
+            onFind={(text, backwards) => {
+              setFound(true)
+              send({ type: 'find', text, backwards })
+            }}
+            onClose={() => {
+              setFound(undefined)
+              setFind(false)
+              if (!concealed) keyboard.current?.focus()
+            }}
+          />
+        )}
+      </div>
     </div>
   )
 }

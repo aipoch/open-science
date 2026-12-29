@@ -187,6 +187,7 @@ export class HostedBrowsers {
   private readonly maintenance: HostedMaintenance
   private readonly tabs = new Map<string, Tab>()
   private readonly leases = new Map<string, Map<string, DocumentLease>>()
+  private readonly clients = new Map<string, string>()
   private closed = false
   constructor(
     root: string,
@@ -197,8 +198,9 @@ export class HostedBrowsers {
       this.scheduleClose(profile)
     )
   }
-  retain(client: string, resource: ManagedPreviewResource): void {
+  retain(client: string, resource: ManagedPreviewResource, principal = 'local'): void {
     if (!resource?.application || !resource.id) return
+    this.clients.set(client, principal)
     const owned = this.leases.get(client) ?? new Map<string, DocumentLease>()
     owned.set(resource.id, { ...resource, application: resource.application })
     this.leases.set(client, owned)
@@ -206,14 +208,28 @@ export class HostedBrowsers {
   release(client: string, id?: string): void {
     if (id) this.leases.get(client)?.delete(id)
     else this.leases.delete(client)
+    if (!id) this.clients.delete(client)
     for (const tab of this.tabs.values())
       if (tab.client === client && (!id || tab.resource?.id === id)) this.dispose(tab)
   }
   revoke(principalId?: string): void {
     this.profiles.revoke(principalId)
+    const revokedClients = new Set<string>()
     for (const tab of this.tabs.values())
-      if (tab.principal !== 'local' && (!principalId || tab.principal === 'remote:' + principalId))
+      if (
+        tab.principal !== 'local' &&
+        (!principalId || tab.principal === 'remote:' + principalId)
+      ) {
+        revokedClients.add(tab.client)
         this.dispose(tab)
+      }
+    for (const [client, principal] of this.clients)
+      if (principal !== 'local' && (!principalId || principal === 'remote:' + principalId))
+        revokedClients.add(client)
+    for (const client of revokedClients) {
+      this.leases.delete(client)
+      this.clients.delete(client)
+    }
   }
   private dispose(tab: Tab): void {
     if (tab.stopped) return
@@ -246,6 +262,7 @@ export class HostedBrowsers {
     authorized: () => boolean
   ): void {
     const link = { socket, current }
+    this.clients.set(client, principal)
     let tab: Tab | undefined
     let management = false
     let pending = 0
@@ -309,6 +326,7 @@ export class HostedBrowsers {
           const existing = tab
           queue = tab.ready
             .then(async () => {
+              if (existing.stopped || existing.link !== link) return
               await existing.page?.setViewportSize({ width: input.width, height: input.height })
               // Only replay the inert GET once, after the child can receive errors.
               const pendingPopup = existing.pendingPopup
@@ -319,7 +337,10 @@ export class HostedBrowsers {
               if (existing.visible) await this.cast(existing, false)
               if (input.visible ?? true) await this.cast(existing, true)
             })
-            .catch(() => fail(existing))
+            .catch(() => {
+              if (!existing.stopped && existing.link === link) fail(existing, 'unavailable')
+            })
+          existing.ready = queue
           return
         }
         if (input.child) {
@@ -365,7 +386,15 @@ export class HostedBrowsers {
           // waits for this queue, while explicit close and revocation still cancel it.
           if (!target.stopped && authorized()) await this.input(target, input)
         })
-        .catch(() => fail(target))
+        .catch(() => {
+          if (!target.stopped && target.link === link)
+            fail(
+              target,
+              ['navigate', 'reload', 'chapter', 'traverse'].includes(input.type)
+                ? 'navigation'
+                : 'unavailable'
+            )
+        })
         .finally(() => {
           pending--
         })

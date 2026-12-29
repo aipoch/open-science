@@ -320,7 +320,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
                   tabIndex={-1}
                   variant="ghost"
                   size="sm"
-                  className="flex w-full justify-start aria-selected:bg-bg-100"
+                  className="flex w-full justify-start aria-selected:bg-muted aria-selected:text-foreground"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => navigate(match.url!)}
                 >
@@ -356,7 +356,7 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
               <Ellipsis />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="z-[90] min-w-48">
+          <DropdownMenuContent align="end" className="z-modal min-w-48">
             <ActionMenuItems
               entries={actions.entries}
               onSelect={actions.execute}

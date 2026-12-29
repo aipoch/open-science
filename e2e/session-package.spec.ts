@@ -5931,7 +5931,7 @@ browserJourney(
   'S07 Web edits, exports and reimports a live HTML introduction with inline images and attachment links',
   async ({ app, browser }, info) => {
     test.setTimeout(200000)
-    const root = process.env.EB_EVIDENCE || info.outputDir
+    const root = info.outputDir
     const initial = await app.completeOnboarding()
     const projectId = await initial.evaluate(
       async () => (await window.api.projects.create({ name: 'Water stations' })).id
@@ -6042,7 +6042,7 @@ for (const archiveKind of ['skill', 'web'] as const)
       archiveKind,
     async ({ app, browser }, info) => {
       test.setTimeout(180000)
-      const root = process.env.EB_EVIDENCE || info.outputDir
+      const root = info.outputDir
       const desktop = await app.completeOnboarding()
       const projectId = await desktop.evaluate(
         async () => (await window.api.projects.create({ name: 'Notebook archive' })).id
@@ -6220,10 +6220,7 @@ browserJourney(
     const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
     await page.setViewportSize({ width: 1260, height: 860 })
     const capture = async (name: string): Promise<void> => {
-      const directory = process.env.INTRODUCTION_EVIDENCE_DIR
-      if (!directory) return
-      await mkdir(directory, { recursive: true })
-      await page.screenshot({ path: join(directory, name + '.png'), animations: 'disabled' })
+      await page.screenshot({ path: testInfo.outputPath(name + '.png'), animations: 'disabled' })
     }
     const folder = testInfo.outputPath('Study guide')
     const decoration = await sharp(
@@ -6319,8 +6316,7 @@ browserJourney(
     )
     await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
     await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
-    if (process.env.INTRODUCTION_EVIDENCE_DIR)
-      await copyFile(archive, join(process.env.INTRODUCTION_EVIDENCE_DIR, 'directory.science'))
+    await copyFile(archive, testInfo.outputPath('directory.science'))
     const unpacked = testInfo.outputPath('directory-export')
     const manifest = await readPackageArchive(archive, unpacked)
     expect(manifest.requiredFeatures).toEqual(
@@ -6389,10 +6385,7 @@ browserJourney(
         )
         .toBeLessThan(25)
       await web.screenshot({
-        path: join(
-          process.env.INTRODUCTION_EVIDENCE_DIR ?? testInfo.outputDir,
-          'introduction-web.png'
-        )
+        path: testInfo.outputPath('introduction-web.png')
       })
     } finally {
       await web.close()

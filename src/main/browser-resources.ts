@@ -1,7 +1,8 @@
 import { isSensitiveLocalPath } from '../shared/local-fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { stat, readFile, rename, writeFile, mkdir } from 'node:fs/promises'
+import { stat, readFile, rename, writeFile, mkdir, unlink } from 'node:fs/promises'
 import { join, basename, extname } from 'node:path'
+import { createLogger } from '@aipoch/diagnostics/node'
 import type {
   AcquireManagedPreviewRequest,
   ManagedPreviewResource
@@ -19,6 +20,8 @@ import {
 
 type Application = NonNullable<ManagedPreviewResource['application']>
 type Resource = Extract<PreviewProtocolResource, { fileHandle: unknown }>
+const log = createLogger('browser-resources')
+const identityLimit = 4096
 export type ApplicationFiles = {
   application: Application
   portable: boolean
@@ -127,9 +130,13 @@ async function localIdentity(filePath: string, root?: string): Promise<string> {
             [r.path, r.file, r.id].every((k) => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k))
         )
       )
-        invalid()
+        throw new Error('Invalid browser identity index')
+      rows = rows.slice(-identityLimit)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log.warn('Discarding invalid browser identity index', { error: String(error) })
+        await unlink(index).catch(() => {})
+      }
     }
     const previous = rows.find((r) => r.file === file) ?? rows.find((r) => r.path === path)
     // An atomic replacement may already have inherited this inode's old ID
@@ -140,10 +147,16 @@ async function localIdentity(filePath: string, root?: string): Promise<string> {
     if (previous?.path === path && previous.file === file && previous.id === id) return id
     rows = rows.filter((r) => r.file !== file && r.path !== path)
     rows.push({ path, file, id })
+    if (rows.length > identityLimit) rows = rows.slice(-identityLimit)
     await mkdir(root, { recursive: true })
     const pending = index + '.' + process.pid + '.tmp'
-    await writeFile(pending, JSON.stringify(rows), { mode: 0o600 })
-    await rename(pending, index)
+    try {
+      await writeFile(pending, JSON.stringify(rows), { mode: 0o600 })
+      await rename(pending, index)
+    } catch (error) {
+      await unlink(pending).catch(() => {})
+      throw error
+    }
     return id
   })
   savingIdentities = operation.then(

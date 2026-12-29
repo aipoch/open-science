@@ -128,9 +128,11 @@ export class HostedMaintenance {
           if (!current() || page.url() !== url) throw Error()
         }
         if ('site' in input) {
-          const domain = new URL(origin).hostname
+          const domain = new URL(origin).hostname.toLowerCase()
           const cookies = async (): ReturnType<BrowserContext['cookies']> =>
-            (await context.cookies()).filter((c) => c.domain.replace(/^\./, '') === domain)
+            (await context.cookies()).filter(
+              (c) => c.domain.replace(/^\./, '').toLowerCase() === domain
+            )
           if (input.action === 'cookies') {
             for (const cookie of await cookies())
               await context.clearCookies({

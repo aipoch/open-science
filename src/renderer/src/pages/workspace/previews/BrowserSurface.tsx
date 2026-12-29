@@ -17,6 +17,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   useLayoutEffect,
@@ -206,9 +207,10 @@ function BrowserContent({
     }
   }
   const address = displayAddress()
-  const [generation] = useState(
+  const generation = useMemo(
     () =>
-      usePreviewWorkbenchStore.getState().items.find((i) => i.id === item.id)?.browser?.generation
+      usePreviewWorkbenchStore.getState().items.find((i) => i.id === item.id)?.browser?.generation,
+    [item.id]
   )
   const commit = useEffectEvent((current: History['entries'][number]): void => {
     if (generation === undefined) return
@@ -786,7 +788,7 @@ function BrowserContent({
       >
         {file && toolbar}
       </BrowserNavigation>
-      {visitFailed && (
+      {visitFailed && current.load?.phase !== 'failed' && (
         <Alert
           role="alert"
           variant="inline"

@@ -146,8 +146,6 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   await expect(page.getByRole('textbox', { name: 'Source', exact: true }).first()).toContainText(
     'Local HTML context menu fixture'
   )
-  if (process.env.EB_EVIDENCE)
-    await page.screenshot({ path: process.env.EB_EVIDENCE + '/Desktop-local-source.png' })
   await tools.getByRole('button', { name: 'Show rendered HTML' }).click()
   await app.setMainWindowZoomFactor(1.25)
   try {
@@ -333,7 +331,7 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
   browser
 }, info) => {
   test.setTimeout(150000)
-  const root = process.env.EB_EVIDENCE || info.outputDir
+  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1240, height: 840 } })
   const pages: string[] = []
   const server = createServer((req, res) => {

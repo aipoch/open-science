@@ -54,14 +54,24 @@ function* browserCandidates(): Generator<BrowserCandidate> {
 
 async function launch(root: string, principal: string): Promise<BrowserContext> {
   let lastFailure: { candidate: string; error: unknown } | undefined
+  let detected = false
   for (const { name, channel, path } of browserCandidates()) {
     if (!path || !isAbsolute(path)) continue
-    let profile: BrowserContext | undefined
+    let executablePath: string
     try {
       // Chromium on macOS resolves its ICU data relative to the launch path.
-      const executablePath = await realpath(path)
+      executablePath = await realpath(path)
       if (!(await stat(executablePath)).isFile()) continue
       await access(executablePath, constants.X_OK)
+    } catch {
+      // A candidate that is absent or not executable is not a launch failure.
+      // Keep probing so the final error can distinguish no installation from a
+      // browser that was found but could not start.
+      continue
+    }
+    detected = true
+    let profile: BrowserContext | undefined
+    try {
       const { chromium } = await import('playwright-core')
       profile = await chromium.launchPersistentContext(profilePath(root, principal), {
         channel,
@@ -78,8 +88,9 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // Edge clears session cookies when its last page closes. Keep one blank
       // page until idle shutdown captures the cookies and closes the profile.
       const startup = profile.pages()
+      const isEdge = channel === 'msedge' || /(?:msedge|microsoft-edge)/i.test(executablePath)
       const keepAlive =
-        channel === 'msedge' && !principal.startsWith('application:')
+        isEdge && !principal.startsWith('application:')
           ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
           : undefined
       // Do not restore pages left behind by an unclean process exit.
@@ -111,7 +122,7 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       candidate: lastFailure.candidate,
       ...diagnosticErrorFields(lastFailure.error)
     })
-  } else log.warn('No supported browser installation was detected')
+  } else if (!detected) log.warn('No supported browser installation was detected')
   throw new Error('Browser unavailable')
 }
 
@@ -132,6 +143,10 @@ export class HostedProfiles {
     if (!profile) {
       profile = Promise.resolve(this.closing.get(principal)).then(async () => {
         const ctx = await launch(this.root, principal)
+        if (this.closed) {
+          await ctx.close()
+          throw Error('Browser closed')
+        }
         if (!principal.startsWith('application:')) {
           const session = this.sessionCookies.get(principal)
           if (session?.length) {
@@ -141,6 +156,10 @@ export class HostedProfiles {
               await ctx.close()
               throw error
             }
+          }
+          if (this.closed) {
+            await ctx.close()
+            throw Error('Browser closed')
           }
           this.sessionCookies.set(principal, [])
         }

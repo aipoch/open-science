@@ -44,9 +44,9 @@ export const DesktopBrowser = ({
   onState: (state: SourcePreviewLoadState) => void
 }): React.JSX.Element => {
   const handlers = useRef({ onState, onBrowserEvent })
-  useLayoutEffect(() => {
+  useEffect(() => {
     handlers.current = { onState, onBrowserEvent }
-  })
+  }, [onState, onBrowserEvent])
   const hostRef = useRef<HTMLDivElement>(null)
   const inPane = useContext(BrowserPaneContext)
   const anchor = '--browser-' + useId().replace(/[^a-z0-9_-]/gi, '')
@@ -146,7 +146,7 @@ export const DesktopBrowser = ({
     if (!guest.hasAttribute('src')) {
       guest.setAttribute('data-source-preview-frame', '')
       guest.setAttribute('data-source-url', sourceUrl)
-      guest.setAttribute('class', 'absolute inset-0 flex size-full bg-white')
+      guest.setAttribute('class', 'absolute inset-0 flex size-full bg-bg-000')
       guest.setAttribute('partition', partition)
       guest.setAttribute('src', sourceUrl)
       host.appendChild(guest)

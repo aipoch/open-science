@@ -26,7 +26,11 @@ export async function checkApplicationLinks(
       }
       if (!resource.application) unknown = true
       linked = resource.application?.id === group.id
-      await window.api.previewResources.release({ resourceId: resource.id })
+      try {
+        await window.api.previewResources.release({ resourceId: resource.id })
+      } catch {
+        // The resource may already have been released by a concurrent tab close.
+      }
       if (linked) break
     }
     if (files.length && !linked) {

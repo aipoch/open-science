@@ -8,8 +8,7 @@ import {
   getSourcePreviewSession,
   getSourcePreviewCookies,
   removeSourcePreviewCookies,
-  clearSourcePreviewOriginStorage,
-  clearSourcePreviewPartitionData
+  clearSourcePreviewOriginStorage
 } from './source-preview-webview'
 
 const previewSession = Object.assign(new EventEmitter(), {
@@ -672,8 +671,5 @@ describe('source partition management', () => {
     })
     for (const origin of ['', 'https://example.com/path', 'http://example.com'])
       await expect(clearSourcePreviewOriginStorage(origin)).rejects.toThrow()
-    await clearSourcePreviewPartitionData()
-    expect(previewSession.clearCache).toHaveBeenCalledOnce()
-    expect(previewSession.clearStorageData).toHaveBeenLastCalledWith({ storages: ['cookies'] })
   })
 })

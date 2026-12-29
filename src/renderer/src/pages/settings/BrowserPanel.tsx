@@ -49,6 +49,7 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useProjectStore } from '@/stores/project-store'
+import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { SettingsRow, SettingsSection, SettingsToggle } from './SettingsLayout'
 import type { BrowserDataResult, BrowserDataRequest } from '../../../../shared/browser-data'
 import { openPlace, type BrowserPlace } from '../workspace/previews/browser-places'
@@ -205,7 +206,7 @@ function RowActions({ children }: { children: React.ReactNode }): React.JSX.Elem
   return (
     <div
       data-browser-row-actions=""
-      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-card p-0.5 shadow-sm [@media(hover:hover)]:absolute end-2 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-data-[selected=true]/entry:pointer-events-auto group-data-[selected=true]/entry:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
+      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-card p-0.5 shadow-sm [@media(hover:hover)]:absolute end-2 [@media(hover:hover)]:pointer-events-none [@media(hover:hover)]:opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-data-[selected=true]/entry:pointer-events-auto group-data-[selected=true]/entry:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100"
     >
       {children}
     </div>
@@ -256,6 +257,7 @@ export function ConfirmPopover({
   disabled,
   children,
   details,
+  onOpen,
   onConfirm
 }: {
   title: string
@@ -265,6 +267,7 @@ export function ConfirmPopover({
   disabled?: boolean
   children: React.ReactElement
   details?: React.ReactNode
+  onOpen?: () => void
   onConfirm: () => void
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
@@ -273,14 +276,21 @@ export function ConfirmPopover({
       open={open}
       onOpenChange={(nextOpen) => {
         if (nextOpen && disabled) return
+        if (nextOpen) onOpen?.()
         setOpen(nextOpen)
       }}
     >
-      <PopoverTrigger asChild>
-        <span className="inline-flex">
-          <Hint label={title}>{children}</Hint>
-        </span>
-      </PopoverTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          asChild
+          onFocus={(event) => {
+            if (!event.target.matches(':focus-visible')) event.preventDefault()
+          }}
+        >
+          <PopoverTrigger asChild>{children}</PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{title}</TooltipContent>
+      </Tooltip>
       <PopoverPanel
         side="left"
         align="end"
@@ -288,12 +298,12 @@ export function ConfirmPopover({
         bodyClassName="space-y-2.5"
         footer={
           <>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+            <Button type="button" size="xs" variant="ghost" onClick={() => setOpen(false)}>
               {cancelLabel}
             </Button>
             <Button
               type="button"
-              size="sm"
+              size="xs"
               variant="destructive"
               onClick={() => {
                 setOpen(false)
@@ -315,6 +325,7 @@ export function ConfirmPopover({
 
 export default function BrowserPanel(): React.JSX.Element {
   const { t } = useTranslation()
+  const formatDate = useDateTimeFormat()
   const hosted = !!document.documentElement.dataset.browserClient
   const [target] = useState(() => sessionStorage.getItem('browser-settings-target'))
   const [tab, setTab] = useState<Tab>(() =>
@@ -380,7 +391,6 @@ export default function BrowserPanel(): React.JSX.Element {
   const total = filteredTargets?.length ?? entries.length + closed.length
   const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
   const currentPage = Math.min(page, lastPage)
-  if (page !== currentPage) setPage(currentPage)
   const start = currentPage * PAGE_SIZE
   const end = start + PAGE_SIZE
   const visibleTargets = useMemo(
@@ -416,7 +426,7 @@ export default function BrowserPanel(): React.JSX.Element {
         try {
           const info = await browserData({ type: 'data', action: 'inspect', ...targetInput(item) })
           if (!stopped) {
-            inspected.current.add(item.id)
+            if (!info.error) inspected.current.add(item.id)
             setStatus((old) => ({ ...old, [item.id]: info }))
           }
         } catch {
@@ -459,9 +469,22 @@ export default function BrowserPanel(): React.JSX.Element {
     }
     return tabs
   }
+  const inspectionKey = (kind: 'clear' | 'cookies', targets: Target[]): string =>
+    kind + ':' + targets.map((item) => (item.app ? 'app:' : 'site:') + item.id).join('|')
+  const popoverInspections = useRef(new Map<string, Promise<string[][]>>())
+  const capturePopoverInspection = (kind: 'clear' | 'cookies', targets: Target[]): void => {
+    const key = inspectionKey(kind, targets)
+    const pending = inspectTabs(targets).catch(() => {
+      popoverInspections.current.delete(key)
+      throw Error()
+    })
+    popoverInspections.current.set(key, pending)
+  }
   const clearFromPopover = (kind: 'clear' | 'cookies', targets: Target[]): void => {
     void run(async () => {
-      const tabs = await inspectTabs(targets)
+      const key = inspectionKey(kind, targets)
+      const tabs = await (popoverInspections.current.get(key) ?? inspectTabs(targets))
+      popoverInspections.current.delete(key)
       await confirm({ kind, targets, tabs })
     })
   }
@@ -469,7 +492,9 @@ export default function BrowserPanel(): React.JSX.Element {
     if (a.kind === 'history') {
       if (!change({ history: [], closed: [] })) return
     } else if (a.kind === 'cache') {
+      await inspection.current
       await clearBrowserCache(groups(readBrowserLibrary().applications).map((x) => x.id))
+      notifyMaintenance('refresh')
     } else {
       const tabs = await inspectTabs(a.targets)
       if (JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
@@ -570,7 +595,7 @@ export default function BrowserPanel(): React.JSX.Element {
             ? undefined
             : (p.url ?? p.pagePath ?? (p.file?.source === 'local' ? p.file.path : undefined)),
           p.file?.versionNumber ? 'v' + p.file.versionNumber : undefined,
-          new Date(p.time).toLocaleString(),
+          formatDate(p.time),
           ...metadata
         ]
           .filter(Boolean)
@@ -631,6 +656,7 @@ export default function BrowserPanel(): React.JSX.Element {
           confirmLabel={t('Clear selected')}
           disabled={busy}
           details={targetDetails(selectedApps)}
+          onOpen={() => capturePopoverInspection('clear', selectedApps)}
           onConfirm={() => clearFromPopover('clear', selectedApps)}
         >
           <Button
@@ -908,6 +934,7 @@ export default function BrowserPanel(): React.JSX.Element {
                                 confirmLabel={t('Clear cookies')}
                                 disabled={busy}
                                 details={placeSummary(item.pages[0], undefined, item.id)}
+                                onOpen={() => capturePopoverInspection('cookies', [item])}
                                 onConfirm={() => clearFromPopover('cookies', [item])}
                               >
                                 <RowAction
@@ -928,6 +955,7 @@ export default function BrowserPanel(): React.JSX.Element {
                               confirmLabel={item.app ? t('Delete') : t('Clear site data')}
                               disabled={busy}
                               details={targetDetails([item])}
+                              onOpen={() => capturePopoverInspection('clear', [item])}
                               onConfirm={() => clearFromPopover('clear', [item])}
                             >
                               <RowAction
