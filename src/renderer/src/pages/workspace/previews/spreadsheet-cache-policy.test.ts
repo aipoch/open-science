@@ -1049,6 +1049,52 @@ describe('spreadsheet chart fidelity', () => {
     expect(Number(linePath.match(/,([\d.]+)/)?.[1])).toBeCloseTo(175, 1)
   })
 
+  it('stacks line and area series before projecting their values', () => {
+    const stacked = renderSpreadsheetChart(document, {
+      id: 'stacked-lines',
+      type: 'line',
+      grouping: 'stacked',
+      valueAxisMin: 0,
+      valueAxisMax: 10,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Bottom', categories: ['A'], values: [2] },
+        { name: 'Top', categories: ['A'], values: [3] }
+      ]
+    })
+    const stackedPaths = [...stacked.querySelectorAll('.excel-chart-series-line')]
+    expect(stackedPaths[0]?.getAttribute('d')).toContain(',265.6')
+    expect(stackedPaths[1]?.getAttribute('d')).toContain(',175')
+
+    const percent = renderSpreadsheetChart(document, {
+      id: 'percent-stacked-lines',
+      type: 'area',
+      grouping: 'percentStacked',
+      valueAxisMin: 0,
+      valueAxisMax: 1,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Bottom', categories: ['A'], values: [2] },
+        { name: 'Top', categories: ['A'], values: [3] }
+      ]
+    })
+    const percentPaths = [...percent.querySelectorAll('.excel-chart-series-line')]
+    expect(percentPaths[0]?.getAttribute('d')).toContain(',205.2')
+    expect(percentPaths[1]?.getAttribute('d')).toContain(',24')
+  })
+
   it('keeps bars inside the plot when the value axis starts above zero', () => {
     const chart = renderSpreadsheetChart(document, {
       id: 'positive-axis',
@@ -1537,6 +1583,26 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(labels.every((label) => Number(label.getAttribute('y')) <= 340)).toBe(true)
     expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+  })
+
+  it('keeps large top pie legends inside the SVG viewport', () => {
+    const categories = Array.from({ length: 100 }, (_, index) => `Category ${index + 1}`)
+    const chart = renderSpreadsheetChart(document, {
+      id: 'large-top-pie-legend',
+      type: 'pie',
+      legendPosition: 'top',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Distribution', categories, values: categories.map(() => 1) }]
+    })
+    const labels = [...chart.querySelectorAll<SVGTextElement>('.excel-chart-legend-label')]
+    expect(labels).toHaveLength(categories.length)
+    expect(labels.every((label) => Number(label.getAttribute('y')) >= 0)).toBe(true)
+    expect(labels.every((label) => Number(label.getAttribute('y')) <= 342)).toBe(true)
   })
 
   it('keeps large bottom pie legends inside the SVG viewport', () => {
