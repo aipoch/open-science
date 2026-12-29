@@ -19,6 +19,7 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
+  FileWarning,
   GitBranch,
   Link2,
   Link2Off,
@@ -102,7 +103,7 @@ import {
   PackageAttachmentPreviewStatus
 } from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { PreviewLoadingContent } from './previews/PreviewFallback'
+import { PreviewFallbackCard, PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
 import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
 import { getFileExtension, isLocalFilmPreview } from './preview-support'
@@ -921,6 +922,60 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       navigationInspect: managedNavigationInspect,
       controlsInspect: managedControlsInspect
     } = managedWorkflow
+    const metadataRequestKey = managedIdentity
+      ? `${managedIdentity.source}:${managedIdentity.projectId ?? ''}:${managedIdentity.fileId}:${previewItem.selectedVersionId ?? ''}`
+      : undefined
+    const [metadataResolution, setMetadataResolution] = useState<{
+      requestKey: string
+      storageKey?: string
+    }>()
+    useEffect(() => {
+      if (
+        !managedIdentity ||
+        !managedWorkflow.inspectError ||
+        typeof window.api.managedFileVersions.resolveMetadata !== 'function'
+      ) {
+        return
+      }
+      let active = true
+      void window.api.managedFileVersions
+        .resolveMetadata({
+          ...managedIdentity,
+          ...(previewItem.selectedVersionId ? { versionId: previewItem.selectedVersionId } : {})
+        })
+        .then((result) => {
+          if (active) {
+            setMetadataResolution({
+              requestKey: metadataRequestKey!,
+              ...(result.ok ? { storageKey: result.value.storageKey } : {})
+            })
+          }
+        })
+        .catch(() => {
+          if (active) setMetadataResolution({ requestKey: metadataRequestKey! })
+        })
+      return () => {
+        active = false
+      }
+    }, [
+      managedIdentity,
+      managedWorkflow.inspectError,
+      metadataRequestKey,
+      previewItem.selectedVersionId
+    ])
+    const excludedByPackage = useSessionStore((state) => {
+      const session = state.sessions.find((candidate) => candidate.id === previewItem.sessionId)
+      const storageKey =
+        metadataResolution?.requestKey === metadataRequestKey
+          ? metadataResolution?.storageKey
+          : undefined
+      const packageOrigin = session?.packageOrigin ?? session?.forkOrigin
+      return Boolean(
+        managedWorkflow.inspectError &&
+        storageKey &&
+        packageOrigin?.excludedFiles?.some((file) => file.storageKey === storageKey)
+      )
+    })
     // Remount resource-owning renderers when the confirmed selection advances. Historical
     // selections keep their lease, and pending inspections retain the last confirmed content.
     const previewContentKey = JSON.stringify([
@@ -2161,6 +2216,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 }
               />
               {!provenanceFocused &&
+              !excludedByPackage &&
               !managedWorkflow.inspectLoading &&
               managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
@@ -2470,6 +2526,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       item={contentItem}
                       preview={attachmentPreview.preview}
                       retry={attachmentPreview.retry}
+                    />
+                  ) : excludedByPackage ? (
+                    <PreviewFallbackCard
+                      icon={FileWarning}
+                      name={previewItem.name}
+                      title={t('Preview unavailable')}
+                      message={t(
+                        'To access this file’s contents, export a new session package with the file included.'
+                      )}
                     />
                   ) : renderContent ? (
                     <PptxDraftFrame

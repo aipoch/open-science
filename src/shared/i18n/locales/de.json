@@ -10047,6 +10047,7 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Finden Sie wiederkehrende, stabile und wirksame Arbeit in den Projektkonversationen und Aufgaben dieser Woche. Verwenden Sie nach Möglichkeit eine vorhandene Fähigkeit, erstellen und speichern Sie andernfalls eine neue persönliche Fähigkeit, und nennen Sie anschließend deren Namen, Anwendungsfälle und einen wiederverwendbaren Befehl.",
     "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}",
     "Some files won't be included in this session package.": "Einige Dateien werden nicht in dieses Session-Paket aufgenommen.",
+    "To access this file’s contents, export a new session package with the file included.": "Um auf den Dateiinhalt zuzugreifen, exportieren Sie ein neues Session-Paket, das diese Datei enthält.",
     "Local Kokoro": "Lokales Kokoro",
     "Installing the local model does not change the selected voice.": "Die Installation des lokalen Modells ändert die ausgewählte Stimme nicht."
   }

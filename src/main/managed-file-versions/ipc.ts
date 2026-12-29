@@ -4,6 +4,8 @@ import { callerLeaseForEvent } from '../caller-lifecycle'
 import type { ProjectFilesChangedEvent } from '../../shared/project-files'
 import type {
   ManagedFileVersionInspectRequest,
+  ManagedFileVersionMetadataRequest,
+  ManagedFileVersionDescriptor,
   ManagedFileVersionInspectResult,
   ManagedFileVersionIpcResult,
   ManagedFileVersionSaveBinaryEditRequest,
@@ -18,6 +20,9 @@ import { ManagedFileVersionError } from './error'
 
 type ManagedFileVersionIpcService = {
   inspect(request: ManagedFileVersionInspectRequest): Promise<ManagedFileVersionInspectResult>
+  resolveMetadata?(
+    request: ManagedFileVersionMetadataRequest
+  ): Promise<ManagedFileVersionDescriptor>
   diffText(request: ManagedFileVersionDiffRequest): Promise<ManagedFileVersionDiffResult>
   cancelDiff(requestId: string): boolean
   saveTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult>
@@ -33,6 +38,9 @@ type ManagedFileVersionHandlers = {
   inspect(
     request: ManagedFileVersionInspectRequest
   ): Promise<ManagedFileVersionIpcResult<ManagedFileVersionInspectResult>>
+  resolveMetadata?(
+    request: ManagedFileVersionMetadataRequest
+  ): Promise<ManagedFileVersionIpcResult<ManagedFileVersionDescriptor>>
   diffText(
     request: ManagedFileVersionDiffRequest
   ): Promise<ManagedFileVersionIpcResult<ManagedFileVersionDiffResult>>
@@ -71,6 +79,9 @@ const createManagedFileVersionHandlers = (
   dependencies: ManagedFileVersionHandlerDependencies
 ): ManagedFileVersionHandlers => ({
   inspect: (request) => rendererResult(() => service.inspect(request)),
+  resolveMetadata: service.resolveMetadata
+    ? (request) => rendererResult(() => service.resolveMetadata!(request))
+    : undefined,
   diffText: (request) => rendererResult(() => service.diffText(request)),
   cancelDiff: ({ requestId }) => ({
     ok: true,
@@ -104,6 +115,7 @@ const createManagedFileVersionHandlers = (
 
 export type ManagedFileVersionCommandOwner = Readonly<{
   inspect: ManagedFileVersionHandlers['inspect']
+  resolveMetadata: NonNullable<ManagedFileVersionHandlers['resolveMetadata']>
   saveTextEdit: ManagedFileVersionHandlers['saveTextEdit']
   saveBinaryEdit: ManagedFileVersionHandlers['saveBinaryEdit']
   diffText(
@@ -131,6 +143,12 @@ export const createManagedFileVersionCommandOwner = (
   }
   return {
     inspect: handlers.inspect,
+    resolveMetadata:
+      handlers.resolveMetadata ??
+      (async () => ({
+        ok: false as const,
+        error: { code: 'FILE_NOT_FOUND' as const, message: 'Managed file metadata is unavailable.' }
+      })),
     saveTextEdit: handlers.saveTextEdit,
     saveBinaryEdit: handlers.saveBinaryEdit,
     diffText: async ({ callerLease, args: [request] }) => {
@@ -192,6 +210,10 @@ const registerManagedFileVersionIpcHandlers = (owner: ManagedFileVersionCommandO
   ipcMainHandle(
     'managed-file-versions:inspect',
     (_event, request: ManagedFileVersionInspectRequest) => owner.inspect(request)
+  )
+  ipcMainHandle(
+    'managed-file-versions:resolve-metadata',
+    (_event, request: ManagedFileVersionMetadataRequest) => owner.resolveMetadata(request)
   )
   ipcMainHandle(
     'managed-file-versions:save-text-edit',
