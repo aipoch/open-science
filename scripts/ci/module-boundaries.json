@@ -5131,8 +5131,7 @@
         "src/renderer/src/components/streamdown/use-code-highlighter.ts",
         "src/renderer/src/components/streamdown/use-smooth-streaming-content.ts",
         "src/renderer/src/components/streamdown/table-data-runtime.ts",
-        "src/renderer/src/components/diff-viewer.tsx",
-        "src/renderer/src/components/source-diff-viewer.tsx"
+        "src/renderer/src/components/diff-viewer.tsx"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -5162,8 +5161,7 @@
         "src/renderer/src/components/streamdown/use-code-highlighter.ts": "presentation-adapter",
         "src/renderer/src/components/streamdown/use-smooth-streaming-content.ts": "presentation-adapter",
         "src/renderer/src/components/streamdown/table-data-runtime.ts": "presentation-adapter",
-        "src/renderer/src/components/diff-viewer.tsx": "presentation-adapter",
-        "src/renderer/src/components/source-diff-viewer.tsx": "presentation-adapter"
+        "src/renderer/src/components/diff-viewer.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [

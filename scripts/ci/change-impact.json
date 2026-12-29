@@ -513,7 +513,6 @@
         "src/renderer/src/components/source-editor/source-loader.ts",
         "src/renderer/src/components/source-editor/SourceSurface.tsx",
         "src/renderer/src/components/source-editor/SourceEditor.tsx",
-        "src/renderer/src/components/source-diff-viewer.tsx",
         "src/renderer/src/components/source-editor/SourceDiffViewer.tsx",
         "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.tsx"
       ],

@@ -3,7 +3,8 @@ import { parsePatch, type StructuredPatch } from 'diff'
 import type { TFunction } from 'i18next'
 import { ChevronDown, FileCode2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { SourceDiffViewer } from './source-diff-viewer'
+import { SourceDiffViewer } from './source-editor/SourceDiffViewer'
+import { loadCodeHighlighter } from './streamdown/use-code-highlighter'
 import { diffHighlightLanguage } from './source-editor/source-language'
 import type { Comparison } from './source-editor/comparison'
 
@@ -122,6 +123,7 @@ export function DiffViewer({
         <div role="region" aria-label={name}>
           {comparison ? (
             <SourceDiffViewer
+              loadHighlighter={loadCodeHighlighter}
               documentId={name}
               comparison={comparison}
               language={resolvedLanguage}

@@ -15,7 +15,7 @@ Use [SourceSurface and SourceReader](../src/renderer/src/components/source-edito
 - **Editing** Keep `documentId` stable and the editor mounted across previews. Echo accepted edits in `value` or return `false` from `onChange`. Changing documents or replacing text externally resets history. Enable diagnostics only for complete editable drafts.
 - **Navigation** Set `navigation` to `page` or `document` and `firstLine` to the starting line (default 1). [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) uses zero-based UTF-16 offsets in LF text. Use `selectRange` to select and scroll.
 - **Host** Set an accessible name via `contentAttributes`. Keep validation, completion, saving and file access in the caller.
-- **Comparisons** Pass [SourceDiffViewer](../src/renderer/src/components/source-diff-viewer.tsx) one row per physical line with its terminator separate. Mark Git hunk starts, translate notices at row boundaries and omit file coordinates for tool edits.
+- **Comparisons** Pass [SourceDiffViewer](../src/renderer/src/components/source-editor/SourceDiffViewer.tsx) the shared `loadCodeHighlighter` loader and one row per physical line with its terminator separate. Mark Git hunk starts, translate notices at row boundaries and omit file coordinates for tool edits.
 
 ## SplitButton
 

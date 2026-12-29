@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SourceDiffViewer } from '@/components/source-diff-viewer'
+import { SourceDiffViewer } from '@/components/source-editor/SourceDiffViewer'
+import { loadCodeHighlighter } from '@/components/streamdown/use-code-highlighter'
 import { diffHighlightLanguage } from '@/components/source-editor/source-language'
 import type { Comparison, ComparisonRow } from '@/components/source-editor/comparison'
 import type { ToolDiffSection } from './workspace-tool-activity-details'
@@ -68,6 +69,7 @@ export function WorkspaceToolDiffBlock({
     >
       {comparison.rows.length ? (
         <SourceDiffViewer
+          loadHighlighter={loadCodeHighlighter}
           documentId={path}
           label={label}
           language={diffHighlightLanguage(path, language)}

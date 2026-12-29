@@ -7,7 +7,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTwoFilesPatch } from 'diff'
 import { DiffViewer } from './diff-viewer'
-import { SourceDiffViewer } from './source-diff-viewer'
+import { SourceDiffViewer } from './source-editor/SourceDiffViewer'
+import { loadCodeHighlighter } from './streamdown/use-code-highlighter'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -16,7 +17,7 @@ const harness = vi.hoisted(() => ({
   newlineLabel: 'No newline at end of file'
 }))
 vi.mock('@/components/streamdown/use-code-highlighter', () => ({
-  useCodeHighlighter: () => harness.plugin
+  loadCodeHighlighter: vi.fn(async () => harness.plugin)
 }))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -156,6 +157,23 @@ describe('DiffViewer', () => {
     await render()
     expect(container.textContent).toContain('Unavailable')
   })
+  it('skips the highlighter for plain text and extensionless paths under dotted directories', async () => {
+    vi.mocked(loadCodeHighlighter).mockClear()
+    for (const name of ['dir.ts/README', 'output.csv', 'run.log', 'readme.txt']) {
+      await act(async () =>
+        root.render(
+          <DiffViewer
+            defaultOpen
+            name={name}
+            patch={patch('', 'value\n')}
+            unavailable="Unavailable"
+          />
+        )
+      )
+      expect(container.querySelector('.cm-diff-added')?.textContent).toBe('value')
+    }
+    expect(loadCodeHighlighter).not.toHaveBeenCalled()
+  })
   it('highlights each side separately and retains dark theme tokens', async () => {
     const highlight = vi.fn(({ code }: { code: string }) => ({
       tokens: code
@@ -258,6 +276,7 @@ describe('DiffViewer', () => {
     await act(async () =>
       root.render(
         <SourceDiffViewer
+          loadHighlighter={loadCodeHighlighter}
           documentId="v"
           comparison={comparison}
           language="ts"

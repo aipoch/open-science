@@ -1,5 +1,6 @@
 import { MarkdownSwitch } from '@/components/source-editor/MarkdownDraft'
-import { SourceDiffViewer } from '@/components/source-diff-viewer'
+import { SourceDiffViewer } from '@/components/source-editor/SourceDiffViewer'
+import { loadCodeHighlighter } from '@/components/streamdown/use-code-highlighter'
 import { diffHighlightLanguage } from '@/components/source-editor/source-language'
 import type { Comparison } from '@/components/source-editor/comparison'
 import type { TFunction } from 'i18next'
@@ -303,6 +304,7 @@ const ManagedVersionDiffContent = memo(
         ) : null}
         {comparison && showSourceDiff ? (
           <SourceDiffViewer
+            loadHighlighter={loadCodeHighlighter}
             documentId={identity}
             comparison={comparison}
             language={diffHighlightLanguage(name)}
