@@ -150,11 +150,10 @@ const getPreviewFormatForMimeType = (mimeType: string): PreviewFileFormat => {
 // Looks up the render format for one file, defaulting to the unsupported fallback state.
 export const getPreviewFormat = (extension: string, mimeType?: string): PreviewFileFormat => {
   const normalizedExtension = extension.toLowerCase()
-  const extensionFormat = PREVIEW_SUPPORTED_EXTENSIONS[normalizedExtension]
-
-  if (extensionFormat) return extensionFormat
+  if (Object.hasOwn(PREVIEW_SUPPORTED_EXTENSIONS, normalizedExtension))
+    return PREVIEW_SUPPORTED_EXTENSIONS[normalizedExtension]
   if (VIDEO_PREVIEW_MIME_BY_EXTENSION.has(normalizedExtension)) return 'video'
-  if (PREVIEW_CODE_LANGUAGES[normalizedExtension]) return 'code'
+  if (Object.hasOwn(PREVIEW_CODE_LANGUAGES, normalizedExtension)) return 'code'
   // Legacy Office formats must not enter OOXML renderers through misleading MIME metadata.
   if (normalizedExtension === 'doc' || normalizedExtension === 'ppt') return 'unknown'
 
@@ -176,6 +175,9 @@ export const getPreviewFormatForFile = ({
   name: string
   mimeType?: string
 }): PreviewFileFormat => getPreviewFormat(getFileExtension(name), mimeType)
+
+export const hasPreviewRenderer = (file: { name: string; mimeType?: string }): boolean =>
+  getPreviewFormatForFile(file) !== 'unknown'
 
 // Selects the reader encoding used for lightweight thumbnails in file lists.
 export const getPreviewThumbnailReadEncoding = (format: PreviewFileFormat): 'utf8' | undefined => {

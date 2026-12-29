@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.7 updates
+### 💡 AIPOCH Open-Science v1.4.8 updates
 
-_December 22, 2026_
+_December 28, 2026_
 
-- **Claude Opus 5.6 and Sonnet 5.6**: new Anthropic connections default to Sonnet 5.6, with Opus 5.6 alongside it — both with 1M context and 128K maximum output.
-- **Two new narration providers**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, three regions) and Volcengine (Seed TTS 3.0) join MiniMax and custom services for research-film narration, each with curated voices and custom voice IDs.
-- **Skills from more than one marketplace**: subscribe to additional skill sources in Settings, browse each catalog with provenance intact, and install with encrypted token storage.
-- **One gateway, many models**: a custom gateway connection now carries multiple models fetched on demand, with search, filters, and manual fallback.
-- **Packages that check their own introductions**: the shared source editor flags local links missing from the attachment draft, and the PDF toolbar adds zoom presets from 50% to 300%.
+- **AI answers read aloud**: listen to completed assistant answers with your configured speech service — pick a dedicated AI answer voice, stop or retry playback, and stream Bailian and Volcengine audio with in-memory caching for instant replays.
+- **Preview package attachments before export**: open saved and newly uploaded attachments — including nested folders and ZIP contents — directly from the export draft.
+- **Introductions that carry their assets**: exported package introductions can keep their image and asset folders, with images loading on demand as you read.
+- **Search matches highlighted in literature previews**: matching terms stand out in titles, abstracts, and notes, so you see why a paper matched at a glance.
+- **Focused PDF reading**: keyboard zoom shortcuts now resize the PDF you are reading without changing the rest of the interface, and LaTeX survives agent Markdown previews.
 
-[View the full v1.4.7 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
+[View the full v1.4.8 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.8)
 
 <a id="share-your-research"></a>
 

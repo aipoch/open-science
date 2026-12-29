@@ -3,7 +3,7 @@ import type { InstallRequest as EnvironmentInstallRequest } from '@aipoch/enviro
 export type EnvironmentRequestContext = { projectId?: string; sessionId?: string }
 // RPC/session identity is resolved and authorized by the host before invoking environment.
 export type InstallRequest = Omit<EnvironmentInstallRequest, 'cwd' | 'context'> &
-  EnvironmentRequestContext & { workspaceCwd?: string }
+  EnvironmentRequestContext & { workspaceCwd?: string; expectedRuntimeId?: string }
 
 import type { InstallResult as EnvironmentInstallResult } from '@aipoch/environment'
 import type { EnvironmentInfo } from '@aipoch/environment/contracts'

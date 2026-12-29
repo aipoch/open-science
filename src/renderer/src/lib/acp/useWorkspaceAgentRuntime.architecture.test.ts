@@ -534,6 +534,7 @@ const sendIntentKeys = [
   'branchSourceSessionId',
   'branchSourceMessageId',
   'text',
+  'packageInstructions',
   'attribution',
   'requireExistingSession',
   'turnIntent',
