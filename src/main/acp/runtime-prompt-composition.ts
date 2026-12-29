@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import * as acp from '@agentclientprotocol/sdk'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { randomUUID } from 'node:crypto'
@@ -22,7 +23,10 @@ import {
 } from './prompt-turn-workflow'
 import type { AcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeOptions } from './runtime-contract'
-import type { AcpRuntimeSessionOwners } from './runtime-session-composition'
+import {
+  runtimeProtectedReadRoots,
+  type AcpRuntimeSessionOwners
+} from './runtime-session-composition'
 import {
   NotebookExecutionIntent,
   markNotebookExecutionIntent,
@@ -159,7 +163,8 @@ const composeAcpRuntimePromptOwners = (
   const openArtifact = async (
     sessionId: string,
     executionId: string,
-    provenanceContext: AcpPromptRequest['provenanceContext']
+    provenanceContext: AcpPromptRequest['provenanceContext'],
+    packageState?: PackageTurnState
   ): Promise<ArtifactTurnHandle | undefined> => {
     if (!base.artifactTurns) return undefined
     return base.artifactTurns.openRootExecution({
@@ -170,6 +175,7 @@ const composeAcpRuntimePromptOwners = (
         base.sessionCapabilities.artifactRoutingIdFor(sessionId) ?? sessionId,
       projectId: projectId(sessionId),
       agentName: currentFramework().displayName,
+      ...(packageState ? { packageState } : {}),
       provenanceContext
     })
   }
@@ -761,6 +767,7 @@ const composeAcpRuntimePromptOwners = (
         return undefined
       },
       observeNotebookExecutionLoop: ({
+        notebookInputs,
         appSessionId,
         providerSessionId,
         request,
@@ -776,7 +783,12 @@ const composeAcpRuntimePromptOwners = (
         const releaseDesktop = gateway?.bind(
           providerSessionId,
           gateway.readsOnly ? [] : base.sessionCapabilities.mcpServersFor(appSessionId),
-          signal
+          signal,
+          notebookInputs && {
+            ...notebookInputs,
+            provider,
+            protectedRoots: runtimeProtectedReadRoots(options)
+          }
         )
         const promptMessageId = request.provenanceContext?.promptMessageId
         const releaseNotebookRoute =

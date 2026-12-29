@@ -302,6 +302,7 @@ const ProjectFilesViewContent = ({
   const [viewMode, setViewMode] = useState<ProjectFilesViewMode>('grid')
   const openFileDialog = usePreviewWorkbenchStore((state) => state.openFileDialog)
   const fileDialogCleanupState = useRef({ version: 0 })
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const cleanupState = fileDialogCleanupState.current
@@ -618,6 +619,7 @@ const ProjectFilesViewContent = ({
               aria-hidden="true"
             />
             <Input
+              ref={searchInputRef}
               type="search"
               aria-label={t('Search project files')}
               placeholder={t('Search artifacts...')}
@@ -635,9 +637,13 @@ const ProjectFilesViewContent = ({
                       variant="ghost"
                       size="icon-xs"
                       aria-label={t('Clear file search')}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 text-text-100 hover:bg-bg-200 hover:text-text-100"
+                      className="absolute inset-y-0 right-1 my-auto text-text-100 hover:bg-bg-200 hover:text-text-100"
                       onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        // Restore focus before clearing unmounts this keyboard target.
+                        searchInputRef.current?.focus()
+                        setSearchQuery('')
+                      }}
                     >
                       <X className="size-3.5" strokeWidth={2} aria-hidden="true" />
                     </Button>
@@ -692,8 +698,10 @@ const ProjectFilesViewContent = ({
             <ProjectFilesEmptyState
               query={isSearchActive ? debouncedSearchQuery : undefined}
               onAction={() => {
-                if (isSearchActive) setSearchQuery('')
-                else {
+                if (isSearchActive) {
+                  searchInputRef.current?.focus()
+                  setSearchQuery('')
+                } else {
                   setToolItemExpanded(null)
                   requestAnimationFrame(() =>
                     window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))

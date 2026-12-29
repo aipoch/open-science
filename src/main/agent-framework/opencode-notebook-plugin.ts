@@ -73,19 +73,25 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
     '        throw new Error("Invalid input before approval. Nothing dispatched. Provide one unambiguous top-level " + field + " string without an arguments wrapper. Correct only the format once per goal with a new call. Ask the user for missing task details. If still blocked, report progress and stop. Never retry after cancellation or denial.")',
     '    }',
     '  }',
-    '  const invoke = async (ctx, notebookTool, input, turn) => {',
+    '  const invoke = async (ctx, notebookTool, input, turn, submissionId) => {',
     '    ctx.abort?.throwIfAborted()',
     '    const guidance = " Do not replay. Check existing authorized records. Reuse confirmed results, report known failures, or pause if uncertain."',
-    // ACP logs failed tool text. Only emit the registered tool name and a fixed
-    // stage, never the underlying exception, request or response body.
+    // ACP logs failed tool text. Only include the public correlation ID from prepare.
     '    const unknown = (stage) => {',
     '      ctx.abort?.throwIfAborted()',
-    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance)',
+    '      let lookup = ""',
+    '      if (typeof submissionId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(submissionId)) {',
+    '        lookup = input?.background === true',
+    '          ? " Query background_run with submissionIdentity " + submissionId + "."',
+    '          : " Check notebook_state for executionInvocationId " + submissionId + ". If absent, report the outcome as unknown."',
+    '      }',
+    '      throw new Error("Notebook result unknown. " + notebookTool + " " + stage + " failed." + guidance + lookup)',
     '    }',
     '    const response = await fetch(endpoint, {method: "POST", redirect: "error", signal: ctx.abort,',
     '      headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
     '      body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,tool:notebookTool,arguments:input,turn})}).catch(() => unknown("request"))',
     '    if (!response.ok) {',
+    '      if (turn && response.status >= 500) return unknown("host execution")',
     '      const body = await response.json().catch(() => null)',
     '      ctx.abort?.throwIfAborted()',
     '      const reasons = {',
@@ -121,16 +127,25 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
         ...(managedNotebookApprovalTools.has(tool.notebookName)
           ? [
               '        if (first.turn) {',
-              '          await ctx.ask({permission:' +
+              '          try {',
+              '            await ctx.ask({permission:' +
                 JSON.stringify(tool.name) +
                 ',patterns:[' +
                 JSON.stringify(tool.notebookName) +
                 '],always:[],metadata:{}})',
+              '            ctx.abort?.throwIfAborted()',
+              '          } catch {',
+              '            await fetch(endpoint, {method: "POST", redirect: "error", signal: AbortSignal.timeout(2000),',
+              '              headers: {authorization: "Bearer " + token, "content-type": "application/json"},',
+              '              body: JSON.stringify({sessionID:ctx.sessionID,callID:ctx.callID,turn:first.turn,abandon:true})}).catch(() => {})',
+              '            ctx.abort?.throwIfAborted()',
+              '            throw new Error("Notebook approval was not granted. Nothing dispatched. Do not retry.")',
+              '          }',
               '          return render(' +
                 JSON.stringify(tool.notebookName) +
                 ', await invoke(ctx,' +
                 JSON.stringify(tool.notebookName) +
-                ',input,first.turn))',
+                ',input,first.turn,first.executionInvocationId))',
               '        }'
             ]
           : []),

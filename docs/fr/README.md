@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.7 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.8 — Nouveautés
 
-_22 décembre 2026_
+_28 décembre 2026_
 
-- **Claude Opus 5.6 et Sonnet 5.6** : les nouvelles connexions Anthropic adoptent Sonnet 5.6 par défaut, avec Opus 5.6 à ses côtés — les deux avec un contexte de 1M et une sortie maximale de 128K.
-- **Deux nouveaux fournisseurs de narration** : Bailian d’Alibaba Cloud (Qwen Audio 3.1 TTS, trois régions) et Volcengine (Seed TTS 3.0) rejoignent MiniMax et les services personnalisés pour la narration des films de recherche, chacun avec des voix sélectionnées et des ID de voix personnalisés.
-- **Des compétences provenant de plus d’une place de marché** : abonnez-vous à des sources de compétences supplémentaires dans les paramètres, parcourez chaque catalogue avec sa provenance intacte et installez avec un stockage chiffré des jetons.
-- **Une passerelle, de nombreux modèles** : une connexion à une passerelle personnalisée porte désormais plusieurs modèles récupérés à la demande, avec recherche, filtres et repli manuel.
-- **Des paquets qui vérifient leurs propres introductions** : l’éditeur de source partagé signale les liens locaux absents du brouillon de pièces jointes, et la barre d’outils PDF ajoute des préréglages de zoom de 50 % à 300 %.
+- **Les réponses IA se lisent à voix haute** : écoutez les réponses de l’assistant terminées avec votre service vocal configuré — choisissez une voix des réponses IA dédiée, arrêtez ou relancez la lecture, et diffusez l’audio Bailian et Volcengine avec un cache en mémoire pour des relectures instantanées.
+- **Prévisualisez les pièces jointes du paquet avant l’export** : ouvrez les pièces jointes enregistrées et nouvellement téléversées — y compris les dossiers imbriqués et le contenu des ZIP — directement depuis le brouillon d’export.
+- **Des introductions qui transportent leurs ressources** : les introductions de paquets exportées peuvent conserver leurs dossiers d’images et de ressources, les images se chargeant à la demande au fil de la lecture.
+- **Les correspondances de recherche surlignées dans les aperçus de littérature** : les termes correspondants ressortent dans les titres, les résumés et les notes, pour que vous voyiez d’un coup d’œil pourquoi un article correspond.
+- **Une lecture PDF concentrée** : les raccourcis clavier de zoom redimensionnent désormais le PDF que vous lisez sans changer le reste de l’interface, et LaTeX survit aux aperçus Markdown de l’agent.
 
-[Notes complètes v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
+[Notes complètes v1.4.8](https://github.com/aipoch/open-science/releases/tag/v1.4.8)
 
 <a id="share-your-research"></a>
 

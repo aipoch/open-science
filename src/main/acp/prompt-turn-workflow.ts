@@ -1,3 +1,4 @@
+import type { PackageTurnState } from '../notebook/package-turn-state'
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
@@ -194,6 +195,7 @@ type AcpPromptTurnEnvironment = Readonly<{
     signal: AbortSignal
   ) => void | Promise<{ signal: AbortSignal; assertCurrent(): void; commit(): void }>
   observeNotebookExecutionLoop?: (input: {
+    notebookInputs?: { cwd: string; paths: readonly string[] }
     appSessionId: string
     providerSessionId: string
     request: AcpPromptRequest
@@ -210,7 +212,8 @@ type AcpPromptTurnArtifacts = Readonly<{
   open: (
     sessionId: string,
     executionId: string,
-    provenance: AcpPromptRequest['provenanceContext']
+    provenance: AcpPromptRequest['provenanceContext'],
+    packageState?: PackageTurnState
   ) => Promise<ArtifactTurnHandle | undefined>
   promptMessageIdFor: (artifact: ArtifactTurnHandle | undefined) => string | undefined
   publish: (
@@ -838,8 +841,16 @@ class AcpPromptTurnWorkflow {
     const onTeamTurnBilling = (billing: TeamTurnBilling): void => {
       teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
     }
+    const packageState: PackageTurnState = { packageRetryTarget: request.packageRetryTarget }
+    const openArtifact = (promptMessageId?: string): Promise<ArtifactTurnHandle | undefined> =>
+      artifacts.open(
+        sessionId,
+        turnToken,
+        request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined),
+        packageState
+      )
     const execute = async (): Promise<ProviderPromptOutcome> => {
-      artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
+      artifact = await openArtifact()
       if ((await this.checkpoint(interaction)) === 'cancelled') {
         return Object.freeze({ kind: 'not-dispatched' })
       }
@@ -1069,11 +1080,7 @@ class AcpPromptTurnWorkflow {
               artifact = undefined
               if ((await this.checkpoint(interaction)) === 'cancelled' || !this.isCurrent(turn))
                 return 'cancelled'
-              artifact = await artifacts.open(
-                sessionId,
-                turnToken,
-                request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined)
-              )
+              artifact = await openArtifact(promptMessageId)
             }
             await env.beforePromptDispatch?.({
               appSessionId: sessionId,
@@ -1112,6 +1119,9 @@ class AcpPromptTurnWorkflow {
           onDispatchAttempt: () => {
             if (!everDispatched && send) assertSendCurrent()
             releaseNotebookBranch = env.observeNotebookExecutionLoop?.({
+              ...(readyPrepared.notebookInputPaths
+                ? { notebookInputs: { cwd, paths: readyPrepared.notebookInputPaths } }
+                : {}),
               appSessionId: sessionId,
               providerSessionId: session.sessionId,
               request,

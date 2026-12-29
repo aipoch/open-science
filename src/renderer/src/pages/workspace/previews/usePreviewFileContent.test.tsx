@@ -12,6 +12,7 @@ import { PreviewInitialPosition } from './PreviewInitialPosition'
 import {
   formatPackageNoteLink,
   packageAttachmentPreviewPath,
+  pendingAttachmentPreviewId,
   packageNoteFileDestination
 } from '../../../../../shared/package-attachment'
 import { readBoundedManagedFilePreview } from '../../../../../main/managed-file-preview'
@@ -375,6 +376,7 @@ describe('usePreviewFileContent', () => {
     ['artifact', '11112222', undefined],
     ['upload', '11112222', undefined],
     ['compute-output', '11112222', undefined],
+    ['packageAttachment', '11112222', undefined],
     ['artifact', '11', undefined],
     ['upload', '11', undefined],
     ['artifact', '11112222', 'old'],
@@ -390,6 +392,7 @@ describe('usePreviewFileContent', () => {
         if (
           request.source !== 'artifact' &&
           request.source !== 'upload' &&
+          request.source !== 'packageAttachment' &&
           request.source !== 'compute-output'
         ) {
           throw new Error('Expected a managed version request.')
@@ -420,12 +423,21 @@ describe('usePreviewFileContent', () => {
       const PaginatedProbe = ({ fileId = 'file-1' }: { fileId?: string }): React.JSX.Element => {
         const state = usePreviewFileContent({
           projectId: 'project-1',
-          ...(source === 'compute-output' ? {} : { managedFileId: fileId, selectedVersionId }),
+          ...(source === 'packageAttachment'
+            ? { sessionId: 'session-1' }
+            : source === 'compute-output'
+              ? {}
+              : { managedFileId: fileId, selectedVersionId }),
           source,
           path:
-            source === 'compute-output'
-              ? 'compute-output:v1:project-1/session-1/hpc/job-1/featured/' + fileId + '.txt'
-              : '/managed/file.txt',
+            source === 'packageAttachment'
+              ? packageAttachmentPreviewPath(
+                  pendingAttachmentPreviewId(caseRequestId, caseRequestId),
+                  fileId.slice(-1).repeat(64)
+                )
+              : source === 'compute-output'
+                ? 'compute-output:v1:project-1/session-1/hpc/job-1/featured/' + fileId + '.txt'
+                : '/managed/file.txt',
           maxBytes: 4
         })
         return state.status === 'ready' ? (

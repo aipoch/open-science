@@ -25,7 +25,7 @@ import {
 } from '../local-rpc-transport'
 import { resolveProjectId } from '../../shared/project-scope'
 import type { ProjectIdScope } from '../../shared/project-scope'
-import type { ShellRuntimeBinding } from '../../shared/notebook'
+import type { NotebookExecutionRpcMethod, ShellRuntimeBinding } from '../../shared/notebook'
 import {
   defaultShellRuntimeBinding,
   shellCommandGuidance,
@@ -56,7 +56,8 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'Use `repl_execute` call forms; batch safe independent operations.',
   'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
   'Edit drafts via `notebook_execute`. `notebookPath` is Notebook-relative. Keep saved paths and originals. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`.',
-  'Use `inspect_packages` for versions and `manage_packages` for installs. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
+  'Versions: `inspect_packages`. Installs: `manage_packages`. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
+  'Pre-install kernel refusal: no restart/shutdown, package/runtime/channel switch or replay. Wait for a new user request even after a verified change. Explain briefly without codes, paths or tool output.',
   'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
   'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
   NOTEBOOK_REJECTION_GUIDANCE,
@@ -68,8 +69,24 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '</open_science_notebook_instructions>'
 ].join('\n')
 
+export const notebookExecutionProofMetaKey = 'open-science-execution-proof'
+export const notebookReceiptUnknownMetaKey = 'open-science-receipt-unknown'
+export const notebookExecutionProofHeader = 'x-open-science-execution-proof'
+
+export type ManagedNotebookApproval = {
+  method: NotebookExecutionRpcMethod
+  toolCallId: string
+  executionInvocationId: string
+  executionInput?: unknown
+}
+export type ManagedNotebookTurn = {
+  grant(input: ManagedNotebookApproval): { proof: string; release(): void } | undefined
+  close(): void
+}
+
 type NotebookRpcConnection = LocalRpcTransport & {
   token: string
+  bindManagedTurn?: (promptMessageId: string) => ManagedNotebookTurn
   // Optional owner-scoped cleanup for provisional startup connections. Releasing an older connection
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
@@ -107,18 +124,18 @@ type NotebookMcpServerConfigRequest = Omit<NotebookMcpEnvironment, 'memoryTools'
 // Install contract embedded as the manage_packages description so the agent always sees it (spec §8.2).
 // The process boundary enforces the same approved-domain policy for every installer worker.
 const INSPECT_PACKAGES_DOC = [
-  'Read installed/missing/version metadata from the bound app-managed Python/R runtime; no imports or changes.',
-  'For requested version checks; not mandatory after clear missing-package errors. Test importability with notebook_execute.',
-  'No per-call environment. Inspect an external runtime through notebook_execute for code-risk review; it also prepares missing defaults. Bind first when multiple runtimes are enabled.'
+  'List versions and missing packages in managed Python/R without imports. Optional after missing-package errors.',
+  'Bind first if multiple enabled. For external runtime review, imports or default setup use notebook_execute.'
 ].join('\n')
 
 const MANAGE_PACKAGES_DOC = [
-  'Install only through this tool in the session-bound runtime. Set language="python" or language="r"; usePip=true only for PyPI-only packages; channels only when needed.',
-  'Managed R: installer="biocmanager" takes Bioconductor names; installer="github" takes owner/repository or owner/repository@ref. Both verify the target R library inventory after installation.',
+  'Session-bound language="python" or language="r". usePip=true only for PyPI-only packages. Specify channels only as needed.',
+  'Managed R: installer="biocmanager" accepts Bioconductor names; installer="github" accepts owner/repository[@ref]. Both verify library inventory.',
   'conda: conda-forge + bioconda; CRAN names → r-*. Bioconda does not support Windows. On Windows, use installer="biocmanager" separately with case-sensitive R package names. Linux/macOS: lowercase bioconductor-* without r-.',
-  'There is no per-call environment: bind/switch first. Default runtimes are additive-only (bare name or exact name==version); uninstall, ranges, URLs, extras, and downgrades require a named environment. External runtimes may refuse writes; surface that result.',
-  'operation:"uninstall" is named-only. Results include a target receipt. unchanged means only target distribution metadata is unchanged; verify imports with notebook_execute. Use notebook_restart when needsRestart.',
-  'Never use apt, brew, sudo, curl | bash, subprocess installs, %pip, !pip, or install.packages(), and never substitute another library. Report required OS dependencies to the user instead of installing them.'
+  'Bind/switch first. Defaults only add name or name==version. Named only: operation:"uninstall", ranges, URLs, extras, downgrades. Report external write refusals.',
+  'Check target receipt. Never repeat successful installs. unchanged refers to distribution metadata only. Verify imports with notebook_execute; notebook_restart when needsRestart.',
+  'installerStarted:false + kernel_cleanup_unverified/kernel_record_unreadable/kernel_in_use or legacy "Notebook processes using this environment could not be stopped.": report installation not started. Only kernel_in_use confirms conflict; require permission for task details.',
+  'Never substitute libraries or use apt, brew, sudo, curl | bash, subprocess, %pip, !pip or install.packages(). Report OS dependencies to user.'
 ].join('\n')
 
 const MANAGE_ENVIRONMENTS_DOC = [
@@ -324,21 +341,49 @@ const createNotebookMcpEnvironmentFromProcess = (
 // Sends a tool request to the app-local notebook RPC server and returns its raw result payload.
 const terminationNotices = new WeakMap<object, string>()
 
+class UnknownNotebookReceipt extends Error {}
+
+const hasExecutionReceipt = (method: string, raw: unknown, params: unknown): boolean => {
+  const run = asRecord(raw)
+  if (!run) return false
+  const background = asRecord(params)?.background === true
+  const { status, runId } = run
+  const failed = status === 'failed' || status === 'timeout' || status === 'interrupted'
+  // A foreground failure is definitive even if no Run was created.
+  if (!background && failed) return true
+  if (typeof runId !== 'string' || !runId.trim()) return false
+  // publicShellResult omits status for ordinary foreground exits, including nonzero ones.
+  if (method === 'executeShell' && !background && status === undefined)
+    return (
+      Number.isInteger(run.exitCode) &&
+      typeof run.stdout === 'string' &&
+      typeof run.stderr === 'string'
+    )
+  if (status === 'completed' || status === 'cancelled') return true
+  return background && (status === 'queued' || status === 'running' || failed)
+}
+
 const callNotebookRpc = async (
   environment: NotebookMcpEnvironment,
   method: string,
   params: unknown = {},
   fetchRpc: typeof fetchLocalRpc = resolveNotebookRpcFetch(method),
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  executionProof?: string
 ): Promise<unknown> => {
   const projectId = resolveProjectId(environment)
+  const receiptFailure = (error: unknown): never => {
+    if (executionProof) throw new UnknownNotebookReceipt()
+    throw error
+  }
   const response = await fetchRpc(
     environment,
     {
       method: 'POST',
       headers: {
         authorization: `Bearer ${environment.token}`,
-        'content-type': 'application/json'
+        'content-type': 'application/json',
+        ...(executionProof ? { [notebookExecutionProofHeader]: executionProof } : {})
       },
       body: JSON.stringify({
         method,
@@ -361,9 +406,20 @@ const callNotebookRpc = async (
       signal: notebookRpcSignal(method, signal)
     },
     'Notebook RPC'
-  )
+  ).catch(receiptFailure)
 
-  const payload = (await response.json()) as RpcResponse
+  const payload = (await response.json().catch(receiptFailure)) as RpcResponse
+  // A server error can follow a committed side effect. Only explicit stops
+  // carry a definitive disposition without a run receipt.
+  if (executionProof && response.status >= 500 && !notebookExecutionStop(payload?.error))
+    throw new UnknownNotebookReceipt()
+  if (
+    executionProof &&
+    response.ok &&
+    !payload?.error &&
+    !hasExecutionReceipt(method, payload?.result, params)
+  )
+    throw new UnknownNotebookReceipt()
   const terminationNotice = payload.manualKernelTerminations?.length
     ? 'User manually requested kernel termination. Comments are user-provided feedback. Account for this before recreating kernels.\n' +
       JSON.stringify(payload.manualKernelTerminations)
@@ -385,23 +441,33 @@ const callNotebookRpc = async (
   return payload.result
 }
 
-// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
-// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
-const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+const notebookExecutionStop = (error: unknown): 'declined' | 'blocked' | undefined => {
   const detail = asRecord(error)
   const code = typeof error === 'string' ? error.split(':', 1)[0] : detail?.code
   if (
     typeof error === 'string' &&
     (error.startsWith('Notebook execution declined:') ||
       error.startsWith('Notebook runtime selection declined'))
-  ) {
-    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
-  }
+  )
+    return 'declined'
   if (
     code === 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION' ||
     code === 'NOTEBOOK_MEMORY_PRESSURE' ||
     code === 'NOTEBOOK_MEMORY_UNAVAILABLE'
-  ) {
+  )
+    return 'blocked'
+  return undefined
+}
+
+// Structured errors already carry their own recovery, retryable or hint fields. Plain errors get
+// one next step chosen by the RPC status so the Agent neither abandons the tool nor loops on it.
+const notebookRpcErrorGuidance = (status: number, error: unknown): string | undefined => {
+  const detail = asRecord(error)
+  const stop = notebookExecutionStop(error)
+  if (stop === 'declined') {
+    return 'Notebook approval was not granted. Do not repeat the action or try another route. Wait for the user to authorize a different action.'
+  }
+  if (stop === 'blocked') {
     if (detail?.recovery) return undefined
     return 'Notebook work is stopped. Do not retry, change tools, language, environment or Session, or delegate it. After resolving the cause, ask the user to send a new message in the original conversation.'
   }
@@ -1026,6 +1092,7 @@ const compactStateRun = (
   return {
     ...pickDefined(record, [
       'runId',
+      'executionInvocationId',
       'cellId',
       'kernelKind',
       'kernelDispatched',
@@ -1272,6 +1339,7 @@ const registerNotebookRpcTool = (
       ...(definition.outputSchema ? { outputSchema: definition.outputSchema } : {})
     },
     async (input, extra) => {
+      const executionProof = extra._meta?.[notebookExecutionProofMetaKey]
       const rpcInput =
         definition.method === 'requestUserInput'
           ? { ...input, _appToolRequestId: String(extra.requestId) }
@@ -1303,7 +1371,8 @@ const registerNotebookRpcTool = (
           rpcMethod,
           rpcInput,
           resolveNotebookRpcFetch(rpcMethod),
-          extra.signal
+          extra.signal,
+          typeof executionProof === 'string' ? executionProof : undefined
         )
         const rejected =
           definition.method === 'memoryRemember' && asRecord(raw)?.status === 'rejected'
@@ -1316,6 +1385,15 @@ const registerNotebookRpcTool = (
           content: buildNotebookToolContent(raw, definition, input),
           ...(structured ? { structuredContent: structured } : {}),
           ...(rejected || notebookRunFailed(rpcMethod, input, raw) ? { isError: true } : {})
+        }
+      } catch (error) {
+        if (!(error instanceof UnknownNotebookReceipt)) throw error
+        // The SDK turns thrown errors into ordinary tool failures. Preserve the
+        // distinction so the host can recover using its original invocation ID.
+        return {
+          isError: true,
+          _meta: { [notebookReceiptUnknownMetaKey]: true },
+          content: [{ type: 'text' as const, text: 'Notebook result unknown. Do not replay.' }]
         }
       } finally {
         if (heartbeat) clearInterval(heartbeat)
@@ -1552,6 +1630,8 @@ const compactManagePackagesResult = (raw: unknown): unknown => {
   const base = {
     ok: result.ok,
     needsRestart: result.needsRestart,
+    ...pickDefined(result, ['reason', 'installerStarted']),
+    ...(result.failureStage === 'verification' ? { failureStage: 'verification' } : {}),
     ...(diagnostics ? { diagnostics } : {}),
     ...(attempts.length ? { attempts } : {}),
     ...(result.ok === false && Array.isArray(result.attempts) && result.attempts.length > 8
