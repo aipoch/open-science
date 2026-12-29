@@ -274,6 +274,56 @@ describe('artifact provenance allocation and write identity', () => {
     }
   })
 
+  it('reuses a lineage whose stored filename key predates normalization changes', async () => {
+    const { client, repository, stagePng } = await fixture()
+    await stagePng('version one', 'Plot.PNG ')
+    const first = await repository.createVersion(
+      createArtifactVersionRequest({
+        filename: 'Plot.PNG ',
+        writeOperationId: 'legacy-write-1',
+        writeRequestChecksum: '3'.repeat(64)
+      })
+    )
+    await client.artifactLineage.update({
+      where: { id: first.artifactId },
+      data: { normalizedFilename: 'plot.png ' }
+    })
+
+    await stagePng('version two', 'plot.png')
+    const second = await repository.createVersion(
+      createArtifactVersionRequest({
+        filename: 'plot.png',
+        writeOperationId: 'legacy-write-2',
+        writeRequestChecksum: '4'.repeat(64)
+      })
+    )
+
+    expect(second).toMatchObject({ artifactId: first.artifactId, versionNumber: 2 })
+  })
+
+  it('advances one lineage for compatibility-equivalent filenames', async () => {
+    const { repository, stagePng } = await fixture()
+    await stagePng('version one', 'Ｐｌｏｔ.PNG')
+    const first = await repository.createVersion(
+      createArtifactVersionRequest({
+        filename: 'Ｐｌｏｔ.PNG',
+        writeOperationId: 'compatibility-write-1',
+        writeRequestChecksum: '5'.repeat(64)
+      })
+    )
+
+    await stagePng('version two', 'plot.png')
+    const second = await repository.createVersion(
+      createArtifactVersionRequest({
+        filename: 'plot.png',
+        writeOperationId: 'compatibility-write-2',
+        writeRequestChecksum: '6'.repeat(64)
+      })
+    )
+
+    expect(second).toMatchObject({ artifactId: first.artifactId, versionNumber: 2 })
+  })
+
   it('recreates a missing versions directory when advancing a lineage', async () => {
     const { repository, stagePng, storageRoot } = await fixture()
     await stagePng('first')
