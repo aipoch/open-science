@@ -314,7 +314,7 @@ const managedUploadItem: PreviewFileItem = {
   path: 'upload-version:project-1/session-1/upload-v2',
   format: 'markdown',
   source: 'upload',
-  checksum: 'b'.repeat(64),
+  checksum: 'b'.repeat(64)
 }
 
 const managedInspect = {
