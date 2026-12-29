@@ -37,6 +37,7 @@
     "src/main/artifacts/literature-manifest.test.ts",
     "src/main/artifacts/literature-manifest.ts",
     "src/main/artifacts/mcp-server.test.ts",
+    "src/main/artifacts/attachment-tools.ts",
     "src/main/artifacts/mcp-server.ts",
     "src/main/artifacts/prepared-literature-sidecar.test.ts",
     "src/main/artifacts/prepared-literature-sidecar.ts",

@@ -218,6 +218,7 @@ describe('ArtifactTurnOwner', () => {
     })
     const parallel = await owner.openExecution({
       executionId: 'parallel-execution',
+      sessionAttachments: true,
       appSessionId: 'session-1',
       artifactStorageSessionId: 'artifact-session-1',
       projectId: 'project-1',
@@ -431,6 +432,7 @@ describe('ArtifactTurnOwner', () => {
     })
 
     const turn = await openRootExecution(owner, {
+      sessionAttachments: true,
       appSessionId: 'session-1',
       artifactStorageSessionId: 'artifact-session-1',
       projectId: 'project-1',
@@ -454,7 +456,11 @@ describe('ArtifactTurnOwner', () => {
         artifactStorageSessionId: 'artifact-session-1',
         artifactRunId: 'artifact-run-123-1',
         notebookSessionId: 'session-1',
-        allowedMethods: ['artifactSaveVersion']
+        allowedMethods: [
+          'artifactSaveVersion',
+          'list_session_attachments',
+          'add_session_attachment'
+        ]
       })
     ])
     expect(notebookContexts).toEqual([

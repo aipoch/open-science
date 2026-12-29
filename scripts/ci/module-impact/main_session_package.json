@@ -38,6 +38,8 @@
     "src/main/session-package/native-snapshot.ts",
     "src/main/session-package/operation.test.ts",
     "src/main/session-package/operation.ts",
+    "src/main/session-package/agent-attachment-tools.ts",
+    "src/main/session-package/agent-attachments.ts",
     "src/main/session-package/package-attachment-commands.ts",
     "src/main/session-package/package-attachment-drop.test.ts",
     "src/main/session-package/package-attachment-duplicates.test.ts",
@@ -108,6 +110,8 @@
     "src/main/session-package/package-resource-status.test.ts"
   ],
   "interfacePaths": [
+    "src/main/session-package/agent-attachment-tools.ts",
+    "src/main/session-package/agent-attachments.ts",
     "src/main/session-package/desktop.ts",
     "src/main/session-package/file-open.ts",
     "src/main/session-package/inspection-worker-entry.ts",

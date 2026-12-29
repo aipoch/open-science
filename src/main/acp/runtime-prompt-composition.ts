@@ -164,10 +164,12 @@ const composeAcpRuntimePromptOwners = (
     sessionId: string,
     executionId: string,
     provenanceContext: AcpPromptRequest['provenanceContext'],
-    packageState?: PackageTurnState
+    packageState: PackageTurnState | undefined,
+    sessionAttachments: boolean
   ): Promise<ArtifactTurnHandle | undefined> => {
     if (!base.artifactTurns) return undefined
     return base.artifactTurns.openRootExecution({
+      sessionAttachments: !!options.readSessionAttachments && sessionAttachments,
       executionId,
       workspaceCwd: session.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
       appSessionId: sessionId,
@@ -234,7 +236,7 @@ const composeAcpRuntimePromptOwners = (
       [],
     authorizeReferencedUploads: options.skillImport?.authorizeReferencedUploads,
     memory: options.memory,
-    readForkAttachments: options.readForkAttachments,
+    readSessionAttachments: options.readSessionAttachments,
     prepareSessionReading: options.prepareSessionReading,
     isMemoryEnabledForSession: (sessionId) =>
       session.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().memoryEnabled ?? false,

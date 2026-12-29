@@ -3761,6 +3761,60 @@ if (process.argv.includes('--version')) {
           reply = 'Markdown task read verified.'
         } else if (prompt.includes(PDF_CHART_ARTIFACTS_PROMPT)) {
           reply = await createPdfChartArtifacts(context.params.sessionId)
+        } else if (prompt.includes('Inspect the saved lab attachment list.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-artifacts',
+            async (client) => {
+              const name = 'list_session_attachments'
+              const result = toolResult(name, await client.callTool({ name, arguments: {} }))
+              if (
+                result.total !== 1 ||
+                result.files[0].name !== 'lab-report.txt' ||
+                JSON.stringify(result).includes('Confirmed results only')
+              )
+                throw new Error('Unexpected fork inventory')
+              return 'Fork has one saved attachment.'
+            }
+          )
+        } else if (prompt.includes('Read the lab file I attached.')) {
+          const versionId = prompt.match(
+            /"kind":"upload","versionId":"([a-zA-Z0-9_-]+)","name":"lab-report.txt"/u
+          )?.[1]
+          if (!versionId) throw new Error('Missing selected upload version')
+          const read = await executeControlCode(
+            context.params.sessionId,
+            `{
+            const fs = require('node:fs/promises');
+            const bytes = await fs.readFile(await host.artifactPath(${JSON.stringify(versionId)}), 'utf8');
+            return { matches: bytes === 'Confirmed results only' };
+          }`
+          )
+          if (!controlResultValue(read)?.matches) throw new Error('Wrong chat upload contents')
+          reply = 'Received the report text from chat.'
+        } else if (prompt.includes('Add the lab report to this Session package.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-artifacts',
+            async (client) => {
+              const call = async (name, args) =>
+                toolResult(name, await client.callTool({ name, arguments: args }))
+              const { artifact } = await call('write_artifact_file', {
+                filename: 'lab-report.txt',
+                source: { kind: 'inline', content: 'Confirmed results only' }
+              })
+              const updated = await call('add_session_attachment', {
+                files: [{ source: { kind: 'artifact', versionId: artifact.version_id } }]
+              })
+              const inventory = await call('list_session_attachments', {})
+              if (
+                JSON.stringify(inventory).includes('Confirmed results only') ||
+                inventory.files.some((file) => 'path' in file || 'sha256' in file)
+              )
+                throw new Error('Private attachment information leaked')
+              return `Attachment result ${updated.status}. File count ${inventory.total}.`
+            }
+          )
         } else if (prompt.includes('Create long filename artifacts.')) {
           reply = await createLongFilenameArtifacts(context.params.sessionId)
         } else if (prompt.includes(ARTIFACT_PROVENANCE_PROMPT)) {

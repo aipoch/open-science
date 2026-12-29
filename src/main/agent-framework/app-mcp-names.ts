@@ -25,7 +25,7 @@ const APP_MCP_SERVERS: readonly AppMcpServerDefinition[] = [
   {
     canonicalName: 'open-science-artifacts',
     openCodeName: 'open_science_artifacts',
-    tools: ['write_artifact_file']
+    tools: ['write_artifact_file', 'list_session_attachments', 'add_session_attachment']
   },
   {
     canonicalName: 'open-science-images',

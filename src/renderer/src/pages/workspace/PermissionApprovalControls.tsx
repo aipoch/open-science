@@ -1,3 +1,4 @@
+import { formatBytes } from '../../../../shared/update'
 import { scheduleToolPresentation } from './schedules/schedule-tool-presentation'
 import {
   findImageToolSourceName,
@@ -756,6 +757,7 @@ const PermissionApprovalCard = ({
 
   // Default to Session when available: it avoids repeated prompts without silently widening to a
   // whole Project or Global grant. Once remains the fallback for requests without Session scope.
+  const attachmentReview = request?.appOwned ? request.attachmentReview : undefined
   const availableScopes = request ? getAvailableScopes(request.options) : new Set<PermissionScope>()
   const defaultScope: PermissionScope =
     getNotebookNetworkApproval(request)?.recordId && availableScopes.has('project')
@@ -847,7 +849,8 @@ const PermissionApprovalCard = ({
     lookupSessionId,
     sourceLookupKey
   ])
-  const permCode = codeReview || selectedLabel ? undefined : extractPermissionCode(request)
+  const permCode =
+    attachmentReview || codeReview || selectedLabel ? undefined : extractPermissionCode(request)
   // Only the broker-resolved built-in identity gets this presentation. Unknown or invalid
   // arguments keep the complete generic preview instead of silently losing approval context.
   const webSearch =
@@ -909,13 +912,14 @@ const PermissionApprovalCard = ({
   const sourcePresentation = describePermissionRequest(request)
   const presentation: PermissionPresentation = {
     ...sourcePresentation,
-    actionTitle:
-      schedule?.summary.title ??
-      (webSearchInput
-        ? t('Allow web search?')
-        : t(sourcePresentation.actionTitleKey ?? sourcePresentation.actionTitle, {
-            ...sourcePresentation.actionTitleValues
-          })),
+    actionTitle: attachmentReview
+      ? t('Add to Science package attachments?')
+      : (schedule?.summary.title ??
+        (webSearchInput
+          ? t('Allow web search?')
+          : t(sourcePresentation.actionTitleKey ?? sourcePresentation.actionTitle, {
+              ...sourcePresentation.actionTitleValues
+            }))),
     categoryLabel: schedule ? t('Schedule') : t(sourcePresentation.categoryLabel),
     description: t(sourcePresentation.description)
   }
@@ -1013,7 +1017,11 @@ const PermissionApprovalCard = ({
     return request.title !== headerName ? request.title : request.providerToolName
   })()
   const showInlineDetail =
-    !isMcp && Boolean(titleDetail) && !permCode && !request.toolLocations?.length
+    !attachmentReview &&
+    !isMcp &&
+    Boolean(titleDetail) &&
+    !permCode &&
+    !request.toolLocations?.length
   const closeScopeConfirmation = (): void => {
     setScopeConfirmation(undefined)
     queueMicrotask(() => allowPrimaryRef.current?.focus())
@@ -1086,7 +1094,9 @@ const PermissionApprovalCard = ({
           webSearchInput && embedded && 'sm:-mx-4 sm:-mt-4 sm:px-4 sm:pt-4'
         )}
       >
-        {codeReview ? (
+        {attachmentReview ? (
+          <span className={dialogTitleClassName}>{presentation.actionTitle}</span>
+        ) : codeReview ? (
           <>
             <div className="flex min-w-0 items-start gap-2">
               <TriangleAlert
@@ -1173,7 +1183,35 @@ const PermissionApprovalCard = ({
       {/* Specialist switch/delete requests show a friendly detail block instead of the raw
           redacted payload; all other requests keep the activity-style code preview. Skill loads
           show the SKILL.md document itself — it is the payload being approved. */}
-      {codeReview ? (
+      {attachmentReview ? (
+        <div className="min-w-0 space-y-2" data-testid="session-attachment-review">
+          <p className="break-words text-sm">
+            {t('These files can be exported with the Session “{{title}}”.', {
+              title: attachmentReview.sessionTitle
+            })}
+          </p>
+          <ul className="max-h-56 divide-y divide-border overflow-auto rounded-md bg-muted/60 px-3">
+            {attachmentReview.files.map((file, i) => (
+              <li key={i} className="flex items-center justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <bdi className="block break-all text-sm font-medium">{file.name}</bdi>
+                  <div className="break-all text-muted-foreground">
+                    {file.kind === 'artifact' ? t('Generated file') : t('Upload')} ·{' '}
+                    {t('Version {{version}}', { version: file.version })} · {formatBytes(file.size)}
+                  </div>
+                </div>
+                <bdi className="max-w-[45%] break-all text-right">
+                  {file.existing
+                    ? t('Already added')
+                    : file.folders.length
+                      ? file.folders.join(' / ')
+                      : t('Root folder')}
+                </bdi>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : codeReview ? (
         <NotebookCodeReviewDetail key={requestId} review={codeReview} />
       ) : selectedLabel ? (
         <div data-testid="notebook-runtime-selection" className="space-y-3 text-sm">
@@ -1299,7 +1337,9 @@ const PermissionApprovalCard = ({
                 respondOnce(allowOptionId)
               }}
             >
-              {isFixedOnce ? (
+              {attachmentReview ? (
+                <span className="font-semibold">{t('Add')}</span>
+              ) : isFixedOnce ? (
                 <span className="font-semibold">{t('Allow')}</span>
               ) : isDeleteRequest ? (
                 <span className="font-semibold">{t('Delete')}</span>
@@ -1369,7 +1409,7 @@ const PermissionApprovalCard = ({
           disabled={disabled || isSubmitting}
           onClick={() => respondOnce(denyOptionId)}
         >
-          {t('Deny')}
+          {attachmentReview ? t('Cancel') : t('Deny')}
         </Button>
       </div>
       <PermissionScopeConfirmationDialog

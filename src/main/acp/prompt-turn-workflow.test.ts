@@ -957,7 +957,8 @@ describe('AcpPromptTurnWorkflow', () => {
       's1',
       expect.any(String),
       admittedProvenance,
-      expect.any(Object)
+      expect.any(Object),
+      false
     )
     expect(activeInteractionProvenance).toEqual(admittedProvenance)
   })
@@ -1467,7 +1468,8 @@ describe('AcpPromptTurnWorkflow', () => {
       {
         promptMessageId: 'message-1'
       },
-      expect.any(Object)
+      expect.any(Object),
+      false
     )
     expect(harness.preparation).not.toHaveBeenCalled()
     expect(harness.executor).not.toHaveBeenCalled()

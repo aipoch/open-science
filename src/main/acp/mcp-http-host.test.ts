@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-server'
 import { createServer, request as httpRequest, type Server, type ServerResponse } from 'node:http'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -1253,6 +1254,68 @@ describe('AgentMcpHttpHost', () => {
     }
   )
 
+  it('binds attachment calls to the application Session over HTTP and revokes pending consent', async () => {
+    saveFixture = await createArtifactSaveFixture()
+    const env = await saveFixture.environment()
+    const binding = saveFixture.binding
+    const entered = Promise.withResolvers<void>()
+    const rpc = new NotebookLocalRpcServer({} as never, {
+      transport: 'tcp',
+      artifactProvenance: {
+        createVersion: vi.fn(),
+        sessionAttachments: async (method, _input, scope, signal) => {
+          if (method === 'list_session_attachments') return { session: scope.appSessionId }
+          entered.resolve()
+          await new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => resolve(), { once: true })
+          )
+          scope.assertActive()
+          return { status: 'saved' }
+        }
+      }
+    })
+    const client = new Client({ name: 'attachment-test', version: '1' })
+    try {
+      const connection = await rpc.ensureStarted()
+      const rpcCapabilityToken = rpc.issueArtifactRunCapability(
+        { ...binding, allowedMethods: ['list_session_attachments', 'add_session_attachment'] },
+        undefined,
+        () => true
+      )
+      await writeFile(env.currentRunFile, JSON.stringify({ ...binding, rpcCapabilityToken }))
+      host = new AgentMcpHttpHost()
+      const { token } = await host.ensureStarted()
+      host.registerArtifact(env.sessionId, {
+        ...env,
+        sessionAttachments: true,
+        rpcEndpoint: connection.endpoint
+      })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(host.urlFor('artifact', env.sessionId)), {
+          requestInit: { headers: { authorization: 'Bearer ' + token } }
+        })
+      )
+      const name = 'list_session_attachments'
+      expect((await client.callTool({ name, arguments: { sessionId: 'forged' } })).isError).toBe(
+        true
+      )
+      expect((await client.callTool({ name, arguments: {} })).content).toEqual([
+        { type: 'text', text: JSON.stringify({ session: binding.appSessionId }) }
+      ])
+      const pending = client.callTool({
+        name: 'add_session_attachment',
+        arguments: { files: [{ source: { kind: 'artifact', versionId: 'v1' } }] }
+      })
+      await entered.promise
+      await rpc.revokeArtifactRunCapability(rpcCapabilityToken)
+      expect((await pending).isError).toBe(true)
+      expect((await client.callTool({ name, arguments: {} })).isError).toBe(true)
+    } finally {
+      await client.close()
+      await rpc.close()
+    }
+  })
+
   it('serves the artifact MCP tools over http and writes a file for the active run', async () => {
     saveFixture = await createArtifactSaveFixture()
     root = saveFixture.storageRoot
@@ -1269,7 +1332,7 @@ describe('AgentMcpHttpHost', () => {
     const { endpoint, token } = await host.ensureStarted()
     expect(endpoint).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
 
-    host.registerArtifact(artifactSessionId, environment)
+    host.registerArtifact(artifactSessionId, { ...environment, sessionAttachments: true })
 
     const client = new Client({ name: 'test-client', version: '0.0.0' })
     const transport = new StreamableHTTPClientTransport(
@@ -1279,7 +1342,22 @@ describe('AgentMcpHttpHost', () => {
     await client.connect(transport)
 
     const tools = await client.listTools()
-    expect(tools.tools.map((tool) => tool.name)).toContain('write_artifact_file')
+    expect(tools.tools.map((tool) => tool.name)).toEqual(
+      expect.arrayContaining([
+        'write_artifact_file',
+        'list_session_attachments',
+        'add_session_attachment'
+      ])
+    )
+    // Advertising tools on a shared HTTP route cannot elevate a save-only turn token.
+    for (const [name, args] of [
+      ['list_session_attachments', {}],
+      ['add_session_attachment', { files: [{ source: { kind: 'upload', versionId: 'v1' } }] }]
+    ] as const) {
+      const denied = await client.callTool({ name, arguments: args })
+      expect(denied.isError).toBe(true)
+      expect(JSON.stringify(denied.content)).toContain('does not allow')
+    }
 
     const result = await client.callTool({
       name: 'write_artifact_file',

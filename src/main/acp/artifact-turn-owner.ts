@@ -34,6 +34,7 @@ type ArtifactTurnProvenanceContext = {
 
 type OpenExecutionArtifactTurnRequest = {
   packageState?: PackageTurnState
+  sessionAttachments?: boolean
   executionId: string
   workspaceCwd?: string
   appSessionId: string
@@ -161,6 +162,7 @@ type ArtifactTurnOwnerOptions = {
 }
 
 type ArtifactTurn = {
+  sessionAttachments?: boolean
   executionId: string
   workspaceCwd?: string
   updatesSessionNotebookContext: boolean
@@ -264,7 +266,12 @@ class ArtifactTurnOwner {
             notebookDataDir: turn.notebookArtifactSourceScope?.notebookDataDir,
             notebookSessionRoot: turn.notebookArtifactSourceScope?.notebookSessionRoot
           },
-          allowedMethods: this.options.allowedMethods ?? ['artifactSaveVersion']
+          allowedMethods: [
+            ...(this.options.allowedMethods ?? (['artifactSaveVersion'] as const)),
+            ...(turn.sessionAttachments
+              ? (['list_session_attachments', 'add_session_attachment'] as const)
+              : [])
+          ]
         },
         () =>
           turn.phase === 'open' &&
@@ -489,6 +496,7 @@ class ArtifactTurnOwner {
     const turn: ArtifactTurn = {
       executionId: request.executionId,
       workspaceCwd: request.workspaceCwd,
+      sessionAttachments: rootTransport && request.sessionAttachments,
       updatesSessionNotebookContext: rootTransport,
       appSessionId: request.appSessionId,
       artifactStorageSessionId: request.artifactStorageSessionId,

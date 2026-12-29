@@ -1,3 +1,6 @@
+import type { ManagedFileIdentity } from '../../shared/managed-file-versions'
+import type { ManagedFileReadLease } from '../managed-file-versions/read-port'
+import { createSessionAttachmentHandler } from './agent-attachments'
 import { ManagedPreviewResources } from '../managed-preview-resources'
 import {
   open,
@@ -36,7 +39,11 @@ import {
 } from '../../shared/package-attachment'
 import type { PersistedChatSession, SessionSummary } from '../../shared/session-persistence'
 import { createPackageAttachmentCommands } from './package-attachment-commands'
-import { PackageAttachmentStore, type PreparedPackageResource } from './package-attachment-store'
+import {
+  PackageAttachmentStore,
+  type PreparedPackageResource,
+  type ApprovedAttachmentVersion
+} from './package-attachment-store'
 import { snapshotPackageAttachments } from './package-attachment-snapshot'
 import { readArchivePackageAttachments } from './archive'
 import {
@@ -1735,4 +1742,164 @@ it('reads a nested-only Markdown entry without changing v1 and rejects divergent
   await expect(snapshotPackageAttachments(root, identity, join(root, 'mismatch'))).rejects.toThrow(
     /mismatch/
   )
+})
+
+it('publishes an approved batch once, preserving the current introduction and rejecting stale or locked writes', async () => {
+  const { store, index, dir } = await fixtureWithIntroduction('Keep this')
+  const item = (name: string): ApprovedAttachmentVersion => ({
+    originalName: name,
+    size: Buffer.byteLength(name),
+    mimeType: 'text/plain',
+    categoryId: null,
+    checksum: createHash('sha256').update(name).digest('hex'),
+    copyTo: async (dest: string) => writeFile(dest, name)
+  })
+  const append = (): Promise<PackageAttachmentIndex> =>
+    store.appendVersions(identity, index, [item('a.txt'), item('b.txt')], () => {})
+  await store.lockExport(identity)
+  await expect(append()).rejects.toThrow(/exported/)
+  store.releaseExport(identity)
+  await expect(
+    store.appendVersions(
+      identity,
+      index,
+      [item('a.txt'), { ...item('b.txt'), checksum: '0'.repeat(64) }],
+      () => {}
+    )
+  ).rejects.toThrow(/changed/)
+  expect(await store.read(identity)).toEqual(index)
+  await append()
+  expect((await store.read(identity))?.revision).toBe(index.revision + 1)
+  expect(await readFile(join(dir, 'introduction.md'), 'utf8')).toBe('Keep this')
+  expect(await readFile(join(dir, 'b.txt'), 'utf8')).toBe('b.txt')
+  await expect(append()).rejects.toThrow(/changed/)
+})
+
+it('limits the agent to committed metadata and exact versions with a single revocable approval', async () => {
+  const { store, dir } = await fixtureWithIntroduction('Private introduction')
+  const controller = new AbortController()
+  const scope = {
+    projectId: 'project',
+    appSessionId: 'session',
+    rootFrameId: 'root',
+    agentFrameId: 'root',
+    artifactRunId: 'run',
+    messageBranchId: 'branch',
+    runtimeSegmentId: 'segment',
+    promptMessageId: 'prompt',
+    assertActive: () => controller.signal.throwIfAborted()
+  }
+  const approve = vi.fn(async () => true)
+  const changed = vi.fn()
+  const openVersion = vi.fn(
+    async ({ source, fileId }: ManagedFileIdentity, id: string): Promise<ManagedFileReadLease> => {
+      const bytes = 'private bytes ' + id
+      return {
+        logicalFile: {
+          source,
+          id: fileId,
+          projectId: 'project',
+          sessionId: 'session',
+          currentVersionId: 'v2'
+        },
+        version: {
+          id,
+          versionNumber: 1,
+          filename: (id === 'conflict' ? 'v1' : id) + '.txt',
+          checksum: createHash('sha256').update(bytes).digest('hex')
+        },
+        size: bytes.length,
+        copyTo: (dest: string) => writeFile(dest, bytes, { flag: 'wx' }),
+        close: async () => {},
+        verifyUnchanged: async () => {}
+      } as ManagedFileReadLease
+    }
+  )
+  const handler = createSessionAttachmentHandler({
+    store,
+    approve,
+    changed,
+    session: async () => 'Lab',
+    write: async (_, run) => run(),
+    catalog: {
+      readHostArtifactCatalog: async ({ versionId: id }) => [
+        {
+          ...identity,
+          sessionId: id === 'foreign' ? 'another' : 'session',
+          source: id === 'upload' ? 'upload' : 'artifact',
+          sourceFileId: 'file-' + id,
+          versionId: id!,
+          filename: id + '.txt',
+          sizeBytes: 1,
+          sortAtMs: 1,
+          createdAt: '',
+          agentFrameId: null,
+          rootFrameId: null
+        }
+      ]
+    },
+    versions: { openVersion, openProducerVersion: vi.fn(), openLatest: vi.fn() }
+  })
+  const add = (input: unknown): Promise<unknown> =>
+    handler('add_session_attachment', input, scope, controller.signal)
+  const list = (input: unknown): Promise<unknown> =>
+    handler('list_session_attachments', input, scope, controller.signal)
+  const file = (versionId: string): { source: { kind: string; versionId: string } } => ({
+    source: { kind: versionId === 'upload' ? 'upload' : 'artifact', versionId }
+  })
+  const files = [file('v1'), file('upload'), file('v1')]
+  for (const input of [
+    { files, userConfirmed: true },
+    { files, sessionId: 'another' },
+    { files: [file('foreign')] },
+    { files: [{ ...file('v1'), categoryId: 'cat_missing' }] },
+    { files: [{ source: { kind: 'upload', versionId: 'v1' } }] }
+  ])
+    await expect(add(input)).rejects.toThrow()
+  expect(approve).not.toHaveBeenCalled()
+  approve.mockResolvedValueOnce(false)
+  await expect(add({ files })).resolves.toMatchObject({ status: 'declined' })
+  expect(changed).not.toHaveBeenCalled()
+  await expect(list({})).resolves.toMatchObject({ total: 1, files: [{ kind: 'introduction' }] })
+  await expect(add({ files })).resolves.toMatchObject({
+    status: 'saved',
+    revision: 2,
+    added: [{ name: 'v1.txt' }, { name: 'upload.txt' }]
+  })
+  expect(await readFile(join(dir, 'v1.txt'), 'utf8')).toBe('private bytes v1')
+  expect(approve).toHaveBeenLastCalledWith(
+    'session',
+    expect.objectContaining({
+      files: [
+        expect.objectContaining({ kind: 'artifact', version: 1 }),
+        expect.objectContaining({ kind: 'upload' })
+      ]
+    }),
+    expect.any(AbortSignal)
+  )
+  await expect(add({ files: [file('v1')] })).resolves.toMatchObject({ status: 'already_present' })
+  await expect(add({ files: [file('conflict')] })).rejects.toThrow(/conflict/)
+  expect(approve).toHaveBeenCalledTimes(2)
+  const first = (await list({ limit: 1 })) as { nextCursor: string }
+  expect(JSON.stringify(first)).not.toMatch(/Private introduction|sha256|checksum|\.json|path"/)
+  await expect(list({ cursor: first.nextCursor })).resolves.toMatchObject({
+    total: 3,
+    files: [{ name: 'v1.txt' }, { name: 'upload.txt' }]
+  })
+  approve.mockImplementationOnce(async () => {
+    await store.commit(identity, 'manual', {
+      ...packageAttachmentDraftFromIndex(await store.read(identity)),
+      introduction: 'User edit'
+    })
+    return true
+  })
+  await expect(add({ files: [file('v3')] })).rejects.toThrow(/changed/)
+  await expect(list({ cursor: first.nextCursor })).rejects.toThrow(/stale/)
+  approve.mockImplementationOnce(async () => {
+    controller.abort()
+    return true
+  })
+  await expect(add({ files: [file('v4')] })).rejects.toThrow()
+  expect((await store.read(identity))?.files).toHaveLength(3)
+  expect(changed).toHaveBeenCalledTimes(1)
 })

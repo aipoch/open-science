@@ -1,4 +1,5 @@
 import type { PackageTurnState } from '../notebook/package-turn-state'
+import { canUseSessionAttachments } from './session-reference-prompt'
 import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
@@ -213,7 +214,8 @@ type AcpPromptTurnArtifacts = Readonly<{
     sessionId: string,
     executionId: string,
     provenance: AcpPromptRequest['provenanceContext'],
-    packageState?: PackageTurnState
+    packageState: PackageTurnState | undefined,
+    sessionAttachments: boolean
   ) => Promise<ArtifactTurnHandle | undefined>
   promptMessageIdFor: (artifact: ArtifactTurnHandle | undefined) => string | undefined
   publish: (
@@ -842,12 +844,17 @@ class AcpPromptTurnWorkflow {
       teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
     }
     const packageState: PackageTurnState = { packageRetryTarget: request.packageRetryTarget }
+    const sessionAttachments =
+      turn.mode.kind === 'user' &&
+      turn.mode.runtimeReviewOwner !== 'task' &&
+      canUseSessionAttachments(request, env.role?.())
     const openArtifact = (promptMessageId?: string): Promise<ArtifactTurnHandle | undefined> =>
       artifacts.open(
         sessionId,
         turnToken,
         request.provenanceContext ?? (promptMessageId ? { promptMessageId } : undefined),
-        packageState
+        packageState,
+        sessionAttachments
       )
     const execute = async (): Promise<ProviderPromptOutcome> => {
       artifact = await openArtifact()

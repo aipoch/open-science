@@ -280,6 +280,7 @@ type NotebookLocalRpcServerOptions = {
   }
   requestUserInput?: (request: AgentUserChoiceRequest) => Promise<AgentUserChoiceResult>
   artifactProvenance?: {
+    sessionAttachments?: import('../session-package/agent-attachments').SessionAttachmentHandler
     saveVersion?(
       request: SaveArtifactVersionRequest,
       sourceScope: ArtifactWriteSourceScope,
@@ -458,6 +459,7 @@ type ArtifactRpcCapability = Omit<ArtifactRpcCapabilityBinding, 'allowedMethods'
   allowedMethods: Set<ArtifactRpcMethod>
   expiresAt: number
   isOwnerActive?: () => boolean
+  attachmentLifetime: AbortController
   revoked: boolean
   inFlightRequests: number
   drainWaiters: Set<() => void>
@@ -682,6 +684,8 @@ class BackgroundHostMethodUnsafeError extends RpcHttpError {
 }
 
 const ARTIFACT_RPC_METHODS = new Set<ArtifactRpcMethod>([
+  'list_session_attachments',
+  'add_session_attachment',
   'artifactSaveVersion',
   'imageGenerate',
   'artifactReserveWrite',
@@ -1041,6 +1045,7 @@ class NotebookLocalRpcServer {
         : undefined,
       messageAncestry: binding.messageAncestry ? [...binding.messageAncestry] : undefined,
       allowedMethods: new Set(binding.allowedMethods ?? ['artifactSaveVersion']),
+      attachmentLifetime: new AbortController(),
       executeImage: executeImage?.(),
       expiresAt: this.now() + ttlMs,
       isOwnerActive,
@@ -1108,6 +1113,7 @@ class NotebookLocalRpcServer {
     this.artifactRpcCapabilities.delete(token)
     if (!capability) return
     capability.revoked = true
+    capability.attachmentLifetime.abort()
     for (const [versionId, entry] of this.generatedImagePreviews) {
       if (entry.capability === capability) this.generatedImagePreviews.delete(versionId)
     }
@@ -1191,6 +1197,8 @@ class NotebookLocalRpcServer {
     this.serverLifecycle = undefined
     const binding = this.listener?.stopRecovery()
     this.listener = undefined
+    for (const capability of this.artifactRpcCapabilities.values())
+      capability.attachmentLifetime.abort()
     this.artifactRpcCapabilities.clear()
     this.generatedImagePreviews.clear()
     this.imageGenerationInvocations.clear()
@@ -2523,7 +2531,14 @@ class NotebookLocalRpcServer {
       throw new RpcHttpError(403, `Artifact RPC capability does not allow ${method}.`)
     }
 
-    if (method !== 'artifactSaveVersion' && method !== 'imageGenerate') {
+    const attachment = method === 'list_session_attachments' || method === 'add_session_attachment'
+    if (
+      attachment &&
+      (params.artifactRunId !== capability.artifactRunId ||
+        Object.keys(params).some((key) => key !== 'artifactRunId' && key !== 'input'))
+    )
+      throw new RpcHttpError(403, 'Invalid Session attachment request.')
+    if (!attachment && method !== 'artifactSaveVersion' && method !== 'imageGenerate') {
       throw new RpcHttpError(
         409,
         'ARTIFACT_PUBLICATION_UNAVAILABLE: Artifact save protocol changed. Do not retry this turn; tell the user to start a new conversation turn.'
@@ -4122,6 +4137,46 @@ class NotebookLocalRpcServer {
     // Artifact stdio/HTTP MCP handlers cannot own SQLite connections. Route the trusted run-bound
     // save envelope back into the main process, where the Provenance repository owns transactions,
     // immutable Version publication, and idempotency.
+    if (method === 'list_session_attachments' || method === 'add_session_attachment') {
+      const handler = this.artifactProvenance?.sessionAttachments
+      if (!artifactCapability || !handler) throw new Error('Session attachments are unavailable.')
+      const {
+        projectId,
+        appSessionId,
+        artifactRunId,
+        rootFrameId,
+        agentFrameId,
+        messageBranchId,
+        runtimeSegmentId,
+        promptMessageId,
+        attachmentLifetime
+      } = artifactCapability
+      const lifetime = signal
+        ? AbortSignal.any([signal, attachmentLifetime.signal])
+        : attachmentLifetime.signal
+      const assertActive = (): void => {
+        lifetime.throwIfAborted()
+        if (!artifactCapability.isOwnerActive?.() || artifactCapability.revoked)
+          throw new Error('Session attachment request expired.')
+      }
+      assertActive()
+      return handler(
+        method,
+        params.input,
+        {
+          projectId,
+          appSessionId,
+          artifactRunId,
+          rootFrameId,
+          agentFrameId,
+          messageBranchId,
+          runtimeSegmentId,
+          promptMessageId,
+          assertActive
+        },
+        lifetime
+      )
+    }
     if (method === 'artifactSaveVersion') {
       if (!this.artifactProvenance?.saveVersion) throw new Error('Artifact save is unavailable.')
       const request = artifactSaveRequestSchema.parse(params)

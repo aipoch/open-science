@@ -421,6 +421,8 @@ const LIBRARY_READ_TOOL_IDENTITIES: ReadonlySet<string> = new Set([
 ])
 
 const APP_INTERACTION_TOOLS = new Set([
+  'open-science-artifacts/list_session_attachments',
+  'open-science-artifacts/add_session_attachment',
   'open-science-notebook/ask_user_question',
   'open-science-notebook/request_network_access'
 ])
@@ -431,16 +433,17 @@ const isAppInteractionTool = (
 ): boolean => {
   const mcpServerNames = context?.mcpServerNames
   if (!mcpServerNames) return false
-  if (!mcpServerNames.map(canonicalAppMcpServerName).includes('open-science-notebook')) return false
-
-  if (APP_INTERACTION_TOOLS.has(trustedMcpToolIdentity(params) ?? '')) return true
-  if (context.frameworkId === 'codex') return false
-
+  // Admission only. Attachment mutations always require a separate app-owned decision.
   const providerToolName = extractProviderToolName(params.toolCall)
-  if (!providerToolName) return false
-
-  return APP_INTERACTION_TOOLS.has(
-    resolveCanonicalMcpToolIdentity(providerToolName, mcpServerNames) ?? ''
+  const identity =
+    trustedMcpToolIdentity(params) ??
+    (context.frameworkId !== 'codex' && providerToolName
+      ? resolveCanonicalMcpToolIdentity(providerToolName, mcpServerNames)
+      : undefined)
+  return (
+    !!identity &&
+    APP_INTERACTION_TOOLS.has(identity) &&
+    mcpServerNames.map(canonicalAppMcpServerName).includes(identity.split('/')[0])
   )
 }
 
