@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..1dae66a 100644
+index 02d3607..0101e60 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -882,7 +882,7 @@ index 02d3607..1dae66a 100644
 +    };
 +};
 +const drawValueGrid = (documentRef, svg, chart, plot, domain, formatCode = chart.valueAxisFormatCode, options = {}) => {
-+    const resolvedFormatCode = formatCode || (options.percentStacked || hasPercentStackedGrouping(chart) ? '0%' : '');
++    const resolvedFormatCode = formatCode || (options.percentStacked || hasPercentStackedGrouping(chart, options.series || chart.series) ? '0%' : '');
 +    const labelSide = options.labelSide || 'left';
 +    const gridline = options.gridlines || chart.valueAxisMajorGridlines;
 +    const drawGrid = options.drawGrid !== false && gridline?.visible !== false;
@@ -977,7 +977,7 @@ index 02d3607..1dae66a 100644
  };
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
-@@ -219,130 +764,264 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,130 +764,268 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -1061,33 +1061,36 @@ index 02d3607..1dae66a 100644
 -                rx: 1
 +    const seriesList = options.series || chart.series;
 +    const layoutSeries = options.layoutSeries || seriesList;
-+    const percentStacked = hasPercentStackedGrouping(chart, seriesList);
-+    const stacked = hasStackedGrouping(chart, seriesList);
-+    const seriesCount = stacked ? 1 : Math.max(layoutSeries.length, 1);
 +    const gapRatio = Math.max(0, Math.min(5, (Number.isFinite(chart.gapWidth) ? chart.gapWidth : 150) / 100));
 +    const overlapRatio = Math.max(-1, Math.min(1, (Number.isFinite(chart.overlap) ? chart.overlap : 0) / 100));
-+    const slotWidth = groupWidth / (seriesCount + gapRatio);
-+    const seriesStep = slotWidth * (1 - overlapRatio);
-+    const clusterWidth = slotWidth + Math.max(0, seriesCount - 1) * seriesStep;
-+    const clusterOffset = Math.max(0, (groupWidth - clusterWidth) / 2);
 +    if (options.drawGrid !== false) {
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
-+            gridlines: primaryAxis?.majorGridlines
++            gridlines: primaryAxis?.majorGridlines,
++            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
++            series: primarySeries
 +        });
 +        drawCategoryGrid(documentRef, svg, chart, plot);
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot);
 +    }
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
++        const groupLayoutSeries = layoutSeries.filter((series) => group.series.includes(series));
++        const percentStacked = hasPercentStackedGrouping(chart, group.series);
++        const stacked = hasStackedGrouping(chart, group.series);
++        const seriesCount = stacked ? 1 : Math.max(groupLayoutSeries.length, 1);
++        const slotWidth = groupWidth / (seriesCount + gapRatio);
++        const seriesStep = slotWidth * (1 - overlapRatio);
++        const clusterWidth = slotWidth + Math.max(0, seriesCount - 1) * seriesStep;
++        const clusterOffset = Math.max(0, (groupWidth - clusterWidth) / 2);
 +        const zeroY = plot.bottom - ((baselineValue(domain) - domain.min) / domain.span) * plot.height;
 +        const positiveStack = [];
 +        const negativeStack = [];
 +        const totals = percentStacked ? stackTotals(group.series) : undefined;
 +        group.series.forEach((series) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const seriesIndex = stacked ? 0 : Math.max(0, layoutSeries.indexOf(series));
++            const seriesIndex = stacked ? 0 : Math.max(0, groupLayoutSeries.indexOf(series));
 +            series.values.forEach((value, valueIndex) => {
 +                if (!Number.isFinite(value)) {
 +                    return;
@@ -1170,15 +1173,8 @@ index 02d3607..1dae66a 100644
 -        }));
 +    const seriesList = options.series || chart.series;
 +    const layoutSeries = options.layoutSeries || seriesList;
-+    const percentStacked = hasPercentStackedGrouping(chart, seriesList);
-+    const stacked = hasStackedGrouping(chart, seriesList);
-+    const seriesCount = stacked ? 1 : Math.max(layoutSeries.length, 1);
 +    const gapRatio = Math.max(0, Math.min(5, (Number.isFinite(chart.gapWidth) ? chart.gapWidth : 150) / 100));
 +    const overlapRatio = Math.max(-1, Math.min(1, (Number.isFinite(chart.overlap) ? chart.overlap : 0) / 100));
-+    const slotHeight = groupHeight / (seriesCount + gapRatio);
-+    const seriesStep = slotHeight * (1 - overlapRatio);
-+    const clusterHeight = slotHeight + Math.max(0, seriesCount - 1) * seriesStep;
-+    const clusterOffset = Math.max(0, (groupHeight - clusterHeight) / 2);
 +    if (options.drawGrid !== false) {
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
@@ -1203,13 +1199,21 @@ index 02d3607..1dae66a 100644
 -            }));
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
++        const groupLayoutSeries = layoutSeries.filter((series) => group.series.includes(series));
++        const percentStacked = hasPercentStackedGrouping(chart, group.series);
++        const stacked = hasStackedGrouping(chart, group.series);
++        const seriesCount = stacked ? 1 : Math.max(groupLayoutSeries.length, 1);
++        const slotHeight = groupHeight / (seriesCount + gapRatio);
++        const seriesStep = slotHeight * (1 - overlapRatio);
++        const clusterHeight = slotHeight + Math.max(0, seriesCount - 1) * seriesStep;
++        const clusterOffset = Math.max(0, (groupHeight - clusterHeight) / 2);
 +        const zeroX = plot.left + ((baselineValue(domain) - domain.min) / domain.span) * plot.width;
 +        const positiveStack = [];
 +        const negativeStack = [];
 +        const totals = percentStacked ? stackTotals(group.series) : undefined;
 +        group.series.forEach((series) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const seriesIndex = stacked ? 0 : Math.max(0, layoutSeries.indexOf(series));
++            const seriesIndex = stacked ? 0 : Math.max(0, groupLayoutSeries.indexOf(series));
 +            series.values.forEach((value, valueIndex) => {
 +                if (!Number.isFinite(value)) {
 +                    return;
@@ -1329,7 +1333,7 @@ index 02d3607..1dae66a 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +1032,229 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +1036,233 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1395,7 +1399,9 @@ index 02d3607..1dae66a 100644
 +        const primarySeries = primaryAxisSeries(chart, seriesList);
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
-+            gridlines: primaryAxis?.majorGridlines
++            gridlines: primaryAxis?.majorGridlines,
++            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
++            series: primarySeries
 +        });
 +        if (numericCategoryAxis && xDomain) {
 +            drawHorizontalValueGrid(documentRef, svg, plot, xDomain, chart.categoryAxisFormatCode, {
@@ -1529,7 +1535,9 @@ index 02d3607..1dae66a 100644
 +    }
 +    else {
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
-+            gridlines: primaryAxis?.majorGridlines
++            gridlines: primaryAxis?.majorGridlines,
++            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
++            series: primarySeries
 +        });
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot);
 +        drawColumnChart(documentRef, svg, chart, plot, {
@@ -1561,7 +1569,7 @@ index 02d3607..1dae66a 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,14 +1278,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,14 +1286,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1582,11 +1590,11 @@ index 02d3607..1dae66a 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1298,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1306,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
-+        const showPercent = labels ? labels.showPercent === true : true;
++        const showPercent = labels?.showPercent === true;
 +        const showValue = labels?.showValue === true;
 +        const showCategoryName = labels?.showCategoryName === true;
 +        if (safeValue > 0 && (showPercent || showValue || showCategoryName)) {
@@ -1613,7 +1621,7 @@ index 02d3607..1dae66a 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1329,56 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1337,56 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1676,7 +1684,7 @@ index 02d3607..1dae66a 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1405,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1413,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1689,7 +1697,7 @@ index 02d3607..1dae66a 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1435,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1443,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {

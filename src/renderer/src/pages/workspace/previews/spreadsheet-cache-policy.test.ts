@@ -940,12 +940,33 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Completed', categories: ['North', 'South'], values: [35, 15] }]
+      series: [
+        {
+          name: 'Completed',
+          categories: ['North', 'South'],
+          values: [35, 15],
+          dataLabels: { showPercent: true }
+        }
+      ]
     })
     expect(pie.textContent).toContain('North')
     expect(pie.textContent).toContain('South')
     expect(pie.textContent).toContain('70%')
     expect(pie.textContent).toContain('30%')
+
+    const plainPie = renderSpreadsheetChart(document, {
+      id: 'plain-pie',
+      type: 'pie',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Plain', categories: ['North', 'South'], values: [70, 30] }]
+    })
+    expect(plainPie.querySelectorAll('.excel-chart-pie-label')).toHaveLength(0)
 
     const line = renderSpreadsheetChart(document, {
       id: 'gap',
@@ -1029,6 +1050,46 @@ describe('spreadsheet chart fidelity', () => {
         (rect) => rect.getAttribute('fill')
       )
     ).toEqual(['#222222', '#111111'])
+
+    const dualAxisBars = renderSpreadsheetChart(document, {
+      id: 'dual-axis-bar-grouping',
+      type: 'bar',
+      valueAxisId: '2',
+      valueAxes: [
+        { id: '2', type: 'valAx', min: 0, max: 10 },
+        { id: '3', type: 'valAx', min: 0, max: 10 }
+      ],
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        {
+          name: 'Stacked A',
+          valueAxisId: '2',
+          grouping: 'stacked',
+          categories: ['Only'],
+          values: [2]
+        },
+        {
+          name: 'Stacked B',
+          valueAxisId: '2',
+          grouping: 'stacked',
+          categories: ['Only'],
+          values: [3]
+        },
+        { name: 'Plain A', valueAxisId: '3', categories: ['Only'], values: [4] },
+        { name: 'Plain B', valueAxisId: '3', categories: ['Only'], values: [5] }
+      ]
+    })
+    const dualAxisBarsByX = [...dualAxisBars.querySelectorAll<SVGRectElement>('rect[rx="1"]')].map(
+      (bar) => bar.getAttribute('x')
+    )
+    expect(dualAxisBarsByX[0]).toBe(dualAxisBarsByX[1])
+    expect(dualAxisBarsByX[2]).not.toBe(dualAxisBarsByX[3])
 
     const sharedDomain = renderSpreadsheetChart(document, {
       id: 'mixed-shared-domain',
