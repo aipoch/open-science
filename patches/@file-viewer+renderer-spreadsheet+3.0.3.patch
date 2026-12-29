@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..03dae73 100644
+index 02d3607..af91507 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -490,7 +490,7 @@ index 02d3607..03dae73 100644
          series.values.forEach((value) => {
              if (!Number.isFinite(value)) {
                  return;
-@@ -168,19 +295,189 @@ const valueDomain = (chart) => {
+@@ -168,19 +295,192 @@ const valueDomain = (chart) => {
              max = Math.max(max, value);
          });
      });
@@ -642,8 +642,10 @@ index 02d3607..03dae73 100644
 +    const positiveStack = [];
 +    const negativeStack = [];
 +    seriesList.forEach((series) => {
++        const bases = [];
 +        const values = series.values.map((value, valueIndex) => {
 +            if (!Number.isFinite(value)) {
++                bases[valueIndex] = Number.NaN;
 +                return Number.NaN;
 +            }
 +            const renderValue = percentStacked
@@ -654,6 +656,7 @@ index 02d3607..03dae73 100644
 +            const baseValue = renderValue >= 0
 +                ? positiveStack[valueIndex] ?? 0
 +                : negativeStack[valueIndex] ?? 0;
++            bases[valueIndex] = baseValue;
 +            const endValue = baseValue + renderValue;
 +            if (renderValue >= 0) {
 +                positiveStack[valueIndex] = endValue;
@@ -663,7 +666,7 @@ index 02d3607..03dae73 100644
 +            }
 +            return endValue;
 +        });
-+        result.set(series, values);
++        result.set(series, { values, bases });
 +    });
 +    return result;
  };
@@ -686,7 +689,7 @@ index 02d3607..03dae73 100644
      return {
          left,
          top,
-@@ -189,25 +486,269 @@ const createPlot = (chart) => {
+@@ -189,25 +489,269 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -973,7 +976,7 @@ index 02d3607..03dae73 100644
  };
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
-@@ -219,130 +760,264 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,130 +763,264 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -1325,7 +1328,7 @@ index 02d3607..03dae73 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +1028,222 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +1031,229 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1409,7 +1412,9 @@ index 02d3607..03dae73 100644
 +        const plottedValues = stackedLineValues(chart, group.series);
 +        group.series.forEach((series, seriesIndex) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const values = plottedValues.get(series) || series.values;
++            const stackedValues = plottedValues.get(series);
++            const values = stackedValues?.values || series.values;
++            const bases = stackedValues?.bases;
 +            const plottedSeries = values === series.values ? series : { ...series, values };
 +            const pointIndexes = extremaPointIndexes(values, Math.max(64, Math.floor(plot.width * MAX_LINE_POINTS_PER_PIXEL)));
 +            const points = sampledLinePoints(plottedSeries, pointIndexes, (value, sourceIndex, pointIndex) => ({
@@ -1428,10 +1433,11 @@ index 02d3607..03dae73 100644
 +                }
 +            });
 +            const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex, chart);
-+            const baselineY = plot.bottom - ((baselineValue(domain) - domain.min) / domain.span) * plot.height;
 +            drawLineSegments(documentRef, svg, chart, series, color, points, fillArea, (point) => ({
 +                x: point.x,
-+                y: baselineY
++                y: bases
++                    ? plot.bottom - ((bases[point.pointIndex] - domain.min) / domain.span) * plot.height
++                    : plot.bottom - ((baselineValue(domain) - domain.min) / domain.span) * plot.height
 +            }));
 +        });
 +    });
@@ -1450,7 +1456,9 @@ index 02d3607..03dae73 100644
 +        const plottedValues = stackedLineValues(chart, group.series);
 +        group.series.forEach((series, seriesIndex) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const values = plottedValues.get(series) || series.values;
++            const stackedValues = plottedValues.get(series);
++            const values = stackedValues?.values || series.values;
++            const bases = stackedValues?.bases;
 +            const plottedSeries = values === series.values ? series : { ...series, values };
 +            const pointIndexes = extremaPointIndexes(values, Math.max(64, Math.floor(plot.height * MAX_LINE_POINTS_PER_PIXEL)));
 +            const points = sampledLinePoints(plottedSeries, pointIndexes, (value, sourceIndex) => ({
@@ -1468,7 +1476,9 @@ index 02d3607..03dae73 100644
 +            });
 +            const color = seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex, chart);
 +            drawLineSegments(documentRef, svg, chart, series, color, points, seriesChartType(chart, series) === 'area', (point) => ({
-+                x: baseline,
++                x: bases
++                    ? plot.left + ((bases[point.pointIndex] - domain.min) / domain.span) * plot.width
++                    : baseline,
 +                y: point.y
 +            }));
 +        });
@@ -1550,7 +1560,7 @@ index 02d3607..03dae73 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,14 +1267,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,14 +1277,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1571,7 +1581,7 @@ index 02d3607..03dae73 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1287,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1297,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1602,7 +1612,7 @@ index 02d3607..03dae73 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1318,56 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1328,56 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1665,7 +1675,7 @@ index 02d3607..03dae73 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1394,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1404,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1678,7 +1688,7 @@ index 02d3607..03dae73 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1424,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1434,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {
