@@ -194,7 +194,9 @@ export function composeCommandDependencies({
   const speech = new AnswerSpeechOwner(
     settingsBootstrap.settingsService.speechModels,
     researchFilm.researchNarrationModels,
-    fetchSpeech
+    fetchSpeech,
+    undefined,
+    researchFilm.chineseNarrationModels
   )
   const applicationCommandDependencies: ApplicationCommandCompositionDependencies = {
     sideChat: sideChatCommands,

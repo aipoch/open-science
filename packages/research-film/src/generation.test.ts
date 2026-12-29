@@ -760,3 +760,52 @@ it.each(['generation', 'speech'] as const)(
     }
   }
 )
+
+it.each([
+  ['zm_009', 'zh', 1, false],
+  ['af_heart', 'en', 2, true],
+  ['jf_alpha', 'ja', 2, false]
+] as const)(
+  'routes %s to the scene speech worker with matching timing and concurrency',
+  async (voice, spoken, lanes, alignWords) => {
+    const root = await mkdtemp(join(tmpdir(), 'local-scene-voice-'))
+    const worker = stubWorker(),
+      child = stubChild(),
+      controller = new AbortController()
+    child.kill.mockImplementation(() => child.emit('exit', null, 'SIGKILL'))
+    const generate = createResearchVideoGenerator({
+      temporaryRoot: root,
+      createSpeechProcess: () => child as unknown as ChildProcess,
+      createWorker: ({ workerData }) => {
+        expect(workerData).toMatchObject({ localVoice: voice, speechConcurrency: lanes })
+        queueMicrotask(() => {
+          worker.emit('message', { kind: 'synthesize', lane: 0, text: 'fixture' })
+          controller.abort(new Error('routing checked'))
+        })
+        return worker as unknown as Worker
+      }
+    })
+    try {
+      const args = {
+        ...input(root),
+        speech: undefined,
+        modelDirectory: 'local',
+        mode: 'scene-video' as const,
+        localVoice: voice
+      }
+      await expect(
+        generate(
+          { ...args, languagePlan: { spoken: spoken === 'en' ? 'zh' : 'en' } },
+          controller.signal
+        )
+      ).rejects.toThrow(/language does not match/)
+      await expect(
+        generate({ ...args, languagePlan: { spoken } }, controller.signal)
+      ).rejects.toThrow('routing checked')
+      expect(child.send.mock.calls[0][0].input.voice).toBe(voice)
+      expect(Boolean(child.send.mock.calls[0][0].input.alignWords)).toBe(alignWords)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)

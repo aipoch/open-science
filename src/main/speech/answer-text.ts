@@ -1,3 +1,4 @@
+import { prepareMandarinExpressions } from '@aipoch/speech/kokoro'
 import { marked, type Token } from 'marked'
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5'
 
@@ -92,6 +93,10 @@ export const extractSpeakableAnswer = (content: string): string =>
 const measurement =
   /(?:[A-Za-zα-ωΑ-Ω]{1,12}\s*(?:[<>=≤≥±]{1,2})\s*)?[+−-]?\d+(?:[.,]\d+)*(?:[eE][+-]?\d+|\s*×\s*10\^[+−-]?\d+)?(?:\s?%|\s?°[CF])?(?:[ \t]?[a-zA-Zµμ]{1,10}\b)?/gu
 
+// Short Mandarin pulls need additional protection for dates, scientific notation and identifiers.
+const chineseExpression =
+  /(?:[A-Za-zα-ωΑ-Ω_]{1,24}\s*(?:[<>=≤≥±≈≠]{1,2})\s*)?[+−-]?(?:\d+|\.\d+)(?:[.,]\d+)*(?:[eE][+−-]?\d+|\s*×\s*10\s*(?:\^[+−-]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|-\d{2}-\d{2}|\s*[到比±-]\s*[+−-]?\d+(?:\.\d+)?)?(?:\s?%|\s?°[CF]?|\s?℃)?(?:[ \t]?[a-zA-Zµμ]{1,10}(?:\/[a-zA-Z]{1,4})?\b[²³]?)?|[a-zA-Z]+(?:[-_][a-zA-Z0-9]+)*/gu
+
 export const splitSpeakableAnswer = (text: string, maxLength = 480): string[] => {
   if (!Number.isInteger(maxLength) || maxLength < 2) throw new RangeError('Invalid segment length.')
   const segments: string[] = []
@@ -119,4 +124,49 @@ export const splitSpeakableAnswer = (text: string, maxLength = 480): string[] =>
   }
   if (rest) segments.push(rest)
   return segments
+}
+
+// This is a playback budget, not a phoneme limit. Keep the first pull small and reserve
+// enough slots for long answers without changing the external streaming protocol.
+export function splitChineseAnswer(input: string, limit: number): string[] {
+  const text = prepareMandarinExpressions(input)
+  if (!Number.isInteger(limit) || limit < 2) throw new RangeError('Invalid pull limit.')
+  // Mask only for finding boundaries; slice the original so spelling and units stay intact.
+  const masked = text.replace(chineseExpression, (word) => '0'.repeat(word.length))
+  const parts: string[] = []
+  for (let start = 0; start < text.length;) {
+    const window = masked.slice(start, start + 36)
+    const stop = /[，。！？；,!?;\n]|\.(?!\d)/gu
+    const pauses = [...window.matchAll(stop)].map((m) => m.index + 1)
+    const firstPause = !parts.length && pauses.find((n) => n >= 10 && n <= 21)
+    let end = Math.min(start + 36, text.length)
+    if (firstPause && text.length - start - firstPause >= 6) end = start + firstPause
+    else if (end < text.length) {
+      const last = pauses.at(-1)
+      if (last) end = start + last
+      else {
+        // Back up to the start of an expression, or keep a long expression in a single pull.
+        if (masked[end] === '0' && masked[end - 1] === '0') {
+          while (end > start && masked[end - 1] === '0') end--
+          if (end === start) while (masked[end] === '0') end++
+        }
+        if (/[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--
+      }
+    }
+    while (/[，。！？；,!?;\s]/u.test(masked.charAt(end))) end++
+    const piece = text.slice(start, end).trim()
+    if (/[\p{L}\p{N}]/u.test(piece)) parts.push(piece)
+    else if (!/^[，。！？；,!?;.:：、\s]*$/u.test(piece))
+      throw new Error('Unsupported speech input.')
+    start = end
+  }
+  if (!parts.length) throw new Error('No speakable text.')
+  if (parts.length <= limit) return parts
+  const pulls = [parts[0]]
+  for (let i = 1; i < parts.length;) {
+    const n = Math.ceil((parts.length - i) / (limit - pulls.length))
+    pulls.push(parts.slice(i, i + n).join('\n'))
+    i += n
+  }
+  return pulls
 }

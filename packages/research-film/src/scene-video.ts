@@ -12,6 +12,7 @@ import type { ResearchVideoStep } from './progress.js'
 import { assertResearchVideoPlayerSize } from './source.js'
 import {
   assertEnglishNarrationText,
+  assertMandarinTrack,
   filmLanguageMarker,
   requireCaptionTranslation,
   validateFilmLine,
@@ -173,6 +174,11 @@ export function parseSceneVideoTour(
       return { ...cue, text }
     })
   }
+  assertMandarinTrack(
+    languagePlan,
+    options,
+    tour.narration.map((cue) => cue.text)
+  )
   for (const [index, cue] of tour.narration.entries()) {
     validateCue(cue, index, languagePlan, options)
   }

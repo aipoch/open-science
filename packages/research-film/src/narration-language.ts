@@ -81,6 +81,17 @@ export type FilmLanguageValidationOptions = {
   onMissingTranslation?: () => void
 }
 
+// Check the complete spoken track, not individual captions: a formula or an English
+// abbreviation may occupy one cue in an otherwise Mandarin film.
+export function assertMandarinTrack(
+  plan: FilmLanguagePlan | undefined,
+  options: FilmLanguageValidationOptions,
+  lines: string[]
+): void {
+  if (options.localKokoro && plan?.spoken === 'zh' && !lines.some((text) => HAN.test(text)))
+    throw new FilmLanguageError('narration', 'zh')
+}
+
 export function validateFilmLine(
   text: string,
   aux: string | undefined,
@@ -89,8 +100,17 @@ export function validateFilmLine(
   options: FilmLanguageValidationOptions = {}
 ): void {
   if (!text.trim()) throw new FilmLanguageError(location, plan.spoken)
-  if (options.localKokoro && incompatibleWithKokoro(text))
-    throw new FilmLanguageError(location, 'en')
+  if (options.localKokoro) {
+    const incompatible =
+      plan.spoken === 'zh'
+        ? kana.test(text) ||
+          hangul.test(text) ||
+          /[\p{Script=Cyrillic}\p{Script=Arabic}]/u.test(text)
+        : plan.spoken === 'ja'
+          ? hangul.test(text) || /[\p{Script=Cyrillic}\p{Script=Arabic}]/u.test(text)
+          : incompatibleWithKokoro(text)
+    if (incompatible) throw new FilmLanguageError(location, plan.spoken)
+  }
   if (plan.auxiliary && !aux?.trim()) {
     if (!options.onMissingTranslation)
       throw new FilmLanguageError(`${location} translation`, plan.auxiliary)
@@ -200,6 +220,11 @@ export function assertEnglishVideoSpec(
   plan?: FilmLanguagePlan,
   options: FilmLanguageValidationOptions = {}
 ): void {
+  assertMandarinTrack(
+    plan,
+    options,
+    spec.scenes.flatMap((scene) => scene.lines.map((line) => line.say || line.caption))
+  )
   for (const [sceneIndex, scene] of spec.scenes.entries()) {
     for (const [lineIndex, line] of scene.lines.entries()) {
       if (plan) {

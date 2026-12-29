@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { extractSpeakableAnswer, splitSpeakableAnswer } from './answer-text'
+import { extractSpeakableAnswer, splitSpeakableAnswer, splitChineseAnswer } from './answer-text'
 
 describe('answer speech text preparation', () => {
   it('keeps prose while removing presentation-only Markdown', () => {
@@ -100,4 +100,53 @@ describe('scientific answer fidelity', () => {
     expect(chunks.every((chunk) => chunk.isWellFormed())).toBe(true)
     expect(splitSpeakableAnswer('Short.\n\nAgain.')).toEqual(['Short.\n\nAgain.'])
   })
+})
+
+describe('Mandarin answer pull boundaries', () => {
+  it.each([
+    'p < 0.05',
+    '2026-12-29',
+    '12,345',
+    '1.2 × 10^-3',
+    '5×10⁻⁶',
+    '4.2 mg/mL',
+    'sampleCountZh'
+  ])('keeps %s intact at every boundary', (term) => {
+    for (let n = 1; n <= 36; n++) {
+      const text = '研'.repeat(n) + term + '中文'.repeat(24)
+      const parts = splitChineseAnswer(text, 128)
+      expect(parts.join('')).toBe(text)
+      expect(parts.some((p) => p.includes(term))).toBe(true)
+    }
+  })
+  it('keeps a short natural first pull while respecting the overall pull budget', () => {
+    const first = '下面先介绍这项研究的结论，'
+    const rest = '研究结果表明，两组之间存在显著差异。'.repeat(300)
+    const parts = splitChineseAnswer(first + rest, 128)
+    expect(parts[0]).toBe(first)
+    expect(parts.length).toBeLessThanOrEqual(128)
+    expect(parts.join('').replaceAll('\n', '')).toBe(first + rest)
+    expect(() => splitChineseAnswer('文本', 1)).toThrow()
+    expect(() => splitChineseAnswer('，。', 128)).toThrow()
+  })
+})
+
+it.each([
+  ['温度为 20-25 °C', '20到25 °C'],
+  ['范围为 20 - 25 mg/L', '20到25 mg/L'],
+  ['剂量为 1-3 mg', '1到3 mg'],
+  ['比例为 3:2', '3比2'],
+  ['区间为 -10–-5 °C', '-10到-5 °C'],
+  ['误差为 3.14 ± 0.02 mg/L', '3.14 ± 0.02 mg/L']
+])('preserves the meaning of %s at Mandarin pull boundaries', (source, unit) => {
+  for (let n = 1; n <= 36; n++) {
+    const pieces = splitChineseAnswer(
+      '研'.repeat(n) + source + '。' + '本组作为对照组。'.repeat(6),
+      128
+    )
+    expect(
+      pieces.some((piece) => piece.includes(unit)),
+      `prefix ${n}`
+    ).toBe(true)
+  }
 })

@@ -124,3 +124,10 @@ it('stamps the remote identity on generation-side synthesizer proxies', async ()
     proportionalTiming: true
   })
 })
+
+it('passes the selected answer voice to the isolated narrator', async () => {
+  mocks.workerData.voice = 'zm_009'
+  mocks.narrator.mockResolvedValue({ synthesize: vi.fn() })
+  await import('./generation-worker.js')
+  expect(mocks.narrator).toHaveBeenCalledWith('models', 'runtime', 2, undefined, 1, 'zm_009')
+})

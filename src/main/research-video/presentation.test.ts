@@ -2367,3 +2367,71 @@ it('prunes older output only after successful publication and keeps cleanup fail
     await owner.close()
   }
 })
+
+it.each([false, true])(
+  'binds Mandarin narration to its own lease and rechecks the voice after installation (changed: %s)',
+  async (changed) => {
+    const { options, release } = await fixture()
+    const identity = 'kokoro-zh-v11-uint8-r1/zm_009/g2p-2/speed-1'
+    const draft = JSON.parse(script)
+    draft.conversationLanguage = 'en'
+    draft.scenes[0].lines = [
+      { caption: '降雨趋势尚不确定。', auxCaption: 'The trend remains uncertain.' }
+    ]
+    options.writeScreenplay.mockResolvedValue(JSON.stringify(draft))
+    const ready = { availability: 'ready', installedRevision: 'v11', updateAvailable: false }
+    const chineseModels = {
+      getSnapshot: vi.fn(async () => ready),
+      installForUse: vi.fn(async () => ready),
+      acquireUse: vi.fn(async () => ({
+        release,
+        revision: 'v11',
+        assets: [
+          {
+            file: 'model_zh_uint8.onnx',
+            path: join(options.engineDirectory, 'zh', 'model_zh_uint8.onnx')
+          }
+        ]
+      }))
+    } as unknown as Options['models']
+    const owner = createResearchVideoPresentationOwner({
+      ...options,
+      chineseModels,
+      speechModels: {
+        selection: async () => ({ kind: 'local', language: 'zh', identity }),
+        resolve: async () =>
+          changed
+            ? await speechModels.resolve()
+            : { kind: 'local', language: 'zh', voice: 'zm_009' }
+      }
+    })
+    try {
+      await owner.start(
+        { ...request, expectedLocalVoice: identity, installNarration: true },
+        'electron',
+        true
+      )
+      await vi.waitFor(async () => {
+        const status = await owner.status(request, true)
+        if (changed) expect(status.preflightError).toMatch(/settings changed/)
+        else expect(status.result?.languagePlan).toEqual({ spoken: 'zh', auxiliary: 'en' })
+      })
+      expect(chineseModels.installForUse).toHaveBeenCalledOnce()
+      expect(options.models.acquireUse).not.toHaveBeenCalled()
+      if (changed) {
+        expect(options.generate).not.toHaveBeenCalled()
+        expect(options.writeScreenplay).not.toHaveBeenCalled()
+      } else {
+        expect(options.generate.mock.calls[0][0]).toMatchObject({
+          localVoice: 'zm_009',
+          modelDirectory: join(options.engineDirectory, 'zh'),
+          languagePlan: { spoken: 'zh', auxiliary: 'en' }
+        })
+        // The result is published before the attempt finishes cleaning up its lease.
+        await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+      }
+    } finally {
+      await owner.close()
+    }
+  }
+)

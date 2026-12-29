@@ -516,7 +516,8 @@ export const createApplicationModules = async (
     researchFilm.researchNarrationModels,
     researchFilm.videoExportModels,
     speechModels,
-    whisper
+    whisper,
+    researchFilm.chineseNarrationModels
   )
   declareElectronAdapter('local-models', () =>
     registerLocalModelIpcHandlers(localModels, dictation)

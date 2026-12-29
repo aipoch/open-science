@@ -52,7 +52,11 @@ import {
   RESEARCH_FILM_CHINESE_CAPTION_REQUIRED,
   RESEARCH_FILM_ENGLISH_NARRATION_REQUIRED
 } from '@aipoch/research-film/contracts'
-import { localModelDownloadProgress, type LocalModelSnapshot } from '../../../shared/local-models'
+import {
+  compatibleEnglishNarration,
+  localModelDownloadProgress,
+  type LocalModelSnapshot
+} from '../../../shared/local-models'
 import type {
   FilmClientResult as ResearchVideoPresentation,
   ResearchVideoPresentationRequest,
@@ -80,8 +84,19 @@ const missingModel = 'Select a model in Settings before generating a research fi
 const missingRuntime =
   'Set up the selected agent runtime in Settings before generating a research film.'
 
-const narrationReady = (model: LocalModelSnapshot | undefined): boolean =>
-  model?.availability === 'ready' && !model.updateAvailable
+const localVoiceId = (s: ResearchVideoPresentationStatus): string | undefined =>
+  s.narration?.kind === 'local' ? s.narration.identity : undefined
+const narrationCapability = (
+  s: ResearchVideoPresentationStatus
+): 'kokoro-zh' | 'research-narration' =>
+  s.narration?.kind === 'local' && s.narration.language === 'zh'
+    ? 'kokoro-zh'
+    : 'research-narration'
+const narrationReady = (model: LocalModelSnapshot | undefined, language?: string): boolean =>
+  model?.availability === 'ready' &&
+  (!model.updateAvailable ||
+    ((language ?? 'en') === 'en' &&
+      compatibleEnglishNarration(model.installedRevision, model.recommendedRevision)))
 
 const filmInProgress = (status: ResearchVideoPresentationStatus | undefined): boolean =>
   !!(
@@ -435,8 +450,12 @@ function ResearchVideoModeButton({
   const modeDescriptionId = useId()
   const status = statuses[mode] ?? {}
   const statusLoaded = statuses[mode] !== undefined
-  const [localModel, setModel] = useState<LocalModelSnapshot>()
-  const model = status.narration && status.narration.kind !== 'local' ? undefined : localModel
+  const [localModel, setModel] = useState<{ snapshot: LocalModelSnapshot; identity?: string }>()
+  const model =
+    (status.narration && status.narration.kind !== 'local') ||
+    localModel?.identity !== localVoiceId(status)
+      ? undefined
+      : localModel?.snapshot
   const speechRevision =
     status.narration?.kind === 'external' ? status.narration.revision : undefined
 
@@ -613,7 +632,8 @@ function ResearchVideoModeButton({
   const needsScene = !status.generationBlock && preflight === RESEARCH_FILM_SCENE_REQUIRED
   const showGenerationAction =
     !needsScene &&
-    (Boolean(status.result || status.canResume) || (!blocked && (!model || narrationReady(model))))
+    (Boolean(status.result || status.canResume) ||
+      (!blocked && (!model || narrationReady(model, status.languagePlan?.spoken))))
   const formatLanguageHint = (
     plan: NonNullable<ResearchVideoPresentationStatus['languagePlan']>
   ): string => {
@@ -724,13 +744,13 @@ function ResearchVideoModeButton({
             (!next.narration || next.narration.kind === 'local') &&
             wasInstalling(target) &&
             !next.narrationDownload
-              ? await window.api.localModels.getSnapshot('research-narration')
+              ? await window.api.localModels.getSnapshot(narrationCapability(next))
               : undefined
           if (subscribed && version === statusVersion.current[target] && !followRunningFilm(next)) {
             setReadErrors((current) =>
               current[target] === undefined ? current : { ...current, [target]: undefined }
             )
-            if (refreshedModel) setModel(refreshedModel)
+            if (refreshedModel) setModel({ snapshot: refreshedModel, identity: localVoiceId(next) })
             setStatuses((current) => ({ ...current, [target]: next }))
           }
         } catch (error) {
@@ -826,11 +846,18 @@ function ResearchVideoModeButton({
         return
       const revision =
         current.narration?.kind === 'external' ? current.narration.revision : undefined
-      if (revision !== speechRevision) {
+      if (
+        revision !== speechRevision ||
+        (statusLoaded && localVoiceId(current) !== localVoiceId(status))
+      ) {
         setError(SPEECH_CHANGED)
         return
       }
-      const startRequest = revision ? { ...request, expectedNarrationRevision: revision } : request
+      const startRequest = revision
+        ? { ...request, expectedNarrationRevision: revision }
+        : localVoiceId(current)
+          ? { ...request, expectedLocalVoice: localVoiceId(current) }
+          : request
       // The owner can publish a complete checkpoint without loading the narration model.
       if (resume) {
         if (current.canResume)
@@ -843,11 +870,12 @@ function ResearchVideoModeButton({
           setStatus(await window.api.researchVideo.start(startRequest))
         return
       }
-      const snapshot = await window.api.localModels.getSnapshot('research-narration')
+      const snapshot = await window.api.localModels.getSnapshot(narrationCapability(current))
       if (!live.current) return
-      setModel(snapshot)
+      setModel({ snapshot, identity: localVoiceId(current) })
       if (current.canResume && !regenerate) return
-      if (narrationReady(snapshot)) setStatus(await window.api.researchVideo.start(request))
+      if (narrationReady(snapshot, current.languagePlan?.spoken))
+        setStatus(await window.api.researchVideo.start(startRequest))
     } catch (caught) {
       if (live.current) setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -862,6 +890,7 @@ function ResearchVideoModeButton({
       const next = await window.api.researchVideo.start({
         ...request,
         installNarration: true,
+        ...(localVoiceId(status) && { expectedLocalVoice: localVoiceId(status) }),
         ...(status.canResume ? { resume: true } : {})
       })
       if (live.current) {
@@ -1387,27 +1416,31 @@ function ResearchVideoModeButton({
                   />
                 )
               )}
-              {model && !narrationReady(model) && !installing && !busy && !blocked && (
-                <Alert
-                  level="info"
-                  variant="inline"
-                  description={t(
-                    'Install the local Kokoro model ({{size}} MiB) to generate this film. It can be reused for future films.',
-                    { size: (model.downloadBytes / 1024 / 1024).toFixed(1) }
-                  )}
-                  actions={{
-                    primary: {
-                      label: t('Install and generate'),
-                      onClick: () => void install(),
-                      loading: pending
-                    }
-                  }}
-                >
-                  {!status.canResume && generationLanguageHint && (
-                    <p className="text-xs text-muted-foreground">{generationLanguageHint}</p>
-                  )}
-                </Alert>
-              )}
+              {model &&
+                !narrationReady(model, status.languagePlan?.spoken) &&
+                !installing &&
+                !busy &&
+                !blocked && (
+                  <Alert
+                    level="info"
+                    variant="inline"
+                    description={t(
+                      'Install the local Kokoro model ({{size}} MiB) to generate this film. It can be reused for future films.',
+                      { size: (model.downloadBytes / 1024 / 1024).toFixed(1) }
+                    )}
+                    actions={{
+                      primary: {
+                        label: t('Install and generate'),
+                        onClick: () => void install(),
+                        loading: pending
+                      }
+                    }}
+                  >
+                    {!status.canResume && generationLanguageHint && (
+                      <p className="text-xs text-muted-foreground">{generationLanguageHint}</p>
+                    )}
+                  </Alert>
+                )}
             </div>
           </div>
         </WorkflowDialogFrame>

@@ -1259,3 +1259,18 @@ it.each([
     expect(author.writeSceneTour).toHaveBeenCalledTimes(durations.length)
   }
 )
+
+it('rejects an all-English Mandarin track without rejecting a standalone English cue in a mixed track', () => {
+  const plan = { spoken: 'zh' as const }
+  const local = { localKokoro: true }
+  expect(() => parseSceneVideoTour(tour, undefined, plan, local)).toThrow(/selected language/)
+  expect(() =>
+    parseSceneVideoTour(
+      { ...tour, narration: [...tour.narration, { at: 6, text: '水位上升。' }] },
+      undefined,
+      plan,
+      local
+    )
+  ).not.toThrow()
+  expect(() => parseSceneVideoTour(tour, undefined, plan)).not.toThrow()
+})

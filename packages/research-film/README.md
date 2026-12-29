@@ -118,20 +118,20 @@ The opening workspace starts at the first visible user or agent message on that 
 
 For a native close-up with identifiable static geometry, the player compares the source view with nearby camera positions. It measures the subject’s visible spread, takes account of one-sided surfaces and registered spherical obstacles, and changes direction when another view scores at least 20% better. It reuses that direction throughout the shot and on seeks. Screen stations, textured labels and explicitly authored camera tracks keep their source framing.
 
-Kokoro generates scene narration with the `af_heart` voice at 1.2×. When a spoken line takes longer than its shot, the engine extends playback and maps the camera and scene actions back to the authored timeline. The desktop seeks through each shot before publication. The existing MP4 exporter renders the landscape player at the selected Film resolution.
+English Kokoro scene narration uses `af_heart` at 1.2×. Other local voices use 1× with segment-level timing; Mandarin always requires the separate `zm_009` bundle. When a spoken line takes longer than its shot, the engine extends playback and maps the camera and scene actions back to the authored timeline. The desktop seeks through each shot before publication. The existing MP4 exporter renders the landscape player at the selected Film resolution.
 
 ## Narration CDN publication
 
-The host presents narration as one installation with aggregate progress. Transport uses individual
+The host manages the basic voices and Mandarin extension independently with aggregate progress per pack. Transport uses individual
 content-addressed files under `https://statics.aipoch.com/open-science/research-narration/<sha256>/<file>`.
-All platforms share identical model/runtime objects; only the native ONNX libraries differ.
+Platforms share model objects; native ONNX libraries differ. Matching ONNX runtime files in the other installed pack are verified and copied locally before downloading missing files.
 The pinned `onnxruntime-node@1.21.0` package files use npmmirror first and unpkg as fallback;
 these 16 files are excluded from internal CDN publication. Model weights, other dependencies, and
 GitHub-hosted license notices use the internal CDN first. Source selection does not race upstream
 probes, and transport or integrity failures fall back to the pinned upstream URL. Every file still
 requires its catalog size and SHA-256. Existing installed revisions and receipts remain valid; this changes only transport.
 
-Use the **Publish research narration CDN assets** workflow from a reviewed repository revision.
+For the released catalog, use the **Publish research narration CDN assets** workflow from a reviewed repository revision.
 Like the existing runtime-bundle publisher, it uses the workflow run’s own code and catalog; checkout
 is pinned to `github.sha`, with no separate source-ref input. This remains a trusted-maintainer
 operation: run it only from reviewed code. Start with
@@ -148,6 +148,30 @@ node scripts/publish-narration-assets.mjs verify
 node scripts/publish-narration-assets.mjs publish
 node scripts/publish-narration-assets.mjs check
 ```
+
+### Multilingual candidate
+
+The default catalog stays on the released assets. Generate an offline manifest or stage the
+candidate with `--candidate` from the repository root. This does not change the workflow's
+checkout, secret handling or dry-run default.
+
+```sh
+node scripts/publish-narration-assets.mjs manifest out/narration-candidate --candidate
+node scripts/publish-narration-assets.mjs stage out/narration-candidate /path/to/reviewed-inputs --candidate
+node scripts/publish-narration-assets.mjs verify out/narration-candidate --candidate
+```
+
+For each `upstream: null` object, supply the exact reviewed file under the input directory:
+`model_zh_uint8.onnx`, `segment.bin.gz`, `pronunciation.bin.gz`, `en.bin.gz` and
+`espeak-ng.bin.gz`. The last is the pinned engine's original `espeak-ng.data` compressed with
+Node 24.22.3 `gzipSync` at level 9. Do not use an unmodified graph or an unverified fallback.
+Never commit these inputs. The candidate catalog excludes the obsolete v3 French dictionary.
+
+The [speech distribution gate](../speech/README.md#distribution-gates) blocks publishing the
+candidate while review is pending. After approval, authorized maintainers can use `publish` with
+the same candidate directory and `--candidate`, then `check` with `--candidate` to verify served
+bytes. The initial upload requires the staged generated files. Do not enable packaged clients
+until the complete catalog has been verified.
 
 `publish` requires the same `CDN_BASE_URL`, `S3_PREFIX`, `S3_BUCKET` and AWS credentials as the existing
 CDN publication workflows. `stage` deduplicates the internal-CDN assets from all platform catalogs

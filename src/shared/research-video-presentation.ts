@@ -36,6 +36,7 @@ export type ResearchVideoPresentationRequest = z.infer<
 export const researchVideoStartRequestSchema = researchVideoPresentationRequestSchema.extend({
   resume: z.boolean().optional(),
   expectedNarrationRevision: z.uuid().optional(),
+  expectedLocalVoice: z.string().max(64).optional(),
   installNarration: z.boolean().optional()
 })
 export type ResearchVideoStartRequest = z.infer<typeof researchVideoStartRequestSchema>
@@ -72,7 +73,7 @@ export const researchFilmAnimationFailureSchema = z.strictObject({
   syntaxMessage: z.string().max(400)
 })
 export type NarrationSelection =
-  | { kind: 'local' }
+  | { kind: 'local'; language?: FilmLanguage; identity?: string }
   | { kind: 'unavailable' }
   | { kind: 'external'; label: string; revision: string; identity: string; language?: FilmLanguage }
 export const SPEECH_UNAVAILABLE = 'Check the speech service and API key in Settings.'

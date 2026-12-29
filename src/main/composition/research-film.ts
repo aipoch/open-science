@@ -3,7 +3,7 @@ import {
   researchFilmInputBudget,
   researchFilmTokenCounter
 } from '../research-video/input-context'
-import { fetchSpeech } from '../settings/speech-model-owner'
+import { chineseModelDirectory, fetchSpeech } from '../settings/speech-model-owner'
 import type { LocalModelSnapshot } from '../../shared/local-models'
 import { diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { filmLog, filmFailureFields, FilmDiagnosticError } from '../research-video/diagnostics'
@@ -22,7 +22,10 @@ import {
   ResearchFilmDraftError,
   ResearchFilmIncompleteError,
   type ResearchVideoSessionSource,
+  RESEARCH_NARRATION_MODELS,
   ENGLISH_NARRATION_MODELS,
+  multilingualNarrationRevisions,
+  mandarinRevisions,
   RESEARCH_VIDEO_SCREENPLAY_PROMPT,
   FILM_SCRIPT_REVIEW_PROMPT,
   RESEARCH_VIDEO_ANIMATION_PROMPT,
@@ -39,6 +42,9 @@ import {
 import { collectPromptFailureFacts } from '../acp/prompt-error'
 import type { ApplicationModuleBuilder } from '../application-runtime'
 import type { ApplicationEvents } from '../application-events'
+import { isMultilingualCdnEnabled } from '@aipoch/speech/kokoro'
+import { researchNarrationCdnUrl } from '../local-models/download-sources'
+import { createChineseNarrationOwner } from '../local-models/chinese-narration'
 import { createLocalModelOwner } from '../local-models/owner'
 import type { ResearchFilmLifecycle } from '../research-video/lifecycle'
 import {
@@ -141,21 +147,38 @@ export async function composeResearchFilm({
   taskNotifications: Pick<TaskNotificationService, 'handleResearchFilmOutcome'>
   modules: ApplicationModuleBuilder
 }): Promise<{
+  chineseNarrationModels?: ReturnType<typeof createLocalModelOwner>
   researchNarrationModels: ReturnType<typeof createLocalModelOwner>
   videoExportModels: ReturnType<typeof createLocalModelOwner>
   videoExportTools: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   researchVideoPresentation: ReturnType<typeof createResearchVideoPresentationOwner>
 }> {
+  const cdn = isMultilingualCdnEnabled()
   const researchNarrationModels = createLocalModelOwner({
     namespace: 'research-narration',
     requireRecommendedRevision: true,
-    revisions: ENGLISH_NARRATION_MODELS
+    revisions: cdn
+      ? multilingualNarrationRevisions(researchNarrationCdnUrl)
+      : runtimeMetadata().packaged
+        ? ENGLISH_NARRATION_MODELS
+        : RESEARCH_NARRATION_MODELS,
+    reuseNarrationRuntime: mandarinRevisions(researchNarrationCdnUrl)
   })
   await modules.add({ researchNarrationModels }, ({ researchNarrationModels: owner }) => ({
     name: 'research-narration-models',
     capability: undefined,
     dispose: () => owner.close()
   }))
+  // An approved distribution must never read a local development override.
+  const chineseDirectory = chineseModelDirectory()
+  const chineseNarrationModels =
+    cdn || chineseDirectory ? createChineseNarrationOwner(chineseDirectory) : undefined
+  if (chineseNarrationModels)
+    await modules.add(chineseNarrationModels, (owner) => ({
+      name: 'chinese-narration-models',
+      capability: undefined,
+      dispose: () => owner.close()
+    }))
   const videoExportModels = createLocalModelOwner({
     namespace: 'video-export',
     revisions: VIDEO_EXPORT_REVISIONS
@@ -675,6 +698,7 @@ export async function composeResearchFilm({
     },
     dataRoot: resolveDataRoot,
     models: researchNarrationModels,
+    chineseModels: chineseNarrationModels,
     currentLocale,
     speechModels: settingsService.speechModels,
     checkReadiness: async (signal) => {
@@ -853,5 +877,11 @@ export async function composeResearchFilm({
       await Promise.all([owner.close(), researchVideoInference.shutdown()])
     }
   }))
-  return { researchNarrationModels, videoExportModels, videoExportTools, researchVideoPresentation }
+  return {
+    researchNarrationModels,
+    chineseNarrationModels,
+    videoExportModels,
+    videoExportTools,
+    researchVideoPresentation
+  }
 }
