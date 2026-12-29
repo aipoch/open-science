@@ -480,7 +480,7 @@ const findPackageTextMatch = (
               key
             )
           if (
-            (credentialParameter && privatePart(value)) ||
+            ((credentialParameter || /^Bearer\s+\S+$/i.test(value)) && privatePart(value)) ||
             decodedCredential(
               rawValue,
               value,
@@ -581,9 +581,9 @@ const findPackageTextMatch = (
       }
     }
   }
-  // Standalone Bearer needs a token start. Keep redaction markers and JSON escapes inspectable.
+  // Look ahead so a rejected Bearer value cannot hide an independent key signature.
   for (const match of text.matchAll(
-    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer\s+(?=[a-z0-9._~+/-]|\[|\\u)[^\s"']+|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
+    /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|\bBearer\s+(?=((?=[a-z0-9._~+/-]|\[|\\u)[^\s"']+))|\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b|\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/gi
   )) {
     if (match[0].startsWith('-----BEGIN')) {
       // The body may continue in a later chunk. Never show it in evidence.
@@ -592,7 +592,12 @@ const findPackageTextMatch = (
       const length = (end < 0 ? text.length : end + footer.length) - match.index
       return { offset: match.index, length, rule: 'token', label: 'PEM private key' }
     }
-    const end = match.index + match[0].length
+    const token = match[0] + (match[1] ?? '')
+    const end = match.index + token.length
+    if (match[1]) {
+      const value = decodeEscapes(match[1])
+      if (!value.startsWith('[redacted]') && !resemblesCredential(value)) continue
+    }
     // Exclude matching nested JSON delimiters from an exact redaction marker.
     let openingEscapes = 0
     if (text[match.index - 1] === '"')
@@ -602,17 +607,17 @@ const findPackageTextMatch = (
     if (
       openingEscapes % 2 === 1 &&
       closingEscapes > 0 &&
-      !isPrivatePackageValue(match[0].slice(0, -closingEscapes)) &&
+      !isPrivatePackageValue(token.slice(0, -closingEscapes)) &&
       ((closingEscapes === openingEscapes && text[end] === '"') ||
         (!complete && end === text.length && closingEscapes <= openingEscapes))
     )
       continue
-    if (privateValue(match[0], match.index + match[0].length))
+    if (privateValue(token, end))
       return {
         offset: match.index,
-        length: match[0].length,
+        length: token.length,
         valueOffset: match.index,
-        valueLength: match[0].length,
+        valueLength: token.length,
         rule: 'token',
         label: 'token pattern'
       }
