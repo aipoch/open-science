@@ -227,23 +227,31 @@ it('requires a desktop surface and refuses reserved names before asking', async 
   }
   expect(broker.replayPending().pending).toEqual([])
 })
-it('masks exact values and encoded variants and limits reminders to strong signatures', () => {
-  const forms = [
-    value,
-    encodeURIComponent(value),
-    Buffer.from(value).toString('base64'),
-    JSON.stringify(value).slice(1, -1)
-  ]
-  expect(
-    maskSecretOutput({ stdout: forms, traceback: value, stderr: 'token=r.next_page_token||null' }, [
-      value.slice(0, 5),
-      value
-    ])
-  ).toEqual({
-    stdout: forms.map(() => '[redacted]'),
-    traceback: '[redacted]',
-    stderr: 'token=r.next_page_token||null'
-  })
+it.each(['a+"/', 'example+"/x', value])(
+  'masks only exact raw and encoded credential values (%#)',
+  (secret) => {
+    const forms = [
+      secret,
+      encodeURIComponent(secret),
+      Buffer.from(secret).toString('base64'),
+      JSON.stringify(secret).slice(1, -1)
+    ]
+    expect(
+      maskSecretOutput(
+        { stdout: forms, traceback: secret, stderr: 'token=r.next_page_token||null' },
+        [secret.slice(0, 5), secret]
+      )
+    ).toEqual({
+      stdout: forms.map(() => '[redacted]'),
+      traceback: '[redacted]',
+      stderr: 'token=r.next_page_token||null'
+    })
+    const other = forms.map((form) => form.slice(0, -1))
+    expect(maskSecretOutput(other, [secret])).toEqual(other)
+  }
+)
+
+it('masks clipped observations and limits reminders to strong signatures', () => {
   const long = 'example-value-'.repeat(4)
   expect(maskSecretOutput(long.slice(0, 32), [long], 32)).toBe('[redacted]')
   expect(pastedSessionKey('token=r.next_page_token||null')).toBe(false)
@@ -359,9 +367,4 @@ it('rejects malformed desktop commands before dispatch', () => {
   ]) {
     expect(() => broker.command(input)).toThrow('Invalid session credential command.')
   }
-})
-it('masks short raw values without masking incidental encoded text', () => {
-  const short = 'ab+c'
-  const forms = [encodeURIComponent(short), Buffer.from(short).toString('base64')]
-  expect(maskSecretOutput([short, ...forms], [short])).toEqual(['[redacted]', ...forms])
 })

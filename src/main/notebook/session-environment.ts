@@ -25,16 +25,12 @@ export function maskSecretOutput<T>(
     ...new Set(
       Object.values(env)
         .filter((v) => v.length >= 4)
-        .flatMap((v) =>
-          v.length < 12
-            ? [v]
-            : [
-                v,
-                encodeURIComponent(v),
-                Buffer.from(v).toString('base64'),
-                JSON.stringify(v).slice(1, -1)
-              ]
-        )
+        .flatMap((v) => [
+          v,
+          encodeURIComponent(v),
+          Buffer.from(v).toString('base64'),
+          JSON.stringify(v).slice(1, -1)
+        ])
     )
   ].sort((a, b) => b.length - a.length)
   if (!variants.length) return result

@@ -34,7 +34,8 @@ it.skipIf(process.platform === 'win32')(
     const root = await mkdtemp(join(tmpdir(), 'session-grants-'))
     const scope = { projectId: 'default-project', sessionId: 'session-1' }
     const envVar = 'DEMO_API_TOKEN'
-    const secret = 'Demo_8Zx+31/Example'
+    const secret = 'q+/Z'
+    const variants = [secret, encodeURIComponent(secret), Buffer.from(secret).toString('base64')]
     const broker = new SessionSecretRequestBroker(
       new SessionSecretVault(root, {
         isEncryptionAvailable: () => false,
@@ -130,7 +131,8 @@ it.skipIf(process.platform === 'win32')(
 
         const execute = async (name: string, args: Record<string, unknown>): Promise<string[]> => {
           const reply = await client.callTool({ name, arguments: args })
-          expect(JSON.stringify(reply)).not.toContain(secret)
+          const serialized = JSON.stringify(reply)
+          for (const variant of variants) expect(serialized).not.toContain(variant)
           return (reply.content as { text: string }[]).map((block) => block.text)
         }
         const code = 'import os\nprint(os.getenv("DEMO_API_TOKEN", "absent"))'
@@ -173,14 +175,14 @@ it.skipIf(process.platform === 'win32')(
           [
             'repl_execute',
             {
-              code: `const value = process.env.DEMO_API_TOKEN; await fetch("${url}", { headers: { "X-Test": value } }); console.log(value)`
+              code: `const value = process.env.DEMO_API_TOKEN; await fetch("${url}", { headers: { "X-Test": value } }); console.log(value, encodeURIComponent(value))`
             }
           ],
           [
             'notebook_execute',
             {
               language: 'python',
-              code: `import urllib.request, os\nvalue = os.environ["DEMO_API_TOKEN"]\nos.environ["OMP_NUM_THREADS"] = value\nurllib.request.urlopen(urllib.request.Request("${url}",headers={"X-Test":value})).read()\nprint(value)`
+              code: `import base64, urllib.request, os\nvalue = os.environ["DEMO_API_TOKEN"]\nos.environ["OMP_NUM_THREADS"] = value\nurllib.request.urlopen(urllib.request.Request("${url}",headers={"X-Test":value})).read()\nprint(value)`
             }
           ],
           [
@@ -199,7 +201,7 @@ it.skipIf(process.platform === 'win32')(
           JSON.stringify(
             await execute('notebook_execute', {
               language: 'python',
-              code: 'raise ValueError(value)'
+              code: 'raise ValueError(base64.b64encode(value.encode()).decode())'
             })
           )
         ).toContain('[redacted]')
@@ -225,7 +227,7 @@ it.skipIf(process.platform === 'win32')(
       let checkedSnapshot = false
       for (const file of files) {
         const record = await readFile(join(root, file), 'utf8')
-        expect(record).not.toContain(secret)
+        for (const variant of variants) expect(record).not.toContain(variant)
         expect(record).not.toContain('Granted session variables')
         expect(record).not.toContain('credentialNotice')
         if (record.includes('"OMP_NUM_THREADS"') && record.includes('[redacted]'))
