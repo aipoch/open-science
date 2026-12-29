@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..0101e60 100644
+index 02d3607..7dd478f 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -961,14 +961,14 @@ index 02d3607..0101e60 100644
 +                date1904: chart.date1904,
 +                percentStacked: hasPercentStackedGrouping(chart, group.series),
 +                drawGrid: false,
-+                labelSide: 'top',
++                labelSide: group.axis.position === 't' ? 'top' : 'bottom',
 +                gridlines: group.axis.majorGridlines
 +            });
 +        }
 +        else {
 +            drawValueGrid(documentRef, svg, chart, plot, domain, group.axis.formatCode, {
 +                drawGrid: false,
-+                labelSide: 'right',
++                labelSide: group.axis.position === 'l' ? 'left' : 'right',
 +                percentStacked: hasPercentStackedGrouping(chart, group.series),
 +                gridlines: group.axis.majorGridlines
 +            });
@@ -977,7 +977,7 @@ index 02d3607..0101e60 100644
  };
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
-@@ -219,130 +764,268 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,130 +764,270 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -1068,6 +1068,7 @@ index 02d3607..0101e60 100644
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
 +            gridlines: primaryAxis?.majorGridlines,
++            labelSide: primaryAxis?.position === 'r' ? 'right' : 'left',
 +            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
 +            series: primarySeries
 +        });
@@ -1181,6 +1182,7 @@ index 02d3607..0101e60 100644
 +        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
 +            date1904: chart.date1904,
 +            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
++            labelSide: primaryAxis?.position === 't' ? 'top' : 'bottom',
 +            gridlines: primaryAxis?.majorGridlines
 +        });
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
@@ -1333,7 +1335,7 @@ index 02d3607..0101e60 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +1036,233 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +1038,236 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1400,6 +1402,7 @@ index 02d3607..0101e60 100644
 +        const primaryAxis = seriesValueAxis(chart, primarySeries[0]);
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
 +            gridlines: primaryAxis?.majorGridlines,
++            labelSide: primaryAxis?.position === 'r' ? 'right' : 'left',
 +            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
 +            series: primarySeries
 +        });
@@ -1519,6 +1522,7 @@ index 02d3607..0101e60 100644
 +        drawHorizontalValueGrid(documentRef, svg, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
 +            date1904: chart.date1904,
 +            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
++            labelSide: primaryAxis?.position === 't' ? 'top' : 'bottom',
 +            gridlines: primaryAxis?.majorGridlines
 +        });
 +        drawSecondaryValueAxisLabels(documentRef, svg, chart, plot, true);
@@ -1536,6 +1540,7 @@ index 02d3607..0101e60 100644
 +    else {
 +        drawValueGrid(documentRef, svg, chart, plot, valueDomain(chart, primarySeries, primaryAxis), primaryAxis?.formatCode, {
 +            gridlines: primaryAxis?.majorGridlines,
++            labelSide: primaryAxis?.position === 'r' ? 'right' : 'left',
 +            percentStacked: hasPercentStackedGrouping(chart, primarySeries),
 +            series: primarySeries
 +        });
@@ -1569,7 +1574,7 @@ index 02d3607..0101e60 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,14 +1286,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,14 +1291,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1590,7 +1595,7 @@ index 02d3607..0101e60 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1306,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1311,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1621,7 +1626,7 @@ index 02d3607..0101e60 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1337,56 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1342,56 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1684,7 +1689,7 @@ index 02d3607..0101e60 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1413,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1418,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1697,7 +1702,7 @@ index 02d3607..0101e60 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1443,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1448,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {
@@ -1965,7 +1970,7 @@ index e9f2179..a6ce914 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..4e7a797 100644
+index 7798a11..95e32f9 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -4,6 +4,7 @@ import { extremaPointIndexes, MAX_TRANSFERRED_LINE_CHART_POINTS } from '../../ch
@@ -2300,7 +2305,7 @@ index 7798a11..4e7a797 100644
      const compactLineSeries = chartType === 'line'
          || chartType === 'area'
          || chartType === 'scatter'
-@@ -312,65 +513,161 @@ const parseSeries = (chartNode, workbook) => {
+@@ -312,65 +513,163 @@ const parseSeries = (chartNode, workbook) => {
          const tx = firstChildByLocal(series, 'tx');
          const category = firstChildByLocal(series, 'cat') || firstChildByLocal(series, 'xVal');
          const value = firstChildByLocal(series, 'val') || firstChildByLocal(series, 'yVal');
@@ -2379,6 +2384,7 @@ index 7798a11..4e7a797 100644
 +    return {
 +        id: parseAxisId(axis),
 +        type: localName(axis),
++        position: firstChildByLocal(axis, 'axPos')?.getAttribute('val') || undefined,
 +        title: chartText(firstChildByLocal(axis, 'title')) || undefined,
 +        formatCode: parseAxisFormatCode(axis),
 +        min: parseAxisNumber(axis, 'min'),
@@ -2471,6 +2477,7 @@ index 7798a11..4e7a797 100644
 +        valueAxisMax: parseAxisNumber(valueAxis, 'max'),
 +        valueAxisMajorUnit: parseAxisNumber(valueAxis, 'majorUnit'),
 +        valueAxisId: parseAxisId(valueAxis),
++        valueAxisPosition: valueAxisDescriptor?.position,
 +        categoryAxisMajorGridlines: parseGridline(categoryAxis, 'majorGridlines', themeColors),
 +        valueAxisMajorGridlines: parseGridline(valueAxis, 'majorGridlines', themeColors),
 +        gapWidth: Number.isFinite(gapWidthValue) ? gapWidthValue : undefined,
@@ -2493,7 +2500,7 @@ index 7798a11..4e7a797 100644
      const [document, relationships] = await Promise.all([
          loadXml(zip, drawingPart),
          loadRelationships(zip, drawingPart)
-@@ -387,7 +684,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+@@ -387,7 +686,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
              return null;
          }
          const chartDocument = await loadXml(zip, chartRelationship.target);
@@ -2502,7 +2509,7 @@ index 7798a11..4e7a797 100644
          if (!chart || !chart.series.length || chart.series.every((series) => !series.values.length)) {
              return null;
          }
-@@ -426,6 +723,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -426,6 +725,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
      if (!workbookDocument) {
          return result;
      }
@@ -2514,7 +2521,7 @@ index 7798a11..4e7a797 100644
      for (const sheet of elementsByLocal(workbookDocument.documentElement, 'sheet')) {
          const name = sheet.getAttribute('name') || '';
          const worksheetRelationship = relationById(workbookRelationships, relationshipId(sheet));
-@@ -441,7 +743,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -441,7 +745,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
          const drawingParts = Array.from(new Set(worksheetRelationships
              .filter((relationship) => relationship.type.endsWith(DRAWING_RELATIONSHIP_SUFFIX))
              .map((relationship) => relationship.target)));
@@ -2561,7 +2568,7 @@ index 76cd22e..e118a8b 100644
          if (!worksheet) {
              continue;
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
-index 58c79eb..80e3ffa 100644
+index 58c79eb..ed10313 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 @@ -47,8 +47,14 @@ export interface SheetDrawingMarker {
@@ -2608,7 +2615,7 @@ index 58c79eb..80e3ffa 100644
  }
  export interface SheetChartDefinition {
      id: string;
-@@ -70,6 +97,43 @@ export interface SheetChartDefinition {
+@@ -70,6 +97,45 @@ export interface SheetChartDefinition {
      grouping?: string;
      scatterStyle?: string;
      legendPosition?: 'top' | 'right' | 'bottom' | 'left';
@@ -2622,6 +2629,7 @@ index 58c79eb..80e3ffa 100644
 +    valueAxisMin?: number;
 +    valueAxisMax?: number;
 +    valueAxisMajorUnit?: number;
++    valueAxisPosition?: string;
 +    valueAxisId?: string;
 +    categoryAxisMajorGridlines?: SheetChartGridline;
 +    valueAxisMajorGridlines?: SheetChartGridline;
@@ -2641,6 +2649,7 @@ index 58c79eb..80e3ffa 100644
 +    valueAxes?: Array<{
 +        id: string;
 +        type: 'valAx';
++        position?: string;
 +        title?: string;
 +        formatCode?: string;
 +        min?: number;

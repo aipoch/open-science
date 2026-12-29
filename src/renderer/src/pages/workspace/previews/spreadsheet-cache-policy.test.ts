@@ -636,6 +636,22 @@ describe('spreadsheet chart fidelity', () => {
     )
     expect(majorUnitCharts.Data?.[1]?.valueAxisMajorUnit).toBe(2)
     expect(majorUnitCharts.Data?.[1]?.valueAxes?.[0]?.majorUnit).toBe(2)
+
+    const axisPositionZip = await JSZip.loadAsync(bytes)
+    const axisPositionChart = await axisPositionZip.file('xl/charts/chart2.xml')!.async('text')
+    axisPositionZip.file(
+      'xl/charts/chart2.xml',
+      axisPositionChart.replace(
+        '<c:valAx><c:axId val="2"/>',
+        '<c:valAx><c:axId val="2"/><c:axPos val="r"/>'
+      )
+    )
+    const axisPositionCharts = await parseSpreadsheetCharts(
+      await axisPositionZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    expect(axisPositionCharts.Data?.[1]?.valueAxes?.[0]?.position).toBe('r')
+    expect(axisPositionCharts.Data?.[1]?.valueAxisPosition).toBe('r')
   })
 
   it('uses real scatter x values and Excel-style automatic axes', () => {
@@ -1258,8 +1274,8 @@ describe('spreadsheet chart fidelity', () => {
       legendPosition: 'right',
       valueAxisId: '2',
       valueAxes: [
-        { id: '2', type: 'valAx', min: 0, max: 10 },
-        { id: '3', type: 'valAx', min: 0, max: 100 }
+        { id: '2', type: 'valAx', min: 0, max: 10, position: 'l' },
+        { id: '3', type: 'valAx', min: 0, max: 100, position: 'r' }
       ],
       left: 0,
       top: 0,
@@ -1289,8 +1305,8 @@ describe('spreadsheet chart fidelity', () => {
       legendPosition: 'right',
       valueAxisId: '2',
       valueAxes: [
-        { id: '2', type: 'valAx', min: 0, max: 10, formatCode: '0' },
-        { id: '3', type: 'valAx', min: 0, max: 100, formatCode: '0' }
+        { id: '2', type: 'valAx', min: 0, max: 10, formatCode: '0', position: 'r' },
+        { id: '3', type: 'valAx', min: 0, max: 100, formatCode: '0', position: 'l' }
       ],
       left: 0,
       top: 0,
@@ -1309,8 +1325,8 @@ describe('spreadsheet chart fidelity', () => {
     const rightAxisLabels = [...reversed.querySelectorAll('text')]
       .filter((label) => Number(label.getAttribute('x')) > 492)
       .map((label) => label.textContent)
-    expect(leftAxisLabels).toContain('10')
-    expect(rightAxisLabels).toContain('100')
+    expect(leftAxisLabels).toContain('100')
+    expect(rightAxisLabels).toContain('10')
   })
 
   it('uses category rows for horizontal mixed line series and preserves area fills', () => {
