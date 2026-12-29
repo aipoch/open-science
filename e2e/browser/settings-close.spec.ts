@@ -158,3 +158,53 @@ test('resource shortcuts return to the originating Settings page', async ({ page
     await expect(appearance).toHaveAttribute('aria-current', 'page')
   }
 })
+
+test('Skill imports preserve manual fields through undo and route file drops through import', async ({
+  page
+}) => {
+  await page.goto('/?search-shortcuts')
+  await page.getByRole('button', { name: 'Resource center', exact: true }).click()
+  const center = page.getByRole('main')
+  await center.getByRole('button', { name: 'Add skill', exact: true }).click()
+  await page.getByRole('menuitem', { name: /Write from scratch/ }).click()
+  const body = center.getByRole('textbox', { name: 'Skill body' })
+  const name = center.getByRole('textbox', { name: 'Skill name' })
+  const description = center.getByRole('textbox', { name: 'Skill description' })
+  const content = '---\nname: sample\ndescription: Sample\nlicense: MIT\n---\n# Body'
+  await body.evaluate((el, text) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    el.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+    )
+  }, content)
+  await expect(name).toHaveValue('sample')
+  await name.fill('manual')
+  await description.fill('Manual edits')
+  await body.press('ControlOrMeta+z')
+  await expect(body.locator('.cm-placeholder')).toBeVisible()
+  await expect.soft(name).toHaveValue('manual', { timeout: 1000 })
+  await expect.soft(description).toHaveValue('Manual edits', { timeout: 1000 })
+  await body.press('ControlOrMeta+Shift+z')
+  await expect.soft(name).toHaveValue('manual', { timeout: 1000 })
+  await name.fill('')
+  await body.evaluate((el, text) => {
+    const data = new DataTransfer()
+    data.items.add(
+      new File([text.replace('sample', 'file-drop')], 'SKILL.md', { type: 'text/markdown' })
+    )
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+  }, content)
+  await expect(name).toHaveValue('file-drop', { timeout: 3000 })
+  await expect(description).toHaveValue('Manual edits')
+  await page.screenshot({ path: test.info().outputPath('skill-import.png') })
+  await body.evaluate((el) => {
+    const data = new DataTransfer()
+    const file = new File(['should not import'], 'too-large.md')
+    Object.defineProperty(file, 'size', { value: Number.MAX_SAFE_INTEGER })
+    data.items.add(file)
+    el.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }))
+  })
+  await expect(center.getByText(/exceeds the .* per-file limit/)).toBeVisible()
+  await expect(body).toContainText('file-drop')
+})

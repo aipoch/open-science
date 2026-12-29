@@ -1532,6 +1532,39 @@ describe('SkillsPanel (sub-views)', () => {
       act(() => button.click())
     }
 
+    it('preserves manual fields when undoing and redoing an import', () => {
+      mountCreate()
+      pasteValue('Skill body', imported)
+      overrideIdentity()
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]')!)
+      act(() => {
+        undo(view)
+      })
+      expectIdentity('top-level-name', 'Top-level description')
+      act(() => {
+        redo(view)
+      })
+      expectIdentity('top-level-name', 'Top-level description')
+    })
+    it('restores metadata and identity baseline when undoing a removed delimiter', () => {
+      mountCreate()
+      const source = imported.replace('author: Ada', 'license: MIT')
+      pasteValue('Skill body', source)
+      overrideIdentity()
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]')!)
+      act(() =>
+        view.dispatch({ changes: { from: 0, to: 3, insert: '' }, userEvent: 'input.replace' })
+      )
+      act(() => {
+        undo(view)
+      })
+      setValue('Skill body', source.replace('name: original', 'name: changed'))
+      expectIdentity('changed', 'Top-level description')
+      publish()
+      expect(useSettingsStore.getState().createSkill).toHaveBeenCalledWith(
+        expect.objectContaining({ body: '# Body', metadata: { license: 'MIT' } })
+      )
+    })
     it.each(['none', 'name', 'description', 'both'] as const)(
       'retains the last valid baseline and syncs only %s changed during invalid YAML',
       (change) => {

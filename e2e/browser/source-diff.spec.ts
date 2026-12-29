@@ -119,3 +119,40 @@ test('a failed editor download keeps the original patch and both tool excerpts r
   await expect(tool.locator('pre')).toContainText('export const unit = "ms"')
   await expect(page.locator('.cm-content')).toHaveCount(0)
 })
+
+test('window find reaches offscreen changes and preserves the diff viewport', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      api: {
+        window: {
+          onShowWindowFind: (cb: () => void) => window.addEventListener('test-show', cb),
+          onHideWindowFind: (cb: () => void) => window.addEventListener('test-hide', cb)
+        }
+      }
+    })
+  })
+  await page.goto('/source-diff.html?long')
+  const scroller = page.locator('.cm-scroller')
+  await expect(scroller).toBeVisible()
+  await scroller.evaluate((el) => {
+    el.scrollTop = 800
+  })
+  const top = await scroller.evaluate((el) => el.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  await expect(page.locator('.cm-content')).not.toContainText('sample9999')
+  expect(
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('test-show'))
+      return (window as unknown as { find: (value: string) => boolean }).find('sample9999')
+    })
+  ).toBe(true)
+  const rows = page.getByTestId('tool-diff-block').locator('pre')
+  await expect(rows).toContainText('−')
+  await expect(rows).toContainText('+')
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges()
+    window.dispatchEvent(new Event('test-hide'))
+  })
+  await expect(scroller).toBeVisible()
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBe(top)
+})

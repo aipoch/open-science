@@ -920,6 +920,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
   })
 
   it('annotates diff body text without including the file label or gutter', async () => {
+    await preloadSourceEditor()
     const activity = createActivity({
       id: 'edit-report-1',
       title: 'Edit report',
@@ -955,15 +956,12 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="tool-chip"]')?.click()
     )
-    const diffLines = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-testid="tool-diff-block"] code > span')
-    )
-    const addedLine = diffLines.find((line) => line.textContent === '+new evidence')!
-    const addedText = Array.from(addedLine.childNodes).find(
-      (node): node is Text =>
-        node.nodeType === Node.TEXT_NODE && node.textContent === 'new evidence'
+    const addedLine = container.querySelector<HTMLElement>(
+      '[data-testid="tool-diff-block"] .cm-content [data-diff-kind="added"]'
     )!
-    await selectAndAnnotate(addedLine, addedText)
+    expect(addedLine.textContent).toBe('new evidence')
+    await selectAndAnnotate(addedLine)
+    expect(addedAnnotations[0]?.anchor?.position).toEqual({ start: 13, end: 25 })
 
     expect(addedAnnotations.map(({ quote, source }) => ({ quote, source }))).toEqual([
       {

@@ -3,7 +3,7 @@ import { sourceLanguage } from '@/components/source-editor/source-language'
 import type { HighlightResult } from '@streamdown/code'
 import { cn } from '@/lib/utils'
 import { Check, CircleAlert, Copy } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki'
 
@@ -44,6 +44,56 @@ const fontStyleToCss = (fontStyle: number | undefined): React.CSSProperties => {
 // Keys a highlight request to its exact input so stale tokens never paint newer code.
 const createHighlightKey = (code: string, language: string | undefined): string =>
   language ? `${language}${code}` : ''
+
+function ReviewFallback({
+  code,
+  highlightedLines,
+  revealLine
+}: WorkspaceToolCodeBlockProps): React.JSX.Element {
+  const { t } = useTranslation()
+  const viewport = useRef<HTMLPreElement>(null)
+  const warnings = new Set(highlightedLines)
+  useLayoutEffect(() => {
+    const root = viewport.current
+    if (!root || !revealLine) return
+    const target = root.querySelector<HTMLElement>('[data-code-line="' + revealLine.line + '"]')
+    if (!target) return
+    root.scrollTop = target.offsetTop - (root.clientHeight - target.offsetHeight) / 2
+    target.focus({ preventScroll: true })
+  }, [code, revealLine])
+  return (
+    <pre
+      aria-label={t('Code')}
+      ref={viewport}
+      className="relative m-0 min-h-0 flex-1 overflow-auto py-2 font-mono text-xs leading-relaxed"
+    >
+      {code.split(/\r\n?|\n/).map((text, i) => {
+        const line = i + 1
+        const marked = warnings.has(line)
+        return (
+          <span
+            key={i}
+            tabIndex={-1}
+            data-code-line={line}
+            data-highlighted={marked}
+            className={cn(
+              'block w-max min-w-full pe-10 focus-visible:keyboard-focus',
+              marked && 'bg-status-warning-foreground/15'
+            )}
+          >
+            <span
+              aria-hidden
+              className="inline-block min-w-12 select-none pe-2 text-right text-muted-foreground"
+            >
+              {line}
+            </span>
+            {text}
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
 
 // Renders code with lazy Shiki highlighting, falling back to plain text before tokens resolve.
 const WorkspaceToolCodeBlock = ({
@@ -202,6 +252,13 @@ const WorkspaceToolCodeBlock = ({
             language={source.length <= 20000 ? sourceLanguage(language ?? '') : 'text'}
             warningLines={highlightedLines}
             focusLine={revealLine}
+            fallback={
+              <ReviewFallback
+                code={source}
+                highlightedLines={highlightedLines}
+                revealLine={revealLine}
+              />
+            }
             contentAttributes={{ 'aria-label': t('Code') }}
             className="rounded-none bg-transparent text-xs [&_.cm-scroller]:leading-[1.625]! [&_.cm-line]:pe-10!"
           />

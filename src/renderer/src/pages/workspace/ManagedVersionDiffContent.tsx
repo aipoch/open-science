@@ -1,5 +1,5 @@
 import { MarkdownSwitch } from '@/components/source-editor/MarkdownDraft'
-import { SourceDiffViewer } from '@/components/source-editor/SourceDiffViewer'
+import { SourceDiffViewer } from '@/components/diff-viewer'
 import type { Comparison } from '@/components/source-editor/comparison'
 import type { TFunction } from 'i18next'
 import { Children, memo, useMemo, useState, type ReactNode } from 'react'

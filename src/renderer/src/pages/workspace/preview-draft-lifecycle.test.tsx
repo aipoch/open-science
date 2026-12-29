@@ -1,6 +1,8 @@
 import { useProjectTabLayout } from './workspace-tab-presentation'
 // @vitest-environment jsdom
 import { act } from 'react'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { changeNote, noteText, noteView } from '@/components/source-editor/test-helpers'
 import { WebEventRecoveryDialog } from '@/components/WebEventRecoveryDialog'
 import { completeQuitPersistenceFlush } from '@/hooks/useQuitPersistenceFlush'
 import { createRoot, type Root } from 'react-dom/client'
@@ -54,23 +56,21 @@ const file: PreviewFileItem = {
   format: 'markdown'
 }
 
-const editor = (): HTMLTextAreaElement | null => document.body.querySelector('textarea')
+const editor = (): HTMLElement | null =>
+  document.body.querySelector('[data-source-draft] .cm-content')
+const draftText = (): string => noteText(editor()!)
 const confirmation = (): HTMLElement | null =>
   document.body.querySelector('[data-testid="discard-preview-changes-confirmation"]')
 
 const startEditing = async (): Promise<void> => {
+  await preloadSourceEditor()
   const button = document.body.querySelector<HTMLButtonElement>('[aria-label="Edit README.md"]')
   expect(button).not.toBeNull()
   await act(async () => button!.click())
-  expect(editor()?.value).toBe('# Current\n')
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-      editor(),
-      draft
-    )
-    editor()!.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  expect(editor()?.value).toBe(draft)
+  expect(draftText()).toBe('# Current\n')
+  expect(noteView(editor()!).state.readOnly).toBe(false)
+  await act(async () => changeNote(editor()!, draft))
+  expect(draftText()).toBe(draft)
 }
 
 const PersistentPreview = (): React.JSX.Element => {
@@ -164,6 +164,9 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  // Radix dispatches its unmount autofocus event on the next timer tick.
+  // Keep the original jsdom window alive until that callback has run.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
   await flushPreviewPersistence()
   container.remove()
   previewLeaveGuards.clear()
@@ -191,7 +194,7 @@ describe('preview draft lifecycle', () => {
     await render('pending-session')
     await render('bound-session')
     expect(editor()).toBe(originalEditor)
-    expect(editor()?.value).toBe(draft)
+    expect(draftText()).toBe(draft)
     expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
   })
 
@@ -202,7 +205,7 @@ describe('preview draft lifecycle', () => {
       expect(usePreviewWorkbenchStore.getState().removeItem(file.id)).toBe(false)
     })
     expect(confirmation()).not.toBeNull()
-    expect.soft(editor()?.value).toBe(draft)
+    expect.soft(draftText()).toBe(draft)
     expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
   })
 
@@ -212,7 +215,7 @@ describe('preview draft lifecycle', () => {
     await act(async () => {
       usePreviewWorkbenchStore.getState().activateProject(projectId, { items: [] })
     })
-    expect.soft(editor()?.value).toBe(draft)
+    expect.soft(draftText()).toBe(draft)
     expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
   })
 
@@ -240,7 +243,7 @@ describe('preview draft lifecycle', () => {
       })
     })
     expect(save).toHaveBeenCalledTimes(1)
-    expect(editor()?.value).toBe(draft)
+    expect(draftText()).toBe(draft)
     await act(async () => {
       resolveSave({
         status: 'conflict',
@@ -248,7 +251,7 @@ describe('preview draft lifecycle', () => {
       })
       await flushPreviewPersistence()
     })
-    expect.soft(editor()?.value).toBe(draft)
+    expect.soft(draftText()).toBe(draft)
     expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
   })
 
@@ -306,7 +309,7 @@ describe('preview draft lifecycle', () => {
           panelState: change === 'collapse' ? 'collapsed' : 'open'
         })
       })
-      expect(editor()?.value).toBe(draft)
+      expect(draftText()).toBe(draft)
       expect(confirmation()).not.toBeNull()
       expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === 'other')).toBe(
         true
@@ -351,9 +354,7 @@ describe('preview draft lifecycle', () => {
         await flushPreviewPersistence()
       })
       expect(save).toHaveBeenCalledTimes(calls)
-      expect(label === 'Cancel' ? editor()?.value : editor()).toBe(
-        label === 'Cancel' ? draft : null
-      )
+      expect(label === 'Cancel' ? draftText() : editor()).toBe(label === 'Cancel' ? draft : null)
     }
   )
 
@@ -388,7 +389,7 @@ describe('preview draft lifecycle', () => {
     await act(async () =>
       confirmation()!.querySelector<HTMLButtonElement>('button:last-of-type')!.click()
     )
-    expect(editor()?.value).toBe(draft)
+    expect(draftText()).toBe(draft)
     expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).toContain('later')
   })
 
@@ -425,7 +426,7 @@ describe('preview draft lifecycle', () => {
     await act(async () => root.render(<ResponsivePreview />))
     await startEditing()
     await act(async () => root.render(<ResponsivePreview />))
-    expect.soft(editor()?.value).toBe(draft)
+    expect.soft(draftText()).toBe(draft)
     expect(confirmation()).toBeNull()
   })
 
@@ -465,7 +466,7 @@ describe('preview draft lifecycle', () => {
       editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     )
     expect(confirmation()).not.toBeNull()
-    expect(editor()?.value).toBe(draft)
+    expect(draftText()).toBe(draft)
     viewport.mobile = false
     await act(async () =>
       root.render(
@@ -489,7 +490,7 @@ describe('preview draft lifecycle', () => {
     await act(async () =>
       confirmation()!.querySelector<HTMLButtonElement>('button:first-of-type')!.click()
     )
-    expect(editor()?.value).toBe(draft)
+    expect(draftText()).toBe(draft)
     expect(confirmation()).toBeNull()
   })
 
@@ -504,7 +505,7 @@ describe('preview draft lifecycle', () => {
       expect(document.body.querySelector('[data-testid="mobile-preview-sheet"]') !== null).toBe(
         !mobile
       )
-      expect.soft(editor()?.value).toBe(draft)
+      expect.soft(draftText()).toBe(draft)
       expect(confirmation()).toBeNull()
       expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
       await act(async () =>
@@ -540,7 +541,7 @@ it('refuses a successful quit acknowledgement while preview text is unsaved', as
     )
   ).rejects.toThrow()
   expect(acknowledge).toHaveBeenCalledWith({ requestId: 'dirty-preview', status: 'failed' })
-  expect(editor()?.value).toBe(draft)
+  expect(draftText()).toBe(draft)
   expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
 })
 
@@ -551,7 +552,7 @@ it('protects dirty preview text from browser unload', async () => {
   expect(window.dispatchEvent(event)).toBe(false)
   expect(event.defaultPrevented).toBe(true)
   expect(confirmation()).toBeNull()
-  expect(editor()?.value).toBe(draft)
+  expect(draftText()).toBe(draft)
 })
 
 it('keeps the editor readonly until its save resolves successfully', async () => {
@@ -572,8 +573,10 @@ it('keeps the editor readonly until its save resolves successfully', async () =>
   expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
     expect.objectContaining({ content: draft })
   )
-  expect(editor()?.readOnly).toBe(true)
-  expect(editor()?.value).toBe(draft)
+  expect(noteView(editor()!).state.readOnly).toBe(true)
+  expect(editor()!.getAttribute('aria-readonly')).toBe('true')
+  await act(async () => changeNote(editor()!, 'cannot replace a saving draft'))
+  expect(draftText()).toBe(draft)
   const inspection = await window.api.managedFileVersions.inspect({
     source: 'upload',
     projectId,
@@ -604,8 +607,8 @@ it('restores editing after a save failure and releases unload protection after d
   await act(async () =>
     document.body.querySelector<HTMLButtonElement>('[aria-label="Save changes"]')!.click()
   )
-  expect(editor()?.readOnly).toBe(false)
-  expect(editor()?.value).toBe(draft)
+  expect(noteView(editor()!).state.readOnly).toBe(false)
+  expect(draftText()).toBe(draft)
   expect(previewLeaveGuards.hasUnsavedChanges()).toBe(true)
   // Existing close protection owns the discard decision.
   await act(async () => usePreviewWorkbenchStore.getState().removeItem(file.id))
@@ -638,5 +641,5 @@ it('asks before the Web recovery action reloads a dirty preview and keeps text o
   )!
   await act(async () => cancel.click())
   expect(confirmation()).toBeNull()
-  expect(editor()?.value).toBe(draft)
+  expect(draftText()).toBe(draft)
 })

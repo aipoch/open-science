@@ -123,21 +123,25 @@ it('scopes navigation and replacement to the active model, using absolute line n
       documentId="page"
       value={'one\ntwo\nthree'}
       readOnly
-      firstLine={10}
+      firstLine={2001}
       navigation="page"
     />
   )
   const view = noteView(ui.getByRole('textbox'))
   fireEvent.click(ui.getByRole('button', { name: 'Find on this page' }))
   const search = ui.getByRole('textbox', { name: 'Find on this page' })
-  fireEvent.change(search, { target: { value: 'three' } })
+  fireEvent.change(search, { target: { value: 'two' } })
   fireEvent.keyDown(search, { key: 'Enter' })
-  expect(view.state.selection.main.from).toBe(8)
+  expect(view.state.selection.main.from).toBe(4)
+  expect(ui.container.querySelector('.cm-searchMatch-selected')?.textContent).toBe('two')
+  expect(ui.container.querySelector('.cm-announced')?.textContent).toContain('Line 2002')
   expect(ui.queryByRole('button', { name: 'Replace' })).toBeNull()
   const line = ui.getByRole('spinbutton')
-  fireEvent.change(line, { target: { value: '11' } })
+  fireEvent.change(line, { target: { value: '2003' } })
   fireEvent.keyDown(line, { key: 'Enter' })
-  expect(view.state.selection.main.from).toBe(4)
+  expect(view.state.selection.main.from).toBe(8)
+  expect(ui.container.querySelector('.cm-searchMatch')).toBeNull()
+  expect(document.activeElement).toBe(view.contentDOM)
 })
 it('maps all managed extensions without granting access to additional files', async () => {
   const names =

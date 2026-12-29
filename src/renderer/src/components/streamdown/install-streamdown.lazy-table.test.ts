@@ -34,7 +34,7 @@ const prepare = async (): Promise<{
   vi.doMock('./table-data-runtime', load)
   const writeText = vi.fn().mockResolvedValue(undefined)
   const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
-  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+  vi.stubGlobal('navigator', { userAgent: navigator.userAgent, clipboard: { writeText } })
   window.api = { saveBlobFile } as unknown as Window['api']
   const { installStreamdown } = await import('./install-streamdown')
   uninstall = installStreamdown()

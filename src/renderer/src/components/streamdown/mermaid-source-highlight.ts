@@ -1,8 +1,5 @@
-import type { CodeHighlighterPlugin, HighlightResult, ThemeInput } from '@streamdown/code'
+import type { CodeHighlighterPlugin, HighlightResult } from '@streamdown/code'
 
-// Same themes the app passes to Streamdown (AgentMarkdown.tsx) so a mermaid source view is
-// highlighted identically to a fenced code block.
-const HIGHLIGHT_THEMES: [ThemeInput, ThemeInput] = ['github-light', 'github-light']
 const MAX_CACHED_HIGHLIGHTS = 50
 
 type SourceHighlight = {
@@ -56,7 +53,14 @@ const tokensToHtml = (result: HighlightResult): string =>
     .map((line) => {
       const tokens = line
         .map((token) => {
-          const style = token.color ? ` style="--sdm-c:${token.color}"` : ''
+          const color = token.htmlStyle?.color ?? token.color
+          const dark = token.htmlStyle?.['--shiki-dark']
+          const styles = []
+          if (typeof color === 'string' && /^#[a-f0-9]{6,8}$/i.test(color))
+            styles.push('--sdm-c:' + color)
+          if (typeof dark === 'string' && /^#[a-f0-9]{6,8}$/i.test(dark))
+            styles.push('--shiki-dark:' + dark)
+          const style = styles.length ? ' style="' + styles.join(';') + '"' : ''
           return `<span class="text-[var(--sdm-c,inherit)] dark:text-[var(--shiki-dark,var(--sdm-c,inherit))]"${style}>${escapeHtml(token.content)}</span>`
         })
         .join('')
@@ -85,14 +89,16 @@ const highlightMermaidSource = (
         highlightBySource.get(source) ??
           rememberHighlight(source, {
             tokens: result.tokens,
-            html: tokensToHtml(result),
+            get html() {
+              return tokensToHtml(result)
+            },
             bg: result.bg,
             fg: result.fg
           })
       )
     }
     const immediate = plugin.highlight(
-      { code: source, language: 'mermaid', themes: HIGHLIGHT_THEMES },
+      { code: source, language: 'mermaid', themes: plugin.getThemes() },
       deliver
     )
     if (immediate) deliver(immediate)

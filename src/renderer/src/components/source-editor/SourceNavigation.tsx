@@ -1,4 +1,6 @@
 import {
+  openSearchPanel,
+  closeSearchPanel,
   findNext,
   findPrevious,
   replaceNext,
@@ -32,6 +34,7 @@ export function SourceNavigation({
   function run(command: typeof findNext): void {
     const editor = view.current
     if (!editor || !query) return
+    openSearchPanel(editor)
     editor.dispatch({
       effects: setSearchQuery.of(
         new SearchQuery({ search: query, replace: replacement, literal: true })
@@ -40,6 +43,7 @@ export function SourceNavigation({
     setMiss(!command(editor))
   }
   function close(): void {
+    if (view.current) closeSearchPanel(view.current)
     setOpen(false)
     view.current?.focus()
   }
@@ -62,7 +66,10 @@ export function SourceNavigation({
       className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background p-1"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return
-        if (event.key === 'Escape' || event.key === 'Enter') {
+        if (
+          event.key === 'Escape' ||
+          (event.key === 'Enter' && event.target instanceof HTMLInputElement)
+        ) {
           event.preventDefault()
           event.stopPropagation()
           if (event.key === 'Escape') close()
@@ -76,6 +83,7 @@ export function SourceNavigation({
         placeholder={name}
         value={query}
         onChange={(e) => {
+          if (view.current) closeSearchPanel(view.current)
           setQuery(e.target.value)
           setMiss(false)
         }}

@@ -2,12 +2,11 @@
 import { noteView } from './source-editor/test-helpers'
 import { preloadSourceEditor } from './source-editor/source-loader'
 import type { Comparison } from './source-editor/comparison'
-import { SourceDiffViewer } from './source-editor/SourceDiffViewer'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTwoFilesPatch } from 'diff'
-import { DiffViewer } from './diff-viewer'
+import { DiffViewer, SourceDiffViewer } from './diff-viewer'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

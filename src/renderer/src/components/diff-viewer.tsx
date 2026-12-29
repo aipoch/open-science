@@ -3,8 +3,17 @@ import { parsePatch, type StructuredPatch } from 'diff'
 import type { TFunction } from 'i18next'
 import { ChevronDown, FileCode2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { SourceDiffViewer } from './source-editor/SourceDiffViewer'
+import { useCodeHighlighter } from './streamdown/use-code-highlighter'
+import { SourceDiffReader, type SourceDiffViewerProps } from './source-editor/SourceDiffViewer'
 import type { Comparison } from './source-editor/comparison'
+
+export function SourceDiffViewer(props: SourceDiffViewerProps): React.JSX.Element {
+  const { comparison, language } = props
+  const value = useMemo(() => comparison.rows.map((row) => row.text).join('\n'), [comparison])
+  const enabled = !!language && language !== 'text' && value.length <= 128 * 1024
+  const plugin = useCodeHighlighter(enabled)
+  return <SourceDiffReader {...props} value={value} plugin={enabled ? plugin : undefined} />
+}
 
 type DiffViewerProps = {
   name: string

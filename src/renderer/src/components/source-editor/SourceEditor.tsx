@@ -25,7 +25,15 @@ import {
   placeholder
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { flushSync } from 'react-dom'
+import {
+  useSyncExternalStore,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Ref
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { search } from '@codemirror/search'
 import { SourceDocument } from './source-document'
@@ -85,12 +93,16 @@ export type SourceEditorProps = (
   fixedColumns?: boolean
   errorLine?: number
   comparison?: Comparison
+  findContent?: React.ReactNode
   focusLine?: { line: number }
   warningLines?: readonly number[]
   tokens?: readonly SourceToken[]
   sourceDocument?: boolean
+  sourcePageByteStart?: number
   matches?: readonly SourceRange[]
   onFocus?: () => void
+  onFileDrop?: (file: File) => void
+  onImportChange?: (text: string) => SourceImport | undefined
   onPasteText?: (text: string, selection: SourceRange) => SourceImport | undefined
 
   firstLine?: number
@@ -102,6 +114,37 @@ export type SourceEditorProps = (
   onCompositionChange?: (composing: boolean) => void
   onClick?: () => void
 }
+// Native find only sees DOM text. Share a single IPC subscription across mounted
+// readers and keep their virtualized views mounted to preserve scroll and selection.
+const findListeners = new Set<() => void>()
+let finding = false
+let stopFind: (() => void) | undefined
+function setFinding(active: boolean): void {
+  finding = active
+  flushSync(() => findListeners.forEach((notify) => notify()))
+}
+function subscribeFind(notify: () => void): () => void {
+  if (!findListeners.size) {
+    const show = window.api?.window?.onShowWindowFind?.(() => setFinding(true))
+    const hide = window.api?.window?.onHideWindowFind?.(() => setFinding(false))
+    stopFind = () => {
+      show?.()
+      hide?.()
+    }
+  }
+  findListeners.add(notify)
+  return () => {
+    findListeners.delete(notify)
+    if (!findListeners.size) {
+      stopFind?.()
+      stopFind = undefined
+      finding = false
+    }
+  }
+}
+const noFind = (): (() => void) => () => {}
+const inactive = (): boolean => false
+const findActive = (): boolean => finding
 const highlighting = syntaxHighlighting(
   HighlightStyle.define([
     { tag: [tags.heading, tags.strong], fontWeight: '600' },
@@ -242,6 +285,12 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
   const { t } = useTranslation()
   const { ref, documentId, value, language = 'text' } = props
   const reader = !props.onChange
+  const windowFind = useSyncExternalStore(
+    reader ? subscribeFind : noFind,
+    reader ? findActive : inactive,
+    inactive
+  )
+  const translate = useRef(t)
   const diagnose =
     !!props.diagnostics &&
     !props.readOnly &&
@@ -261,13 +310,63 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
   }))
   useLayoutEffect(() => {
     latest.current = props
+    translate.current = t
   })
 
   useLayoutEffect(() => {
     const extensions = [
-      reader ? [] : [history(), invertImport],
+      reader
+        ? []
+        : [
+            history(),
+            invertImport,
+            EditorState.transactionExtender.of((tr) => {
+              const transition = latest.current.onImportChange
+              if (
+                !transition ||
+                !tr.docChanged ||
+                tr.isUserEvent('undo') ||
+                tr.isUserEvent('redo') ||
+                tr.effects.some((effect) => effect.is(importEffect))
+              )
+                return null
+              const action = transition(tr.newDoc.toString())
+              return action
+                ? { effects: importEffect.of(action), annotations: isolateHistory.of('full') }
+                : null
+            })
+          ],
       highlighting,
-      search(),
+      // The React toolbar owns the controls. Opening the CM panel enables its viewport decorations.
+      search({
+        createPanel: () => {
+          const dom = document.createElement('div')
+          dom.hidden = true
+          return { dom }
+        }
+      }),
+      EditorState.transactionFilter.of((tr) => {
+        const event = tr.isUserEvent('select.search')
+          ? 'select.search'
+          : tr.isUserEvent('input.replace')
+            ? 'input.replace'
+            : undefined
+        if (!event || !tr.effects.some((effect) => effect.is(EditorView.announce))) return tr
+        const { from, to } = tr.newSelection.main
+        const line = (latest.current.firstLine ?? 1) - 1 + tr.newDoc.lineAt(from).number
+        const label = translate.current('Line {{line}}', { line })
+        return {
+          changes: tr.changes,
+          selection: tr.selection,
+          userEvent: event,
+          effects: [
+            ...tr.effects.filter((effect) => !effect.is(EditorView.announce)),
+            EditorView.announce.of(
+              label + ' ' + tr.newDoc.sliceString(from, Math.min(from + 100, to))
+            )
+          ]
+        }
+      }),
       settings.of(options(latest.current)),
       syntax.of([]),
       marks.of([]),
@@ -279,6 +378,13 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
         },
         focus() {
           latest.current.onFocus?.()
+        },
+        drop(event, current) {
+          const file = event.dataTransfer?.files?.[0]
+          if (!file) return false
+          // File imports belong to the host. CodeMirror otherwise reads all files directly.
+          if (!current.state.readOnly) latest.current.onFileDrop?.(file)
+          return true
         },
         paste(event, current) {
           if (current.state.readOnly) return false
@@ -432,9 +538,17 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
         props.firstLine ?? 1,
         (position) =>
           editor.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'center' }) }),
-        props.comparison?.rows
+        props.comparison?.rows,
+        props.sourcePageByteStart
       ).mount()
-  }, [documentId, props.firstLine, props.sourceDocument, props.comparison, reader])
+  }, [
+    documentId,
+    props.firstLine,
+    props.sourceDocument,
+    props.sourcePageByteStart,
+    props.comparison,
+    reader
+  ])
   useLayoutEffect(() => {
     const first = props.matches?.[0]
     if (first)
@@ -443,7 +557,7 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
   useLayoutEffect(() => {
     const editor = view.current!
     const absolute = props.focusLine?.line
-    if (!absolute || !Number.isInteger(absolute)) return
+    if (windowFind || !absolute || !Number.isInteger(absolute)) return
     const line = absolute - (props.firstLine ?? 1) + 1
     if (line < 1 || line > editor.state.doc.lines) return
     // Risk links move only the code viewport. The target may not be in the DOM yet.
@@ -464,7 +578,7 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
     })
     observer.observe(editor.contentDOM, { subtree: true, childList: true })
     return () => observer.disconnect()
-  }, [documentId, props.focusLine, props.firstLine])
+  }, [documentId, props.focusLine, props.firstLine, windowFind])
   useImperativeHandle(ref, () => {
     const editor = view.current!
     const revealRange = ({ from, to }: SourceRange, focus = false): void => {
@@ -523,6 +637,8 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
       <div
         className={cn(
           'min-h-0 flex-1 overflow-hidden',
+          windowFind && 'invisible',
+          '[&_.cm-searchMatch]:bg-primary/20! [&_.cm-searchMatch-selected]:bg-primary/40! [&_.cm-searchMatch-selected]:outline [&_.cm-searchMatch-selected]:outline-primary',
           // CodeMirror injects its base styles outside Tailwind's cascade layers.
           '[&_.cm-editor]:h-full [&_.cm-focused]:keyboard-focus! [&_.cm-focused]:-outline-offset-2! forced-colors:[&_.cm-focused]:outline-[Highlight]!',
           '[&_.cm-scroller]:font-mono!',
@@ -537,6 +653,13 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
         )}
         ref={host}
       />
+      {windowFind && (
+        <div className="absolute inset-0 flex min-h-0 flex-col overflow-auto">
+          {props.findContent ?? (
+            <pre className="m-0 whitespace-pre-wrap break-words p-2 font-mono">{value}</pre>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -320,6 +320,48 @@ test('links a multi-page PDF upload as Reading context in a new project', async 
   }
 })
 
+test('finds an offscreen change in a long source comparison through the native window', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: SCRIPT_NAME,
+    mimeType: 'text/x-shellscript',
+    buffer: Buffer.from(SCRIPT_CONTENT)
+  })
+  await sendPrompt(page, 'Use the attached script.', 'Deterministic reply:')
+
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: `Preview uploaded file ${SCRIPT_NAME}` }).click()
+  const preview = page.getByRole('dialog', { name: `Preview ${SCRIPT_NAME}` })
+  const added = Array.from({ length: 1000 }, (_, i) => 'echo sample' + i).join('\n')
+  await saveTextVersion(preview, SCRIPT_CONTENT, SCRIPT_CONTENT + added, SCRIPT_NAME)
+
+  await preview
+    .getByRole('button', { name: `Compare ${SCRIPT_NAME} with its source version` })
+    .click()
+  const differences = preview.getByRole('region', { name: 'File version differences' })
+  await differences.getByRole('button', { name: 'Source', exact: true }).click()
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source).not.toContainText('sample999')
+  await app.pressMainWindowShortcut('F', [process.platform === 'darwin' ? 'meta' : 'control'])
+  await expect.poll(() => app.findOverlayIsVisible()).toBe(true)
+  const overlay = page
+    .context()
+    .pages()
+    .find((p) => p.url().includes('/find-overlay/'))!
+  await overlay.getByRole('textbox').fill('sample999')
+  await expect(overlay.locator('#find-overlay-count')).toHaveText('1 / 1', { timeout: 10000 })
+  await page.screenshot({ path: test.info().outputPath('native-find-diff.png') })
+  await overlay.getByRole('button', { name: 'Close find' }).click()
+  await expect(source).toBeVisible()
+  await expect(source).not.toContainText('sample999')
+})
+
 test('shows structured text replacements with character-level highlights', async ({ app }) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { noteText } from '@/components/source-editor/test-helpers'
+import { noteText, noteView } from '@/components/source-editor/test-helpers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { initI18n, i18next } from '@/i18n'
@@ -10,7 +10,7 @@ vi.mock('./mermaid-source-highlight', async (importOriginal) => {
 })
 
 import { highlightMermaidSource } from './mermaid-source-highlight'
-import { rememberMermaidSource } from './mermaid-source-registry'
+import { registerAgentMarkdownRoot, rememberMermaidSource } from './mermaid-source-registry'
 import { installMermaidViewToggle } from './mermaid-view-toggle'
 
 const mockHighlight = vi.mocked(highlightMermaidSource)
@@ -301,4 +301,35 @@ it('mounts the source reader for the current diagram only and disposes it on det
   await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy())
   block.remove()
   await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeNull())
+})
+
+it('uses dual theme styles even when the plugin omits token.color', async () => {
+  rememberMermaidSource('dual', SOURCE)
+  const { actions, body } = createMermaidBlock('dual')
+  await flushMutations()
+  mockHighlight.mockImplementation((source, apply) =>
+    apply({
+      html: '',
+      tokens: [
+        [{ content: source, offset: 0, htmlStyle: { color: '#112233', '--shiki-dark': '#abcdef' } }]
+      ]
+    })
+  )
+  findToggle(actions)!.click()
+  await vi.waitFor(() =>
+    expect(body.querySelector('.cm-source-token')?.getAttribute('style')).toContain('#abcdef')
+  )
+})
+it('destroys the reader when its whole registered markdown root leaves', async () => {
+  rememberMermaidSource('root', SOURCE)
+  const { actions, body, block } = createMermaidBlock('root')
+  const root = block.parentElement!
+  const unregister = registerAgentMarkdownRoot(root)
+  await flushMutations()
+  findToggle(actions)!.click()
+  await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy(), { timeout: 4000 })
+  const destroy = vi.spyOn(noteView(body.querySelector<HTMLElement>('.cm-content')!), 'destroy')
+  unregister()
+  root.remove()
+  await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce())
 })

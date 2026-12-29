@@ -10,7 +10,7 @@ vi.mock('./code-highlighter-runtime', () => ({
     highlight,
     supportsLanguage,
     getSupportedLanguages: () => ['mermaid'],
-    getThemes: () => ['github-light', 'github-light']
+    getThemes: () => ['github-light-high-contrast', 'github-dark-high-contrast']
   }
 }))
 
@@ -37,27 +37,31 @@ beforeEach(() => {
 
 describe('highlightMermaidSource', () => {
   it('delivers line-numbered token html for supported mermaid source', async () => {
-    highlight.mockReturnValue(tokensResult('graph'))
+    highlight.mockReturnValue(tokensResult('graph TD; highlight-sync'))
     const apply = vi.fn()
 
     highlightMermaidSource('graph TD; highlight-sync', apply)
     await vi.waitFor(() => expect(apply).toHaveBeenCalled())
 
     expect(apply).toHaveBeenCalledWith({
-      tokens: tokensResult('graph').tokens,
-      html: lineSpan(tokenSpan('graph', '#0550ae')),
+      tokens: tokensResult('graph TD; highlight-sync').tokens,
+      html: lineSpan(tokenSpan('graph TD; highlight-sync', '#0550ae')),
       bg: '#ffffff',
       fg: '#1f2328'
     })
     expect(highlight).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'graph TD; highlight-sync', language: 'mermaid' }),
+      expect.objectContaining({
+        code: 'graph TD; highlight-sync',
+        language: 'mermaid',
+        themes: ['github-light-high-contrast', 'github-dark-high-contrast']
+      }),
       expect.any(Function)
     )
   })
 
   it('delivers asynchronously when the highlighter is still warming up', async () => {
     highlight.mockImplementation((_options, callback) => {
-      queueMicrotask(() => callback(tokensResult('async')))
+      queueMicrotask(() => callback(tokensResult('graph TD; highlight-async')))
       return null
     })
     const apply = vi.fn()
@@ -69,7 +73,7 @@ describe('highlightMermaidSource', () => {
   })
 
   it('serves repeat requests from the cache without re-highlighting', async () => {
-    highlight.mockReturnValue(tokensResult('cached'))
+    highlight.mockReturnValue(tokensResult('graph TD; highlight-cache'))
     const first = vi.fn()
     const second = vi.fn()
 
@@ -78,8 +82,8 @@ describe('highlightMermaidSource', () => {
     highlightMermaidSource('graph TD; highlight-cache', second)
 
     expect(second).toHaveBeenCalledWith({
-      tokens: tokensResult('cached').tokens,
-      html: lineSpan(tokenSpan('cached', '#0550ae')),
+      tokens: tokensResult('graph TD; highlight-cache').tokens,
+      html: lineSpan(tokenSpan('graph TD; highlight-cache', '#0550ae')),
       bg: '#ffffff',
       fg: '#1f2328'
     })

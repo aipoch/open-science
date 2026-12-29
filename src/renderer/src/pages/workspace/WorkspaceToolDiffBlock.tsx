@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SourceDiffViewer } from '@/components/source-editor/SourceDiffViewer'
+import { SourceDiffViewer } from '@/components/diff-viewer'
 import type { Comparison, ComparisonRow } from '@/components/source-editor/comparison'
 import type { ToolDiffSection } from './workspace-tool-activity-details'
 

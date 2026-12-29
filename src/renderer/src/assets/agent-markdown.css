@@ -822,7 +822,8 @@
   }
 
   [data-streamdown='mermaid-block'] > div:last-child:has(> [data-mermaid-source-view]) {
-    @apply bg-sd-code-bg!;
+    /* Keep the floating toolbar above the entire scrolling source viewport. */
+    @apply bg-sd-code-bg! pt-10!;
   }
 
   :is(pre, .katex-display) {

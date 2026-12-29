@@ -1,6 +1,5 @@
 import { Component, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AgentMarkdown } from '../streamdown/AgentMarkdown'
 import { Button } from '../ui/button'
 import { cn } from '@/lib/utils'
 import { SourceSurface } from './SourceSurface'
@@ -55,13 +54,11 @@ export function MarkdownSwitch({
 export function MarkdownDraft({
   previewBody,
   metadata,
-  allowMedia = false,
   className,
   ...props
 }: SourceEditorProps & {
-  previewBody?: string
+  previewBody: ReactNode
   metadata?: ReactNode
-  allowMedia?: boolean
 }): React.JSX.Element {
   const [preview, setPreview] = useState(false)
   const markdown = props.language === 'markdown' || props.language === 'skill'
@@ -80,7 +77,7 @@ export function MarkdownDraft({
         <PreviewBoundary onFailure={() => setPreview(false)}>
           <div className="min-h-0 flex-1 overflow-auto p-4">
             {metadata}
-            <AgentMarkdown content={previewBody ?? props.value} allowMedia={allowMedia} />
+            {previewBody}
           </div>
         </PreviewBoundary>
       )}

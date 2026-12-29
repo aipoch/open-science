@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { SourceHighlight } from './mermaid-source-highlight'
+import { sourceTokenRanges } from '../source-editor/source-tokens'
+import type { SourceToken } from '../source-editor/SourceEditor'
 import { i18next } from '@/i18n'
 
 import { highlightMermaidSource, LINE_CLASS } from './mermaid-source-highlight'
@@ -29,28 +30,6 @@ const release = (container: HTMLElement): void => {
   readers.get(container)?.unmount()
   readers.delete(container)
   sourceByContainer.delete(container)
-}
-
-function tokenRanges(
-  source: string,
-  tokens: SourceHighlight['tokens']
-): Array<{ from: number; to: number; color: string }> {
-  if (
-    !tokens ||
-    tokens.map((line) => line.map((token) => token.content).join('')).join('\n') !== source
-  )
-    return []
-  const marks = []
-  let pos = 0
-  for (const line of tokens) {
-    for (const token of line) {
-      const from = pos
-      pos += token.content.length
-      if (token.color) marks.push({ from, to: pos, color: token.color })
-    }
-    pos++
-  }
-  return marks
 }
 
 const sourceByContainer = new WeakMap<HTMLElement, string>()
@@ -89,7 +68,7 @@ const syncButton = (button: HTMLButtonElement, block: HTMLElement): void => {
 // are safe only when its tokens reproduce the source exactly.
 const setSourceViewContent = (container: HTMLElement, source: string): void => {
   sourceByContainer.set(container, source)
-  let tokens: SourceHighlight['tokens']
+  let tokens: SourceToken[] | undefined
   let render: (() => void) | undefined
   void import('../source-editor/SourceEditor')
     .then(({ SourceEditor }) => {
@@ -103,7 +82,7 @@ const setSourceViewContent = (container: HTMLElement, source: string): void => {
             readOnly: true,
             value: source,
             contentAttributes: { 'aria-label': i18next.t('Source') },
-            tokens: tokenRanges(source, tokens),
+            tokens,
             className: 'h-64 rounded-none bg-transparent text-xs'
           })
         )
@@ -126,7 +105,7 @@ const setSourceViewContent = (container: HTMLElement, source: string): void => {
   }
   highlightMermaidSource(source, (highlight) => {
     if (!container.isConnected || sourceByContainer.get(container) !== source) return
-    tokens = highlight.tokens
+    tokens = highlight.tokens && sourceTokenRanges(source, highlight.tokens)
     if (render) {
       render()
       return
@@ -238,6 +217,15 @@ const installMermaidViewToggle = (): (() => void) => {
   const unsubscribe = subscribeStreamdownMutations({
     wantsMermaidTouches: true,
     wantsMermaidRemovals: true,
+    onRootRemoved: (root) => {
+      for (const container of root.querySelectorAll<HTMLElement>('[data-mermaid-source-view]')) {
+        // Invalidate pending imports immediately. React may be committing the parent.
+        sourceByContainer.delete(container)
+        queueMicrotask(() => {
+          if (!sourceByContainer.has(container)) release(container)
+        })
+      }
+    },
     onBatch: ({ touchedMermaidBlocks }) => {
       for (const container of readers.keys()) if (!container.isConnected) release(container)
       if (touchedMermaidBlocks.size > 0) decorate(touchedMermaidBlocks)

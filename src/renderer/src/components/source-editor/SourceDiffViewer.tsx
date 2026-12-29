@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { sourceTokenRanges } from './source-tokens'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { CodeHighlighterPlugin, HighlightResult } from '@streamdown/code'
 import type { BundledLanguage } from 'shiki'
-import { useCodeHighlighter } from '../streamdown/use-code-highlighter'
 import type { SourceToken } from './SourceEditor'
 import { SourceReader } from './SourceSurface'
 import type { Comparison } from './comparison'
 
-type Props = {
+export type SourceDiffViewerProps = {
   documentId: string
   comparison: Comparison
   label: string
@@ -53,51 +53,31 @@ function highlight(
     if (result) resolve(result)
   })
     .then(({ tokens }) => {
-      // The highlighter caches results. Reject a partial or stale match before applying any ranges.
-      if (tokens.map((line) => line.map((token) => token.content).join('')).join('\n') !== code)
-        return []
-      const ranges: SourceToken[] = []
-      for (const [index, line] of tokens.entries()) {
-        const offset = run[index]?.offset
-        if (offset === undefined) continue
-        let from = offset
-        for (const token of line) {
-          const to = from + token.content.length
-          const color = token.htmlStyle?.color ?? token.color
-          const darkColor = token.htmlStyle?.['--shiki-dark']
-          if (typeof color === 'string' && to > from)
-            ranges.push({
-              from,
-              to,
-              color,
-              darkColor: typeof darkColor === 'string' ? darkColor : undefined,
-              fontStyle: token.fontStyle
-            })
-          from = to
-        }
-      }
-      return ranges
+      return sourceTokenRanges(
+        code,
+        tokens,
+        run.map((line) => line.offset)
+      )
     })
     .catch(() => [])
 }
 
 // Adapters own parsing, coordinates and metadata. Only source text enters the document.
-export function SourceDiffViewer({
+export function SourceDiffReader({
+  value,
+  plugin,
   comparison,
   label,
   language,
   ...props
-}: Props): React.JSX.Element {
-  const value = useMemo(() => comparison.rows.map((row) => row.text).join('\n'), [comparison])
-  const enabled = !!language && language !== 'text' && value.length <= 128 * 1024
-  const plugin = useCodeHighlighter(enabled)
+}: SourceDiffViewerProps & { value: string; plugin?: CodeHighlighterPlugin }): React.JSX.Element {
   const [syntax, setSyntax] = useState<{
     comparison: Comparison
     language: string
     tokens: SourceToken[]
   }>()
   useEffect(() => {
-    if (!enabled || !plugin?.supportsLanguage(language as BundledLanguage)) return
+    if (!language || !plugin?.supportsLanguage(language as BundledLanguage)) return
     let active = true
     void Promise.all(
       runs(comparison).map((run) => highlight(run, plugin, language as BundledLanguage))
@@ -107,7 +87,7 @@ export function SourceDiffViewer({
     return () => {
       active = false
     }
-  }, [comparison, enabled, language, plugin])
+  }, [comparison, language, plugin])
   return (
     <SourceReader
       {...props}

@@ -29,21 +29,30 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
       active = false
     }
   }, [Editor, attempt])
-  if (Editor) return <Editor {...props} />
-  const staticBody = fallback ?? (
+  if (Editor)
+    return (
+      <Editor
+        {...props}
+        findContent={props.comparison || props.warningLines ? fallback : undefined}
+      />
+    )
+  const plainText = (
     <pre
       aria-label={props.contentAttributes?.['aria-label']}
       className={
         'overflow-auto whitespace-pre-wrap break-words font-mono ' +
-        (props.className ?? 'size-full')
+        (props.warningLines ? 'size-full p-2 pe-10 text-xs' : (props.className ?? 'size-full'))
       }
     >
       {props.value}
     </pre>
   )
+  const staticBody = fallback ?? plainText
   // Avoid building thousands of fallback DOM rows just to discard them when the
   // lazy reader resolves. Still show the full static comparison if loading fails.
   if (!failed) {
+    // Approval actions are live immediately, so always expose their full source.
+    if (props.warningLines) return plainText
     if (props.onChange || (props.comparison && props.comparison.rows.length > 500))
       return <div aria-busy="true" className={props.className} />
     return <>{staticBody}</>
@@ -61,6 +70,24 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
           value={props.value}
           disabled={props.disabled}
           readOnly={props.readOnly}
+          onFocus={props.onFocus}
+          onBlur={(event) => props.onBlur?.(event.nativeEvent)}
+          onKeyDown={(event) => props.onKeyDown?.(event.nativeEvent)}
+          onClick={props.onClick}
+          onCompositionStart={() => props.onCompositionChange?.(true)}
+          onCompositionEnd={() => props.onCompositionChange?.(false)}
+          onSelect={({ currentTarget }) =>
+            props.onSelectionChange?.({
+              from: currentTarget.selectionStart,
+              to: currentTarget.selectionEnd
+            })
+          }
+          onDrop={(event) => {
+            const file = event.dataTransfer.files[0]
+            if (!file) return
+            event.preventDefault()
+            if (!props.disabled && !props.readOnly) props.onFileDrop?.(file)
+          }}
           onPaste={(event) => {
             const { selectionStart: from, selectionEnd: to } = event.currentTarget
             if (props.readOnly || from !== 0 || to !== props.value.length) return

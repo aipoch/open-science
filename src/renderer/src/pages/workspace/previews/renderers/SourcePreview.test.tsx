@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { noteView, noteText } from '@/components/source-editor/test-helpers'
 import {
+  revealSourceTarget,
+  quoteOccurrenceForRange,
+  rangeForTextOccurrence,
   textAnnotationAnchorForRange,
   reconcileTextAnnotationRanges
 } from '../../annotations/text-annotation-range'
@@ -13,6 +16,10 @@ import { usePreviewFileContent } from '../usePreviewFileContent'
 import { SourcePreviewContent } from './SourcePreview'
 import { NotebookCodeBlock } from '../../notebook-code'
 
+const gutterNumbers = (container: HTMLElement): string[] =>
+  Array.from(container.querySelectorAll<HTMLElement>('.cm-lineNumbers .cm-gutterElement'))
+    .filter((cell) => cell.style.visibility !== 'hidden')
+    .map((cell) => cell.textContent ?? '')
 const PaginatedSource = ({
   maxBytes,
   fileId = 'file-1'
@@ -28,7 +35,11 @@ const PaginatedSource = ({
     maxBytes
   })
   return state.status === 'ready' ? (
-    <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+    <SourcePreviewContent
+      item={{ ...sourceItem, id: fileId }}
+      content={state.preview.content}
+      pagination={state.pagination}
+    />
   ) : (
     <div>{state.status}</div>
   )
@@ -97,16 +108,13 @@ describe('Source preview display bounds and locations', () => {
     const displayed: Array<{ text: string; numbers: number[]; expected: number[] }> = []
     let offset = 0
     for (let page = 0; page < 10; page += 1) {
-      await waitFor(() => expect(container.querySelector('code')).not.toBeNull())
-      const cells = [...container.querySelectorAll('[data-testid="source-line-number"]')]
-      const lines = cells.map((cell) =>
-        (cell.nextElementSibling?.textContent ?? '').replace(/\u00a0/g, '')
-      )
-      const text = lines.join('\n')
+      await waitFor(() => expect(container.querySelector('.cm-content')).not.toBeNull())
+      const text = noteText(container.querySelector<HTMLElement>('.cm-content')!)
+      const lines = text.split('\n')
       const startingLine = content.slice(0, offset).split('\n').length
       displayed.push({
         text,
-        numbers: cells.map((cell) => Number(cell.textContent)),
+        numbers: gutterNumbers(container).map(Number),
         expected: lines.map((_line, index) => startingLine + index)
       })
       offset += text.length
@@ -122,27 +130,28 @@ describe('Source preview display bounds and locations', () => {
   it('discloses a continued line when a long line exceeds the byte budget', async () => {
     installFile('abcdefghijklmnop')
     const { container, getByRole } = render(<PaginatedSource maxBytes={8} />)
-    await waitFor(() => expect(container.querySelector('code')).not.toBeNull())
+    await waitFor(() => expect(container.querySelector('.cm-content')).not.toBeNull())
     fireEvent.click(getByRole('button', { name: 'Next preview page' }))
-    await waitFor(() => expect(container.querySelector('code')?.textContent).toContain('ijklmnop'))
+    await waitFor(() =>
+      expect(container.querySelector('.cm-content')?.textContent).toContain('ijklmnop')
+    )
     expect(container.textContent).toMatch(/continued|continuation|fragment/i)
     expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
   })
 
-  it('visits every display slice in both directions and resets for replacement content', () => {
+  it('visits every display slice in both directions and resets for replacement content', async () => {
     const lines = Array.from({ length: 4001 }, (_, index) => `row-${index + 1}`)
     const { container, getByRole, rerender } = render(
-      <SourcePreviewContent content={lines.join('\n')} />
+      <SourcePreviewContent item={sourceItem} content={lines.join('\n')} />
     )
+    await waitFor(() => expect(container.querySelector('.cm-content')).not.toBeNull())
     const visible = (): string[] =>
-      [...container.querySelectorAll('[data-testid="source-line-number"]')].map(
-        (cell) => cell.nextElementSibling?.textContent ?? ''
-      )
+      noteText(container.querySelector<HTMLElement>('.cm-content')!).split('\n')
     const collected = [...visible()]
     expect(collected).toHaveLength(2000)
     fireEvent.click(getByRole('button', { name: 'Next preview page' }))
     collected.push(...visible())
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('2001')
+    expect(gutterNumbers(container)[0]).toBe('2001')
     fireEvent.click(getByRole('button', { name: 'Next preview page' }))
     collected.push(...visible())
     expect(collected).toEqual(lines)
@@ -154,16 +163,15 @@ describe('Source preview display bounds and locations', () => {
     fireEvent.click(getByRole('button', { name: 'Previous preview page' }))
     expect(visible()[0]).toBe('row-1')
     fireEvent.click(getByRole('button', { name: 'Next preview page' }))
-    rerender(<SourcePreviewContent content="replacement" />)
+    rerender(<SourcePreviewContent item={sourceItem} content="replacement" />)
     expect(visible()).toEqual(['replacement'])
-    expect(container.querySelector('button')).toBeNull()
+    expect(container.querySelector('[aria-label="Next preview page"]')).toBeNull()
   })
 
   it('returns to the last display slice of a previous byte page and resets on file switches', async () => {
     installFile('a\n'.repeat(3000) + 'b\n'.repeat(1000))
     const { container, getByRole, rerender } = render(<PaginatedSource maxBytes={6000} />)
-    const firstNumber = (): string | null | undefined =>
-      container.querySelector('[data-testid="source-line-number"]')?.textContent
+    const firstNumber = (): string | null | undefined => gutterNumbers(container)[0]
     await waitFor(() => expect(firstNumber()).toBe('1'))
     fireEvent.click(getByRole('button', { name: 'Next preview page' }))
     expect(firstNumber()).toBe('2001')
@@ -300,4 +308,82 @@ it('mounts a notebook reader only while visible and keeps the exact final blank 
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('rebuilds and reveals the exact overlapping quote without moving to its first match', async () => {
+  const ui = render(<SourcePreviewContent item={sourceItem} content="AAAA" />)
+  const view = noteView(await ui.findByRole('textbox'))
+  const target = { id: 'a', quote: 'AAA', anchor: { position: { start: 1, end: 4 }, prefix: 'A' } }
+  const found = reconcileTextAnnotationRanges(ui.container, [target], new Map()).get('a')!
+  expect(textAnnotationAnchorForRange(ui.container, found)).toEqual(target.anchor)
+  expect(quoteOccurrenceForRange(ui.container, 'AAA', found)).toBe(1)
+  expect(
+    textAnnotationAnchorForRange(ui.container, rangeForTextOccurrence(ui.container, 'AAA', 1)!)
+  ).toEqual(target.anchor)
+  const dispatch = vi.spyOn(view, 'dispatch')
+  expect(revealSourceTarget(ui.container, target)).toBe(true)
+  expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      effects: expect.objectContaining({
+        value: expect.objectContaining({ range: expect.objectContaining({ from: 1 }) })
+      })
+    })
+  )
+  expect(
+    reconcileTextAnnotationRanges(ui.container, [{ id: 'b', quote: 'AAA' }], new Map()).size
+  ).toBe(0)
+})
+it('rejects a unique quote on the wrong slice and restores it on return', async () => {
+  const ui = render(
+    <SourcePreviewContent
+      item={sourceItem}
+      content={'a needle x\n' + 'z\n'.repeat(1999) + 'b needle y'}
+    />
+  )
+  await ui.findByRole('textbox')
+  const target = {
+    id: 'a',
+    quote: 'needle',
+    anchor: { position: { start: 2, end: 8 }, prefix: 'a ', suffix: ' x\n' }
+  }
+  const found = (): boolean =>
+    reconcileTextAnnotationRanges(ui.container, [target], new Map()).has('a')
+  expect(found()).toBe(true)
+  fireEvent.click(ui.getByRole('button', { name: 'Next preview page' }))
+  expect(found()).toBe(false)
+  expect(revealSourceTarget(ui.container, target)).toBe(false)
+  fireEvent.click(ui.getByRole('button', { name: 'Previous preview page' }))
+  expect(found()).toBe(true)
+})
+
+it.each([
+  [2001, 0],
+  [1, 512]
+])('pins even whole-page selections to line %i and byte %i', async (firstLine, byteStart) => {
+  const page = (line: number, offset: number): React.JSX.Element => (
+    <SourcePreviewContent
+      item={sourceItem}
+      content="needle"
+      pagination={{
+        pageNumber: 1,
+        startingLineNumber: line,
+        byteStart: offset,
+        hasNext: true,
+        hasPrevious: false,
+        nextPage: vi.fn(),
+        previousPage: vi.fn()
+      }}
+    />
+  )
+  const ui = render(page(1, 0))
+  await ui.findByRole('textbox')
+  const anchor = textAnnotationAnchorForRange(
+    ui.container,
+    rangeForTextOccurrence(ui.container, 'needle')!
+  )!
+  const target = { id: 'a', quote: 'needle', anchor: JSON.parse(JSON.stringify(anchor)) }
+  ui.rerender(page(firstLine, byteStart))
+  expect(revealSourceTarget(ui.container, target)).toBe(false)
+  ui.rerender(page(1, 0))
+  expect(revealSourceTarget(ui.container, target)).toBe(true)
 })

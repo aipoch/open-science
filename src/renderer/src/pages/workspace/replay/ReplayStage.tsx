@@ -1465,7 +1465,12 @@ const ReplayStageContent = ({
                         <>
                           {' '}
                           <SourceReader
-                            documentId={JSON.stringify([frameKey, resource.id])}
+                            documentId={JSON.stringify([
+                              replayDocument.source.projectId,
+                              replayDocument.source.sessionId,
+                              resource.id,
+                              resource.versionId
+                            ])}
                             language={prepared.truncated ? 'text' : sourceLanguage(resource.name)}
                             contentAttributes={{ 'aria-label': resource.name }}
                             value={replayExcerpt(prepared.content)}

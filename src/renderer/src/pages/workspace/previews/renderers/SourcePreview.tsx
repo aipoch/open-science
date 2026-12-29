@@ -1,11 +1,10 @@
 import { findSearchMatches } from '../../../../../../shared/search-text'
 import { SourceSearchQuery } from '@/components/source-editor/source-document'
-import { flushSync } from 'react-dom'
 import { SourceReader } from '@/components/source-editor/SourceSurface'
 import { readerLanguage } from '@/components/source-editor/source-language'
 import { createPreviewResourceKey } from '../preview-resource-key'
 import type { PreviewFileRendererProps } from '../preview-types'
-import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -40,16 +39,6 @@ export const SourcePreviewContent = ({
   language
 }: SourcePreviewContentProps): React.JSX.Element => {
   const { t } = useTranslation()
-  const [finding, setFinding] = useState(false)
-  useEffect(() => {
-    if (!item || presentation === 'search') return
-    const show = window.api?.window?.onShowWindowFind?.(() => flushSync(() => setFinding(true)))
-    const hide = window.api?.window?.onHideWindowFind?.(() => flushSync(() => setFinding(false)))
-    return () => {
-      show?.()
-      hide?.()
-    }
-  }, [item, presentation])
   const lines = useMemo(() => content.replace(/\0/g, '').split(/\r?\n/), [content])
   const lastSlice = Math.floor((lines.length - 1) / PREVIEW_SOURCE_MAX_LINES)
   const pageKey = pagination?.pageKey ?? pagination?.pageNumber
@@ -109,26 +98,22 @@ export const SourcePreviewContent = ({
   )
   const reader =
     item && language !== 'bibtex' ? (
-      <>
-        <div className="min-h-0 flex-1" hidden={finding}>
-          <SourceReader
-            sourceDocument
-            matches={matches}
-            documentId={JSON.stringify([createPreviewResourceKey(item), pageKey, slice])}
-            value={value}
-            firstLine={startingLineNumber}
-            navigation={
-              presentation === 'search' ? undefined : partialContext ? 'page' : 'document'
-            }
-            language={partialContext ? 'text' : readerLanguage(item.name, value)}
-            fixedColumns={fixedColumns}
-            contentAttributes={{ 'aria-label': item.name }}
-            className="rounded-none bg-bg-000 text-xs"
-            fallback={fallback}
-          />
-        </div>
-        {finding && fallback}
-      </>
+      <div className="min-h-0 flex-1">
+        <SourceReader
+          sourceDocument
+          sourcePageByteStart={partialContext ? (pagination?.byteStart ?? 0) : undefined}
+          matches={matches}
+          documentId={JSON.stringify([createPreviewResourceKey(item), pageKey, slice])}
+          value={value}
+          firstLine={startingLineNumber}
+          navigation={presentation === 'search' ? undefined : partialContext ? 'page' : 'document'}
+          language={partialContext ? 'text' : readerLanguage(item.name, value)}
+          fixedColumns={fixedColumns}
+          contentAttributes={{ 'aria-label': item.name }}
+          className="rounded-none bg-bg-000 text-xs"
+          fallback={fallback}
+        />
+      </div>
     ) : (
       fallback
     )

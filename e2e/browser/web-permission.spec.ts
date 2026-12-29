@@ -260,47 +260,60 @@ for (const state of ['declined', 'allowed', 'closed']) {
   })
 }
 
-test('windows large review source, reveals distant risks and preserves exact full-source copy', async ({
-  page
-}, testInfo) => {
-  await page.setViewportSize({ width: 768, height: 850 })
-  await page.goto('/web-permission.html?risk=1&large=1&light=1')
-  const review = page.getByTestId('notebook-code-review'),
-    block = review.getByTestId('tool-code-block')
-  await expect(block.locator('.cm-scroller')).toBeVisible()
-  expect(await block.locator('.cm-line').count()).toBeLessThan(1511)
-  await expect(block.locator('[data-code-line="1509"]')).toHaveCount(0)
-  const scrollY = await page.evaluate(() => window.scrollY)
-  await review.getByRole('button', { name: 'Line 1509', exact: true }).click()
-  const target = block.locator('[data-code-line="1509"]')
-  await expect(target).toBeFocused()
-  await expect(target).toHaveAttribute('data-highlighted', 'true')
-  const bounds = await block.boundingBox(),
-    line = await target.boundingBox()
-  expect(line!.y).toBeGreaterThanOrEqual(bounds!.y)
-  expect(line!.y + line!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height)
-  expect(await page.evaluate(() => window.scrollY)).toBe(scrollY)
-  await page.evaluate(() =>
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: async (value: string) => Object.assign(window, { copiedSource: value }) }
-    })
+for (const failed of [false, true])
+  test(
+    (failed ? 'fallback ' : '') +
+      'windows large review source, reveals distant risks and preserves exact full-source copy',
+    async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 768, height: 850 })
+      if (failed) await page.route(/\/SourceEditor-[^/]+\.js$/, (route) => route.abort())
+      await page.goto('/web-permission.html?risk=1&large=1&light=1')
+      const review = page.getByTestId('notebook-code-review'),
+        block = review.getByTestId('tool-code-block')
+      if (failed) {
+        await expect(block.getByRole('button', { name: 'Retry' })).toBeVisible()
+        await expect(block.locator('[data-code-line="1509"]')).toContainText('1509', {
+          timeout: 2000
+        })
+      } else {
+        await expect(block.locator('.cm-scroller')).toBeVisible()
+        expect(await block.locator('.cm-line').count()).toBeLessThan(1511)
+        await expect(block.locator('[data-code-line="1509"]')).toHaveCount(0)
+      }
+      const scrollY = await page.evaluate(() => window.scrollY)
+      await review.getByRole('button', { name: 'Line 1509', exact: true }).click()
+      const target = block.locator('[data-code-line="1509"]')
+      await expect(target).toBeFocused()
+      await expect(target).toHaveAttribute('data-highlighted', 'true')
+      const bounds = await block.boundingBox(),
+        line = await target.boundingBox()
+      expect(line!.y).toBeGreaterThanOrEqual(bounds!.y)
+      expect(line!.y + line!.height).toBeLessThanOrEqual(bounds!.y + bounds!.height)
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrollY)
+      await page.evaluate(() =>
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => Object.assign(window, { copiedSource: value })
+          }
+        })
+      )
+      await review.getByRole('button', { name: 'Copy code', exact: true }).click()
+      const source = await page.evaluate(
+        () => (window as unknown as { copiedSource: string }).copiedSource
+      )
+      expect(source.split('\n').length).toBe(1511)
+      expect(source.startsWith('# context\n'.repeat(1500))).toBe(true)
+      expect(source).toContain('os.unlink(a_path)')
+      await page.screenshot({ path: testInfo.outputPath('large-code-review.png'), fullPage: true })
+      await page.getByRole('button', { name: 'Deny', exact: true }).click()
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { webPermissionResponses: unknown[] }).webPermissionResponses
+        )
+      ).toEqual([{ requestId: 'code-risk', optionId: 'deny' }])
+    }
   )
-  await review.getByRole('button', { name: 'Copy code', exact: true }).click()
-  const source = await page.evaluate(
-    () => (window as unknown as { copiedSource: string }).copiedSource
-  )
-  expect(source.split('\n').length).toBe(1511)
-  expect(source.startsWith('# context\n'.repeat(1500))).toBe(true)
-  expect(source).toContain('os.unlink(a_path)')
-  await page.screenshot({ path: testInfo.outputPath('large-code-review.png'), fullPage: true })
-  await page.getByRole('button', { name: 'Deny', exact: true }).click()
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { webPermissionResponses: unknown[] }).webPermissionResponses
-    )
-  ).toEqual([{ requestId: 'code-risk', optionId: 'deny' }])
-})
 
 test('presents environment switch and variable loss without raw runtime JSON', async ({
   page
@@ -343,4 +356,43 @@ test('shows PowerShell syntax in approval and Shell run with hidden review recei
     page.locator('[data-testid="tool-code-block"][data-language="powershell"]')
   ).toHaveCount(1)
   await page.screenshot({ path: testInfo.outputPath('powershell-receipt.png') })
+})
+
+test('window find preserves numbered risk navigation', async ({ page }) => {
+  await page.goto('/web-permission.html?risk=1&large=1&light=1')
+  const block = page.getByTestId('tool-code-block')
+  await expect(block.locator('.cm-scroller')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('test-show')))
+  await page.getByRole('button', { name: 'Line 1509', exact: true }).click()
+  const line = block.locator('pre [data-code-line="1509"]')
+  await expect(line).toBeFocused()
+  await expect(line).toBeInViewport()
+  await expect(line).toHaveAttribute('data-highlighted', 'true')
+  await page.evaluate(() => window.dispatchEvent(new Event('test-hide')))
+  await expect(block.locator('[data-code-line="1509"]')).toBeInViewport()
+})
+
+test('keeps the full review readable while the editor is downloading', async ({ page }) => {
+  let resume!: () => void
+  const deferred = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  await page.route(/\/SourceEditor-[^/]+\.js$/, async (route) => {
+    await deferred
+    await route.continue()
+  })
+  try {
+    await page.goto('/web-permission.html?risk=1&large=1&light=1', {
+      waitUntil: 'domcontentloaded'
+    })
+    const block = page.getByTestId('tool-code-block')
+    await expect(block.locator('pre')).toBeVisible({ timeout: 3000 })
+    expect((await block.locator('pre').textContent())?.split('\n')).toHaveLength(1511)
+    await expect(block.locator('pre')).toContainText('os.unlink(a_path)')
+    await expect(block.locator('.cm-content')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Line 1509', exact: true }).click()
+  } finally {
+    resume()
+  }
+  await expect(page.locator('[data-code-line="1509"]')).toBeFocused()
 })

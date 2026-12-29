@@ -189,6 +189,8 @@ const SkillEditor = ({
   )
   const [name, setName] = useState(initial.name)
   const [description, setDescription] = useState(initial.description)
+  // Body history owns auto-filled fields only until the user edits them independently.
+  const manualEdits = useRef({ name: 0, description: 0 })
   const [body, setBody] = useState(initial.body)
   const [metadata, setMetadata] = useState(initial.metadata)
   const [frontmatterImportMode, setFrontmatterImportMode] = useState(false)
@@ -338,15 +340,21 @@ const SkillEditor = ({
 
   // Explicit paste/upload/drop imports opt into frontmatter semantics. The raw block remains visible
   // in the editor so users can edit or remove it; it is stripped only from the persisted body.
-  const importContent = (value: string): void => {
+  const importContent = (value: string, revision = manualEdits.current): void => {
     const parsed = parseSkillDocumentWithStatus(value)
     lastValidImportedIdentity.current =
       parsed.hasFrontmatter && parsed.frontmatterValid
         ? { name: parsed.name, description: parsed.description }
         : undefined
     if (parsed.hasFrontmatter) {
-      if (isCreate && parsed.name && !name.trim()) setName(parsed.name)
-      if (parsed.description && !description.trim()) setDescription(parsed.description)
+      if (revision.name === manualEdits.current.name && isCreate && parsed.name && !name.trim())
+        setName(parsed.name)
+      if (
+        revision.description === manualEdits.current.description &&
+        parsed.description &&
+        !description.trim()
+      )
+        setDescription(parsed.description)
       setMetadata(parsed.metadata)
       setFrontmatterImportMode(true)
     } else {
@@ -356,14 +364,15 @@ const SkillEditor = ({
     setBody(value)
   }
 
-  const handleBodyPaste = (pasted: string): SourceImport | undefined => {
-    if (!parseSkillDocument(pasted).hasFrontmatter) return
+  const importTransition = (paste: boolean): SourceImport => {
     const previous = lastValidImportedIdentity.current
+    const revision = { ...manualEdits.current }
     return {
-      apply: importContent,
+      apply: paste ? (text) => importContent(text, revision) : handleBodyChange,
       revert: (text) => {
-        setName(name)
-        setDescription(description)
+        if (paste && revision.name === manualEdits.current.name) setName(name)
+        if (paste && revision.description === manualEdits.current.description)
+          setDescription(description)
         setMetadata(metadata)
         setFrontmatterImportMode(frontmatterImportMode)
         lastValidImportedIdentity.current = previous
@@ -517,7 +526,14 @@ const SkillEditor = ({
               <Input
                 aria-label={t('Skill name')}
                 value={name}
-                onChange={isCreate ? (event) => setName(event.target.value) : undefined}
+                onChange={
+                  isCreate
+                    ? (event) => {
+                        manualEdits.current.name++
+                        setName(event.target.value)
+                      }
+                    : undefined
+                }
                 disabled={!isCreate}
                 aria-invalid={nameError ? true : undefined}
                 placeholder={t('e.g. changelog-style')}
@@ -529,7 +545,10 @@ const SkillEditor = ({
               <Textarea
                 aria-label={t('Skill description')}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => {
+                  manualEdits.current.description++
+                  setDescription(event.target.value)
+                }}
                 rows={2}
                 placeholder={t(
                   'One sentence — what does this skill teach the agent, and when does it apply?'
@@ -586,7 +605,7 @@ const SkillEditor = ({
                     contentAttributes={{ 'aria-label': t('Skill body') }}
                     value={body}
                     disabled={busy}
-                    previewBody={persistedBody}
+                    previewBody={<AgentMarkdown content={persistedBody} allowMedia={false} />}
                     metadata={
                       frontmatterImportMode && metadataEntries.length > 0 ? (
                         <pre
@@ -598,7 +617,18 @@ const SkillEditor = ({
                       ) : undefined
                     }
                     onChange={handleBodyChange}
-                    onPasteText={handleBodyPaste}
+                    onPasteText={(text) =>
+                      parseSkillDocument(text).hasFrontmatter ? importTransition(true) : undefined
+                    }
+                    onImportChange={
+                      frontmatterImportMode
+                        ? (text) =>
+                            !parseSkillDocument(text).hasFrontmatter
+                              ? importTransition(false)
+                              : undefined
+                        : undefined
+                    }
+                    onFileDrop={(file) => void importContentFile(file)}
                     placeholder={'# Instructions\n\nStep-by-step guidance for the agent…'}
                     className="h-80 min-h-64 flex-none resize-y overflow-hidden rounded-lg border border-input"
                   />

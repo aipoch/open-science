@@ -1,3 +1,4 @@
+import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { MarkdownDraft } from '@/components/source-editor/MarkdownDraft'
 import { sourceLanguage } from '@/components/source-editor/source-language'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
@@ -2323,7 +2324,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                               name: resolvedPreviewItem.name
                             })
                           }}
-                          allowMedia={!resolvedPreviewItem.attachmentMember}
+                          previewBody={
+                            <AgentMarkdown
+                              content={draft}
+                              allowMedia={!resolvedPreviewItem.attachmentMember}
+                            />
+                          }
                           readOnly={saving}
                           value={draft}
                           onChange={setDraft}
