@@ -1623,18 +1623,19 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await showData()
         await current.hover()
         await remove.click()
-        await expect(dialog).toContainText(name)
+        const deletePopover = page.getByRole('dialog', { name: 'Delete', exact: true })
+        await expect(deletePopover).toContainText(name)
         await page.screenshot({
           animations: 'disabled',
           path: join(root, platform + '-confirm.png')
         })
-        await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+        await deletePopover.getByRole('button', { name: 'Cancel', exact: true }).click()
         await closeData()
         expect(await read('cancelled')).toMatchObject(durable)
         await showData()
         await current.hover()
         await remove.click()
-        await dialog.getByRole('button', { name: 'Clear HTML app data', exact: true }).click()
+        await deletePopover.getByRole('button', { name: 'Delete', exact: true }).click()
         await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 16000 })
         await expect(current).toHaveCount(0)
         await closeData()
@@ -1646,7 +1647,8 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await current.hover()
         await rowActions.getByRole('button', { name: 'Select', exact: true }).click()
         await clearSelected.click()
-        await dialog.getByRole('button', { name: 'Clear HTML app data', exact: true }).click()
+        const selectedPopover = page.getByRole('dialog', { name: 'Clear selected', exact: true })
+        await selectedPopover.getByRole('button', { name: 'Clear selected', exact: true }).click()
         await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 16000 })
         await expect(current).toHaveCount(0)
         await closeData()
@@ -2305,7 +2307,7 @@ for (const platform of ['Desktop', 'Web'] as const)
         await other.bringToFront()
         await rowBefore.hover()
         await rowBefore.getByRole('button', { name: 'Clear site data' }).click()
-        const warning = other.getByRole('alertdialog')
+        const warning = other.getByRole('dialog', { name: 'Clear site data', exact: true })
         await expect(warning).toContainText('Optics journal', { timeout: 5500 })
         await other.screenshot({
           animations: 'disabled',
@@ -2368,13 +2370,11 @@ for (const platform of ['Desktop', 'Web'] as const)
           } else {
             await button.click()
           }
-          const confirm = page.getByRole('alertdialog')
-          await confirm
-            .getByRole('button', {
-              name: label,
-              exact: true
-            })
-            .click()
+          const confirm =
+            operation === 'Clear cache'
+              ? page.getByRole('alertdialog')
+              : page.getByRole('dialog', { name: label, exact: true })
+          await confirm.getByRole('button', { name: label, exact: true }).click()
           await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 18000 })
           if (operation === 'Clear cookies') {
             await expect(row).toContainText('Cookies: 0')

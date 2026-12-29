@@ -36,6 +36,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/utils'
 import { Alert } from '@/components/ui/alert'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectTrigger,
@@ -75,6 +76,7 @@ type Action = {
   kind: 'clear' | 'cache' | 'cookies' | 'history'
   targets: Target[]
   tabs?: string[][]
+  validated?: boolean
 }
 const targetInput = (target: Target): { app: string } | { site: string } =>
   target.app ? { app: target.id } : { site: target.id }
@@ -217,7 +219,8 @@ function RowAction({
   onClick,
   disabled,
   destructive,
-  pressed
+  pressed,
+  withHint = true
 }: {
   label: string
   icon: LucideIcon
@@ -225,24 +228,83 @@ function RowAction({
   disabled?: boolean
   destructive?: boolean
   pressed?: boolean
+  withHint?: boolean
 }): React.JSX.Element {
+  const button = (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      className={cn(
+        'text-muted-foreground aria-pressed:bg-primary/10 aria-pressed:text-primary',
+        destructive && 'hover:bg-danger-000/10 hover:text-danger-000'
+      )}
+      aria-label={label}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon />
+    </Button>
+  )
+  return withHint ? <Hint label={label}>{button}</Hint> : button
+}
+
+function ConfirmPopover({
+  title,
+  description,
+  cancelLabel,
+  confirmLabel,
+  disabled,
+  children,
+  details,
+  onConfirm
+}: {
+  title: string
+  description: string
+  cancelLabel: string
+  confirmLabel: string
+  disabled?: boolean
+  children: React.ReactElement
+  details?: React.ReactNode
+  onConfirm: () => void
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
   return (
-    <Hint label={label}>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className={cn(
-          'text-muted-foreground aria-pressed:bg-primary/10 aria-pressed:text-primary',
-          destructive && 'hover:bg-danger-000/10 hover:text-danger-000'
-        )}
-        aria-label={label}
-        aria-pressed={pressed}
-        disabled={disabled}
-        onClick={onClick}
+    <Popover open={open} onOpenChange={setOpen}>
+      <Hint label={title}>
+        <PopoverTrigger asChild disabled={disabled}>
+          {children}
+        </PopoverTrigger>
+      </Hint>
+      <PopoverPanel
+        side="left"
+        align="end"
+        aria-label={title}
+        bodyClassName="space-y-2.5"
+        footer={
+          <>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              {cancelLabel}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              onClick={() => {
+                setOpen(false)
+                onConfirm()
+              }}
+            >
+              {confirmLabel}
+            </Button>
+          </>
+        }
       >
-        <Icon />
-      </Button>
-    </Hint>
+        <div className="text-sm font-medium">{title}</div>
+        <p className="text-sm leading-5 text-muted-foreground">{description}</p>
+        {details}
+      </PopoverPanel>
+    </Popover>
   )
 }
 
@@ -392,8 +454,11 @@ export default function BrowserPanel(): React.JSX.Element {
     }
     return tabs
   }
-  const requestClear = (kind: 'clear' | 'cookies', targets: Target[]): void => {
-    void run(async () => ask({ kind, targets, tabs: await inspectTabs(targets) }))
+  const clearFromPopover = (kind: 'clear' | 'cookies', targets: Target[]): void => {
+    void run(async () => {
+      const tabs = await inspectTabs(targets)
+      await confirm({ kind, targets, tabs, validated: true })
+    })
   }
   const confirm = async (a: Action): Promise<void> => {
     if (a.kind === 'history') {
@@ -401,8 +466,8 @@ export default function BrowserPanel(): React.JSX.Element {
     } else if (a.kind === 'cache') {
       await clearBrowserCache(groups(readBrowserLibrary().applications).map((x) => x.id))
     } else {
-      const tabs = await inspectTabs(a.targets)
-      if (JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
+      const tabs = a.validated ? a.tabs : await inspectTabs(a.targets)
+      if (!a.validated && JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
         ask({ ...a, tabs })
         return
       }
@@ -545,18 +610,29 @@ export default function BrowserPanel(): React.JSX.Element {
   const actions = sectionAction && (
     <div data-browser-section-actions="" className="flex items-center gap-1">
       {selectedApps.length > 0 && (
-        <Hint label={t('Clear selected')}>
+        <ConfirmPopover
+          title={t('Clear selected')}
+          description={t(
+            'Affected pages will stop. Local storage and IndexedDB notes will be deleted. Original files and downloads are kept.'
+          )}
+          cancelLabel={t('Cancel')}
+          confirmLabel={t('Clear selected')}
+          disabled={busy}
+          details={selectedApps.map((item) => (
+            <div key={item.id}>{placeSummary(item.pages[0])}</div>
+          ))}
+          onConfirm={() => clearFromPopover('clear', selectedApps)}
+        >
           <Button
             variant="ghost"
             size="icon"
             disabled={busy}
             aria-label={t('Clear selected')}
             className="text-danger-000 hover:bg-danger-000/10 hover:text-danger-000"
-            onClick={() => requestClear('clear', selectedApps)}
           >
             <Trash2 />
           </Button>
-        </Hint>
+        </ConfirmPopover>
       )}
       {targets && (
         <Hint label={t('Refresh')}>
@@ -815,21 +891,49 @@ export default function BrowserPanel(): React.JSX.Element {
                                 }
                               />
                             ) : (
-                              <RowAction
-                                label={t('Clear cookies')}
-                                icon={Cookie}
-                                destructive
+                              <ConfirmPopover
+                                title={t('Clear cookies')}
+                                description={t('This may sign you out.')}
+                                cancelLabel={t('Cancel')}
+                                confirmLabel={t('Clear cookies')}
                                 disabled={busy}
-                                onClick={() => requestClear('cookies', [item])}
-                              />
+                                details={placeSummary(item.pages[0], undefined, item.id)}
+                                onConfirm={() => clearFromPopover('cookies', [item])}
+                              >
+                                <RowAction
+                                  label={t('Clear cookies')}
+                                  icon={Cookie}
+                                  destructive
+                                  disabled={busy}
+                                  onClick={() => {}}
+                                  withHint={false}
+                                />
+                              </ConfirmPopover>
                             )}
-                            <RowAction
-                              destructive
-                              label={item.app ? t('Delete') : t('Clear site data')}
-                              icon={Trash2}
+                            <ConfirmPopover
+                              title={item.app ? t('Delete') : t('Clear site data')}
+                              description={t(
+                                'Affected pages will stop. Local storage and IndexedDB notes will be deleted. Original files and downloads are kept.'
+                              )}
+                              cancelLabel={t('Cancel')}
+                              confirmLabel={item.app ? t('Delete') : t('Clear site data')}
                               disabled={busy}
-                              onClick={() => requestClear('clear', [item])}
-                            />
+                              details={placeSummary(
+                                item.pages[0],
+                                undefined,
+                                item.app ? undefined : item.id
+                              )}
+                              onConfirm={() => clearFromPopover('clear', [item])}
+                            >
+                              <RowAction
+                                destructive
+                                label={item.app ? t('Delete') : t('Clear site data')}
+                                icon={Trash2}
+                                disabled={busy}
+                                onClick={() => {}}
+                                withHint={false}
+                              />
+                            </ConfirmPopover>
                           </RowActions>
                         </div>
                       )
