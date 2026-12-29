@@ -431,7 +431,7 @@ type RetainedWebClient = {
 
 type WebClientLease = Readonly<{
   isCurrent: () => boolean
-  release: (disconnected?: boolean) => void
+  release: (disconnected?: boolean, preserveBrowser?: boolean) => void
 }>
 
 class WebClientLeaseRegistry {
@@ -439,7 +439,11 @@ class WebClientLeaseRegistry {
   private disposed = false
 
   constructor(
-    private readonly releaseClient: (clientId: string, principalId: string) => void,
+    private readonly releaseClient: (
+      clientId: string,
+      principalId: string,
+      preserveBrowser?: boolean
+    ) => void,
     private readonly maxClientsPerPrincipal = MAX_WEB_CLIENTS_PER_PRINCIPAL,
     private readonly httpIdleTtlMs = DEFAULT_HTTP_CLIENT_IDLE_TTL_MS
   ) {
@@ -513,7 +517,7 @@ class WebClientLeaseRegistry {
 
     return Object.freeze({
       isCurrent: () => !released && clients.get(clientNonce) === client,
-      release: (disconnected = false) => {
+      release: (disconnected = false, preserveBrowser = false) => {
         if (released) return
         released = true
         if (clients.get(clientNonce) !== client) return
@@ -526,7 +530,7 @@ class WebClientLeaseRegistry {
           clients.delete(clientNonce)
           if (clients.size === 0) this.clientsByPrincipal.delete(principalId)
           if (client.idleTimer) clearTimeout(client.idleTimer)
-          this.releaseClient(client.clientId, client.principalId)
+          this.releaseClient(client.clientId, client.principalId, preserveBrowser)
           return
         }
         clients.delete(clientNonce)
@@ -2763,9 +2767,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   )
   const browsers = new HostedBrowsers(options.bootstrap.configRoot, options.fetchPreview)
   const webClientLeases = new WebClientLeaseRegistry(
-    (clientId, principalId) => {
+    (clientId, principalId, preserveBrowser) => {
       try {
-        browsers.release(clientId)
+        if (!preserveBrowser) browsers.release(clientId)
         commandClient.releaseClient('web', clientId)
         commandClient.releaseClient('task', clientId)
       } finally {
@@ -3633,7 +3637,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       internalEventSockets.delete(socket)
       livenessSockets.delete(socket)
       releaseApprovalPresence?.()
-      lease.release()
+      lease.release(url.pathname === '/browser', url.pathname === '/browser')
     })
     // This is a server-to-client event stream. `ws` performs the protocol close for oversized
     // messages before emitting `error`; consuming it here prevents an attacker-triggered exception.

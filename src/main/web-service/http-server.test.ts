@@ -52,6 +52,7 @@ import {
   type RunningWebServer
 } from './http-server'
 import { HostedProfiles } from './hosted-profiles'
+import { HostedBrowsers } from './hosted-browser'
 import { HeadlessTaskApi, TaskApiError } from './task-api'
 import { createNotebookEnvironmentLifecycle } from '../notebook/environment-lifecycle-workflows'
 import { ManagedPreviewResources } from '../managed-preview-resources'
@@ -7317,4 +7318,36 @@ it('only upgrades authenticated same-origin browser clients and never accepts ra
   } finally {
     context.mockRestore()
   }
+})
+
+it('does not release hosted browser ownership when its transport disconnects', async () => {
+  const release = vi.spyOn(HostedBrowsers.prototype, 'release')
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: async () => undefined },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/unused',
+      platform: 'darwin',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const origin = 'http://127.0.0.1:' + server.port
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${server.port}/browser?client=browser-reconnect-client`,
+    { headers: { origin, cookie: 'open_science_web_token=test-token' } }
+  )
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', resolve)
+    socket.once('error', reject)
+  })
+  const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+  socket.close()
+  await closed
+  expect(release).not.toHaveBeenCalled()
 })
