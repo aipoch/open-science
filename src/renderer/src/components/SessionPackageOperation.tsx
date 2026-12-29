@@ -102,18 +102,9 @@ const packageErrorText = (error: string | undefined, t: TFunction): string | und
       )
     : error
 
-const IMPORT_LAYOUT_KEY = 'open-science:first-session-package-layout'
-
 function claimFirstImport(sessionId: string): boolean {
   if (window.matchMedia?.('(max-width: 767px)').matches) return false
-  try {
-    if (localStorage.getItem(IMPORT_LAYOUT_KEY)) return false
-    localStorage.setItem(IMPORT_LAYOUT_KEY, 'true')
-  } catch {
-    // Leave the user's split alone when the one-time adjustment cannot be remembered.
-    return false
-  }
-  // Older profiles can have imported sessions without a layout marker.
+  // Imported sessions are the durable source of truth for both new and upgraded profiles.
   return !useSessionStore
     .getState()
     .sessions.some((session) => session.id !== sessionId && isImportedSession(session))
