@@ -9849,7 +9849,6 @@
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "サンプル一覧、ログ、結果ファイルと照合して最新のバイオインフォマティクス実行を確認してください。完了、実行中、失敗の手順をまとめ、結果ファイル名とエラーを含め、今日最優先の問題を特定してください。",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "今週のプロジェクトの会話とタスクから、繰り返し行われ安定して効果的な作業を見つけてください。可能なら既存の機能を再利用し、そうでなければ新しい個人用機能を作成して保存し、その名前、用途、再利用できるコマンドを報告してください。",
     "Every {{weekday}} at {{time}}": "{{weekday}}の{{time}}",
-    "Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。",
-    "To access this file’s contents, export a new session package with the file included.": "このファイルの内容にアクセスするには、このファイルを含む新しいセッションパッケージをエクスポートしてください。"
+    "Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。"
   }
 }

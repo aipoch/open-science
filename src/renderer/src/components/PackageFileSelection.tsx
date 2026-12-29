@@ -218,7 +218,7 @@ export const PackageFileSelection = ({
     { id: 'execution-file-evidence', label: t('Execution evidence') },
     { id: 'other', label: t('Other files') }
   ]
-  const retainedFiles = useMemo(() => {
+  const requiredDisplayFiles = useMemo(() => {
     const groups = new Map<
       string,
       PackageSelectionSummary['retainedFiles'][number] & { paths: string[] }
@@ -260,8 +260,8 @@ export const PackageFileSelection = ({
       .sort((a, b) => b.sizeBytes - a.sizeBytes)
   }, [files, summary?.retainedFiles])
   const retainedByCategory = useMemo(() => {
-    const groups = new Map<string, typeof retainedFiles>()
-    for (const file of retainedFiles) {
+    const groups = new Map<string, typeof requiredDisplayFiles>()
+    for (const file of requiredDisplayFiles) {
       for (const category of file.categories) {
         const group = groups.get(category)
         if (group) group.push(file)
@@ -269,10 +269,10 @@ export const PackageFileSelection = ({
       }
     }
     return groups
-  }, [retainedFiles])
+  }, [requiredDisplayFiles])
   const visibleRetainedFiles = retainedCategory
     ? (retainedByCategory.get(retainedCategory) ?? [])
-    : retainedFiles
+    : requiredDisplayFiles
   const retainedPages = Math.max(1, Math.ceil(visibleRetainedFiles.length / PAGE_SIZE))
   const currentRetainedPage = Math.min(retainedPage, retainedPages - 1)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -315,6 +315,22 @@ export const PackageFileSelection = ({
       }
       return { excludedStorageKeys: [...next], selectionPreset: 'custom' }
     })
+  const requiredSelectableFiles = useMemo(
+    () => files.filter((file) => file.requiredForEvidence),
+    [files]
+  )
+  const presetSizes = useMemo(() => {
+    if (!summary) return undefined
+    const retained = summary.retainedFiles ?? []
+    const films = includeResearchFilms ? (summary.researchFilms?.sizeBytes ?? 0) : 0
+    return {
+      compact:
+        summary.metadataBytes +
+        packageContentBytes([...retained, ...requiredSelectableFiles]) +
+        films,
+      full: summary.metadataBytes + packageContentBytes([...retained, ...files]) + films
+    }
+  }, [files, includeResearchFilms, requiredSelectableFiles, summary])
   const stats = useMemo(() => {
     let optionalCount = 0,
       selectedOptionalCount = 0
@@ -492,6 +508,11 @@ export const PackageFileSelection = ({
                       ? t('Plus all available files')
                       : t('History + required evidence')}
                   </span>
+                  {presetSizes ? (
+                    <span className="block text-xs tabular-nums text-muted-foreground">
+                      {packageBytes(presetSizes[preset === 'full' ? 'full' : 'compact'])}
+                    </span>
+                  ) : null}
                 </span>
               </label>
             ))}
@@ -611,7 +632,7 @@ export const PackageFileSelection = ({
                   </p>
                 ) : null}
 
-                {retainedFiles.length > 0 ? (
+                {requiredDisplayFiles.length > 0 ? (
                   <section className="rounded-lg bg-muted/30 text-xs">
                     <PackageFileSectionHeader
                       heading="h4"
@@ -624,7 +645,7 @@ export const PackageFileSelection = ({
                       help={t(
                         'Required to preserve research evidence. These files cannot be excluded.'
                       )}
-                      size={packageBytes(packageContentBytes(retainedFiles))}
+                      size={packageBytes(packageContentBytes(requiredDisplayFiles))}
                     />
                     {showRetainedFiles ? (
                       <div id={retainedFilesId} className="px-3 py-2">
@@ -636,7 +657,7 @@ export const PackageFileSelection = ({
                           {[{ id: '', label: t('All') }, ...retainedCategories].map((category) => {
                             const count = category.id
                               ? (retainedByCategory.get(category.id)?.length ?? 0)
-                              : retainedFiles.length
+                              : requiredDisplayFiles.length
                             return count > 0 ? (
                               <Button
                                 key={category.id}
