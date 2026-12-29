@@ -445,6 +445,40 @@ describe('spreadsheet chart fidelity', () => {
     expect(date.valueAxisMax).toBe(38)
     expect(date.series[0]?.categories).toEqual([46000, 46002])
 
+    const dateCellWorkbook = {
+      ...workbook,
+      Sheets: {
+        ...workbook.Sheets,
+        Data: {
+          ...(workbook.Sheets.Data as Record<string, unknown>),
+          '!data': [
+            [
+              { v: 'Date', w: 'Date' },
+              { v: 'Bars', w: 'Bars' },
+              { v: 'Line', w: 'Line' }
+            ],
+            [
+              { v: new Date(Date.UTC(2025, 11, 9)), w: '2025-12-09' },
+              { v: 1, w: '1' },
+              { v: 4, w: '4' }
+            ],
+            [
+              { v: new Date(Date.UTC(2025, 11, 10)), w: '2025-12-10' },
+              { v: 2, w: '2' },
+              { v: 5, w: '5' }
+            ],
+            [
+              { v: new Date(Date.UTC(2025, 11, 11)), w: '2025-12-11' },
+              { v: 3, w: '3' },
+              { v: 6, w: '6' }
+            ]
+          ]
+        }
+      }
+    }
+    const dateCellCharts = await parseSpreadsheetCharts(bytes, dateCellWorkbook as never)
+    expect(dateCellCharts.Data?.[1]?.series[0]?.categories).toEqual([46000, 46002])
+
     const date1904Zip = await JSZip.loadAsync(bytes)
     const workbookXml = await date1904Zip.file('xl/workbook.xml')!.async('text')
     date1904Zip.file(
@@ -499,6 +533,24 @@ describe('spreadsheet chart fidelity', () => {
     }
     const hiddenAllCharts = await parseSpreadsheetCharts(bytes, hiddenAllWorkbook as never)
     expect(hiddenAllCharts.Data?.[0]?.series[0]?.values ?? []).toEqual([])
+
+    const visibleBlankWorkbook = {
+      ...workbook,
+      Sheets: {
+        ...workbook.Sheets,
+        Data: {
+          ...workbookData,
+          '!data': (workbookData['!data'] as Array<Array<Record<string, unknown>>>).map(
+            (row, index) =>
+              index === 1 || index === 3
+                ? row.map((cell, column) => (column === 1 ? { v: '', w: '' } : cell))
+                : row
+          )
+        }
+      }
+    }
+    const visibleBlankCharts = await parseSpreadsheetCharts(bytes, visibleBlankWorkbook as never)
+    expect(visibleBlankCharts.Data?.[0]?.series[0]?.values).toEqual([Number.NaN, Number.NaN])
 
     const dualAxisZip = await JSZip.loadAsync(bytes)
     dualAxisZip.file('xl/charts/chart1.xml', chartPart('dual'))
@@ -844,6 +896,36 @@ describe('spreadsheet chart fidelity', () => {
     expect(percentage.textContent).toContain('50%')
     expect(percentage.querySelectorAll('.excel-chart-data-label')).toHaveLength(4)
     expect(percentage.querySelectorAll('.excel-chart-major-gridline')).toHaveLength(11)
+
+    const percentStacked = renderSpreadsheetChart(document, {
+      id: 'percent-stacked-columns',
+      type: 'bar',
+      grouping: 'percentStacked',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        {
+          name: 'A',
+          categories: ['Only'],
+          values: [20],
+          dataLabels: { showPercent: true }
+        },
+        {
+          name: 'B',
+          categories: ['Only'],
+          values: [30],
+          dataLabels: { showPercent: true }
+        }
+      ]
+    })
+    expect(percentStacked.textContent).toContain('40%')
+    expect(percentStacked.textContent).toContain('60%')
+    expect(percentStacked.textContent).toContain('100%')
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {
@@ -899,6 +981,54 @@ describe('spreadsheet chart fidelity', () => {
     })
     expect(mixed.querySelectorAll('.excel-chart-series-line')).toHaveLength(1)
     expect(mixed.querySelectorAll('rect[rx="1"]')).toHaveLength(2)
+
+    const mixedStacked = renderSpreadsheetChart(document, {
+      id: 'mixed-stacked-line-first',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'Line', chartType: 'line', categories: ['A'], values: [2] },
+        { name: 'Bottom', chartType: 'bar', grouping: 'stacked', categories: ['A'], values: [1] },
+        { name: 'Top', chartType: 'bar', grouping: 'stacked', categories: ['A'], values: [4] }
+      ]
+    })
+    const mixedStackedBars = [...mixedStacked.querySelectorAll<SVGRectElement>('rect[rx="1"]')]
+    expect(mixedStackedBars).toHaveLength(2)
+    expect(mixedStackedBars[0]?.getAttribute('x')).toBe(mixedStackedBars[1]?.getAttribute('x'))
+
+    const stackedLegend = renderSpreadsheetChart(document, {
+      id: 'stacked-legend-colors',
+      type: 'bar',
+      grouping: 'stacked',
+      legendPosition: 'right',
+      colors: ['#111111', '#222222'],
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'A', categories: ['Only'], values: [1] },
+        { name: 'B', categories: ['Only'], values: [2] }
+      ]
+    })
+    expect(
+      [...stackedLegend.querySelectorAll('.excel-chart-legend-label')].map(
+        (label) => label.textContent
+      )
+    ).toEqual(['B', 'A'])
+    expect(
+      [...stackedLegend.querySelectorAll<SVGRectElement>('rect[width="10"][height="10"]')].map(
+        (rect) => rect.getAttribute('fill')
+      )
+    ).toEqual(['#222222', '#111111'])
 
     const sharedDomain = renderSpreadsheetChart(document, {
       id: 'mixed-shared-domain',
