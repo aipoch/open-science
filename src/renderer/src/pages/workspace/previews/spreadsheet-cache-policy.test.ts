@@ -1117,6 +1117,33 @@ describe('spreadsheet chart fidelity', () => {
     }
   })
 
+  it('clips line and area primitives to the plot when values exceed explicit axis bounds', () => {
+    const chart = renderSpreadsheetChart(document, {
+      id: 'clipped-line-area',
+      type: 'area',
+      valueAxisMin: 0,
+      valueAxisMax: 10,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Values', categories: ['Low', 'High'], values: [-5, 20] }]
+    })
+    const primitives = [...chart.querySelectorAll('.excel-chart-plot-primitive')]
+    expect(primitives.length).toBeGreaterThan(0)
+    for (const primitive of primitives) {
+      expect(primitive.getAttribute('clip-path')).toMatch(/^url\(#excel-chart-plot-clip-/)
+    }
+    const clipRect = chart.querySelector('clipPath rect')
+    expect(clipRect?.getAttribute('x')).toBe('58')
+    expect(clipRect?.getAttribute('y')).toBe('24')
+    expect(clipRect?.getAttribute('width')).toBe('434')
+    expect(clipRect?.getAttribute('height')).toBe('302')
+  })
+
   it('renders dual-axis series against the axis referenced by each chart primitive', () => {
     const chart = renderSpreadsheetChart(document, {
       id: 'dual-axis',
