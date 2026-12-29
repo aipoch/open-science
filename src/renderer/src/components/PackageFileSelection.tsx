@@ -218,12 +218,24 @@ export const PackageFileSelection = ({
     { id: 'execution-file-evidence', label: t('Execution evidence') },
     { id: 'other', label: t('Other files') }
   ]
-  const retainedFiles = useMemo(() => {
+  const requiredDisplayFiles = useMemo(() => {
     const groups = new Map<
       string,
       PackageSelectionSummary['retainedFiles'][number] & { paths: string[] }
     >()
-    for (const file of summary?.retainedFiles ?? []) {
+    const requiredEntries = [
+      ...(summary?.retainedFiles ?? []),
+      ...files
+        .filter((file) => file.requiredForEvidence)
+        .map((file) => ({
+          storageKey: file.storageKey,
+          filename: file.filename,
+          sizeBytes: file.sizeBytes,
+          checksum: file.checksum,
+          requiredForEvidence: true
+        }))
+    ]
+    for (const file of requiredEntries) {
       const identity = packageContentIdentity(file)
       const existing = groups.get(identity)
       if (existing) existing.paths.push(file.storageKey)
@@ -246,10 +258,10 @@ export const PackageFileSelection = ({
         return { ...file, categories }
       })
       .sort((a, b) => b.sizeBytes - a.sizeBytes)
-  }, [summary?.retainedFiles])
+  }, [files, summary?.retainedFiles])
   const retainedByCategory = useMemo(() => {
-    const groups = new Map<string, typeof retainedFiles>()
-    for (const file of retainedFiles) {
+    const groups = new Map<string, typeof requiredDisplayFiles>()
+    for (const file of requiredDisplayFiles) {
       for (const category of file.categories) {
         const group = groups.get(category)
         if (group) group.push(file)
@@ -257,19 +269,22 @@ export const PackageFileSelection = ({
       }
     }
     return groups
-  }, [retainedFiles])
+  }, [requiredDisplayFiles])
   const visibleRetainedFiles = retainedCategory
     ? (retainedByCategory.get(retainedCategory) ?? [])
-    : retainedFiles
+    : requiredDisplayFiles
   const retainedPages = Math.max(1, Math.ceil(visibleRetainedFiles.length / PAGE_SIZE))
   const currentRetainedPage = Math.min(retainedPage, retainedPages - 1)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [versionCounts, setVersionCounts] = useState<Record<string, number>>({})
   const excluded = useMemo(() => new Set(excludedStorageKeys ?? []), [excludedStorageKeys])
+  // Required evidence is rendered in its own section. Keep it out of the optional
+  // grouping so a file cannot appear in both lists with a disabled checkbox.
+  const optionalFiles = useMemo(() => files.filter((file) => !file.requiredForEvidence), [files])
   const groups = useMemo(() => {
     const result = new Map<string, PackageSelectableFile[]>()
     const sizes = new Map<string, number>()
-    for (const file of files) {
+    for (const file of optionalFiles) {
       const key = `${file.source}:${file.groupId}`
       sizes.set(key, (sizes.get(key) ?? 0) + file.sizeBytes)
       const group = result.get(key)
@@ -277,7 +292,7 @@ export const PackageFileSelection = ({
       else result.set(key, [file])
     }
     return [...result].sort((a, b) => sizes.get(b[0])! - sizes.get(a[0])!)
-  }, [files])
+  }, [optionalFiles])
   const normalizedQuery = query.toLocaleLowerCase()
   const filtered = useMemo(
     () =>
@@ -300,6 +315,22 @@ export const PackageFileSelection = ({
       }
       return { excludedStorageKeys: [...next], selectionPreset: 'custom' }
     })
+  const requiredSelectableFiles = useMemo(
+    () => files.filter((file) => file.requiredForEvidence),
+    [files]
+  )
+  const presetSizes = useMemo(() => {
+    if (!summary) return undefined
+    const retained = summary.retainedFiles ?? []
+    const films = includeResearchFilms ? (summary.researchFilms?.sizeBytes ?? 0) : 0
+    return {
+      compact:
+        summary.metadataBytes +
+        packageContentBytes([...retained, ...requiredSelectableFiles]) +
+        films,
+      full: summary.metadataBytes + packageContentBytes([...retained, ...files]) + films
+    }
+  }, [files, includeResearchFilms, requiredSelectableFiles, summary])
   const stats = useMemo(() => {
     let optionalCount = 0,
       selectedOptionalCount = 0
@@ -335,12 +366,12 @@ export const PackageFileSelection = ({
       selectedOptionalBytes:
         packageContentBytes([
           ...requiredContent,
-          ...files.filter((file) => !file.requiredForEvidence && !excluded.has(file.storageKey))
+          ...optionalFiles.filter((file) => !excluded.has(file.storageKey))
         ]) - packageContentBytes(requiredContent),
       oversized,
       requiredOversized
     }
-  }, [files, excluded, summary])
+  }, [files, optionalFiles, excluded, summary])
   const { selectedBytes, oversized, requiredOversized } = stats
   const retainedBytes = useMemo(
     () => (summary?.metadataBytes ?? 0) + packageContentBytes(summary?.retainedFiles ?? []),
@@ -477,6 +508,11 @@ export const PackageFileSelection = ({
                       ? t('Plus all available files')
                       : t('History + required evidence')}
                   </span>
+                  {presetSizes ? (
+                    <span className="block text-xs tabular-nums text-muted-foreground">
+                      {packageBytes(presetSizes[preset === 'full' ? 'full' : 'compact'])}
+                    </span>
+                  ) : null}
                 </span>
               </label>
             ))}
@@ -504,6 +540,14 @@ export const PackageFileSelection = ({
                       { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
                     )
               }
+            />
+          ) : null}
+          {stats.optionalCount > 0 && stats.selectedOptionalCount < stats.optionalCount ? (
+            <Alert
+              level="warning"
+              variant="inline"
+              role="note"
+              description={t("Some files won't be included in this session package.")}
             />
           ) : null}
           <div className="space-y-3 rounded-lg bg-muted/50 p-4">
@@ -588,7 +632,7 @@ export const PackageFileSelection = ({
                   </p>
                 ) : null}
 
-                {summary && summary.retainedFiles.length > 0 ? (
+                {requiredDisplayFiles.length > 0 ? (
                   <section className="rounded-lg bg-muted/30 text-xs">
                     <PackageFileSectionHeader
                       heading="h4"
@@ -601,7 +645,7 @@ export const PackageFileSelection = ({
                       help={t(
                         'Required to preserve research evidence. These files cannot be excluded.'
                       )}
-                      size={packageBytes(packageContentBytes(summary.retainedFiles))}
+                      size={packageBytes(packageContentBytes(requiredDisplayFiles))}
                     />
                     {showRetainedFiles ? (
                       <div id={retainedFilesId} className="px-3 py-2">
@@ -613,7 +657,7 @@ export const PackageFileSelection = ({
                           {[{ id: '', label: t('All') }, ...retainedCategories].map((category) => {
                             const count = category.id
                               ? (retainedByCategory.get(category.id)?.length ?? 0)
-                              : retainedFiles.length
+                              : requiredDisplayFiles.length
                             return count > 0 ? (
                               <Button
                                 key={category.id}
@@ -755,7 +799,7 @@ export const PackageFileSelection = ({
                           disabled={!Number.isFinite(Number(threshold)) || Number(threshold) <= 0}
                           onClick={() =>
                             toggle(
-                              files.filter(
+                              optionalFiles.filter(
                                 (file) => file.sizeBytes > Number(threshold) * 1024 ** 2
                               ),
                               false
@@ -775,7 +819,11 @@ export const PackageFileSelection = ({
                     <div>
                       {stats.optionalCount > 0 ? (
                         <div className="flex justify-end border-b border-border py-2">
-                          <Button variant="ghost" size="sm" onClick={() => toggle(files, true)}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => toggle(optionalFiles, true)}
+                          >
                             {t('Select all')}
                           </Button>
                         </div>
