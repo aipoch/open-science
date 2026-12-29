@@ -174,7 +174,7 @@ describe('Auto operation completeness against real tool registrations', () => {
       planValidation: digest(readSource(join(mainRoot, '../shared/session-plan/contract.ts'))),
       activityDeclaration: digest(readSource(join(mainRoot, '../shared/activity-groups.ts'))),
       attachmentTools: digest(
-        readSource(join(mainRoot, 'session-package/agent-attachment-tools.ts'))
+        readSource(join(mainRoot, 'artifacts/attachment-tools.ts'))
       ),
       webTools: digest(readSource(join(mainRoot, '../shared/web-tools.ts')))
     }
