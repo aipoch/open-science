@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..dd8a4b5 100644
+index 02d3607..924cd4d 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -427,7 +427,7 @@ index 02d3607..dd8a4b5 100644
 +        size: 10,
 +        fill: '#1f2937'
 +    });
-+    label.classList.add('excel-chart-data-label', 'excel-chart-plot-primitive');
++    label.classList.add('excel-chart-data-label');
 +    label.dataset.sourcePointIndex = `${point.sourceIndex ?? point.pointIndex}`;
 +    svg.appendChild(label);
 +};
