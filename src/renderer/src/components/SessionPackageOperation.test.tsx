@@ -28,7 +28,8 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import {
   SessionPackageOperation,
   PackageExportProgressButton,
-  PackageOperationIndicator
+  PackageOperationIndicator,
+  shouldApplyFirstImportPreviewResize
 } from './SessionPackageOperation'
 import { PackageNoteEditor } from './PackageNoteEditor'
 import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
@@ -1151,6 +1152,34 @@ it.each([4, 16, 64])(
     expect(select.textContent).toBe('Auto')
   }
 )
+
+it('does not narrow the preview after a deferred guide layout change', () => {
+  const source = sessionTab('imported')
+  const guide = previewTab('guide')
+  const initialLayout: WorkspaceTabs = {
+    ...emptyWorkspaceTabs,
+    conversation: { tabs: [source], active: source },
+    preview: { tabs: [], active: undefined }
+  }
+  const changedLayout: WorkspaceTabs = {
+    ...initialLayout,
+    preview: { tabs: [previewTab('manual')], active: previewTab('manual') }
+  }
+
+  expect(
+    shouldApplyFirstImportPreviewResize({
+      stillSelected: true,
+      source,
+      guide,
+      initialLayout,
+      initialPanelState: 'open',
+      initialPreviewWidth: 560,
+      currentLayout: changedLayout,
+      currentPanelState: 'open',
+      currentPreviewWidth: 560
+    })
+  ).toBe(false)
+})
 
 it('does not relock the source Session while retrying temporary cleanup', () => {
   const session = { id: 's', projectId: 'p' }

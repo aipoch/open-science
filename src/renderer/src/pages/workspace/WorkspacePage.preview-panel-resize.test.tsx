@@ -11,7 +11,12 @@ import {
   type PreviewFileItem,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
-import { openWorkspaceTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
+import {
+  emptyWorkspaceTabs,
+  openWorkspaceTab,
+  sessionTab,
+  useWorkspaceTabs
+} from '@/stores/workspace-tabs-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { previewLeaveGuards } from '@/stores/preview-leave-guard'
 import {
@@ -293,6 +298,7 @@ describe('WorkspacePage preview panel resize sync', () => {
 
   beforeEach(() => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+    useWorkspaceTabs.setState({ projects: {}, panelRequest: undefined })
     previewLeaveGuards.clear()
     useNavigationStore.setState({ view: 'home', activeProjectId: undefined })
     useSessionStore.setState(createInitialSessionState())
@@ -604,6 +610,46 @@ describe('WorkspacePage preview panel resize sync', () => {
     expect(workspacePageHarness.sidebarPanelDefaultSize).toBe('0%')
     expect(workspacePageHarness.sidebarSize).toBe(0)
     expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps a collapse request until the conversation tab is active', async () => {
+    useNavigationStore.setState({ view: 'workspace', activeProjectId: 'project-1' })
+    const tab = sessionTab('session-1')
+    useWorkspaceTabs.setState({
+      projects: { 'project-1': emptyWorkspaceTabs },
+      panelRequest: { projectId: 'project-1', tab, action: 'collapse-sidebar' }
+    })
+    await renderPage(false)
+
+    expect(useWorkspaceTabs.getState().panelRequest).toEqual({
+      projectId: 'project-1',
+      tab,
+      action: 'collapse-sidebar'
+    })
+
+    openWorkspaceTab('project-1', tab, 'conversation')
+    await act(async () => undefined)
+
+    expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+    expect(motionHarness.animate).toHaveBeenCalledWith(
+      16,
+      0,
+      expect.objectContaining({ onUpdate: expect.any(Function) })
+    )
+  })
+
+  it('does not consume a panel request for another project', async () => {
+    selectSession('session-1', 'project-1')
+    const request = {
+      projectId: 'project-2',
+      tab: sessionTab('session-2'),
+      action: 'collapse-sidebar' as const
+    }
+    useWorkspaceTabs.setState({ panelRequest: request })
+    await renderPage(false)
+
+    expect(useWorkspaceTabs.getState().panelRequest).toBe(request)
+    expect(motionHarness.animate).not.toHaveBeenCalled()
   })
 
   it('animates the sidebar to zero and restores its last open size', async () => {

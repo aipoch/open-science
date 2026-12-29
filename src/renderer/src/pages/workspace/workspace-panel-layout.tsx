@@ -539,22 +539,34 @@ const useWorkspacePanelLayout = (
 
   const applyPanelRequest = useEffectEvent(() => {
     if (!request || useWorkspaceTabs.getState().panelRequest !== request) return
-    useWorkspaceTabs.setState({ panelRequest: undefined })
-    if (isMobile || projectId !== request.projectId) return
+    if (isMobile) {
+      useWorkspaceTabs.setState({ panelRequest: undefined })
+      return
+    }
+    if (projectId !== request.projectId) return
     if (request.action === 'collapse-sidebar') {
-      if (collapseSidebar && sidebarState !== 'collapsed')
-        sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
+      if (tabs.conversation.active !== request.tab) return
+      useWorkspaceTabs.setState({ panelRequest: undefined })
+      if (sidebarState !== 'collapsed') sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
       return
     }
     if (tabs.preview.active !== request.tab || previewPort.state !== 'open') return
     const group = preview.separatorRef.current?.parentElement
     const available = group && availablePanelWidth(group)
-    if (available)
-      preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
+    if (!available) return
+    useWorkspaceTabs.setState({ panelRequest: undefined })
+    preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
   })
   useLayoutEffect(() => {
     applyPanelRequest()
-  }, [request])
+  }, [
+    request,
+    projectId,
+    isMobile,
+    tabs.conversation.active,
+    tabs.preview.active,
+    previewPort.state
+  ])
 
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return

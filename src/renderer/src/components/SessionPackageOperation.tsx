@@ -90,7 +90,13 @@ import { isImportedSession } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
+import {
+  previewTab,
+  sessionTab,
+  useWorkspaceTabs,
+  type WorkspaceTab,
+  type WorkspaceTabs
+} from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -102,12 +108,49 @@ const packageErrorText = (error: string | undefined, t: TFunction): string | und
       )
     : error
 
-function claimFirstImport(sessionId: string): boolean {
+function shouldAdjustFirstImportLayout(sessionId: string): boolean {
   if (window.matchMedia?.('(max-width: 767px)').matches) return false
   // Imported sessions are the durable source of truth for both new and upgraded profiles.
   return !useSessionStore
     .getState()
     .sessions.some((session) => session.id !== sessionId && isImportedSession(session))
+}
+
+// This pure guard is exported for the lifecycle regression test below.
+// eslint-disable-next-line react-refresh/only-export-components
+export function shouldApplyFirstImportPreviewResize({
+  stillSelected,
+  source,
+  guide,
+  initialLayout,
+  initialPanelState,
+  initialPreviewWidth,
+  currentLayout,
+  currentPanelState,
+  currentPreviewWidth
+}: {
+  stillSelected: boolean
+  source: WorkspaceTab
+  guide: WorkspaceTab
+  initialLayout: WorkspaceTabs
+  initialPanelState: 'open' | 'collapsed'
+  initialPreviewWidth?: number
+  currentLayout: WorkspaceTabs | undefined
+  currentPanelState: 'open' | 'collapsed'
+  currentPreviewWidth?: number
+}): boolean {
+  return (
+    stillSelected &&
+    currentLayout?.conversation === initialLayout.conversation &&
+    currentLayout.conversation.active === source &&
+    currentLayout.preview.active === guide &&
+    currentLayout.conversationCollapsed === initialLayout.conversationCollapsed &&
+    currentPanelState !== 'collapsed' &&
+    (initialPanelState !== 'open' ||
+      initialPreviewWidth === undefined ||
+      currentPreviewWidth === undefined ||
+      Math.abs(currentPreviewWidth - initialPreviewWidth) <= 1)
+  )
 }
 
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
@@ -121,7 +164,8 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     const initial = useWorkspaceTabs.getState().projects[projectId]
     const panel = usePreviewWorkbenchStore.getState().panelState
     const conversation = sessionTab(sessionId)
-    const firstImport = initial?.conversation.active === conversation && claimFirstImport(sessionId)
+    const firstImport =
+      initial?.conversation.active === conversation && shouldAdjustFirstImportLayout(sessionId)
     if (firstImport) {
       useWorkspaceTabs.setState({
         panelRequest: { projectId, tab: conversation, action: 'collapse-sidebar' }
@@ -153,11 +197,29 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       if (!isCurrent()) return
       const source = initial.conversation
       const guide = previewTab(packageGuideId(projectId, sessionId))
+      const guideLayout = useWorkspaceTabs.getState().projects[projectId]
+      const guidePanelState = usePreviewWorkbenchStore.getState().panelState
+      const guidePreviewWidth = document
+        .getElementById('right-panel-resizable')
+        ?.getBoundingClientRect().width
       const onActivated = (): void => {
-        // A dirty preview can defer activation past a navigation change.
+        // A dirty preview can defer activation past a navigation or user resize.
+        const current = useWorkspaceTabs.getState().projects[projectId]
+        const currentPreviewWidth = document
+          .getElementById('right-panel-resizable')
+          ?.getBoundingClientRect().width
         if (
-          !stillSelected() ||
-          useWorkspaceTabs.getState().projects[projectId]?.conversation !== source
+          !shouldApplyFirstImportPreviewResize({
+            stillSelected: stillSelected(),
+            source: source.active!,
+            guide,
+            initialLayout: guideLayout!,
+            initialPanelState: guidePanelState,
+            initialPreviewWidth: guidePreviewWidth,
+            currentLayout: current,
+            currentPanelState: usePreviewWorkbenchStore.getState().panelState,
+            currentPreviewWidth
+          })
         )
           return
         useWorkspaceTabs.setState({

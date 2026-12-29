@@ -2524,7 +2524,7 @@ test('only the first package import adjusts the workspace split', async ({ app }
   await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
 })
 
-for (const decision of ['approve', 'cancel'] as const) {
+for (const decision of ['approve', 'cancel', 'approve-after-resize'] as const) {
   test(`sizes the first package guide only after accepting a deferred preview change (${decision})`, async ({
     app
   }, testInfo) => {
@@ -2555,8 +2555,18 @@ for (const decision of ['approve', 'cancel'] as const) {
     await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
     await expect.poll(width).toBeCloseTo(original, 0)
     const discard = confirm.getByRole('button', { name: 'Discard changes' })
+    let userWidth = original
+    if (decision === 'approve-after-resize') {
+      await page.locator('[aria-label="Resize right panel"]').evaluate((element) => {
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true })
+        )
+      })
+      await expect.poll(width).toBeGreaterThan(original + 1)
+      userWidth = await width()
+    }
     await page.screenshot({ path: testInfo.outputPath('before-approval.png'), scale: 'css' })
-    if (decision === 'approve') await discard.click()
+    if (decision !== 'cancel') await discard.click()
     else await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(confirm).toBeHidden()
     if (await dialog.isVisible())
@@ -2574,6 +2584,8 @@ for (const decision of ['approve', 'cancel'] as const) {
     await expect(right.getByRole('heading', { name: 'Field report' })).toBeVisible()
     if (decision === 'approve') {
       await expect.poll(width, { timeout: 5000 }).toBeCloseTo(available * 0.3 + 1, 1)
+    } else if (decision === 'approve-after-resize') {
+      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(userWidth, 0)
     } else {
       await expect.poll(width).toBeCloseTo(original, 0)
     }
