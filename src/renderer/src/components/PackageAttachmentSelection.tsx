@@ -2858,7 +2858,10 @@ export function PackageAttachmentSelection({
                     </SplitButtonGroup>
                     <SplitButtonContent align="end" className="max-w-72">
                       <DropdownMenuItem onSelect={() => introductionInput.current?.click()}>
-                        <FolderUp aria-hidden="true" />
+                        <FolderUp
+                          className="me-2 size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
                         {t('Upload introduction folder')}
                       </DropdownMenuItem>
                       {showTemplateMenu && (
@@ -2877,7 +2880,10 @@ export function PackageAttachmentSelection({
                             setDesigner('design')
                           }}
                         >
-                          <Sparkles className="me-2 size-4 text-primary" aria-hidden="true" />
+                          <Sparkles
+                            className="me-2 size-4 shrink-0 text-primary"
+                            aria-hidden="true"
+                          />
                           {t('Generate with AI')}
                         </DropdownMenuItem>
                       )}
