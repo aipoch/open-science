@@ -226,6 +226,7 @@ const createAnnotationPreviewItem = (annotation: Annotation): PreviewFileItem | 
           ? 'application/pdf'
           : undefined,
     source: uploadFileId ? 'upload' : literatureVersionId ? 'literature' : undefined,
+    checksum: annotation.kind === 'pdf' ? annotation.source.checksum : undefined,
     artifactId: artifactFileId,
     managedFileId,
     selectedVersionId: managedFileId ? versionId : undefined
@@ -298,6 +299,7 @@ const createBookmarkPreviewItem = (target: BookmarkRevealTarget): PreviewFileIte
     path: source.path,
     name: sourceName(source.path, source.name),
     mimeType: target.kind === 'pdf' ? 'application/pdf' : undefined,
+    checksum: target.kind === 'pdf' ? target.source.checksum : undefined,
     source: fileSource,
     artifactId:
       source.kind === 'artifact-version' ||

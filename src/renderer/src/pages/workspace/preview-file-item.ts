@@ -380,6 +380,7 @@ export const createPreviewFileItemFromPdfContext = (
     name: context.name,
     mimeType: context.mimeType,
     size: context.sizeBytes,
+    checksum: context.checksum,
     source: isArtifact ? undefined : isLiterature ? 'literature' : 'upload',
     artifactId: isArtifact ? context.sourceFileId : undefined,
     managedFileId: context.sourceFileId,
@@ -448,6 +449,7 @@ export const createPreviewFileItemFromMention = (
     source:
       part.source === 'upload' ? 'upload' : part.source === 'literature' ? 'literature' : undefined,
     artifactId,
-    managedFileId
+    managedFileId,
+    checksum: part.checksum
   })
 }

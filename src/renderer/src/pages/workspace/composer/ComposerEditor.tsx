@@ -901,7 +901,8 @@ export const ComposerEditor = ({
       path,
       source,
       mimeType: chip.getAttribute('data-mention-mime-type') ?? undefined,
-      versionId: chip.getAttribute('data-mention-version-id') ?? undefined
+      versionId: chip.getAttribute('data-mention-version-id') ?? undefined,
+      checksum: chip.getAttribute('data-mention-checksum') ?? undefined
     }
     if (onPreviewMentionArtifact && source !== 'literature') {
       onPreviewMentionArtifact(part)
