@@ -663,6 +663,129 @@ describe('spreadsheet chart fidelity', () => {
     expect(explicitUnit.textContent).toContain('1.25')
   })
 
+  it('parses and renders chart fonts, gridline styles, gap width, and legend layout', async () => {
+    const { bytes, workbook } = await createChartWorkbook()
+    const zip = await JSZip.loadAsync(bytes)
+    const chartXml = await zip.file('xl/charts/chart1.xml')!.async('text')
+    const styledChartXml = chartXml
+      .replace(
+        'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"',
+        'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+      )
+      .replace(
+        '<c:chart>',
+        '<c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1800" b="1"><a:latin typeface="Arial"/><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:defRPr></a:pPr><a:r><a:t>Styled title</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+      )
+      .replace(
+        '<c:barDir val="col"/>',
+        '<c:barDir val="col"/><c:gapWidth val="50"/><c:overlap val="50"/>'
+      )
+      .replace(
+        '<c:majorGridlines/>',
+        '<c:majorGridlines><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="ff0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c:majorGridlines>'
+      )
+      .replace(
+        '<c:valAx><c:axId val="2"/>',
+        '<c:valAx><c:axId val="2"/><c:majorGridlines><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="ff0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c:majorGridlines>'
+      )
+      .replace(
+        '<a:defRPr/>',
+        '<a:defRPr sz="1800" b="1"><a:latin typeface="Arial"/><a:solidFill><a:srgbClr val="112233"/></a:solidFill></a:defRPr>'
+      )
+      .replace(
+        '<c:legendPos val="r"/>',
+        '<c:legendPos val="t"/><c:overlay val="1"/><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" i="1"><a:latin typeface="Courier New"/></a:defRPr></a:pPr></a:p></c:txPr>'
+      )
+    zip.file('xl/charts/chart1.xml', styledChartXml)
+    const charts = await parseSpreadsheetCharts(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    const parsed = charts.Data?.[0]
+    expect(parsed?.legendPosition).toBe('top')
+    expect(parsed?.legendOverlay).toBe(true)
+    expect(parsed?.gapWidth).toBe(50)
+    expect(parsed?.overlap).toBe(50)
+    expect(parsed?.valueAxisMajorGridlines).toMatchObject({
+      visible: true,
+      color: '#ff0000',
+      width: 2,
+      dash: 'dash'
+    })
+    expect(parsed?.fonts?.title).toMatchObject({
+      fontFamily: 'Arial',
+      fontSize: 18,
+      bold: true,
+      color: '#112233'
+    })
+    expect(parsed?.fonts?.legend).toMatchObject({
+      fontFamily: 'Courier New',
+      fontSize: 9,
+      italic: true
+    })
+
+    const rendered = renderSpreadsheetChart(document, {
+      ...parsed!,
+      id: 'styled-chart',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0
+    })
+    const title = rendered.querySelector('text')
+    expect(title?.getAttribute('font-family')).toBe('Arial')
+    expect(title?.getAttribute('font-size')).toBe('18')
+    expect(title?.getAttribute('font-weight')).toBe('700')
+    expect(title?.getAttribute('fill')).toBe('#112233')
+    expect(rendered.querySelector('.excel-chart-major-gridline')?.getAttribute('stroke')).toBe(
+      '#ff0000'
+    )
+    expect(
+      rendered.querySelector('.excel-chart-major-gridline')?.getAttribute('stroke-dasharray')
+    ).toBe('8 4')
+    expect(rendered.querySelector('.excel-chart-legend-label')?.getAttribute('font-family')).toBe(
+      'Courier New'
+    )
+
+    const narrowGap = renderSpreadsheetChart(document, {
+      id: 'narrow-gap',
+      type: 'bar',
+      gapWidth: 50,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'A', categories: ['Only'], values: [4] },
+        { name: 'B', categories: ['Only'], values: [5] }
+      ]
+    })
+    const wideGap = renderSpreadsheetChart(document, {
+      id: 'wide-gap',
+      type: 'bar',
+      gapWidth: 200,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: 'A', categories: ['Only'], values: [4] },
+        { name: 'B', categories: ['Only'], values: [5] }
+      ]
+    })
+    const firstBarWidth = (chart: HTMLElement): number =>
+      Number(chart.querySelector('rect[rx="1"]')?.getAttribute('width'))
+    expect(firstBarWidth(narrowGap)).toBeGreaterThan(firstBarWidth(wideGap))
+  })
+
   it('renders pie legends by category and breaks a line at missing points', async () => {
     const pie = renderSpreadsheetChart(document, {
       id: 'pie',
