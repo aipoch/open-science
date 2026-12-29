@@ -1956,7 +1956,7 @@ index e9f2179..a6ce914 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..f9dccb4 100644
+index 7798a11..4e7a797 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -4,6 +4,7 @@ import { extremaPointIndexes, MAX_TRANSFERRED_LINE_CHART_POINTS } from '../../ch
@@ -2121,7 +2121,7 @@ index 7798a11..f9dccb4 100644
  export const relationshipId = (element) => {
      if (!element) {
          return '';
-@@ -219,39 +341,80 @@ const parseFormulaRange = (formula) => {
+@@ -219,39 +341,97 @@ const parseFormulaRange = (formula) => {
          }
      };
  };
@@ -2145,27 +2145,37 @@ index 7798a11..f9dccb4 100644
 +        return null;
      }
      const values = [];
++    const visibleIndexes = [];
 +    let hasVisibleCoordinate = false;
-+    let hasSourceCell = false;
++    let hasUsableValues = true;
++    let sourceIndex = 0;
      for (let row = range.start.row; row <= range.end.row; row += 1) {
          for (let col = range.start.col; col <= range.end.col; col += 1) {
 +            const hiddenRow = Boolean(worksheet['!rows']?.[row]?.hidden);
 +            const hiddenColumn = Boolean(worksheet['!cols']?.[col]?.hidden);
 +            if (plotVisibleOnly && (hiddenRow || hiddenColumn)) {
++                sourceIndex += 1;
 +                continue;
 +            }
 +            hasVisibleCoordinate = true;
++            visibleIndexes.push(sourceIndex);
++            sourceIndex += 1;
              const cell = getWorksheetCell(worksheet, row, col);
-+            if (cell !== undefined && cell !== null) {
-+                hasSourceCell = true;
-+            }
              const value = formatted && (cell === null || cell === void 0 ? void 0 : cell.w) !== undefined ? cell.w : cell === null || cell === void 0 ? void 0 : cell.v;
 -            values.push(value === undefined || value === null ? '' : `${value}`);
++            if (value === undefined || value === null || value === '') {
++                hasUsableValues = false;
++            }
 +            values.push(value === undefined || value === null ? '' : formatted ? `${value}` : value);
          }
      }
 -    return values;
-+    return { values, hasVisibleCoordinate, hasSourceCell };
++    return {
++        values,
++        visibleIndexes,
++        hasVisibleCoordinate,
++        hasUsableValues: hasVisibleCoordinate && hasUsableValues
++    };
  };
 -const parsePointValues = (element, workbook, formatted = true) => {
 +const parsePointValues = (element, workbook, formatted = true, plotVisibleOnly = false, date1904 = false) => {
@@ -2190,11 +2200,12 @@ index 7798a11..f9dccb4 100644
 +        if (resolvedFormulaValues !== null && plotVisibleOnly && !resolvedFormulaValues.hasVisibleCoordinate) {
 +            return [];
 +        }
-+        if (resolvedFormulaValues !== null && resolvedFormulaValues.hasSourceCell) {
++        if (resolvedFormulaValues !== null && resolvedFormulaValues.hasUsableValues) {
 +            return resolvedFormulaValues.values.map((value) => normalizePointValue(value, date1904));
 +        }
 +    }
 +    const preserveCachedText = Boolean(firstByLocal(element, 'strRef') || firstByLocal(element, 'strCache'));
++    const visibleIndexes = new Set(resolvedFormulaValues?.visibleIndexes || []);
 +    const points = elementsByLocal(element, 'pt').map((point) => {
 +        const rawValue = textContent(firstChildByLocal(point, 'v')) || textContent(firstByLocal(point, 'v'));
 +        const numericValue = Number(rawValue);
@@ -2204,12 +2215,18 @@ index 7798a11..f9dccb4 100644
 +                ? numericValue
 +                : rawValue, date1904)
 +        };
-+    }).filter((point) => Number.isInteger(point.index) && point.index >= 0);
-+    if (points.length) {
++    }).filter((point) => Number.isInteger(point.index)
++        && point.index >= 0
++        && (!plotVisibleOnly || !resolvedFormulaValues || visibleIndexes.has(point.index)));
++    const normalizedPoints = plotVisibleOnly && resolvedFormulaValues
++        ? points.map((point, index) => ({ ...point, index }))
++        : points;
++    if (normalizedPoints.length) {
 +        const pointCount = Number(firstChildByLocal(element, 'ptCount')?.getAttribute('val'));
-+        const length = Math.max(Number.isInteger(pointCount) && pointCount >= 0 ? pointCount : 0, ...points.map((point) => point.index + 1));
++        const cachePointCount = plotVisibleOnly && resolvedFormulaValues ? 0 : pointCount;
++        const length = Math.max(Number.isInteger(cachePointCount) && cachePointCount >= 0 ? cachePointCount : 0, ...normalizedPoints.map((point) => point.index + 1));
 +        const values = Array.from({ length }, () => '');
-+        points.forEach((point) => {
++        normalizedPoints.forEach((point) => {
 +            values[point.index] = point.value;
 +        });
 +        return values;
@@ -2218,7 +2235,7 @@ index 7798a11..f9dccb4 100644
  };
  const chartText = (element, workbook) => {
      if (!element) {
-@@ -267,16 +430,14 @@ const chartText = (element, workbook) => {
+@@ -267,16 +447,14 @@ const chartText = (element, workbook) => {
      }
      return textContent(firstByLocal(element, 'v'));
  };
@@ -2241,7 +2258,7 @@ index 7798a11..f9dccb4 100644
  };
  const parseSeriesLine = (series) => {
      var _a;
-@@ -302,8 +463,31 @@ const parseSeriesMarker = (series) => {
+@@ -302,8 +480,31 @@ const parseSeriesMarker = (series) => {
          size: Number.isFinite(sizeValue) && sizeValue > 0 ? sizeValue : undefined
      };
  };
@@ -2274,7 +2291,7 @@ index 7798a11..f9dccb4 100644
      const compactLineSeries = chartType === 'line'
          || chartType === 'area'
          || chartType === 'scatter'
-@@ -312,65 +496,161 @@ const parseSeries = (chartNode, workbook) => {
+@@ -312,65 +513,161 @@ const parseSeries = (chartNode, workbook) => {
          const tx = firstChildByLocal(series, 'tx');
          const category = firstChildByLocal(series, 'cat') || firstChildByLocal(series, 'xVal');
          const value = firstChildByLocal(series, 'val') || firstChildByLocal(series, 'yVal');
@@ -2467,7 +2484,7 @@ index 7798a11..f9dccb4 100644
      const [document, relationships] = await Promise.all([
          loadXml(zip, drawingPart),
          loadRelationships(zip, drawingPart)
-@@ -387,7 +667,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+@@ -387,7 +684,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
              return null;
          }
          const chartDocument = await loadXml(zip, chartRelationship.target);
@@ -2476,7 +2493,7 @@ index 7798a11..f9dccb4 100644
          if (!chart || !chart.series.length || chart.series.every((series) => !series.values.length)) {
              return null;
          }
-@@ -426,6 +706,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -426,6 +723,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
      if (!workbookDocument) {
          return result;
      }
@@ -2488,7 +2505,7 @@ index 7798a11..f9dccb4 100644
      for (const sheet of elementsByLocal(workbookDocument.documentElement, 'sheet')) {
          const name = sheet.getAttribute('name') || '';
          const worksheetRelationship = relationById(workbookRelationships, relationshipId(sheet));
-@@ -441,7 +726,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -441,7 +743,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
          const drawingParts = Array.from(new Set(worksheetRelationships
              .filter((relationship) => relationship.type.endsWith(DRAWING_RELATIONSHIP_SUFFIX))
              .map((relationship) => relationship.target)));

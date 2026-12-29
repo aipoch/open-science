@@ -550,7 +550,7 @@ describe('spreadsheet chart fidelity', () => {
       }
     }
     const visibleBlankCharts = await parseSpreadsheetCharts(bytes, visibleBlankWorkbook as never)
-    expect(visibleBlankCharts.Data?.[0]?.series[0]?.values).toEqual([Number.NaN, Number.NaN])
+    expect(visibleBlankCharts.Data?.[0]?.series[0]?.values).toEqual([1, 3])
 
     const dualAxisZip = await JSZip.loadAsync(bytes)
     dualAxisZip.file('xl/charts/chart1.xml', chartPart('dual'))
