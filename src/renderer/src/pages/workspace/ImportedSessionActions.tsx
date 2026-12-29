@@ -37,6 +37,14 @@ export function ImportedSessionControls({ session }: { session: ChatSession }): 
     usePackageOperationStore.setState({ pendingGuide: undefined })
     if (group) guide.open()
   }, [guide, group, loading, error, session.projectId, session.id])
+  useEffect(() => {
+    if (!guide || guide.projectId !== session.projectId || guide.sessionId !== session.id) return
+    return () => {
+      if (usePackageOperationStore.getState().pendingGuide !== guide) return
+      guide.cancel()
+      usePackageOperationStore.setState({ pendingGuide: undefined })
+    }
+  }, [guide, session.projectId, session.id])
   if (loading) {
     return (
       <span role="status" className="py-1 text-xs text-muted-foreground">

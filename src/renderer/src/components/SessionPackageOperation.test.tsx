@@ -2933,6 +2933,28 @@ it.each([
   }
 )
 
+it('clears the first import collapse request when the guide owner unmounts', async () => {
+  const list = prepareImport()
+  const attachments = Promise.withResolvers<PackageAttachmentGroup[]>()
+  list.mockReturnValue(attachments.promise)
+  useSessionStore.setState({ sessions: [importedSession] })
+  const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
+  usePackageOperationStore.setState({ operation: receipt, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Open imported Session').click())
+  await act(async () => navigate.mock.calls[0][3]!())
+  await act(async () => root.render(<ImportedSessionControls session={importedSession} />))
+
+  expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
+  expect(usePackageOperationStore.getState().pendingGuide).toBeDefined()
+
+  await act(async () => root.render(<SessionPackageOperation />))
+
+  expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+  expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
+  await act(async () => attachments.resolve([]))
+})
+
 it('opens a fork without scheduling an imported guide', async () => {
   prepareImport()
   const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)

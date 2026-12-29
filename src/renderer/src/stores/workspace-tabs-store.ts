@@ -167,6 +167,7 @@ type Store = {
   panelRequest?: {
     projectId: string
     tab: WorkspaceTab
+    revision: number
     action: 'collapse-sidebar' | 'narrow-preview'
   }
   projects: Record<string, WorkspaceTabs>

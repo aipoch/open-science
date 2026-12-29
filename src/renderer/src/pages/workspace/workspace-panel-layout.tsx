@@ -14,6 +14,7 @@ import {
   type WorkspaceTabs,
   type WorkspacePane
 } from '@/stores/workspace-tabs-store'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -419,10 +420,12 @@ const useWorkspacePanelLayout = (
   const previewToggleRef = useRef<HTMLButtonElement | null>(null)
   const isMobile = useMediaQuery('(max-width: 767px)')
   const request = useWorkspaceTabs((state) => state.panelRequest)
+  const currentNavigationRevision = useNavigationStore((state) => state.explicitNavigationRevision)
   const collapseSidebar =
     !isMobile &&
     request?.action === 'collapse-sidebar' &&
     request.projectId === projectId &&
+    request.revision === currentNavigationRevision &&
     request.tab === tabs.conversation.active
   // A newly mounted workspace must not rely on an animation that StrictMode can cancel.
   const [sidebarState, setSidebarState] = useState<ResizablePanelState>(
@@ -544,6 +547,10 @@ const useWorkspacePanelLayout = (
       return
     }
     if (projectId !== request.projectId) return
+    if (request.revision !== currentNavigationRevision) {
+      useWorkspaceTabs.setState({ panelRequest: undefined })
+      return
+    }
     if (request.action === 'collapse-sidebar') {
       if (tabs.conversation.active !== request.tab) return
       useWorkspaceTabs.setState({ panelRequest: undefined })
@@ -563,6 +570,7 @@ const useWorkspacePanelLayout = (
     request,
     projectId,
     isMobile,
+    currentNavigationRevision,
     tabs.conversation.active,
     tabs.preview.active,
     previewPort.state

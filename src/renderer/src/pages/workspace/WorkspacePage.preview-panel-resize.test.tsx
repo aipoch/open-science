@@ -593,7 +593,7 @@ describe('WorkspacePage preview panel resize sync', () => {
     const tab = sessionTab('imported')
     openWorkspaceTab('new-project', tab, 'conversation')
     useWorkspaceTabs.setState({
-      panelRequest: { projectId: 'new-project', tab, action: 'collapse-sidebar' }
+      panelRequest: { projectId: 'new-project', tab, revision: 0, action: 'collapse-sidebar' }
     })
     root = createRoot(container)
     await act(async () => {
@@ -617,13 +617,14 @@ describe('WorkspacePage preview panel resize sync', () => {
     const tab = sessionTab('session-1')
     useWorkspaceTabs.setState({
       projects: { 'project-1': emptyWorkspaceTabs },
-      panelRequest: { projectId: 'project-1', tab, action: 'collapse-sidebar' }
+      panelRequest: { projectId: 'project-1', tab, revision: 0, action: 'collapse-sidebar' }
     })
     await renderPage(false)
 
     expect(useWorkspaceTabs.getState().panelRequest).toEqual({
       projectId: 'project-1',
       tab,
+      revision: 0,
       action: 'collapse-sidebar'
     })
 
@@ -638,11 +639,35 @@ describe('WorkspacePage preview panel resize sync', () => {
     )
   })
 
+  it('discards a collapse request from an abandoned navigation revision', async () => {
+    useNavigationStore.setState({
+      view: 'workspace',
+      activeProjectId: 'project-1',
+      explicitNavigationRevision: 2
+    })
+    const tab = sessionTab('session-1')
+    openWorkspaceTab('project-1', tab, 'conversation')
+    const request = {
+      projectId: 'project-1',
+      tab,
+      action: 'collapse-sidebar' as const,
+      revision: 1
+    }
+    useWorkspaceTabs.setState({ panelRequest: request })
+
+    await renderPage(false)
+
+    expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+    expect(motionHarness.animate).not.toHaveBeenCalled()
+    expect(workspacePageHarness.sidebarPanelDefaultSize).toBe('16%')
+  })
+
   it('does not consume a panel request for another project', async () => {
     selectSession('session-1', 'project-1')
     const request = {
       projectId: 'project-2',
       tab: sessionTab('session-2'),
+      revision: 0,
       action: 'collapse-sidebar' as const
     }
     useWorkspaceTabs.setState({ panelRequest: request })

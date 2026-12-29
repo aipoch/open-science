@@ -168,8 +168,23 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       initial?.conversation.active === conversation && shouldAdjustFirstImportLayout(sessionId)
     if (firstImport) {
       useWorkspaceTabs.setState({
-        panelRequest: { projectId, tab: conversation, action: 'collapse-sidebar' }
+        panelRequest: {
+          projectId,
+          tab: conversation,
+          revision,
+          action: 'collapse-sidebar'
+        }
       })
+    }
+    const cancel = (): void => {
+      const request = useWorkspaceTabs.getState().panelRequest
+      if (
+        request?.projectId === projectId &&
+        request.tab === conversation &&
+        request.revision === revision &&
+        request.action === 'collapse-sidebar'
+      )
+        useWorkspaceTabs.setState({ panelRequest: undefined })
     }
     const stillSelected = (): boolean => {
       const navigation = useNavigationStore.getState()
@@ -223,7 +238,7 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
         )
           return
         useWorkspaceTabs.setState({
-          panelRequest: { projectId, tab: guide, action: 'narrow-preview' }
+          panelRequest: { projectId, tab: guide, revision, action: 'narrow-preview' }
         })
       }
       let consumed = false
@@ -246,7 +261,9 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       }
       openPackageGuide(projectId, sessionId, onReady, firstImport ? onActivated : undefined)
     }
-    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, isCurrent, open } })
+    usePackageOperationStore.setState({
+      pendingGuide: { projectId, sessionId, isCurrent, open, cancel }
+    })
   })
 }
 

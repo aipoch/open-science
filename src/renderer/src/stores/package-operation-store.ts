@@ -178,6 +178,7 @@ export const usePackageOperationStore = create<{
     sessionId: string
     isCurrent: () => boolean
     open: () => void
+    cancel: () => void
   }
   browserReceipt?: BrowserPackageTransfer
   errorKind?: 'fork'
