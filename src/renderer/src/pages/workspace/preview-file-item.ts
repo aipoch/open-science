@@ -198,6 +198,7 @@ export const refreshPreviewFileItemFromProjectFile = (
     mimeType: file.mimeType,
     source: file.source === 'upload' ? 'upload' : undefined,
     size: file.size,
+    checksum: file.checksum,
     mtimeMs: file.mtimeMs,
     artifactId: file.source === 'artifact' ? file.sourceFileId : undefined,
     managedFileId: file.sourceFileId,
@@ -273,6 +274,7 @@ export const createPreviewFileItemForArtifactVersion = ({
   title: version.name,
   mimeType: version.mimeType,
   size: version.size,
+  checksum: version.checksum,
   mtimeMs: version.mtimeMs
 })
 
@@ -309,7 +311,8 @@ export const createPreviewFileItemForManagedVersion = ({
   name: version.displayName,
   title: version.displayName,
   mimeType: version.contentType ?? undefined,
-  size: version.sizeBytes
+  size: version.sizeBytes,
+  checksum: version.checksum
 })
 
 // An omitted selection opens the newest finalized Version. An explicit selection is immutable
