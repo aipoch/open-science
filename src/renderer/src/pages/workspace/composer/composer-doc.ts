@@ -507,7 +507,6 @@ const artifactNodeFromEl = (el: HTMLElement): ComposerArtifactNode | null => {
     return null
   const sourceFileId = el.getAttribute('data-mention-source-file-id') ?? undefined
   const versionId = el.getAttribute('data-mention-version-id') ?? undefined
-  const checksum = el.getAttribute('data-mention-checksum') ?? undefined
   return {
     type: 'artifact',
     id,
@@ -516,8 +515,7 @@ const artifactNodeFromEl = (el: HTMLElement): ComposerArtifactNode | null => {
     path,
     source,
     mimeType,
-    versionId,
-    checksum
+    versionId
   }
 }
 
@@ -734,9 +732,6 @@ export const createArtifactChip = (node: ComposerArtifactNode): HTMLSpanElement 
   if (node.mimeType) span.setAttribute('data-mention-mime-type', node.mimeType)
   if (!linkedFolder && node.versionId) {
     span.setAttribute('data-mention-version-id', node.versionId)
-  }
-  if (!linkedFolder && node.checksum) {
-    span.setAttribute('data-mention-checksum', node.checksum)
   }
   // Green mention pill for uploads/artifacts; dark gray for linked-folder paths. Both stay
   // distinct from the blue skill chip. All mention chips open the preview panel on click, so

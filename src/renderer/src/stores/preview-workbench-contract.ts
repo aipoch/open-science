@@ -57,7 +57,6 @@ export type PreviewFileItem = PreviewItemBase & {
   attachmentResource?: PersistedPreviewFileItem['attachmentResource']
   mimeType?: string
   size?: number
-  checksum?: string
   mtimeMs?: number
   artifactId?: string
   managedFileId?: string

@@ -46,7 +46,6 @@ export const createPreviewFileItem = ({
   mimeType,
   source,
   size,
-  checksum,
   mtimeMs,
   artifactId,
   managedFileId,
@@ -62,7 +61,6 @@ export const createPreviewFileItem = ({
   mimeType?: string
   source?: PreviewFileSource
   size?: number
-  checksum?: string
   mtimeMs?: number
   artifactId?: string
   managedFileId?: string
@@ -85,7 +83,6 @@ export const createPreviewFileItem = ({
   if (source) item.source = source
   if (mimeType) item.mimeType = mimeType
   if (typeof size === 'number') item.size = size
-  if (checksum) item.checksum = checksum
   if (typeof mtimeMs === 'number') item.mtimeMs = mtimeMs
   if (artifactId) item.artifactId = artifactId
   if (managedFileId) item.managedFileId = managedFileId
@@ -198,7 +195,6 @@ export const refreshPreviewFileItemFromProjectFile = (
     mimeType: file.mimeType,
     source: file.source === 'upload' ? 'upload' : undefined,
     size: file.size,
-    checksum: file.checksum,
     mtimeMs: file.mtimeMs,
     artifactId: file.source === 'artifact' ? file.sourceFileId : undefined,
     managedFileId: file.sourceFileId,
@@ -235,9 +231,6 @@ export const createPreviewFileItemFromArtifact = (
     name: artifactName,
     mimeType: artifact.mimeType,
     size: artifact.size,
-    checksum:
-      (artifact as { checksum?: string; sha256?: string }).checksum ??
-      (artifact as { checksum?: string; sha256?: string }).sha256,
     mtimeMs: artifact.mtimeMs,
     artifactId: artifact.artifactId,
     managedFileId: artifact.artifactId,
@@ -274,7 +267,6 @@ export const createPreviewFileItemForArtifactVersion = ({
   title: version.name,
   mimeType: version.mimeType,
   size: version.size,
-  checksum: version.checksum,
   mtimeMs: version.mtimeMs
 })
 
@@ -311,8 +303,7 @@ export const createPreviewFileItemForManagedVersion = ({
   name: version.displayName,
   title: version.displayName,
   mimeType: version.contentType ?? undefined,
-  size: version.sizeBytes,
-  checksum: version.checksum
+  size: version.sizeBytes
 })
 
 // An omitted selection opens the newest finalized Version. An explicit selection is immutable
@@ -350,7 +341,6 @@ export const createPreviewFileItemFromUpload = (
     name: attachmentName,
     mimeType: attachment.mimeType,
     size: attachment.size,
-    checksum: attachment.sha256 ?? attachment.checksum,
     selectedVersionId: attachment.taskInput ? attachment.versionId : undefined,
     versionNumber: attachment.versionNumber
   })
@@ -380,7 +370,6 @@ export const createPreviewFileItemFromPdfContext = (
     name: context.name,
     mimeType: context.mimeType,
     size: context.sizeBytes,
-    checksum: context.checksum,
     source: isArtifact ? undefined : isLiterature ? 'literature' : 'upload',
     artifactId: isArtifact ? context.sourceFileId : undefined,
     managedFileId: context.sourceFileId,
@@ -449,7 +438,6 @@ export const createPreviewFileItemFromMention = (
     source:
       part.source === 'upload' ? 'upload' : part.source === 'literature' ? 'literature' : undefined,
     artifactId,
-    managedFileId,
-    checksum: part.checksum
+    managedFileId
   })
 }

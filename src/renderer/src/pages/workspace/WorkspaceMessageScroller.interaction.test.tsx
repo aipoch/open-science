@@ -3165,7 +3165,6 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
       format: 'image',
       mimeType: 'image/png',
       size: 48128,
-      checksum: 'a'.repeat(64),
       mtimeMs: 1710000000100,
       artifactId: 'artifact-lineage-1',
       managedFileId: 'artifact-lineage-1',

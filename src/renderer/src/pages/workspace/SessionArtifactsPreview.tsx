@@ -105,7 +105,6 @@ const SessionArtifactsPreview = ({
       mimeType: file.mimeType,
       source: file.source === 'upload' ? 'upload' : undefined,
       size: file.size,
-      checksum: file.checksum,
       mtimeMs: file.mtimeMs,
       artifactId: file.source === 'artifact' ? file.sourceFileId : undefined,
       managedFileId: file.sourceFileId,

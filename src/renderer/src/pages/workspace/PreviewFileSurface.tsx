@@ -19,7 +19,6 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
-  FileWarning,
   GitBranch,
   Link2,
   Link2Off,
@@ -103,7 +102,7 @@ import {
   PackageAttachmentPreviewStatus
 } from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { PreviewFallbackCard, PreviewLoadingContent } from './previews/PreviewFallback'
+import { PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
 import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
 import { getFileExtension, isLocalFilmPreview } from './preview-support'
@@ -169,11 +168,6 @@ type PreviewFileSurfaceHandle = {
 }
 
 const previewHeaderActionClassName = 'text-text-000 hover:text-text-000'
-
-const managedContentUnavailable = (code?: string): boolean =>
-  code === 'CONTENT_INTEGRITY_FAILED' || code === 'INTEGRITY_FAILED'
-
-const previewFilename = (value: string): string => value.split(/[\\/]/u).at(-1) ?? value
 
 const managedSaveErrorMessage = (code: ManagedFileVersionErrorCode, t: TFunction): string => {
   switch (code) {
@@ -927,25 +921,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       navigationInspect: managedNavigationInspect,
       controlsInspect: managedControlsInspect
     } = managedWorkflow
-    // Some entry points only carry the immutable Version id. Use the inspected Version checksum
-    // once available so package omission detection remains consistent across all preview routes.
-    const resolvedPreviewChecksum =
-      previewItem.checksum ??
-      managedNavigationInspect?.selectedVersion?.checksum ??
-      managedNavigationInspect?.versions.find(
-        (version) => version.id === managedNavigationInspect.selectedVersionId
-      )?.checksum
-    const excludedByPackage = useSessionStore((state) => {
-      const session = state.sessions.find((candidate) => candidate.id === previewItem.sessionId)
-      return Boolean(
-        session?.packageOrigin?.excludedFiles?.some(
-          (file) =>
-            previewFilename(file.filename) === previewItem.name &&
-            Boolean(resolvedPreviewChecksum && file.checksum) &&
-            resolvedPreviewChecksum === file.checksum
-        )
-      )
-    })
     // Remount resource-owning renderers when the confirmed selection advances. Historical
     // selections keep their lease, and pending inspections retain the last confirmed content.
     const previewContentKey = JSON.stringify([
@@ -2186,7 +2161,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 }
               />
               {!provenanceFocused &&
-              !excludedByPackage &&
               !managedWorkflow.inspectLoading &&
               managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
@@ -2444,9 +2418,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                           onRedoAnnotation={onRedoAnnotation}
                           onAnnotationError={onAnnotationError}
                           onRetry={retryManagedPreview}
-                          suppressFailure={managedContentUnavailable(
-                            managedWorkflow.inspectError?.code
-                          )}
                           onPdfReadingPositionChange={reportPdfReadingPosition}
                           pdfProseRegions={pdfProseRegions}
                           pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
@@ -2500,15 +2471,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       preview={attachmentPreview.preview}
                       retry={attachmentPreview.retry}
                     />
-                  ) : excludedByPackage ? (
-                    <PreviewFallbackCard
-                      icon={FileWarning}
-                      name={previewItem.name}
-                      title={t('Preview unavailable')}
-                      message={t(
-                        'To access this file’s contents, export a new session package with the file included.'
-                      )}
-                    />
                   ) : renderContent ? (
                     <PptxDraftFrame
                       item={previewItem}
@@ -2539,9 +2501,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                         onRedoAnnotation={onRedoAnnotation}
                         onAnnotationError={onAnnotationError}
                         onRetry={retryManagedPreview}
-                        suppressFailure={managedContentUnavailable(
-                          managedWorkflow.inspectError?.code
-                        )}
                         onPdfReadingPositionChange={reportPdfReadingPosition}
                         pdfProseRegions={pdfProseRegions}
                         pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}

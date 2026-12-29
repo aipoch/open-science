@@ -2156,12 +2156,7 @@ export class SessionPackageService {
       ).values()
     ]
       .filter((file) => excludedKeys.has(file.storageKey))
-      .map(({ storageKey, filename, sizeBytes, checksum }) => ({
-        storageKey,
-        filename,
-        sizeBytes,
-        ...(checksum ? { checksum } : {})
-      }))
+      .map(({ storageKey, filename, sizeBytes }) => ({ storageKey, filename, sizeBytes }))
     if (excludedKeys.size !== excludedFiles.length)
       throw new Error('Invalid package content selection.')
     validateExcludedFiles(records, excludedFiles)
