@@ -12,13 +12,18 @@ const state = vi.hoisted(() => ({
   generate: vi.fn(),
   env: { allowRemoteModels: true, allowLocalModels: false }
 }))
-vi.mock('./runtime.js', () => ({ prepareNarrationRuntime: state.prepare }))
+vi.mock('./runtime.js', () => ({
+  prepareNarrationRuntime: state.prepare,
+  isMultilingualCdnEnabled: () => false
+}))
 vi.mock('node:fs/promises', () => ({ readFile: state.read }))
 vi.mock('./kokoro-duration.js', () => ({
   createKokoroDurationModel: state.graph,
   KOKORO_DURATION_OUTPUT: 'duration'
 }))
 
+import { normalizeKokoroText } from './kokoro-frontend.js'
+import { gzipSync } from 'node:zlib'
 import { createKokoroNarrator } from './kokoro.js'
 
 beforeEach(() => {
@@ -52,6 +57,13 @@ beforeEach(() => {
       }
     },
     '@huggingface/transformers': {
+      Tensor: class {
+        constructor(
+          readonly type: string,
+          readonly data: Float32Array,
+          readonly dims: number[]
+        ) {}
+      },
       env: state.env,
       AutoTokenizer: { from_pretrained: state.tokenizer },
       StyleTextToSpeech2Model: { from_pretrained: state.weights }
@@ -71,6 +83,72 @@ beforeEach(() => {
 })
 
 describe('Kokoro duration adapter', () => {
+  it.each([
+    ['jf_alpha', 'ja', '研究', '研究\t1\t1\t0\tケンキュウ', 'keɴkʲuː'],
+    ['ff_siwis', 'fr', 'Bonjour', 'bonjour\tbɔ̃ʒˈuʁ', 'bɔ̃ʒˈuʁ'],
+    ['ef_dora', 'es', 'Hola', '', 'ˈola']
+  ] as const)(
+    'feeds %s phonemes and style to ONNX instead of English generate()',
+    async (voice, language, text, dict, phones) => {
+      const styles = Buffer.alloc(522240)
+      styles.writeFloatLE(0.75, phones.length * 256 * 4)
+      state.read.mockImplementation(async (path: string) =>
+        path.endsWith('.bin') ? styles : gzipSync(dict)
+      )
+      const infer = vi.fn(async () => ({ waveform: { data: Float32Array.of(0.5) } }))
+      const tok = vi.fn((s: string) => ({
+        input_ids: { data: BigInt64Array.from([0n, ...Array(s.length).fill(1n), 0n]) }
+      }))
+      state.weights.mockResolvedValueOnce(infer)
+      state.tokenizer.mockResolvedValueOnce(tok)
+      const narrator = await createKokoroNarrator('models', 'runtime', 1, false, 1, voice)
+      expect(state.prepare).toHaveBeenCalledWith('models', 'runtime', language)
+      expect(narrator.identity).toContain(voice)
+      expect(await narrator.synthesize(text)).toMatchObject({
+        sampleRate: 24000,
+        samples: Float32Array.of(0.5)
+      })
+      expect(tok).toHaveBeenCalledWith(phones, { truncation: false })
+      expect(infer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          style: expect.objectContaining({
+            data: expect.objectContaining({ 0: 0.75 }),
+            dims: [1, 256]
+          })
+        })
+      )
+      expect(state.generate).not.toHaveBeenCalled()
+      if (language === 'ja') {
+        await expect(narrator.synthesize('不认识')).rejects.toThrow('Unsupported')
+        const long = await narrator.synthesize(Array(130).fill(text).join(' '))
+        expect(long.samples.length).toBeGreaterThan(1)
+        expect(
+          tok.mock.calls
+            .slice(1)
+            .map(([s]) => s)
+            .join(' ')
+        ).toBe(Array(130).fill(phones).join(' '))
+        expect(tok.mock.calls.every(([s]) => s.length <= 510)).toBe(true)
+      }
+    }
+  )
+  it('preserves comparison directions, fractional zeros, signs and percentages', () => {
+    expect(normalizeKokoroText('12,5 %', 'es').trim()).toBe('doce coma cinco por ciento')
+    expect(normalizeKokoroText('24', 'fr').trim()).toBe('vingt quatre')
+  })
+  it('distinguishes ranges, scientific notation, sentence commas and negative values', () => {
+    expect(normalizeKokoroText('20–25、−3.2 × 10^-4', 'ja').replace(/\s/g, '')).toBe(
+      'ニジュウカラニジュウゴ、マイナスサンテンニカケルジュウノマイナスヨンジョウ'
+    )
+    expect(normalizeKokoroText('1，234', 'ja').trim()).toContain(',')
+    expect(normalizeKokoroText('300', 'ja').trim()).toBe('サンビャク')
+  })
+  it('rejects a foreign script before the English library spells out character names', async () => {
+    const narrator = await createKokoroNarrator('models', 'runtime')
+    await expect(narrator.synthesize('你好')).rejects.toThrow('Unsupported')
+    expect(state.generate).not.toHaveBeenCalled()
+  })
+
   it('drains native initialization before reporting a tokenizer failure', async () => {
     let finish!: (value: string) => void
     state.weights.mockReturnValueOnce(
@@ -148,4 +226,14 @@ describe('Kokoro duration adapter', () => {
     const second = await createKokoroNarrator('models', 'runtime')
     await expect(second.measureDuration!('Heat')).rejects.toThrow('session failed')
   })
+})
+
+it('separates Japanese decimal values from the next observation and preserves scientific powers', () => {
+  const ja = (s: string): string => normalizeKokoroText(s, 'ja').replace(/\s/g, '')
+  expect(ja('0.032,123人')).toBe('ゼロテンゼロサンニ,ヒャクニジュウサン人')
+  expect(ja('0.032,123人')).not.toEqual(ja('0.032123人'))
+  expect(ja('1,234.56')).toEqual(ja('1234.56'))
+  expect(ja('5×10⁻³')).toEqual(ja('5×10^-3'))
+  expect(ja('5×10³')).toEqual(ja('5×10^3'))
+  expect(ja('−.05')).toEqual(ja('−0.05'))
 })
