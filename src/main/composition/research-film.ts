@@ -22,7 +22,7 @@ import {
   ResearchFilmDraftError,
   ResearchFilmIncompleteError,
   type ResearchVideoSessionSource,
-  RESEARCH_NARRATION_MODELS,
+  ENGLISH_NARRATION_MODELS,
   RESEARCH_VIDEO_SCREENPLAY_PROMPT,
   FILM_SCRIPT_REVIEW_PROMPT,
   RESEARCH_VIDEO_ANIMATION_PROMPT,
@@ -149,7 +149,7 @@ export async function composeResearchFilm({
   const researchNarrationModels = createLocalModelOwner({
     namespace: 'research-narration',
     requireRecommendedRevision: true,
-    revisions: RESEARCH_NARRATION_MODELS
+    revisions: ENGLISH_NARRATION_MODELS
   })
   await modules.add({ researchNarrationModels }, ({ researchNarrationModels: owner }) => ({
     name: 'research-narration-models',

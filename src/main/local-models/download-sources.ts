@@ -62,6 +62,6 @@ export const localModelDownloadSources = (
   asset: LocalModelRevision['assets'][number],
   namespace?: string
 ): readonly string[] =>
-  namespace === 'research-narration'
-    ? [researchNarrationMirrorUrl(asset) ?? researchNarrationCdnUrl(asset), asset.url]
+  namespace === 'kokoro-zh-quantized' || namespace === 'research-narration'
+    ? [...new Set([researchNarrationMirrorUrl(asset) ?? researchNarrationCdnUrl(asset), asset.url])]
     : [asset.url, ...(alternatives[asset.url] ?? [])]

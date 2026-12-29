@@ -1269,33 +1269,36 @@ describe('local model lifecycle', () => {
     await owner.close()
   })
 
-  it('repairs a truncated speech receipt offline and preserves a future speech receipt', async () => {
-    const root = await prepare()
-    const options = {
-      dataRoot: () => root,
-      revisions: [revision('v1')],
-      namespace: 'speech-recognition',
-      download: installFile
+  it.each(['speech-recognition', 'research-narration', 'kokoro-zh-quantized'])(
+    'repairs a truncated %s receipt offline and preserves a future speech receipt',
+    async (namespace) => {
+      const root = await prepare()
+      const options = {
+        dataRoot: () => root,
+        revisions: [revision('v1')],
+        namespace,
+        download: installFile
+      }
+      const owner = createLocalModelOwner(options)
+      await owner.installForUse(new AbortController().signal)
+      await owner.close()
+      const path = join(root, 'models', options.namespace, 'active.json')
+      await writeFile(path, '{')
+      const repair = createLocalModelOwner(options)
+      installFile.mockClear()
+      expect((await repair.getSnapshot()).error).toBe('integrity')
+      expect((await repair.installForUse(new AbortController().signal)).availability).toBe('ready')
+      expect(JSON.parse(await readFile(path, 'utf8')).revision).toBe('v1')
+      expect(installFile).not.toHaveBeenCalled()
+      const future = '{"schemaVersion":2,"revision":"future"}'
+      await writeFile(path, future)
+      await repair.remove()
+      expect((await repair.getSnapshot()).error).toBe('incompatible')
+      await repair.install()
+      expect(await readFile(path, 'utf8')).toBe(future)
+      await repair.close()
     }
-    const owner = createLocalModelOwner(options)
-    await owner.installForUse(new AbortController().signal)
-    await owner.close()
-    const path = join(root, 'models', options.namespace, 'active.json')
-    await writeFile(path, '{')
-    const repair = createLocalModelOwner(options)
-    installFile.mockClear()
-    expect((await repair.getSnapshot()).error).toBe('integrity')
-    expect((await repair.installForUse(new AbortController().signal)).availability).toBe('ready')
-    expect(JSON.parse(await readFile(path, 'utf8')).revision).toBe('v1')
-    expect(installFile).not.toHaveBeenCalled()
-    const future = '{"schemaVersion":2,"revision":"future"}'
-    await writeFile(path, future)
-    await repair.remove()
-    expect((await repair.getSnapshot()).error).toBe('incompatible')
-    await repair.install()
-    expect(await readFile(path, 'utf8')).toBe(future)
-    await repair.close()
-  })
+  )
 
   it('does not classify a downloader SyntaxError as a receipt storage failure', async () => {
     const root = await prepare()
@@ -1674,4 +1677,187 @@ it('routes the narration bundle through the CDN and reuses the installed bundle'
   await waitForIdle(owner)
   expect(net.fetch).toHaveBeenCalledTimes(fixture.assets.length)
   await owner.close()
+})
+
+it('keeps verified same-platform v2 English usable until a complete v3 upgrade', async () => {
+  const root = await prepare()
+  const old = revision('kokoro-node-v2-darwin-arm64')
+  const next = {
+    revision: 'kokoro-node-v3-darwin-arm64',
+    assets: [...old.assets, { ...revision('voice', updated).assets[0], file: 'voice.bin' }]
+  }
+  const options = {
+    namespace: 'research-narration',
+    dataRoot: () => root,
+    requireRecommendedRevision: true
+  }
+  const legacy = createLocalModelOwner({ ...options, revisions: [old], download: installFile })
+  await legacy.install()
+  await waitForIdle(legacy)
+  await legacy.close()
+  const download = vi
+    .fn(async (_url: string, path: string) => {
+      await writeFile(path, updated)
+      return path
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+  const owner = createLocalModelOwner({ ...options, revisions: [next, old], download })
+  await owner.install()
+  await waitForIdle(owner)
+  expect(await owner.getSnapshot()).toMatchObject({
+    installedRevision: old.revision,
+    updateAvailable: true,
+    availability: 'ready'
+  })
+  const lease = await owner.acquireUse()
+  expect(lease.revision).toBe(old.revision)
+  lease.release()
+  await owner.install()
+  await waitForIdle(owner)
+  expect(await owner.getSnapshot()).toMatchObject({
+    installedRevision: next.revision,
+    updateAvailable: false
+  })
+  expect(download).toHaveBeenCalledTimes(2)
+  expect(download.mock.calls.every(([url]) => url.includes('/voice/'))).toBe(true)
+  await owner.close()
+})
+
+it('pins Mandarin weights to verified CDN bytes and permits only matching upstream assets', async () => {
+  const { mandarinRevisions } = await import('@aipoch/research-film')
+  const { localModelDownloadSources, researchNarrationMirrorUrl } =
+    await import('./download-sources')
+  const { researchNarrationCdnUrl } = await import('./download-sources')
+  const rev = mandarinRevisions(researchNarrationCdnUrl)[0]
+  expect(rev.revision).toMatch(/zh-v11-uint8/)
+  const names = rev.assets.map((a) => a.file)
+  expect(names).toEqual(
+    expect.arrayContaining([
+      'model_zh_uint8.onnx',
+      'tokenizer.json',
+      'zm_009.bin',
+      'segment.bin.gz',
+      'pronunciation.bin.gz',
+      'en.bin.gz'
+    ])
+  )
+  expect(names).not.toContain('model_quantized.onnx')
+  expect(new Set(names).size).toBe(names.length)
+  for (const asset of rev.assets) {
+    const sources = localModelDownloadSources(asset, 'kokoro-zh-quantized')
+    expect(sources[0]).toBe(
+      researchNarrationMirrorUrl(asset) ??
+        `https://statics.aipoch.com/open-science/research-narration/${asset.sha256}/${asset.file}`
+    )
+    if (asset.file.endsWith('.onnx') || asset.file.endsWith('.gz')) expect(sources).toHaveLength(1)
+    if (asset.file === 'zm_009.bin') expect(sources[1]).toMatch(/^https:\/\/huggingface.co\//)
+  }
+})
+
+it.each(['research-narration', 'kokoro-zh-quantized'])(
+  'reuses only verified ONNX files from %s without sharing removal or corruption',
+  async (namespace) => {
+    const root = await prepare()
+    const first = revision('v1').assets[0]
+    const runtime = { ...first, file: 'runtime-onnxruntime-common.js' }
+    const pack = { revision: 'sample', assets: [runtime, first] }
+    const common = {
+      revisions: [pack],
+      reuseNarrationRuntime: [pack],
+      dataRoot: () => root,
+      download: installFile
+    }
+    const a = createLocalModelOwner({ ...common, namespace })
+    const b = createLocalModelOwner({
+      ...common,
+      namespace: namespace === 'research-narration' ? 'kokoro-zh-quantized' : 'research-narration'
+    })
+    const signal = new AbortController().signal
+    try {
+      await a.installForUse(signal)
+      installFile.mockClear()
+      expect((await b.installForUse(signal)).availability).toBe('ready')
+      expect(installFile).toHaveBeenCalledOnce()
+      expect(installFile.mock.calls[0][1]).toMatch(/detection\.onnx$/)
+      const lease = await a.acquireUse()
+      const file = lease.assets[0].path
+      lease.release()
+      await writeFile(file, Buffer.alloc(content.length))
+      const other = await b.acquireUse()
+      other.release()
+      await b.remove()
+      installFile.mockClear()
+      await b.installForUse(signal)
+      expect(installFile).toHaveBeenCalledTimes(2)
+      await a.remove()
+      const standalone = await b.acquireUse()
+      standalone.release()
+    } finally {
+      await a.close()
+      await b.close()
+    }
+  }
+)
+
+it('keeps v3 English playable through a failed v5 upgrade and downloads only missing resources on retry', async () => {
+  const root = await prepare(),
+    old = revision('kokoro-node-v3-darwin-arm64')
+  const extra = { ...revision('shared', updated).assets[0], file: 'espeak-ng.bin.gz' }
+  const next = { revision: 'kokoro-node-v5-darwin-arm64', assets: [...old.assets, extra] }
+  const options = {
+    dataRoot: () => root,
+    namespace: 'research-narration',
+    requireRecommendedRevision: true
+  }
+  const signal = new AbortController().signal
+  const first = createLocalModelOwner({ ...options, revisions: [old], download: installFile })
+  await first.installForUse(signal)
+  await first.close()
+  const download = vi
+    .fn(async (_url: string, path: string) => {
+      await writeFile(path, updated)
+      return path
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+  const owner = createLocalModelOwner({ ...options, revisions: [next, old], download })
+  try {
+    expect((await owner.installForUse(signal)).installedRevision).toBe(old.revision)
+    const lease = await owner.acquireUse()
+    lease.release()
+    expect((await owner.installForUse(signal)).installedRevision).toBe(next.revision)
+    expect(download.mock.calls.map(([url]) => url)).toEqual([extra.url, extra.url])
+  } finally {
+    await owner.close()
+  }
+})
+
+it('removes only the retired Mandarin files when uninstalling a development bundle', async () => {
+  const root = await prepare()
+  const old = revision('kokoro-node-v3-darwin-arm64')
+  const owner = createLocalModelOwner({
+    namespace: 'research-narration',
+    revisions: [old],
+    dataRoot: () => root,
+    download: installFile
+  })
+  try {
+    await owner.installForUse(new AbortController().signal)
+    const folder = join(root, 'models', 'research-narration', 'revisions', old.revision)
+    const removed = [
+      'runtime-kokoro-js-voices-zm_yunyang.bin',
+      'kokoro-zh-license.txt',
+      'kokoro-zh-lexicon.txt',
+      'kokoro-zh-lexicon.txt.part'
+    ]
+    for (const name of [...removed, 'other.txt']) await writeFile(join(folder, name), content)
+    const lease = await owner.acquireUse()
+    expect(lease.assets).toHaveLength(old.assets.length)
+    lease.release()
+    expect((await owner.remove()).availability).toBe('notInstalled')
+    for (const file of removed)
+      await expect(stat(join(folder, file))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(folder, 'other.txt'))).toEqual(content)
+  } finally {
+    await owner.close()
+  }
 })

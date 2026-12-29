@@ -111,7 +111,10 @@ export const downloadLocalModelAsset = async (
   options.signal?.throwIfAborted()
   const dictationMirror =
     catalog !== undefined && sources.length > 1 && sources[0] === dictationModelCdnUrl(asset)
-  const preferFirstSource = dictationMirror || options.namespace === 'research-narration'
+  const preferFirstSource =
+    dictationMirror ||
+    options.namespace === 'research-narration' ||
+    options.namespace === 'kokoro-zh-quantized'
   // A published mirror takes precedence over a short probe of the upstream source.
   const candidates = preferFirstSource
     ? sources.map((url) => ({ url, latency: 0 }))
@@ -150,7 +153,7 @@ export const downloadLocalModelAsset = async (
         ...options,
         expectedSize: asset.size,
         expectedSha256: asset.sha256,
-        maxRetries: preferFirstSource && index === 0 ? 0 : 1,
+        maxRetries: preferFirstSource && candidates.length > 1 && index === 0 ? 0 : 1,
         stallTimeoutMs: 30_000,
         fetchImpl
       })

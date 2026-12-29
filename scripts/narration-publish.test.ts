@@ -10,6 +10,8 @@ import {
 } from './publish-dictation-model-assets.mjs'
 import {
   readNarrationCatalog,
+  stageNarrationAssets,
+  verifyNarrationAssets,
   publishNarrationAssets,
   checkNarrationCdn
 } from './publish-narration-assets.mjs'
@@ -34,6 +36,7 @@ const environment = {
 }
 const roots: string[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 const stage = async (): Promise<string> => {
@@ -45,14 +48,19 @@ const stage = async (): Promise<string> => {
 }
 
 it('deduplicates the platform catalogs and uses the same URLs as the client', async () => {
-  const catalog = await readNarrationCatalog()
+  const catalog = await readNarrationCatalog({ candidate: true })
   expect(new Set(catalog.assets.map((entry) => entry.url)).size).toBe(catalog.assets.length)
   expect(catalog.assets.filter((entry) => entry.file === 'model_quantized.onnx')).toHaveLength(1)
   for (const entry of catalog.assets) expect(entry.url).toBe(researchNarrationCdnUrl(entry))
-  const { RESEARCH_NARRATION_MODELS } =
+  const { multilingualNarrationRevisions, mandarinRevisions } =
     await import('../packages/research-film/dist/model-catalog.js')
   const published = new Set(catalog.assets.map((entry) => entry.url))
-  for (const revision of RESEARCH_NARRATION_MODELS) {
+  for (const revision of [
+    ...multilingualNarrationRevisions(researchNarrationCdnUrl).filter((r) =>
+      r.revision.startsWith('kokoro-node-v5-')
+    ),
+    ...mandarinRevisions(researchNarrationCdnUrl)
+  ]) {
     for (const entry of revision.assets) {
       const [primary] = localModelDownloadSources(entry, 'research-narration')
       if (entry.url.startsWith('https://unpkg.com/onnxruntime-node@1.21.0/')) {
@@ -181,3 +189,84 @@ it('checks dictation CDN range support and the full verified object', async () =
     'did not serve the requested range'
   )
 })
+
+it('publishes four basic voices, Japanese data and only the dedicated Mandarin voice', async () => {
+  const { assets } = await readNarrationCatalog({ candidate: true })
+  const voices = assets.filter((a) => a.file.startsWith('runtime-kokoro-js-voices-'))
+  expect(voices).toHaveLength(4)
+  expect(assets.filter((a) => a.file.startsWith('kokoro-zh-'))).toHaveLength(0)
+  expect(assets.filter((a) => a.file === 'zm_009.bin')).toHaveLength(1)
+  expect(voices.reduce((sum, a) => sum + a.size, 0)).toBe(4 * 522240)
+  const dictionaries = assets.filter((a) => a.file.includes('-lexicon.'))
+  expect(dictionaries.map((a) => a.file)).toEqual(['kokoro-ja-lexicon.bin.gz'])
+  for (const asset of [...voices, ...dictionaries]) {
+    expect(asset.upstream).toMatch(
+      /^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+\/resolve\/[a-f0-9]{40}\//
+    )
+    expect(
+      localModelDownloadSources({ ...asset, url: asset.upstream }, 'research-narration')
+    ).toEqual([researchNarrationCdnUrl(asset), asset.upstream])
+  }
+})
+
+it('keeps unapproved packs out of the default promotion and refuses candidate writes', async () => {
+  const bundles = await import('../packages/speech/dist/narration-bundles.js')
+  vi.spyOn(bundles, 'narrationRollout').mockReturnValue('pending')
+  const approved = await readNarrationCatalog()
+  const next = await readNarrationCatalog({ candidate: true })
+  expect(next.publicationBlocked).toBe(true)
+  expect(
+    approved.assets.some((a) => a.file === 'model_zh_uint8.onnx' || a.file.startsWith('espeak-ng'))
+  ).toBe(false)
+  const generated = next.assets.filter((a) => !a.upstream).map((a) => a.file)
+  expect(generated.sort()).toEqual(
+    [
+      'espeak-ng.bin.gz',
+      'model_zh_uint8.onnx',
+      'segment.bin.gz',
+      'pronunciation.bin.gz',
+      'en.bin.gz'
+    ].sort()
+  )
+  const invoke = vi.fn()
+  await expect(publishNarrationAssets('unused', next, environment, invoke)).rejects.toThrow(
+    /pending review/
+  )
+  expect(invoke).not.toHaveBeenCalled()
+  const js = next.assets.find((a) => a.file === 'espeak-ng.js')!
+  expect(js.revisions).toHaveLength(5)
+  expect(js.upstream).toContain('@echogarden/espeak-ng-emscripten@0.3.5/')
+  expect(next.assets.filter((a) => a.file === 'tokenizer.json')).toHaveLength(2)
+})
+
+it('stages generated inputs without fetching the CDN or accepting mismatched local bytes', async () => {
+  const root = await stage(),
+    inputs = join(root, 'input'),
+    destination = join(root, 'verified')
+  await mkdir(inputs)
+  const catalog = { publicationBlocked: true, assets: [{ ...asset, upstream: null }] }
+  await expect(stageNarrationAssets(destination, catalog)).rejects.toThrow(/generated inputs/)
+  await writeFile(join(inputs, asset.file), Buffer.alloc(asset.size))
+  await expect(stageNarrationAssets(destination, catalog, inputs)).rejects.toThrow(/catalog/)
+  const staged = join(destination, asset.sha256, asset.file)
+  await writeFile(staged, Buffer.alloc(asset.size))
+  await writeFile(join(inputs, asset.file), bytes)
+  await stageNarrationAssets(destination, catalog, inputs)
+  await stageNarrationAssets(destination, catalog, inputs)
+  await verifyNarrationAssets(destination, catalog)
+  expect(JSON.parse(await readFile(join(destination, 'manifest.json'), 'utf8'))).toEqual(catalog)
+})
+
+it.each(['pending', 'approved', 'published'] as const)(
+  'separates candidate publication from default distribution: %s',
+  async (stage) => {
+    const bundles = await import('../packages/speech/dist/narration-bundles.js')
+    vi.spyOn(bundles, 'narrationRollout').mockReturnValue(stage)
+    const current = await readNarrationCatalog()
+    const candidate = await readNarrationCatalog({ candidate: true })
+    expect(current.publicationBlocked).toBe(false)
+    expect(current.assets.some((a) => a.file === 'model_zh_uint8.onnx')).toBe(stage === 'published')
+    expect(candidate.publicationBlocked).toBe(stage === 'pending')
+    expect(candidate.assets.some((a) => a.file === 'espeak-ng.js')).toBe(true)
+  }
+)

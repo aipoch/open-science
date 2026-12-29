@@ -9,7 +9,7 @@ const roots: string[] = []
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
-it('keeps inference packages out of default dependencies and selects only one platform and voice', () => {
+it('keeps inference packages out of default dependencies and selects one platform and the four basic voices', () => {
   for (const name of [
     'kokoro-js',
     '@huggingface/transformers',
@@ -25,14 +25,36 @@ it('keeps inference packages out of default dependencies and selects only one pl
     )
     expect(
       assets.filter((asset) => asset.path.startsWith('voices/')).map((asset) => asset.path)
-    ).toEqual(['voices/af_heart.bin'])
+    ).toEqual([
+      'voices/af_heart.bin',
+      'voices/jf_alpha.bin',
+      'voices/ef_dora.bin',
+      'voices/ff_siwis.bin'
+    ])
     expect(assets.some((asset) => asset.package === 'onnxruntime-web')).toBe(false)
-    expect(assets.reduce((total, asset) => total + asset.size, 0)).toBeLessThan(41_000_000)
+    const dictionaries = assets.filter((asset) => asset.path.startsWith('lexicons/'))
+    expect(dictionaries.reduce((sum, a) => sum + a.size, 0)).toBeLessThan(8_000_000)
+    expect(
+      assets
+        .filter((asset) => !asset.path.startsWith('lexicons/'))
+        .reduce((total, asset) => total + asset.size, 0)
+    ).toBeLessThan(43_000_000)
+    const old = RESEARCH_NARRATION_MODELS.find(
+      (r) => r.revision === `kokoro-node-v2-${target.replace('/', '-')}`
+    )!
+    expect(old.assets.filter((a) => a.file.includes('voices-')).map((a) => a.file)).toEqual([
+      'runtime-kokoro-js-voices-af_heart.bin'
+    ])
+    expect(old.assets.some((a) => a.file.startsWith('kokoro-'))).toBe(false)
     for (const asset of assets) {
       expect(asset.sha256).toMatch(/^[a-f0-9]{64}$/)
       expect(asset.file).not.toMatch(/[\\/]/)
       expect(asset.path.split('/')).not.toContain('..')
-      expect(asset.url).toMatch(/^https:\/\/(unpkg.com|raw.githubusercontent.com)\//)
+      if (asset.language)
+        expect(asset.url).toMatch(
+          /^https:\/\/huggingface\.co\/[\w.-]+\/[\w.-]+\/resolve\/[a-f0-9]{40}\//
+        )
+      else expect(asset.url).toMatch(/^https:\/\/(unpkg.com|raw.githubusercontent.com)\//)
     }
   }
   expect(() => narrationRuntimeAssets('unknown/unknown')).toThrow('not supported')
