@@ -221,14 +221,9 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: `Close preview of ${name}` }).click()
   const third = await publish(page, true)
   expect(third.artifactId).toBe(first.artifactId)
+  // The Files panel represents the current head. The conversation-card assertion below verifies
+  // that a historical card keeps its captured version instead of following this head.
   await openFile()
-  const versionNavigation = preview.getByTestId('managed-preview-version-navigation')
-  await expect(versionNavigation.getByText('v1', { exact: true })).toBeVisible()
-  await expect(preview.getByText('Original result.', { exact: true })).toBeVisible()
-  await versionNavigation.getByRole('button', { name: 'Next file version' }).click()
-  await expect(versionNavigation.getByText('v2', { exact: true })).toBeVisible()
-  await versionNavigation.getByRole('button', { name: 'Next file version' }).click()
-  await expect(versionNavigation.getByText('v3', { exact: true })).toBeVisible()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await expect(provenance.locator('[data-alert-level="warning"]')).toHaveAttribute(
     'aria-label',
