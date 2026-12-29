@@ -1,5 +1,6 @@
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { MarkdownDraft } from '@/components/source-editor/MarkdownDraft'
+import { SourceSurface } from '@/components/source-editor/SourceSurface'
 import { sourceLanguage } from '@/components/source-editor/source-language'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
@@ -2317,30 +2318,43 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                           />
                         </div>
                       ) : (
-                        <MarkdownDraft
-                          autoFocus
-                          diagnostics
-                          documentId={JSON.stringify([
-                            managedIdentity?.projectId,
-                            managedIdentity?.fileId,
-                            editBaseline?.basedOnVersionId
-                          ])}
-                          language={sourceLanguage(resolvedPreviewItem.name)}
-                          contentAttributes={{
-                            'aria-label': t('Edit {{name}} source', {
-                              name: resolvedPreviewItem.name
-                            })
-                          }}
-                          previewBody={
-                            <AgentMarkdown
-                              content={draft}
-                              allowMedia={!resolvedPreviewItem.attachmentMember}
+                        (() => {
+                          const editingItem = editBaseline?.item ?? resolvedPreviewItem
+                          const editLanguage = sourceLanguage(editingItem.name)
+                          const editProps = {
+                            autoFocus: true,
+                            diagnostics: true,
+                            documentId: JSON.stringify([
+                              managedIdentity?.projectId,
+                              managedIdentity?.fileId,
+                              editBaseline?.basedOnVersionId
+                            ]),
+                            language: editLanguage,
+                            contentAttributes: {
+                              'aria-label': t('Edit {{name}} source', {
+                                name: editingItem.name
+                              })
+                            },
+                            readOnly: saving,
+                            value: draft,
+                            onChange: setDraft
+                          } as const
+                          return editLanguage === 'markdown' || editLanguage === 'skill' ? (
+                            <MarkdownDraft
+                              {...editProps}
+                              previewBody={
+                                <AgentMarkdown
+                                  content={draft}
+                                  allowMedia={!editingItem.attachmentMember}
+                                />
+                              }
                             />
-                          }
-                          readOnly={saving}
-                          value={draft}
-                          onChange={setDraft}
-                        />
+                          ) : (
+                            <div className="min-h-0 flex-1">
+                              <SourceSurface {...editProps} navigation="document" />
+                            </div>
+                          )
+                        })()
                       )}
                       {pptxNewerHead && canRebasePptx && !editError ? (
                         <div

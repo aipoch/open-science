@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { waitFor } from '@testing-library/react'
 import { WorkspaceToolDiffBlock } from './WorkspaceToolDiffBlock'
+import { DiffViewer } from '@/components/diff-viewer'
+import * as sourceLoader from '@/components/source-editor/source-loader'
 import {
   reconcileTextAnnotationRanges,
   textAnnotationAnchorForRange
@@ -76,6 +78,43 @@ describe('WorkspaceToolDetailsRow', () => {
     container.remove()
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+  })
+
+  it('keeps the original patch and both labeled tool excerpts when the reader fails', async () => {
+    root = createRoot(container)
+    const loaded = vi.spyOn(sourceLoader, 'loaded', 'get').mockReturnValue(undefined)
+    const preload = vi
+      .spyOn(sourceLoader, 'preloadSourceEditor')
+      .mockRejectedValue(new Error('offline'))
+    const patch = '@@ -1 +1 @@\n-old\n+new\n'
+    try {
+      await act(async () =>
+        root.render(
+          <>
+            <DiffViewer name="notes.txt" patch={patch} defaultOpen />
+            <WorkspaceToolDiffBlock
+              section={{
+                kind: 'diff',
+                label: 'Edit',
+                path: 'notes.txt',
+                oldText: 'before',
+                newText: 'after',
+                addedLines: 1,
+                removedLines: 1
+              }}
+            />
+          </>
+        )
+      )
+      const blocks = container.querySelectorAll('pre')
+      expect(blocks).toHaveLength(2)
+      expect(blocks[0].textContent).toBe(patch)
+      expect(blocks[1].textContent).toMatch(/Removed:.*before.*Added:.*after/s)
+      expect(preload).toHaveBeenCalledTimes(2)
+    } finally {
+      loaded.mockRestore()
+      preload.mockRestore()
+    }
   })
 
   it.each([

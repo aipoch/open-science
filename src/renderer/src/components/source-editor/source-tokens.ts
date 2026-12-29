@@ -1,6 +1,10 @@
 import type { HighlightResult } from '@streamdown/code'
 import type { SourceToken } from './SourceEditor'
 
+// Guard against @streamdown/code cache-key collisions (length + first/last 100 chars).
+export const tokensMatchSource = (tokens: HighlightResult['tokens'], source: string): boolean =>
+  tokens.map((line) => line.map((token) => token.content).join('')).join('\n') === source
+
 // Diff sides can omit lines or map them into a non-contiguous display document.
 export function sourceTokenRanges(
   code: string,

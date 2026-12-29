@@ -1,5 +1,6 @@
 import { MarkdownSwitch } from '@/components/source-editor/MarkdownDraft'
-import { SourceDiffViewer } from '@/components/diff-viewer'
+import { SourceDiffViewer } from '@/components/source-diff-viewer'
+import { diffHighlightLanguage } from '@/components/source-editor/source-language'
 import type { Comparison } from '@/components/source-editor/comparison'
 import type { TFunction } from 'i18next'
 import { Children, memo, useMemo, useState, type ReactNode } from 'react'
@@ -259,13 +260,16 @@ const ManagedVersionDiffContent = memo(
       /\n$/u.test(line.segments.map((segment) => segment.text).join(''))
     const trailingNewlineChanged = endsWithNewline(lastBefore) !== endsWithNewline(lastAfter)
 
+    const showSourceDiff =
+      Boolean(comparison) && (presentationKind !== 'markdown' || sourcePair === identity)
+
     return (
       <div
         className="min-h-full bg-bg-000 py-2 font-mono text-xs text-text-000"
         role="region"
         aria-label={t('File version differences')}
       >
-        {comparison && (
+        {presentationKind === 'markdown' && comparison && (
           <div className="mx-4 mb-2 font-sans">
             <MarkdownSwitch
               preview={sourcePair !== identity}
@@ -297,11 +301,11 @@ const ManagedVersionDiffContent = memo(
             )}
           </p>
         ) : null}
-        {comparison && sourcePair === identity ? (
+        {comparison && showSourceDiff ? (
           <SourceDiffViewer
             documentId={identity}
             comparison={comparison}
-            language={getFileExtension(name)}
+            language={diffHighlightLanguage(name)}
             fallback={<StaticComparison result={result} />}
             label={t('File version differences')}
             className="h-[min(65vh,44rem)] rounded-none bg-transparent text-xs"

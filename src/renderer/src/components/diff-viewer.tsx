@@ -3,17 +3,9 @@ import { parsePatch, type StructuredPatch } from 'diff'
 import type { TFunction } from 'i18next'
 import { ChevronDown, FileCode2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useCodeHighlighter } from './streamdown/use-code-highlighter'
-import { SourceDiffReader, type SourceDiffViewerProps } from './source-editor/SourceDiffViewer'
+import { SourceDiffViewer } from './source-diff-viewer'
+import { diffHighlightLanguage } from './source-editor/source-language'
 import type { Comparison } from './source-editor/comparison'
-
-export function SourceDiffViewer(props: SourceDiffViewerProps): React.JSX.Element {
-  const { comparison, language } = props
-  const value = useMemo(() => comparison.rows.map((row) => row.text).join('\n'), [comparison])
-  const enabled = !!language && language !== 'text' && value.length <= 128 * 1024
-  const plugin = useCodeHighlighter(enabled)
-  return <SourceDiffReader {...props} value={value} plugin={enabled ? plugin : undefined} />
-}
 
 type DiffViewerProps = {
   name: string
@@ -101,7 +93,7 @@ export function DiffViewer({
     () => (open && parsed ? projectPatch(parsed, t) : undefined),
     [open, parsed, t]
   )
-  const resolvedLanguage = language ?? name.split('.').pop()?.toLowerCase() ?? 'text'
+  const resolvedLanguage = diffHighlightLanguage(name, language)
   return (
     <details
       open={open}
@@ -139,7 +131,7 @@ export function DiffViewer({
               className="h-auto rounded-none bg-background aria-busy:h-[55vh] [&_.cm-scroller]:max-h-[55vh] [&_.cm-gutters]:bg-background!"
             />
           ) : patch ? (
-            <pre tabIndex={0} className="m-0 overflow-x-auto p-3 whitespace-pre">
+            <pre tabIndex={0} className="m-0 max-h-[55vh] overflow-auto p-3 whitespace-pre">
               {patch}
             </pre>
           ) : (

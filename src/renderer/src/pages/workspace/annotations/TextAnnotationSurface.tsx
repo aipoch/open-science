@@ -5,6 +5,7 @@ import { BookmarkMarker } from '../bookmarks/BookmarkMarker'
 
 import type {
   TextAnnotation,
+  TextAnnotationAnchor,
   TextAnnotationSource
 } from '../../../../../shared/annotation-contract'
 import type {
@@ -37,7 +38,13 @@ import {
   type BookmarkSaveInput
 } from './TextAnnotationEditors'
 
-type SelectionDraft = { quote: string; backward: boolean; range: Range; occurrence: number }
+type SelectionDraft = {
+  quote: string
+  backward: boolean
+  range: Range
+  occurrence: number
+  anchor?: TextAnnotationAnchor
+}
 
 const DRAFT_HIGHLIGHT_NAME = 'agent-annotation-draft'
 const BOOKMARK_HIGHLIGHT_NAME = 'personal-bookmark'
@@ -142,6 +149,7 @@ const TextAnnotationSurface = ({
   const [selection, setSelection] = useState<SelectionDraft>()
   const selectionRef = useRef(selection)
   const [open, setOpen] = useState(false)
+  const openRef = useRef(open)
   const [note, setNote] = useState('')
   const [revealUnavailable, setRevealUnavailable] = useState(false)
   const [annotationControls, setAnnotationControls] = useState<readonly AnnotationControl[]>([])
@@ -305,7 +313,8 @@ const TextAnnotationSurface = ({
         quote,
         backward: isBackwardSelection(selected),
         range: cloned,
-        occurrence: content ? quoteOccurrenceForRange(content, quote, cloned) : 0
+        occurrence: content ? quoteOccurrenceForRange(content, quote, cloned) : 0,
+        anchor: content ? textAnnotationAnchorForRange(content, cloned) : undefined
       })
     },
     [clearDraft, open]
@@ -491,6 +500,10 @@ const TextAnnotationSurface = ({
     selectionRef.current = selection
   }, [selection])
 
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+
   const retargetDraftSelection = useCallback((): void => {
     const content = contentRef.current
     const draft = selectionRef.current
@@ -499,7 +512,8 @@ const TextAnnotationSurface = ({
       content,
       draft.quote,
       draft.range,
-      draft.occurrence
+      draft.occurrence,
+      openRef.current
     )
     if (nextRange === draft.range) return
     if (nextRange) {
@@ -588,7 +602,8 @@ const TextAnnotationSurface = ({
       kind: 'text',
       target: 'agent',
       quote: selection.quote,
-      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range),
+      anchor:
+        textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor,
       ...(note.trim() ? { note: note.trim() } : {}),
       source
     }
@@ -612,7 +627,7 @@ const TextAnnotationSurface = ({
       kind: 'text',
       source,
       quote: selection.quote,
-      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range)
+      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor
     }
     await bookmarkPort.create(id, target, input.note)
     clearDraft()

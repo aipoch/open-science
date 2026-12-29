@@ -231,7 +231,7 @@ export const SessionReplayEvidence = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [selectedRunId, setSelectedRunId] = useState(step.runs[0]?.runId)
-  const selectedRun = step.runs.find((run) => run.runId === selectedRunId)
+  const selectedRun = step.runs.find((run) => run.runId === selectedRunId) ?? step.runs[0]
   const recordedResources = useMemo(() => {
     const ids = new Set(step.resourceIds)
     return resources.filter((resource) => ids.has(resource.id))

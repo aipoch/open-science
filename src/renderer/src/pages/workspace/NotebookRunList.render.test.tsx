@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import { noteText } from '@/components/source-editor/test-helpers'
 import { act, cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { isSkippedMutation } from '@/lib/global-observer-skip'
+import { NotebookCodeBlock } from './notebook-code'
 import {
   NOTEBOOK_VIRTUALIZE_AFTER_RUNS,
   NotebookRunList,
@@ -86,5 +88,61 @@ describe('NotebookRunList', () => {
     expect(row('run-1')).toBeNull()
     expect(row('run-0')).not.toBeNull()
     expect(document.activeElement).toBe(focused)
+  })
+})
+
+describe('NotebookCodeBlock and VisibleSource', () => {
+  it('preserves notebook line numbering and the highlighted error line in static fallback', () => {
+    const { container } = render(<NotebookCodeBlock code={'first\nsecond'} highlightLine={2} />)
+    const numbers = [...container.querySelectorAll('[data-testid="source-line-number"]')]
+    expect(numbers.map((number) => number.textContent)).toEqual(['1', '2'])
+    expect(numbers[0].parentElement?.className).not.toContain('bg-danger-900')
+    expect(numbers[1].parentElement?.className).toContain('bg-danger-900')
+  })
+
+  it('mounts a notebook reader only while visible, pins while selected, and keeps the final blank line', async () => {
+    let notify: ((visible: boolean) => void) | undefined
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: (entries: unknown[]) => void) {
+          notify ??= (visible) => cb([{ isIntersecting: visible }])
+        }
+        observe = vi.fn()
+        disconnect = vi.fn()
+        unobserve = vi.fn()
+      }
+    )
+    try {
+      const ui = render(<NotebookCodeBlock code={'x\n\n'} highlightLine={1} />)
+      expect(ui.queryByRole('textbox')).toBeNull()
+      act(() => notify?.(true))
+      const source = await ui.findByRole('textbox')
+      expect(noteText(source)).toBe('x\n\n')
+      expect(source.tabIndex).toBe(-1)
+      expect(source.querySelector('.cm-source-error')?.textContent).toBe('x')
+
+      // Pin while a native selection spans the code block even after leaving the viewport.
+      const textNode = source.querySelector('.cm-line')?.firstChild
+      expect(textNode).toBeTruthy()
+      const range = document.createRange()
+      range.setStart(textNode!, 0)
+      range.setEnd(textNode!, 1)
+      const selection = document.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      act(() => notify?.(false))
+      expect(ui.queryByRole('textbox')).not.toBeNull()
+
+      // Clearing the selection unmounts the offscreen reader.
+      selection.removeAllRanges()
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'))
+      })
+      expect(ui.queryByRole('textbox')).toBeNull()
+    } finally {
+      document.getSelection()?.removeAllRanges()
+      vi.unstubAllGlobals()
+    }
   })
 })

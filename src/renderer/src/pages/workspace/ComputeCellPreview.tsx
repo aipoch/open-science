@@ -1,12 +1,10 @@
 import { VisibleSource } from '@/components/source-editor/VisibleSource'
-import { memo, useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { HighlightResult } from '@streamdown/code'
-import type { BundledLanguage } from 'shiki'
-import { useCodeHighlighter } from '@/components/streamdown/use-code-highlighter'
 import type { NotebookProcessObservation } from '../../../../shared/notebook-process-monitor'
+import { kernelCodeLanguage } from './notebook-cell-utils'
 
-// Mounted only for expanded kernels. Primitive props keep metric polls from re-highlighting code.
+// Mounted only for expanded kernels. Primitive props keep metric polls from re-rendering code.
 export const ComputeCellPreview = memo(function ComputeCellPreview({
   code,
   kind,
@@ -18,35 +16,8 @@ export const ComputeCellPreview = memo(function ComputeCellPreview({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const lines = useMemo(() => code.split('\n'), [code])
-  const language = kind === 'repl' ? 'javascript' : kind === 'shell' ? 'shellscript' : kind
+  const language = kernelCodeLanguage(kind)
   const highlightEnabled = code.length <= 8000 && lines.length <= 200
-  const plugin = useCodeHighlighter(highlightEnabled)
-  const [highlight, setHighlight] = useState<{
-    source: string
-    language: string
-    tokens: HighlightResult['tokens']
-  }>()
-  useEffect(() => {
-    if (!highlightEnabled || !plugin?.supportsLanguage(language as BundledLanguage)) return
-    let active = true
-    const apply = (result: HighlightResult): void => {
-      if (active) setHighlight({ source: code, language, tokens: result.tokens })
-    }
-    try {
-      const result = plugin.highlight(
-        { code, language: language as BundledLanguage, themes: plugin.getThemes() },
-        apply
-      )
-      if (result) queueMicrotask(() => apply(result))
-    } catch {
-      // Plain source remains readable if a grammar or highlighting chunk is unavailable.
-    }
-    return () => {
-      active = false
-    }
-  }, [code, language, highlightEnabled, plugin])
-  const tokens =
-    highlight?.source === code && highlight.language === language ? highlight.tokens : undefined
   return (
     <div className="mb-4 overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex items-center justify-between border-b border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
@@ -60,7 +31,7 @@ export const ComputeCellPreview = memo(function ComputeCellPreview({
         value={code}
         label={t('Last cell')}
         maxHeight={256}
-        language={highlightEnabled ? (kind === 'shell' ? 'shell' : language) : 'text'}
+        language={highlightEnabled ? language : 'text'}
       >
         <div
           tabIndex={0}
@@ -76,23 +47,7 @@ export const ComputeCellPreview = memo(function ComputeCellPreview({
               {lines.map((_, index) => index + 1).join('\n')}
             </pre>
             <pre className="px-4">
-              <code>
-                {tokens
-                  ? tokens.map((line, index) => (
-                      <span key={index} className="block min-h-5">
-                        {line.map((token, tokenIndex) => (
-                          <span
-                            key={tokenIndex}
-                            className="dark:[color:var(--shiki-dark)]!"
-                            style={{ color: token.color, ...(token.htmlStyle as CSSProperties) }}
-                          >
-                            {token.content}
-                          </span>
-                        ))}
-                      </span>
-                    ))
-                  : code}
-              </code>
+              <code>{code}</code>
             </pre>
           </div>
         </div>

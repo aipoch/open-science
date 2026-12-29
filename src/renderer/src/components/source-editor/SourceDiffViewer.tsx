@@ -42,26 +42,6 @@ function runs({ rows, notices }: Comparison): Run[] {
   return result.filter((run) => run.some((line) => line.offset !== undefined))
 }
 
-function highlight(
-  run: Run,
-  plugin: CodeHighlighterPlugin,
-  language: BundledLanguage
-): Promise<SourceToken[]> {
-  const code = run.map((line) => line.text).join('\n')
-  return new Promise<HighlightResult>((resolve) => {
-    const result = plugin.highlight({ code, language, themes: plugin.getThemes() }, resolve)
-    if (result) resolve(result)
-  })
-    .then(({ tokens }) => {
-      return sourceTokenRanges(
-        code,
-        tokens,
-        run.map((line) => line.offset)
-      )
-    })
-    .catch(() => [])
-}
-
 // Adapters own parsing, coordinates and metadata. Only source text enters the document.
 export function SourceDiffReader({
   value,
@@ -79,11 +59,44 @@ export function SourceDiffReader({
   useEffect(() => {
     if (!language || !plugin?.supportsLanguage(language as BundledLanguage)) return
     let active = true
-    void Promise.all(
-      runs(comparison).map((run) => highlight(run, plugin, language as BundledLanguage))
-    ).then((parts) => {
-      if (active) setSyntax({ comparison, language, tokens: parts.flat() })
-    })
+    const segments = runs(comparison)
+    const parts: SourceToken[][] = segments.map(() => [])
+    let dirty = false
+    let scheduled = false
+    const commit = (): void => {
+      scheduled = false
+      if (!active || !dirty) return
+      dirty = false
+      setSyntax({ comparison, language, tokens: parts.flat() })
+    }
+    const schedule = (): void => {
+      dirty = true
+      if (!scheduled) {
+        scheduled = true
+        queueMicrotask(commit)
+      }
+    }
+    // @streamdown/code drops its callback without settling when async grammar/theme
+    // loading fails. Merge each segment independently so one missing callback cannot
+    // stall the rest or retain a pending Promise.all closure.
+    for (const [index, run] of segments.entries()) {
+      const code = run.map((line) => line.text).join('\n')
+      const offsets = run.map((line) => line.offset)
+      const apply = (result: HighlightResult): void => {
+        if (!active) return
+        parts[index] = sourceTokenRanges(code, result.tokens, offsets)
+        schedule()
+      }
+      try {
+        const immediate = plugin.highlight(
+          { code, language: language as BundledLanguage, themes: plugin.getThemes() },
+          apply
+        )
+        if (immediate) apply(immediate)
+      } catch {
+        // Leave this segment unhighlighted so other segments still render.
+      }
+    }
     return () => {
       active = false
     }

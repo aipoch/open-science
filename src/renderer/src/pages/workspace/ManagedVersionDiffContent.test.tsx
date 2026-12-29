@@ -1,16 +1,19 @@
-import { copyComparison } from '@/components/source-editor/comparison'
+// @vitest-environment jsdom
 import { noteText, noteView } from '@/components/source-editor/test-helpers'
 import { preloadSourceEditor } from '@/components/source-editor/source-loader'
-// @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ManagedTextDiffTaskRunner } from '../../../../main/managed-file-versions/diff-task'
 import type { ManagedFileVersionDiffResult } from '../../../../shared/managed-file-versions'
 import { ManagedVersionDiffContent } from './ManagedVersionDiffContent'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 describe('ManagedVersionDiffContent', () => {
   let container: HTMLDivElement
@@ -48,14 +51,20 @@ describe('ManagedVersionDiffContent', () => {
           />
         )
       })
-      const removed = container.querySelector('del[data-managed-diff="removed"]')
-      expect(removed?.querySelector('[data-managed-diff-content]')?.textContent).toBe('\r')
-      const explanation = [
-        container.textContent,
-        removed?.getAttribute('aria-label'),
-        removed?.getAttribute('title')
-      ].join(' ')
-      expect(explanation).toMatch(/carriage return|\bCR\b|CRLF/iu)
+      if (format === 'markdown') {
+        const removed = container.querySelector('del[data-managed-diff="removed"]')
+        expect(removed?.querySelector('[data-managed-diff-content]')?.textContent).toBe('\r')
+        const explanation = [
+          container.textContent,
+          removed?.getAttribute('aria-label'),
+          removed?.getAttribute('title')
+        ].join(' ')
+        expect(explanation).toMatch(/carriage return|\bCR\b|CRLF/iu)
+      } else {
+        // Non-Markdown files default to SourceDiffViewer without a Markdown preview switch.
+        expect(container.querySelector('button[aria-label="Source"]')).toBeNull()
+        expect(container.querySelector('.cm-gutters')?.textContent).toContain('CRLF')
+      }
     }
   )
 
@@ -76,7 +85,7 @@ describe('ManagedVersionDiffContent', () => {
           />
         )
       )
-      expect(container.textContent).toContain('Carriage return (CR)')
+      expect(container.querySelector('.cm-gutters')?.textContent).toContain('CR')
       expect(container.textContent).not.toMatch(/Newline at end of file/u)
     }
   )
@@ -197,7 +206,6 @@ describe('ManagedVersionDiffContent', () => {
   it.each(['text', 'markdown'] as const)(
     'keeps distinct unterminated records on separate lines when copying a %s comparison',
     async (format) => {
-      await preloadSourceEditor()
       const result: ManagedFileVersionDiffResult = {
         baseVersionId: 'a',
         selectedVersionId: 'b',
@@ -215,17 +223,21 @@ describe('ManagedVersionDiffContent', () => {
           />
         )
       )
-      await act(async () => {
-        container.querySelector<HTMLButtonElement>('button[aria-label="Source"]')!.click()
-      })
-      const editor = noteView(container.querySelector<HTMLElement>('.cm-content')!)
+      if (format === 'markdown') {
+        await act(async () => {
+          container.querySelector<HTMLButtonElement>('button[aria-label="Source"]')!.click()
+        })
+      } else {
+        expect(container.querySelector('button[aria-label="Source"]')).toBeNull()
+      }
+      const body = container.querySelector<HTMLElement>('.cm-content')!
+      const editor = noteView(body)
       editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.length } })
-      expect(
-        copyComparison(editor.state, [
-          { text: 'old', ending: '', kind: 'removed', spans: [] },
-          { text: 'new', ending: '', kind: 'added', spans: [] }
-        ])
-      ).toBe('old\nnew')
+      const setData = vi.fn()
+      const event = new Event('copy', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'clipboardData', { value: { setData } })
+      body.dispatchEvent(event)
+      expect(setData).toHaveBeenCalledWith('text/plain', 'old\nnew')
     }
   )
 
@@ -410,7 +422,7 @@ describe('ManagedVersionDiffContent', () => {
     expect(container.querySelector('[data-streamdown="strong"]')?.textContent).toBe('stable')
   })
 
-  it('highlights a changed raw segment without coloring its entire row', async () => {
+  it('renders non-Markdown version diffs directly in SourceDiffViewer with inline highlights', async () => {
     const result: ManagedFileVersionDiffResult = {
       baseVersionId: 'v1',
       selectedVersionId: 'v2',
@@ -427,13 +439,12 @@ describe('ManagedVersionDiffContent', () => {
       root.render(<ManagedVersionDiffContent result={result} format="text" name="notes.txt" />)
     })
 
+    expect(container.querySelector('button[aria-label="Source"]')).toBeNull()
     const row = container.querySelector('[data-diff-kind="added"]')
     const added = row?.querySelector('[data-diff-segment="added"]')
-    expect(row?.className).not.toContain('bg-diff-added-surface')
-    expect(added?.className.split(/\s+/u)).toEqual(
-      expect.arrayContaining(['bg-diff-added-highlight', 'no-underline'])
-    )
-    expect(added?.querySelector('[data-managed-diff-content]')?.textContent).toBe('new text')
+    expect(row?.className).toContain('bg-diff-added-surface')
+    expect(added?.className).toContain('bg-diff-added-highlight')
+    expect(added?.textContent).toBe('new text')
   })
 
   it.each([

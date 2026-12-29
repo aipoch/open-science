@@ -1,15 +1,10 @@
+// @vitest-environment jsdom
 import { openResourceMainSwitch } from './test-utils'
 import {
   marketplaceCatalog,
   marketplaceDetail
 } from '../../../../shared/__fixtures__/skill-marketplace'
-// @vitest-environment jsdom
-import { beforeAll } from 'vitest'
 import { preloadSourceEditor } from '@/components/source-editor/source-loader'
-beforeAll(async () => {
-  await preloadSourceEditor()
-})
-
 import { undo, redo } from '@codemirror/commands'
 import { changeNote, noteText, noteView } from '@/components/source-editor/test-helpers'
 
@@ -18,7 +13,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SkillImportPreviewContent } from '../../../../shared/settings'
 import type { AgentHomeSkillRef, AgentHomeSkillView } from '@aipoch/skills/document'
@@ -30,6 +25,10 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { createInitialProjectState, useProjectStore } from '@/stores/project-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { clickRadixMenuItem, openRadixMenu } from './test-utils'
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 let container: HTMLDivElement
 let root: Root
@@ -1531,6 +1530,27 @@ describe('SkillsPanel (sub-views)', () => {
       )!
       act(() => button.click())
     }
+
+    it('keeps import history across Upload and Write', () => {
+      mountCreate()
+      pasteValue('Skill body', imported)
+      const radios = document.querySelectorAll<HTMLButtonElement>(
+        '[role="radiogroup"][aria-label="Content mode"] [role="radio"]'
+      )
+      act(() => radios[1].click())
+      expect(document.body.textContent).toContain('Upload a SKILL.md or text file')
+      act(() => radios[0].click())
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]'))
+      expect(view.state.doc.toString()).toBe(imported)
+      act(() => {
+        undo(view)
+      })
+      expect(view.state.doc.toString()).toBe('')
+      act(() => {
+        redo(view)
+      })
+      expect(view.state.doc.toString()).toBe(imported)
+    })
 
     it('preserves manual fields when undoing and redoing an import', () => {
       mountCreate()

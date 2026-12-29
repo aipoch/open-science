@@ -4,12 +4,17 @@ import type { EditorView } from '@codemirror/view'
 
 // Keep CodeMirror out of the annotation/search startup graph. Text positions use LF and UTF-16,
 // never byte offsets. Only the DOM ranges used for geometry are viewport-dependent.
-export const StaticSourceContext = createContext(false)
+export const StaticSourceContext = createContext<boolean | null>(null)
 export const SourceSearchQuery = createContext('')
 const documents = new WeakMap<HTMLElement, SourceDocument>()
 export function sourceDocument(root: HTMLElement): SourceDocument | undefined {
-  const element = root.querySelector<HTMLElement>('[data-source-document]')
-  return element && !element.closest('[hidden]') ? documents.get(element) : undefined
+  for (const element of root.querySelectorAll<HTMLElement>('[data-source-document]')) {
+    if (!element.closest('[hidden]')) {
+      const doc = documents.get(element)
+      if (doc) return doc
+    }
+  }
+  return undefined
 }
 
 export class SourceDocument {
@@ -23,6 +28,12 @@ export class SourceDocument {
   mount(): void {
     this.view.contentDOM.dataset.sourceDocument = ''
     documents.set(this.view.contentDOM, this)
+  }
+  unmount(): void {
+    if (documents.get(this.view.contentDOM) === this) {
+      documents.delete(this.view.contentDOM)
+      delete this.view.contentDOM.dataset.sourceDocument
+    }
   }
   get sourcePage(): { firstLine: number; byteStart: number } | undefined {
     return this.byteStart === undefined

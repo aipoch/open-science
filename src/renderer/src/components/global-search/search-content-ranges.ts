@@ -7,7 +7,7 @@ export const searchContentRanges = (root: HTMLElement, query: string): Range[] =
   let text = ''
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const excluded = node.parentElement?.closest(
-      'button, script, style, [data-source-matches], [aria-hidden="true"]'
+      'button, script, style, [data-source-matches], .cm-editor, [aria-hidden="true"]'
     )
     // Retained details may be collapsed while the query changes. Only filter content inside this root.
     if (excluded && root.contains(excluded)) continue

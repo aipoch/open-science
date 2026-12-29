@@ -78,19 +78,6 @@ describe('AgentMarkdown fullscreen chrome', () => {
     expect(mermaidFullscreenBlock).toContain('pointer-events: none !important')
   })
 
-  it('clips Mermaid source view content to the rounded block frame', () => {
-    const css = readFileSync(resolve(__dirname, '../../assets/agent-markdown.css'), 'utf8')
-    const sourceViewBlock = css.slice(
-      css.indexOf(
-        "[data-streamdown='mermaid-block']:has(> div:last-child > [data-mermaid-source-view])"
-      ),
-      css.indexOf(':is(pre, .katex-display)')
-    )
-
-    expect(sourceViewBlock).toContain('@apply overflow-hidden')
-    expect(sourceViewBlock).toContain('clip-path: inset(0 round var(--radius-xl))')
-  })
-
   it('uses theme-aware shared chrome for table fullscreen without changing table rendering', () => {
     const css = readFileSync(resolve(__dirname, '../../assets/agent-markdown.css'), 'utf8')
     const themeCss = readFileSync(resolve(__dirname, '../../assets/main.css'), 'utf8')

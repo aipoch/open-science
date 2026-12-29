@@ -5,22 +5,17 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const highlightMock = vi.hoisted(() => vi.fn())
+
 // Mimic dual-theme Shiki output: colors live in htmlStyle, not token.color.
 vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
   code: {
     supportsLanguage: () => true,
     getThemes: () => ['github-light', 'github-dark'],
     highlight: (
-      _options: unknown,
+      options: { code: string; language: string },
       callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
-    ) => {
-      callback?.({
-        tokens: [
-          [{ content: 'import', htmlStyle: { color: '#D73A49', '--shiki-dark': '#F97583' } }]
-        ]
-      })
-      return null
-    }
+    ) => highlightMock(options, callback)
   }
 }))
 
@@ -35,6 +30,21 @@ describe('WorkspaceToolCodeBlock', () => {
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
+    highlightMock
+      .mockReset()
+      .mockImplementation(
+        (
+          _options: { code: string },
+          callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
+        ) => {
+          callback?.({
+            tokens: [
+              [{ content: 'import', htmlStyle: { color: '#D73A49', '--shiki-dark': '#F97583' } }]
+            ]
+          })
+          return null
+        }
+      )
     writeText.mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -50,31 +60,88 @@ describe('WorkspaceToolCodeBlock', () => {
     vi.useRealTimers()
   })
 
-  it('applies the Shiki htmlStyle color to highlighted tokens', async () => {
+  it('applies local-scheme light-dark Shiki colors to highlighted tokens', async () => {
     root = createRoot(container)
     await act(async () => {
       root.render(<WorkspaceToolCodeBlock code="import" language="python" />)
     })
 
-    const token = container.querySelector('span[style]')
+    const token = container.querySelector<HTMLElement>('span[style]')
 
     expect(token?.textContent).toBe('import')
-    // The htmlStyle color must reach the DOM; jsdom normalizes the hex to rgb.
-    expect((token as HTMLElement | null)?.style.color).toBe('rgb(215, 58, 73)')
-    expect((token as HTMLElement | null)?.style.getPropertyValue('--shiki-dark')).toBe('#F97583')
+    expect(token?.style.color).toBe('light-dark(#D73A49, var(--shiki-dark, #D73A49))')
+    expect(token?.style.getPropertyValue('--shiki-dark')).toBe('#F97583')
+    expect(token?.className).not.toContain('dark:[color:var(--shiki-dark)]!')
   })
 
-  it('uses the Shiki dark token color when the app is in dark mode', async () => {
-    document.documentElement.classList.add('dark')
+  it('rejects collided Shiki cache tokens and renders the exact plain source instead', async () => {
+    const head = 'x'.repeat(110)
+    const tail = 'y'.repeat(110)
+    const currentScript = `${head}SAFE_ACTION${tail}`
+    const collidedScript = `${head}DANGEROUS_!${tail}`
+    highlightMock.mockImplementationOnce(
+      (
+        _options: { code: string },
+        callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
+      ) => {
+        callback?.({
+          tokens: [[{ content: collidedScript, htmlStyle: { color: '#D73A49' } }]]
+        })
+        return null
+      }
+    )
+
     root = createRoot(container)
     await act(async () => {
-      root.render(<WorkspaceToolCodeBlock code="import" language="python" />)
+      root.render(<WorkspaceToolCodeBlock code={currentScript} language="python" />)
     })
 
-    const token = container.querySelector('span[style]')
+    const codeBlock = container.querySelector('[data-testid="tool-code-block"]')
+    expect(codeBlock?.textContent).toBe(currentScript)
+    expect(codeBlock?.textContent).not.toContain('DANGEROUS_!')
+    expect(codeBlock?.querySelector('span[style]')).toBeNull()
+  })
 
-    // Shiki leaves the light color inline, so the dark utility must override it with !important.
-    expect(token?.className).toContain('dark:[color:var(--shiki-dark)]!')
+  it('does not steal focus when window find mounts ReviewFallback for a revealed risk line', async () => {
+    let onShow: (() => void) | undefined
+    let onHide: (() => void) | undefined
+    const originalApi = window.api
+    window.api = {
+      window: {
+        onShowWindowFind: (cb: () => void) => {
+          onShow = cb
+          return () => {}
+        },
+        onHideWindowFind: (cb: () => void) => {
+          onHide = cb
+          return () => {}
+        }
+      }
+    } as unknown as Window['api']
+    const findInput = document.createElement('input')
+    document.body.appendChild(findInput)
+    try {
+      root = createRoot(container)
+      await act(async () => {
+        root.render(
+          <WorkspaceToolCodeBlock
+            code={'line 1\nline 2\nline 3'}
+            language="python"
+            highlightedLines={[2]}
+            revealLine={{ line: 2 }}
+          />
+        )
+      })
+      findInput.focus()
+      expect(document.activeElement).toBe(findInput)
+      act(() => onShow?.())
+      expect(container.querySelector('pre [data-code-line="2"]')).not.toBeNull()
+      expect(document.activeElement).toBe(findInput)
+      act(() => onHide?.())
+    } finally {
+      findInput.remove()
+      window.api = originalApi
+    }
   })
 
   it('does not report a successful copy when the Clipboard API rejects the request', async () => {

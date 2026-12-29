@@ -30,7 +30,6 @@ export const FastaPreviewRenderer = (props: PreviewFileRendererProps): React.JSX
         presentation={props.presentation}
         content={state.preview.content}
         pagination={state.pagination}
-        lineClassName="break-all"
       />
     </PreviewTextAnnotationSurface>
   )

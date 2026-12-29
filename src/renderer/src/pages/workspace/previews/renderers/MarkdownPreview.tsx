@@ -104,7 +104,13 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
   if (introduction === 'loading') return <PreviewLoadingContent />
   if (introduction === 'unavailable')
     return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
-  return <MarkdownFile {...props} introduction={introduction} />
+  return (
+    <MarkdownFile
+      key={createPreviewResourceKey(props.item)}
+      {...props}
+      introduction={introduction}
+    />
+  )
 }
 
 const MarkdownFile = ({
@@ -113,8 +119,7 @@ const MarkdownFile = ({
 }: PreviewFileRendererProps & { introduction?: PackageIntroductionReader }): React.JSX.Element => {
   const { item } = props
   const { t } = useTranslation()
-  const [sourceKey, setSourceKey] = useState<string>()
-  const [sourceVisible, setSourceVisible] = useState(false)
+  const [viewState, setViewState] = useState<{ key: string; mode: 'preview' | 'source' }>()
   const resourceKey = createPreviewResourceKey(item)
   const isPackageNote = Boolean(introduction)
   const state = usePreviewFileContent({ ...item, isPackageNote, getPackageNoteCodeAfter })
@@ -217,28 +222,31 @@ const MarkdownFile = ({
   )
   if (introduction || item.attachmentMember || props.presentation === 'search')
     return <PreviewTextAnnotationSurface {...props}>{rendered}</PreviewTextAnnotationSurface>
-  const showSource = sourceVisible && sourceKey === resourceKey
+  const showSource = viewState?.key === resourceKey && viewState.mode === 'source'
   return (
     <div className="flex size-full min-h-0 flex-col">
       <div className="flex shrink-0 justify-end border-b border-border p-1">
         <MarkdownSwitch
           preview={!showSource}
-          onChange={(preview) => {
-            if (!preview) setSourceKey(resourceKey)
-            setSourceVisible(!preview)
-          }}
+          onChange={(preview) =>
+            setViewState({ key: resourceKey, mode: preview ? 'preview' : 'source' })
+          }
         />
       </div>
       <div className="min-h-0 flex-1" hidden={showSource}>
-        <PreviewTextAnnotationSurface {...props}>{rendered}</PreviewTextAnnotationSurface>
+        <PreviewTextAnnotationSurface {...props} active={!showSource}>
+          {rendered}
+        </PreviewTextAnnotationSurface>
       </div>
-      {sourceKey === resourceKey && (
+      {viewState?.key === resourceKey && (
         <div className="min-h-0 flex-1" hidden={!showSource}>
-          <SourcePreviewContent
-            item={item}
-            content={state.preview.content}
-            pagination={state.pagination}
-          />
+          <PreviewTextAnnotationSurface {...props} active={showSource}>
+            <SourcePreviewContent
+              item={item}
+              content={state.preview.content}
+              pagination={state.pagination}
+            />
+          </PreviewTextAnnotationSurface>
         </div>
       )}
     </div>

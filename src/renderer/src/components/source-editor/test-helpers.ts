@@ -1,11 +1,32 @@
 import { EditorView } from '@codemirror/view'
-// jsdom has no text geometry. Picker positioning is exercised in Electron.
-Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
-Range.prototype.getBoundingClientRect ??= () => new DOMRect()
-export const noteView = (el: HTMLElement): EditorView => EditorView.findFromDOM(el)!
-export const noteText = (el: HTMLElement): string => noteView(el).state.doc.toString()
+
+// jsdom has no text geometry. Call explicitly (or via helpers below) so tests do not rely on a
+// bare side-effect import.
+export function installRangeGeometryPolyfill(): void {
+  if (typeof Range === 'undefined') return
+  Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
+  Range.prototype.getBoundingClientRect ??= () => new DOMRect()
+}
+
+installRangeGeometryPolyfill()
+
+export type SourceEditorView = EditorView
+
+export const noteView = (el: HTMLElement | null): SourceEditorView => {
+  if (!el) throw new Error('Expected a CodeMirror element, received null')
+  const view = EditorView.findFromDOM(el)
+  if (!view) {
+    throw new Error(
+      `No CodeMirror EditorView mounted on <${el.tagName.toLowerCase()} class="${el.className}">`
+    )
+  }
+  return view
+}
+
+export const noteText = (el: HTMLElement | null): string => noteView(el).state.doc.toString()
+
 export function changeNote(
-  el: HTMLElement,
+  el: HTMLElement | null,
   value: string,
   anchor = value.replace(/\r\n?/g, '\n').length
 ): void {

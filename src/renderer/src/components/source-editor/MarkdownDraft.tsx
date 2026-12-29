@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { SourceSurface } from './SourceSurface'
 import type { SourceEditorProps } from './SourceEditor'
 
-class PreviewBoundary extends Component<
+export class PreviewBoundary extends Component<
   { children: ReactNode; onFailure: () => void },
   { failed: boolean }
 > {
@@ -71,7 +71,7 @@ export function MarkdownDraft({
         </div>
       )}
       <div className="min-h-0 flex-1" hidden={showing}>
-        <SourceSurface {...props} hidden={showing} navigation="document" />
+        <SourceSurface {...props} hidden={showing || props.hidden} navigation="document" />
       </div>
       {showing && (
         <PreviewBoundary onFailure={() => setPreview(false)}>

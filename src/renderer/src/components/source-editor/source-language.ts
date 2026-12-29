@@ -32,9 +32,27 @@ const aliases = {
   latex: 'tex'
 } as const
 export type SourceLanguage = (typeof aliases)[keyof typeof aliases] | 'text' | 'skill'
+
+const PLAIN_TEXT_EXTENSIONS = new Set(['txt', 'text', 'csv', 'tsv', 'log'])
+
+const fileExtension = (name: string): string | undefined => {
+  const base = name.split(/[\\/]/).pop() ?? ''
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return undefined
+  return base.slice(dot + 1).toLowerCase()
+}
+
 export function sourceLanguage(name: string): SourceLanguage {
-  const extension = name.split('.').pop()!.toLowerCase()
-  return Object.hasOwn(aliases, extension) ? aliases[extension as keyof typeof aliases] : 'text'
+  const trimmed = name.trim()
+  if (!trimmed) return 'text'
+  const direct = !/[\\/.]/.test(trimmed) ? trimmed.toLowerCase() : fileExtension(trimmed)
+  return direct && Object.hasOwn(aliases, direct) ? aliases[direct as keyof typeof aliases] : 'text'
+}
+
+export function diffHighlightLanguage(name: string, explicit?: string): string | undefined {
+  const candidate = explicit?.trim().toLowerCase() || fileExtension(name)
+  if (!candidate || PLAIN_TEXT_EXTENSIONS.has(candidate)) return undefined
+  return candidate
 }
 export function supportsDiagnostics(language: SourceLanguage): boolean {
   return ['javascript', 'typescript', 'jsx', 'tsx', 'python', 'json'].includes(language)

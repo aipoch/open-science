@@ -38,7 +38,8 @@ const rangeStartInSurfaceText = (nodes: readonly Text[], range: Range): number |
 const rangeForTextOccurrence = (
   surface: HTMLElement,
   quote: string,
-  occurrence = 0
+  occurrence = 0,
+  offscreenRange?: Range
 ): Range | undefined => {
   const model = sourceDocument(surface)
   const nodes = model ? [] : collectSurfaceTextNodes(surface)
@@ -51,7 +52,9 @@ const rangeForTextOccurrence = (
     from = start + 1
   }
   const end = start + quote.length
-  if (model) return model.range(start, end)
+  // A missing occurrence invalidates the draft. A missing DOM line only means that
+  // CodeMirror virtualized it. Retain an open draft until its range can be rebuilt.
+  if (model) return model.range(start, end) ?? offscreenRange
   let offset = 0
   let startNode: Text | undefined
   let endNode: Text | undefined
@@ -291,17 +294,25 @@ const retargetTextAnnotationRange = (
   surface: HTMLElement,
   quote: string,
   existing?: Range,
-  occurrence = 0
+  occurrence = 0,
+  keepOffscreen = false
 ): Range | undefined => {
-  if (
-    existing &&
-    !existing.collapsed &&
-    existing.toString() === quote &&
-    rangeBelongsToSurface(existing, surface)
-  ) {
-    return existing
+  if (existing && !existing.collapsed && rangeBelongsToSurface(existing, surface)) {
+    const model = sourceDocument(surface)
+    if (model) {
+      const offsets = model.offsets(existing)
+      if (
+        offsets &&
+        offsets.from < offsets.to &&
+        model.text.slice(offsets.from, offsets.to).trim() === quote
+      ) {
+        return existing
+      }
+    } else if (existing.toString() === quote) {
+      return existing
+    }
   }
-  return rangeForTextOccurrence(surface, quote, occurrence)
+  return rangeForTextOccurrence(surface, quote, occurrence, keepOffscreen ? existing : undefined)
 }
 
 const PDF_TEXT_CONTEXT_LENGTH = 64

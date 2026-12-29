@@ -58,10 +58,13 @@ export const SearchContentHighlight = ({
       ranges.forEach((range) => highlight?.delete(range))
       ranges = query.trim() ? searchContentRanges(root, query) : []
       ranges.forEach((range) => highlight?.add(range))
-      const model = root.querySelector<HTMLElement>('[data-source-matches]')
-      root.dataset.searchMatchCount = String(
-        ranges.length + Number(model?.dataset.sourceMatches ?? 0)
-      )
+      let sourceMatchCount = 0
+      for (const element of root.querySelectorAll<HTMLElement>('[data-source-matches]')) {
+        if (!element.closest('[hidden]')) {
+          sourceMatchCount += Number(element.dataset.sourceMatches ?? 0)
+        }
+      }
+      root.dataset.searchMatchCount = String(ranges.length + sourceMatchCount)
       if (!positioned && ranges[0]) {
         const animations = root.closest('.global-search-body')?.getAnimations?.() ?? []
         if (animations.length)
@@ -75,12 +78,11 @@ export const SearchContentHighlight = ({
     // File reads and optional Markdown renderers finish after the initial mount.
     const observer = new MutationObserver((records) => {
       if (
-        records.every(
-          (r) =>
-            r.type !== 'attributes' &&
-            r.target instanceof Element &&
-            r.target.closest('[data-source-matches]')
-        )
+        records.every((r) => {
+          if (r.type === 'attributes') return false
+          const element = r.target instanceof Element ? r.target : r.target.parentElement
+          return Boolean(element?.closest('[data-source-matches], .cm-editor'))
+        })
       )
         return
       if (frame !== undefined) return
@@ -91,7 +93,7 @@ export const SearchContentHighlight = ({
     })
     observer.observe(root, {
       attributes: true,
-      attributeFilter: ['data-source-matches'],
+      attributeFilter: ['data-source-matches', 'hidden'],
       subtree: true,
       childList: true,
       characterData: true

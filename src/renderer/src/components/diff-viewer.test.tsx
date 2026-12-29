@@ -6,7 +6,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTwoFilesPatch } from 'diff'
-import { DiffViewer, SourceDiffViewer } from './diff-viewer'
+import { DiffViewer } from './diff-viewer'
+import { SourceDiffViewer } from './source-diff-viewer'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -210,73 +211,96 @@ describe('DiffViewer', () => {
     await render(patch('', 'still readable\n'))
     expect(container.textContent).toContain('still readable')
   })
-})
 
-it('isolates both lexers across omitted ranges and maps UTF-16 tokens to display rows', async () => {
-  await preloadSourceEditor()
-  const highlight = vi.fn(({ code }: { code: string }) => ({
-    tokens: code
-      .split('\n')
-      .map((content) => [{ content, color: '#123456', htmlStyle: { '--shiki-dark': '#abcdef' } }])
-  }))
-  harness.plugin = { supportsLanguage: () => true, getThemes: () => [], highlight }
-  const comparison: Comparison = {
-    rows: [
-      { text: '/*', kind: 'removed', ending: '\n', spans: [] },
-      { text: '💡', kind: 'added', ending: '\n', spans: [] },
-      { text: 'context', kind: 'context', ending: '\n', spans: [] },
-      { text: 'const two', kind: 'added', ending: '', spans: [] }
-    ],
-    notices: [{ before: 3, label: 'gap' }]
-  }
-  await act(async () =>
-    root.render(
-      <SourceDiffViewer
-        documentId="v"
-        comparison={comparison}
-        language="ts"
-        label="Diff"
-        className=""
-        fallback={null}
-      />
-    )
-  )
-  expect(highlight.mock.calls.map(([input]) => input.code)).toEqual([
-    '/*\ncontext',
-    '💡\ncontext',
-    'const two'
-  ])
-  const tokens = [...container.querySelectorAll<HTMLElement>('.cm-source-token')]
-  expect(tokens.map((el) => el.textContent)).toEqual(['/*', '💡', 'context', 'const two'])
-  expect(tokens[1].style.getPropertyValue('--shiki-dark')).toBe('#abcdef')
-})
-
-it('only mounts the read-only Git comparison while expanded and excludes patch metadata from copy', async () => {
-  await preloadSourceEditor()
-  await render(patch('old\r\n', 'new'), false)
-  const details = container.querySelector('details')!
-  const toggle = async (open: boolean): Promise<void> => {
+  it('still highlights resolved segments when another segment callback never fires', async () => {
+    const callbacks: Array<{ code: string; cb: (result: unknown) => void }> = []
+    harness.plugin = {
+      supportsLanguage: () => true,
+      getThemes: () => [],
+      highlight: vi.fn(({ code }: { code: string }, cb: (result: unknown) => void) => {
+        callbacks.push({ code, cb })
+        return undefined
+      })
+    }
+    await render(patch('old\ncontext\n', 'new\ncontext\n'))
+    // Only resolve the second segment (added side); leave the first segment unresolved forever.
+    const second = callbacks.find(({ code }) => code.startsWith('new'))
+    expect(second).toBeDefined()
     await act(async () => {
-      details.open = open
-      details.dispatchEvent(new Event('toggle'))
+      second!.cb({
+        tokens: [
+          [{ content: 'new', htmlStyle: { color: '#123456', '--shiki-dark': '#abcdef' } }],
+          [{ content: 'context', htmlStyle: { color: '#123456', '--shiki-dark': '#abcdef' } }]
+        ]
+      })
     })
-  }
-  expect(container.querySelector('.cm-content')).toBeNull()
-  await toggle(true)
-  const body = container.querySelector<HTMLElement>('.cm-content')!
-  expect(body?.getAttribute('aria-readonly')).toBe('true')
-  const editor = noteView(body)
-  editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.length } })
-  const setData = vi.fn()
-  const event = new Event('copy', { bubbles: true, cancelable: true })
-  Object.defineProperty(event, 'clipboardData', { value: { setData } })
-  body.dispatchEvent(event)
-  expect(setData).toHaveBeenCalledWith('text/plain', 'old\r\nnew')
-  const rules = (): number => document.head.textContent.match(/\.cm-diff-removed/g)?.length ?? 0
-  const initial = rules()
-  expect(initial).toBeGreaterThan(0)
-  await toggle(false)
-  expect(container.querySelector('.cm-content')).toBeNull()
-  await toggle(true)
-  expect(rules()).toBe(initial)
+    const token = container.querySelector<HTMLElement>('[data-diff-kind="added"] .cm-source-token')
+    expect(token?.textContent).toBe('new')
+    expect(token?.style.getPropertyValue('--shiki-dark')).toBe('#abcdef')
+  })
+
+  it('isolates both lexers across omitted ranges and maps UTF-16 tokens to display rows', async () => {
+    const highlight = vi.fn(({ code }: { code: string }) => ({
+      tokens: code
+        .split('\n')
+        .map((content) => [{ content, color: '#123456', htmlStyle: { '--shiki-dark': '#abcdef' } }])
+    }))
+    harness.plugin = { supportsLanguage: () => true, getThemes: () => [], highlight }
+    const comparison: Comparison = {
+      rows: [
+        { text: '/*', kind: 'removed', ending: '\n', spans: [] },
+        { text: '💡', kind: 'added', ending: '\n', spans: [] },
+        { text: 'context', kind: 'context', ending: '\n', spans: [] },
+        { text: 'const two', kind: 'added', ending: '', spans: [] }
+      ],
+      notices: [{ before: 3, label: 'gap' }]
+    }
+    await act(async () =>
+      root.render(
+        <SourceDiffViewer
+          documentId="v"
+          comparison={comparison}
+          language="ts"
+          label="Diff"
+          className=""
+          fallback={null}
+        />
+      )
+    )
+    expect(highlight.mock.calls.map(([input]) => input.code)).toEqual([
+      '/*\ncontext',
+      '💡\ncontext',
+      'const two'
+    ])
+    const tokens = [...container.querySelectorAll<HTMLElement>('.cm-source-token')]
+    expect(tokens.map((el) => el.textContent)).toEqual(['/*', '💡', 'context', 'const two'])
+    expect(tokens[1].style.getPropertyValue('--shiki-dark')).toBe('#abcdef')
+  })
+
+  it('only mounts the read-only Git comparison while expanded and excludes patch metadata from copy', async () => {
+    await render(patch('old\r\n', 'new'), false)
+    const details = container.querySelector('details')!
+    const toggle = async (open: boolean): Promise<void> => {
+      await act(async () => {
+        details.open = open
+        details.dispatchEvent(new Event('toggle'))
+      })
+    }
+    expect(container.querySelector('.cm-content')).toBeNull()
+    await toggle(true)
+    const body = container.querySelector<HTMLElement>('.cm-content')!
+    expect(body?.getAttribute('aria-readonly')).toBe('true')
+    expect(container.querySelector('.cm-diff-removed')).not.toBeNull()
+    const editor = noteView(body)
+    editor.dispatch({ selection: { anchor: 0, head: editor.state.doc.length } })
+    const setData = vi.fn()
+    const event = new Event('copy', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { setData } })
+    body.dispatchEvent(event)
+    expect(setData).toHaveBeenCalledWith('text/plain', 'old\r\nnew')
+    await toggle(false)
+    expect(container.querySelector('.cm-content')).toBeNull()
+    await toggle(true)
+    expect(container.querySelector('.cm-diff-removed')).not.toBeNull()
+  })
 })

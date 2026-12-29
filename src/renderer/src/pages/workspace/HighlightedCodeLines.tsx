@@ -1,3 +1,4 @@
+import { tokensMatchSource } from '@/components/source-editor/source-tokens'
 import type { HighlightResult } from '@streamdown/code'
 import type { BundledLanguage } from 'shiki'
 import { useEffect, useState } from 'react'
@@ -122,11 +123,7 @@ const HighlightedCodeLines = ({
       : deferHighlight && highlightKey
         ? cachedOffThreadHighlight(highlightKey)
         : undefined
-  const tokens =
-    current &&
-    current.tokens.map((line) => line.map((token) => token.content).join('')).join('\n') === source
-      ? current.tokens
-      : undefined
+  const tokens = current && tokensMatchSource(current.tokens, source) ? current.tokens : undefined
   const lineNumberStyle = rowStyle
     ? undefined
     : { minWidth: `${String(startingLineNumber + lines.length - 1).length + 2}ch` }

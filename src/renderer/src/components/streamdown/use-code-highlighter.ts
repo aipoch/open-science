@@ -36,4 +36,4 @@ const useCodeHighlighter = (enabled: boolean): CodeHighlighterPlugin | undefined
   return plugin
 }
 
-export { useCodeHighlighter }
+export { loadCodeHighlighter, useCodeHighlighter }

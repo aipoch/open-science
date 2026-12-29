@@ -1,9 +1,12 @@
-import { createInitialTagState, useTagStore } from '@/stores/tag-store'
 // @vitest-environment jsdom
+import { sourceDocument } from '@/components/source-editor/source-document'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { noteView } from '@/components/source-editor/test-helpers'
+import { createInitialTagState, useTagStore } from '@/stores/tag-store'
 import { act } from 'react'
 import { fireEvent, screen } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type {
   Annotation,
@@ -30,6 +33,11 @@ import { PdfSelectionTranslation } from './renderers/PdfSelectionTranslation'
 import { PreviewTextAnnotationSurface } from './PreviewTextAnnotationSurface'
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import { BookmarksProvider } from '../bookmarks/BookmarksProvider'
+import { retargetTextAnnotationRange } from '../annotations/text-annotation-range'
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 const item = (overrides: Partial<PreviewFileItem> = {}): PreviewFileItem => ({
   id: 'preview-1',
@@ -581,11 +589,12 @@ describe('PreviewTextAnnotationSurface', () => {
       ...Array.from({ length: 2000 }, (_, index) => `line ${index + 1}`),
       quote
     ].join('\n')
+    const previewItem = item({ managedFileId: 'artifact-1' })
     const render = (): Promise<void> =>
       renderSurface({
         bookmarkApi,
-        previewItem: item({ managedFileId: 'artifact-1' }),
-        children: <SourcePreviewContent content={content} />
+        previewItem,
+        children: <SourcePreviewContent item={previewItem} content={content} />
       })
     await expect(render()).resolves.toBeUndefined()
     expect(registeredRanges.size).toBe(0)
@@ -1714,5 +1723,96 @@ describe('PreviewTextAnnotationSurface', () => {
     const draftRange = Array.from(registeredRanges)[0]
     expect(draftRange?.toString()).toBe('repeat')
     expect(draftRange?.startContainer).toBe(paragraph.lastChild?.firstChild)
+  })
+
+  it('preserves an open annotation draft when CodeMirror virtualizes selected lines out of view and keeps multiline range identity', async () => {
+    const onAddAnnotation = vi.fn(() => undefined)
+    const previewItem = item({ name: 'long.py', format: 'code', path: '/project/long.py' })
+    const content = 'first line\nsecond line\nthird line'
+    await renderSurface({
+      previewItem,
+      onAddAnnotation,
+      children: <SourcePreviewContent item={previewItem} content={content} />
+    })
+    const cmContent = container.querySelector<HTMLElement>('.cm-content')!
+    const view = noteView(cmContent)
+    const start = view.domAtPos(0)
+    const end = view.domAtPos('first line\nsecond line'.length)
+    const range = document.createRange()
+    range.setStart(start.node, start.offset)
+    range.setEnd(end.node, end.offset)
+
+    // Fast path keeps the exact Range for a multiline CodeMirror selection.
+    const surfaceContent = container.querySelector<HTMLElement>(
+      '[data-preview-text-annotation-surface="true"] > div'
+    )!
+    expect(retargetTextAnnotationRange(surfaceContent, 'first line\nsecond line', range, 0)).toBe(
+      range
+    )
+
+    // Open the draft editor on the multiline selection.
+    window.getSelection()?.removeAllRanges()
+    window.getSelection()?.addRange(range)
+    await act(async () => {
+      container
+        .querySelector('[data-preview-text-annotation-surface="true"]')
+        ?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-annotation-trigger]')?.click()
+    })
+    const noteInput = document.querySelector<HTMLTextAreaElement>(
+      `#preview-note-${previewItem.id}`
+    )!
+    expect(noteInput).not.toBeNull()
+    await act(async () => {
+      fireEvent.change(noteInput, { target: { value: 'Draft note survives scroll' } })
+    })
+
+    // Simulate CodeMirror virtualizing the selected lines out of visibleRanges + DOM mutation.
+    const model = sourceDocument(surfaceContent)!
+    // The old DOM endpoints no longer map to text, even though the model still has the quote.
+    const offsets = vi.spyOn(model, 'offsets').mockReturnValue(undefined)
+    const rebuild = vi.spyOn(model, 'range')
+    const visibleSpy = vi
+      .spyOn(view, 'visibleRanges', 'get')
+      .mockReturnValue([{ from: 25, to: 33 }])
+    try {
+      await act(async () => {
+        const marker = document.createElement('span')
+        cmContent.appendChild(marker)
+        marker.remove()
+        await Promise.resolve()
+      })
+      expect(rebuild).toHaveReturnedWith(undefined)
+      // Draft editor and typed note must stay open instead of being cleared.
+      expect(
+        document.querySelector<HTMLTextAreaElement>(`#preview-note-${previewItem.id}`)?.value
+      ).toBe('Draft note survives scroll')
+
+      // Submitting while still virtualized falls back to the preserved anchor.
+      await act(async () => {
+        const submit = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+          (button) =>
+            button.textContent === 'Annotate' &&
+            button.closest('[role="dialog"], [data-radix-popper-content-wrapper]')
+        )
+        submit?.click()
+      })
+      expect(onAddAnnotation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'text',
+          quote: 'first line\nsecond line',
+          note: 'Draft note survives scroll',
+          anchor: expect.objectContaining({
+            position: { start: 0, end: 'first line\nsecond line'.length }
+          })
+        })
+      )
+    } finally {
+      offsets.mockRestore()
+      rebuild.mockRestore()
+      visibleSpy.mockRestore()
+    }
   })
 })

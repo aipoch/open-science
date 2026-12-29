@@ -78,7 +78,6 @@
   ],
   "interfacePaths": [
     "src/renderer/src/components/source-editor/SourceEditor.tsx",
-    "src/renderer/src/components/source-editor/SourceNavigation.tsx",
     "src/renderer/src/components/source-editor/MarkdownDraft.tsx",
     "src/renderer/src/components/source-editor/SourceSurface.tsx",
     "src/renderer/src/components/source-editor/SourceDiffViewer.tsx",
@@ -87,8 +86,6 @@
     "src/renderer/src/components/source-editor/source-language.ts",
     "src/renderer/src/components/source-editor/source-document.ts",
     "src/renderer/src/components/source-editor/source-tokens.ts",
-    "src/renderer/src/components/source-editor/languages.ts",
-    "src/renderer/src/components/source-editor/diagnostics.ts",
     "src/renderer/src/components/source-editor/comparison.ts",
     "src/renderer/src/components/source-editor/test-helpers.ts",
     "src/renderer/src/components/ui/badge.tsx",

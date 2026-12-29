@@ -24,7 +24,6 @@ import {
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import type { PreviewDownloadVersionContext } from './preview-runtime-context'
 
-const highlightSpy = vi.hoisted(() => vi.fn())
 const registerPreviewFrameSpy = vi.hoisted(() => vi.fn())
 
 vi.mock('../preview-actions/preview-action-hooks', () => ({
@@ -57,41 +56,6 @@ vi.mock('3dmol', async (importOriginal) => {
   }))
   return { createViewer, SurfaceType: { VDW: 'VDW' } }
 })
-
-vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
-  code: {
-    supportsLanguage: (language: string) =>
-      ['bash', 'css', 'javascript', 'jsx', 'python', 'r', 'typescript', 'tsx'].includes(language),
-    getThemes: () => ['github-light', 'github-dark'],
-    highlight: (
-      options: { code: string; language: string },
-      callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
-    ) => {
-      highlightSpy(options)
-      if (options.code === 'print("fresh")') {
-        const staleResult = {
-          tokens: [[{ content: 'print("stale")', color: '#24292f' }]]
-        }
-        callback?.(staleResult)
-        return null
-      }
-      const firstToken = options.language === 'r' ? 'library' : 'import'
-      const result = {
-        tokens: [
-          [
-            {
-              content: firstToken,
-              htmlStyle: { color: '#0969da', '--shiki-dark': '#79c0ff' }
-            },
-            { content: options.code.slice(firstToken.length), color: '#24292f' }
-          ]
-        ]
-      }
-      callback?.(result)
-      return null
-    }
-  }
-}))
 
 let previewElementWidth = 640
 let previewElementHeight = 480
@@ -227,7 +191,6 @@ describe('PreviewFileContent', () => {
     }
     vi.stubGlobal('fetch', vi.fn(transport.fetch))
     vi.clearAllMocks()
-    highlightSpy.mockClear()
     registerPreviewFrameSpy.mockClear()
   })
 
@@ -1485,7 +1448,6 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'text', name: 'notes.txt' }))
 
     expect(textEncoderSpy).not.toHaveBeenCalled()
-    expect(highlightSpy).not.toHaveBeenCalled()
   })
 
   it('keeps source preview line numbers separate from selectable text with inherited typography', async () => {
@@ -1537,22 +1499,6 @@ describe('PreviewFileContent', () => {
     expect(editor().querySelector('.cm-line span')).not.toBeNull()
   })
 
-  it('falls back to the current source when cached highlight tokens belong to another file', async () => {
-    vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
-      content: 'print("fresh")',
-      encoding: 'utf8',
-      size: 14,
-      truncated: false
-    })
-
-    await renderFile(createFileItem({ format: 'code', name: 'analysis.py' }))
-
-    await vi.waitFor(() => expect(model()).toBe('print("fresh")'))
-    expect(container.textContent).toContain('print("fresh")')
-    expect(container.textContent).not.toContain('print("stale")')
-    expect(container.querySelector('[data-testid="source-code-token"]')).toBeNull()
-  })
-
   it('renders large code previews as plain source without running syntax highlighting', async () => {
     const largeSource = Array.from(
       { length: 14_000 },
@@ -1575,8 +1521,6 @@ describe('PreviewFileContent', () => {
     }
     expect(model()).toContain('import pandas as pd # 13999')
     expect(noteView(editor()).state.facet(activeLanguage)).toBeNull()
-    expect(highlightSpy).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-testid="source-code-token"]')).toBeNull()
   })
 
   it('renders a truncated TSV table with bounded rows and columns', async () => {

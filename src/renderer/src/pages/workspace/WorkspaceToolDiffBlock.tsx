@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SourceDiffViewer } from '@/components/diff-viewer'
+import { SourceDiffViewer } from '@/components/source-diff-viewer'
+import { diffHighlightLanguage } from '@/components/source-editor/source-language'
 import type { Comparison, ComparisonRow } from '@/components/source-editor/comparison'
 import type { ToolDiffSection } from './workspace-tool-activity-details'
 
@@ -31,6 +32,7 @@ function StaticExcerpt({ comparison }: { comparison: Comparison }): React.JSX.El
               : 'block bg-diff-removed-surface px-3'
           }
         >
+          {row.label ? <span className="sr-only">{row.label} </span> : null}
           <span aria-hidden="true" className="mr-2 select-none">
             {row.kind === 'added' ? '+' : '−'}
           </span>
@@ -68,7 +70,7 @@ export function WorkspaceToolDiffBlock({
         <SourceDiffViewer
           documentId={path}
           label={label}
-          language={language ?? path.split('.').pop()?.toLowerCase()}
+          language={diffHighlightLanguage(path, language)}
           comparison={comparison}
           sourceDocument
           fixedColumns

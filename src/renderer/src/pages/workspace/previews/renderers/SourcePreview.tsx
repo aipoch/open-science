@@ -20,7 +20,6 @@ type SourcePreviewContentProps = {
   pagination?: PreviewPagination
   topContent?: ReactNode
   renderPage?: (content: string, preceding: string, endsMidLine: boolean) => ReactNode
-  lineClassName?: string
   language?: string
 }
 
@@ -35,7 +34,6 @@ export const SourcePreviewContent = ({
   pagination,
   topContent,
   renderPage,
-  lineClassName,
   language
 }: SourcePreviewContentProps): React.JSX.Element => {
   const { t } = useTranslation()
@@ -74,11 +72,13 @@ export const SourcePreviewContent = ({
   const query = useContext(SourceSearchQuery)
   const matches = useMemo(
     () =>
-      presentation === 'search'
+      presentation === 'search' && !renderPage
         ? findSearchMatches(value, query).map(({ start, end }) => ({ from: start, to: end }))
         : undefined,
-    [value, query, presentation]
+    [value, query, presentation, renderPage]
   )
+  const resolvedLanguage = item ? readerLanguage(item.name, value) : 'text'
+  const highlightAvailable = Boolean(language) || resolvedLanguage !== 'text'
   const fallback = (
     <pre
       key={`${pageKey}-${slice}`}
@@ -91,7 +91,7 @@ export const SourcePreviewContent = ({
           language={partialContext ? undefined : language}
           rowClassName="grid min-w-full gap-3 px-3 hover:bg-bg-200/70"
           rowStyle={{ gridTemplateColumns: `${lineNumberWidth} minmax(0, 1fr)` }}
-          contentClassName={cn('text-[12px] leading-5', lineClassName)}
+          contentClassName="text-[12px] leading-5"
         />
       </code>
     </pre>
@@ -109,7 +109,7 @@ export const SourcePreviewContent = ({
           value={value}
           firstLine={startingLineNumber}
           navigation={presentation === 'search' ? undefined : partialContext ? 'page' : 'document'}
-          language={partialContext ? 'text' : readerLanguage(item.name, value)}
+          language={partialContext ? 'text' : resolvedLanguage}
           fixedColumns={fixedColumns}
           contentAttributes={{ 'aria-label': item.name }}
           className="rounded-none bg-bg-000 text-xs"
@@ -171,7 +171,7 @@ export const SourcePreviewContent = ({
           {t('First line is continued from the previous page')}
         </div>
       ) : null}
-      {partialContext && language ? (
+      {partialContext && highlightAvailable ? (
         <div className="shrink-0 px-3 py-1 text-[12px] text-text-300">
           {t('Partial source context; syntax highlighting is unavailable')}
         </div>

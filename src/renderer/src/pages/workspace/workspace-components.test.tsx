@@ -737,9 +737,6 @@ describe('notebook preview integration', () => {
     expect(notebookPreviewSource).toContain('notebookState?.runs')
     expect(notebookPreviewSource).toContain("source: 'user'")
     expect(notebookPreviewSource).toContain("inputKind: 'terminal'")
-    expect(notebookPreviewSource).toContain(
-      "import {\n  resolveRunErrorLine,\n  environmentLabel,\n  isProblemRunStatus,\n  kernelKindLabel,\n  kernelOriginLabel,\n  notebookRunStatusLabel,\n  resolveRunEnvironment,\n  resolveRunKernelKind\n} from './notebook-cell-utils'"
-    )
     expect(notebookPreviewSource).toContain('[{index}]')
     expect(notebookPreviewSource).toContain('resolveRunKernelKind(run)')
     expect(notebookPreviewSource).not.toContain('aria-label="Refresh notebook"')

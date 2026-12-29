@@ -286,7 +286,7 @@ export const ScientificComparisonDetails = ({
           <SourceReader
             documentId="ScientificComparison"
             language="json"
-            className="mt-2 h-48 text-xs"
+            className="mt-2 h-auto max-h-48 text-xs [&_.cm-scroller]:max-h-48"
             value={JSON.stringify(policy, null, 2)}
             contentAttributes={{ 'aria-label': t('Applied scientific criteria') }}
           />

@@ -27,7 +27,7 @@ export const ExecutionContextDetails = ({
         <SourceReader
           documentId="ExecutionContextDetails"
           language="json"
-          className="mt-2 h-64 text-xs"
+          className="mt-2 h-auto max-h-64 text-xs [&_.cm-scroller]:max-h-64"
           value={JSON.stringify(context.data, null, 2)}
           contentAttributes={{ 'aria-label': t('Execution context') }}
         />

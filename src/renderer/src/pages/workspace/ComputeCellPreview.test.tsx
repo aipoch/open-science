@@ -1,59 +1,63 @@
 // @vitest-environment jsdom
-import { act } from 'react'
-import { createRoot } from 'react-dom/client'
-import { afterEach, expect, it, vi } from 'vitest'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { language } from '@codemirror/language'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { noteView } from '@/components/source-editor/test-helpers'
 import { ComputeCellPreview } from './ComputeCellPreview'
 
-const { highlight, useHighlighter } = vi.hoisted(() => {
-  const highlight = vi.fn(({ code }: { code: string }) => ({
-    tokens: [[{ content: code, color: 'red' }]]
-  }))
-  const plugin = {
-    supportsLanguage: () => true,
-    highlight,
-    getThemes: () => ({ light: 'light', dark: 'dark' })
-  }
-  return { highlight, useHighlighter: vi.fn((enabled: boolean) => (enabled ? plugin : undefined)) }
+beforeAll(async () => {
+  await preloadSourceEditor()
 })
-vi.mock('@/components/streamdown/use-code-highlighter', () => ({
-  useCodeHighlighter: useHighlighter
-}))
-;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const container = document.createElement('div')
-const roots: ReturnType<typeof createRoot>[] = []
 afterEach(() => {
-  for (const root of roots.splice(0)) act(() => root.unmount())
-  container.replaceChildren()
-  vi.clearAllMocks()
+  cleanup()
+  vi.unstubAllGlobals()
 })
 
-it('keeps highlighted R DOM and scroll position unchanged when the parent receives metrics', async () => {
-  const root = createRoot(container)
-  roots.push(root)
-  const render = (): void =>
-    root.render(<ComputeCellPreview code="values <- c(19, 23)" kind="r" truncated={false} />)
-  await act(async () => render())
-  const source = container.querySelector('code')!
-  const region = container.querySelector('[role="region"]')!
-  region.scrollTop = 80
-  expect(source.textContent).toBe('values <- c(19, 23)')
-  expect(highlight).toHaveBeenCalledOnce()
-  await act(async () => render())
-  expect(container.querySelector('code')).toBe(source)
-  expect(region.scrollTop).toBe(80)
-  expect(highlight).toHaveBeenCalledOnce()
+function observeCell(): () => void {
+  let show!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(notify: (entries: { isIntersecting: boolean }[]) => void) {
+        show = () => notify([{ isIntersecting: true }])
+      }
+      observe = vi.fn()
+      disconnect = vi.fn()
+      unobserve = vi.fn()
+    }
+  )
+  return () => show()
+}
+
+it('keeps the visible R reader and its scroll position when the parent receives metrics', async () => {
+  const show = observeCell()
+  const code = 'values <- c(19, 23)'
+  const ui = render(<ComputeCellPreview code={code} kind="r" truncated={false} />)
+  act(show)
+  const editor = await ui.findByRole('textbox', { name: 'Last cell' })
+  const view = noteView(editor)
+  await waitFor(() => expect(view.state.facet(language)).toBeTruthy())
+  expect(view.state.doc.toString()).toBe(code)
+  expect(ui.queryByRole('region')).toBeNull()
+  view.scrollDOM.scrollTop = 80
+  ui.rerender(<ComputeCellPreview code={code} kind="r" truncated={false} />)
+  expect(ui.getByRole('textbox')).toBe(editor)
+  expect(view.scrollDOM.scrollTop).toBe(80)
 })
 
 it.each(['x'.repeat(8001), 'x\n'.repeat(201)])(
-  'uses bounded plain text DOM above the highlighting budget',
+  'keeps oversized cells as plain text before and after they become visible',
   async (code) => {
-    const root = createRoot(container)
-    roots.push(root)
-    await act(async () => root.render(<ComputeCellPreview code={code} kind="python" truncated />))
-    expect(highlight).not.toHaveBeenCalled()
-    expect(useHighlighter).toHaveBeenCalledWith(false)
-    expect(container.querySelector('code')!.textContent).toBe(code)
-    expect(container.querySelector('code')!.childElementCount).toBe(0)
-    expect(container.textContent).toContain('Preview limited to the first 32,000 characters.')
+    const show = observeCell()
+    const ui = render(<ComputeCellPreview code={code} kind="python" truncated />)
+    const fallback = ui.getByRole('region').querySelector('code')!
+    expect(fallback.textContent).toBe(code)
+    expect(fallback.childElementCount).toBe(0)
+    expect(ui.container.textContent).toContain('Preview limited to the first 32,000 characters.')
+    await act(async () => show())
+    const view = noteView(ui.getByRole('textbox'))
+    expect(view.state.doc.toString()).toBe(code)
+    expect(view.state.facet(language)).toBeNull()
   }
 )

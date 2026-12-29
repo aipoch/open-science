@@ -21,7 +21,8 @@ import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type {
   Annotation,
   PdfAnnotation,
-  TextAnnotation
+  TextAnnotation,
+  TextAnnotationAnchor
 } from '../../../../../shared/annotation-contract'
 import { resolveManagedProjectFileAnnotationIdentity } from '../../../../../shared/annotations'
 import { parseArtifactVersionLocator } from '../../../../../shared/artifact-version-locator'
@@ -67,6 +68,7 @@ type SelectionDraft = Readonly<{
   backward: boolean
   range: Range
   occurrence: number
+  anchor?: TextAnnotationAnchor
 }>
 
 const createBookmarkId = (): string =>
@@ -398,6 +400,7 @@ export const PreviewTextAnnotationSurface = ({
   pdfExtractorVersion,
   quickTextMark,
   onAnnotationAdded,
+  active = true,
   children
 }: PreviewFileRendererProps & {
   sourcePageNumber?: number
@@ -408,6 +411,7 @@ export const PreviewTextAnnotationSurface = ({
   pdfExtractorVersion?: string
   quickTextMark?: PdfTextMarkStyle
   onAnnotationAdded?: () => void
+  active?: boolean
   children: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -436,6 +440,7 @@ export const PreviewTextAnnotationSurface = ({
     }[]
   >([])
   const [open, setOpen] = useState(false)
+  const openRef = useRef(open)
   const [editorDestination, setEditorDestination] = useState<'agent' | 'bookmark'>('agent')
   const [note, setNote] = useState('')
   const [revealUnavailable, setRevealUnavailable] = useState(false)
@@ -568,15 +573,20 @@ export const PreviewTextAnnotationSurface = ({
     selectionRef.current = selection
   }, [selection])
 
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+
   const retargetDraftSelection = useCallback((): void => {
     const content = contentRef.current
     const draft = selectionRef.current
-    if (!content || !draft) return
+    if (!active || !content || !draft) return
     const nextRange = retargetTextAnnotationRange(
       content,
       draft.quote,
       draft.range,
-      draft.occurrence
+      draft.occurrence,
+      openRef.current
     )
     if (nextRange === draft.range) return
     if (nextRange) {
@@ -587,15 +597,17 @@ export const PreviewTextAnnotationSurface = ({
     setOpen(false)
     setTranslationText(undefined)
     setNote('')
-  }, [])
+  }, [active])
 
   const reconcilePreviewHighlights = useCallback((): void => {
     const highlight = getDraftHighlight()
     if (!highlight) return
     for (const range of ownedRanges.current.values()) highlight.delete(range)
     const content = contentRef.current
-    if (!content) {
+    if (!active || !content) {
       ownedRanges.current.clear()
+      clearBookmarkHighlights(ownedBookmarkRanges.current.values())
+      ownedBookmarkRanges.current.clear()
       return
     }
     ownedRanges.current = reconcileTextAnnotationRanges(
@@ -624,7 +636,7 @@ export const PreviewTextAnnotationSurface = ({
     }
     measureAnnotationControls()
     retryPendingAnnotationReveal()
-  }, [matchingAnnotations, matchingBookmarks, measureAnnotationControls])
+  }, [active, matchingAnnotations, matchingBookmarks, measureAnnotationControls])
 
   useLayoutEffect(() => {
     reconcilePreviewHighlights()
@@ -832,7 +844,8 @@ export const PreviewTextAnnotationSurface = ({
       quote,
       backward: isBackwardSelection(selected),
       range: exactRange,
-      occurrence
+      occurrence,
+      anchor: content ? textAnnotationAnchorForRange(content, exactRange) : undefined
     }
     if (quickTextMark && pdfBookmarkSource && canSavePrivate) {
       const target = pdfTargetForRange(exactRange)
@@ -861,6 +874,7 @@ export const PreviewTextAnnotationSurface = ({
   }, [clearDraft])
 
   useLayoutEffect(() => {
+    if (!active) return
     let prepared: TextAnnotation | undefined
     const stopPreparation = subscribeAnnotationRevealPreparation((annotation) => {
       prepared =
@@ -894,6 +908,7 @@ export const PreviewTextAnnotationSurface = ({
       stopReveal()
     }
   }, [
+    active,
     matchingAnnotations,
     annotationItem,
     sourcePageNumber,
@@ -902,6 +917,7 @@ export const PreviewTextAnnotationSurface = ({
   ])
 
   useLayoutEffect(() => {
+    if (!active) return
     let prepared: Extract<BookmarkRevealTarget, { kind: 'text' }> | undefined
     const stopPreparation = subscribeBookmarkRevealPreparation((target) => {
       prepared =
@@ -936,7 +952,7 @@ export const PreviewTextAnnotationSurface = ({
       stopPreparation()
       stopReveal()
     }
-  }, [annotationVersionId, annotationVersionPending, annotationItem, sourcePageNumber])
+  }, [active, annotationVersionId, annotationVersionPending, annotationItem, sourcePageNumber])
 
   const add = (noteValue = note): void => {
     if (
@@ -972,7 +988,8 @@ export const PreviewTextAnnotationSurface = ({
           kind: 'text',
           target: 'agent',
           quote: selection.quote,
-          anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range),
+          anchor:
+            textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor,
           ...(noteValue.trim() ? { note: noteValue.trim() } : {}),
           source: source!
         }
@@ -1008,7 +1025,8 @@ export const PreviewTextAnnotationSurface = ({
       target = {
         kind: 'text',
         quote: selection.quote,
-        anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range),
+        anchor:
+          textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor,
         source
       }
     }

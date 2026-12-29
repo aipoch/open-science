@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { preloadSourceEditor } from '@/components/source-editor/source-loader'
-import '@/components/source-editor/test-helpers'
+import { installRangeGeometryPolyfill } from '@/components/source-editor/test-helpers'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
@@ -13,6 +13,7 @@ import type { SendEditedMessage } from './workspace-edited-message'
 import { requestAnnotationReveal } from './annotations/annotation-reveal'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+installRangeGeometryPolyfill()
 
 // pdfjs-dist references DOMMatrix at module load, which jsdom does not provide. This suite
 // exercises annotation prop flow, not PDF rendering, so stub the library to keep the import

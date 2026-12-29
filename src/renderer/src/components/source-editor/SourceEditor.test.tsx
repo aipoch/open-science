@@ -5,7 +5,14 @@ import { undoDepth, undo, redo } from '@codemirror/commands'
 import { loadLanguage } from './languages'
 import * as languageLoader from './languages'
 import { language as activeLanguage } from '@codemirror/language'
-import { readerLanguage, sourceLanguage, supportsDiagnostics } from './source-language'
+import {
+  diffHighlightLanguage,
+  readerLanguage,
+  sourceLanguage,
+  supportsDiagnostics
+} from './source-language'
+import { sourceDocument } from './source-document'
+import { sourceTokenRanges } from './source-tokens'
 import { noteView, changeNote } from './test-helpers'
 import { act, createRef } from 'react'
 import { render, cleanup, fireEvent } from '@testing-library/react'
@@ -75,7 +82,7 @@ it('does not serialize an accepted transaction again on echo and resets on exter
   expect(undoDepth(view.state)).toBe(0)
 })
 
-it('keeps read-only code focusable and reveals an absolute error line without replacing selection', () => {
+it('keeps read-only code focusable, marks an absolute error line, and blocks edits', () => {
   const ref = createRef<SourceEditorHandle>()
   const ui = render(
     <SourceEditor
@@ -90,7 +97,6 @@ it('keeps read-only code focusable and reveals an absolute error line without re
   const input = ui.getByRole('textbox')
   expect(input.tabIndex).toBe(0)
   expect(ui.container.querySelector('.cm-source-error')?.textContent).toBe('beta')
-  act(() => ref.current!.revealLine(82))
   expect(ref.current!.getSelection().from).toBe(0)
   expect(document.activeElement).not.toBe(input)
   act(() => ref.current!.replaceRange(0, 1, 'x'))
@@ -263,4 +269,213 @@ it('copies only selected characters at EOF and restores original endings for com
   expect(copy(8, 2)).toBe('d\r\n\rnew')
   expect(copy(0, 4)).toBe('old\r\n')
   expect(copy(8, 0)).toBe('old\r\n\rnew\r\n')
+})
+
+it('supports editable Replace, Previous/Next match, No matches found, Escape, and out-of-range line guards in SourceNavigation', () => {
+  let value = 'foo bar foo\nbaz'
+  const onChange = vi.fn((next: string) => {
+    value = next
+    return true
+  })
+  const ui = render(
+    <SourceEditor
+      documentId="nav-edit"
+      value={value}
+      navigation="document"
+      firstLine={1}
+      onChange={onChange}
+    />
+  )
+  const view = noteView(ui.getByRole('textbox'))
+  fireEvent.click(ui.getByRole('button', { name: 'Find in document' }))
+  const search = ui.getByRole('textbox', { name: 'Find in document' })
+  const replaceInput = ui.getByRole('textbox', { name: 'Replacement value' })
+
+  // Next and Previous navigate between matches.
+  fireEvent.change(search, { target: { value: 'foo' } })
+  fireEvent.click(ui.getByRole('button', { name: 'Next match' }))
+  expect(view.state.selection.main.from).toBe(0)
+  fireEvent.click(ui.getByRole('button', { name: 'Next match' }))
+  expect(view.state.selection.main.from).toBe(8)
+  fireEvent.click(ui.getByRole('button', { name: 'Previous match' }))
+  expect(view.state.selection.main.from).toBe(0)
+
+  // Replace updates the selected match.
+  fireEvent.change(replaceInput, { target: { value: 'qux' } })
+  fireEvent.click(ui.getByRole('button', { name: 'Replace' }))
+  expect(value).toBe('qux bar foo\nbaz')
+
+  // Missing query reports "No matches found".
+  fireEvent.change(search, { target: { value: 'missing-token' } })
+  fireEvent.click(ui.getByRole('button', { name: 'Next match' }))
+  expect(ui.getByRole('status').textContent).toBe('No matches found')
+
+  // Out-of-range line number keeps the toolbar open instead of jumping.
+  const line = ui.getByRole('spinbutton', { name: 'Go to line' }) as HTMLInputElement
+  fireEvent.change(line, { target: { value: '999' } })
+  fireEvent.keyDown(line, { key: 'Enter' })
+  expect(ui.queryByRole('textbox', { name: 'Find in document' })).not.toBeNull()
+
+  // Escape closes the toolbar and returns focus to the editor.
+  fireEvent.keyDown(search, { key: 'Escape' })
+  expect(ui.queryByRole('textbox', { name: 'Find in document' })).toBeNull()
+  expect(document.activeElement).toBe(view.contentDOM)
+})
+
+it('rejects misaligned, cross-line, truncated, and non-hex injection tokens', () => {
+  expect(
+    sourceTokenRanges('alpha\nbeta', [[{ content: 'wrong', color: '#112233', offset: 0 }]])
+  ).toEqual([])
+  expect(
+    sourceTokenRanges('alpha\nbeta', [[{ content: 'alpha\nbeta', color: '#112233', offset: 0 }]])
+  ).toEqual([])
+  expect(
+    sourceTokenRanges('alpha\nbeta', [[{ content: 'alpha', color: '#112233', offset: 0 }]])
+  ).toEqual([])
+
+  const ui = render(
+    <SourceEditor
+      documentId="token-sanitize"
+      value="safe unsafe invalid"
+      readOnly
+      tokens={[
+        { from: 0, to: 4, color: '#112233', darkColor: '#aabbcc' },
+        { from: 5, to: 11, color: 'red;background:url(evil)', darkColor: '#ffffff;position:fixed' },
+        { from: 12, to: 19, color: '#1122334' }
+      ]}
+    />
+  )
+  const painted = ui.container.querySelectorAll<HTMLElement>('.cm-source-token')
+  expect(painted).toHaveLength(1)
+  expect(painted[0].textContent).toBe('safe')
+  expect(painted[0].style.getPropertyValue('--shiki-dark')).toBe('#aabbcc')
+})
+
+it('suppresses diagnostics during IME composition, refreshes on compositionend, and jumps with F8', async () => {
+  vi.useFakeTimers()
+  try {
+    const ui = render(
+      <SourceEditor
+        documentId="ime-diag"
+        language="json"
+        diagnostics
+        value='{"a": }'
+        onChange={() => true}
+      />
+    )
+    const input = ui.getByRole('textbox')
+    const view = noteView(input)
+    // Wait for lazy grammar + diagnostics extensions to finish loading.
+    await vi.waitFor(
+      async () => {
+        await act(async () => {
+          vi.advanceTimersByTime(800)
+          await Promise.resolve()
+        })
+        expect(ui.container.querySelector('.cm-lintRange-error,.cm-lintPoint-error')).toBeTruthy()
+      },
+      { timeout: 5000 }
+    )
+
+    // While composing, diagnostics are suppressed on edit.
+    const composing = vi.spyOn(view, 'composing', 'get').mockReturnValue(true)
+    act(() => changeNote(input, '{"a": , "b": }'))
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(ui.container.querySelector('.cm-lintRange-error,.cm-lintPoint-error')).toBeNull()
+
+    // Ending composition triggers a refresh and F8 jumps to the error range.
+    composing.mockReturnValue(false)
+    fireEvent.compositionEnd(input)
+    await act(async () => {
+      vi.advanceTimersByTime(800)
+    })
+    expect(ui.container.querySelector('.cm-lintRange-error,.cm-lintPoint-error')).toBeTruthy()
+
+    act(() => view.dispatch({ selection: { anchor: 0 } }))
+    fireEvent.keyDown(input, { key: 'F8' })
+    expect(view.state.selection.main.from).toBeGreaterThan(0)
+    composing.mockRestore()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('resolves visible source documents and unregisters readers that opt out', () => {
+  const readers = (enabled: boolean): React.JSX.Element => (
+    <>
+      <div hidden>
+        <SourceEditor documentId="hidden" readOnly sourceDocument value="first" />
+      </div>
+      <SourceEditor documentId="visible" readOnly sourceDocument={enabled} value="second" />
+    </>
+  )
+  const ui = render(readers(true))
+  expect(sourceDocument(ui.container)?.text).toBe('second')
+  const editor = ui.getByRole('textbox')
+  ui.rerender(readers(false))
+  expect(editor.hasAttribute('data-source-document')).toBe(false)
+  expect(sourceDocument(ui.container)).toBeUndefined()
+  ui.rerender(readers(true))
+  expect(editor.hasAttribute('data-source-document')).toBe(true)
+  ui.unmount()
+  expect(editor.hasAttribute('data-source-document')).toBe(false)
+})
+
+it('shares one window-find subscription across readers and resets on last unmount', () => {
+  let onShow: (() => void) | undefined
+  let onHide: (() => void) | undefined
+  const offShow = vi.fn()
+  const offHide = vi.fn()
+  const onShowWindowFind = vi.fn((cb: () => void) => {
+    onShow = cb
+    return offShow
+  })
+  const onHideWindowFind = vi.fn((cb: () => void) => {
+    onHide = cb
+    return offHide
+  })
+  const originalApi = window.api
+  window.api = {
+    window: { onShowWindowFind, onHideWindowFind }
+  } as unknown as Window['api']
+  try {
+    const first = render(<SourceEditor documentId="find-1" value="alpha" readOnly />)
+    const second = render(<SourceEditor documentId="find-2" value="beta" readOnly />)
+    expect(onShowWindowFind).toHaveBeenCalledTimes(1)
+    expect(onHideWindowFind).toHaveBeenCalledTimes(1)
+
+    act(() => onShow?.())
+    expect(first.container.querySelector('pre')?.textContent).toBe('alpha')
+    expect(second.container.querySelector('pre')?.textContent).toBe('beta')
+
+    // Unmounting one reader keeps the shared subscription active.
+    first.unmount()
+    expect(offShow).not.toHaveBeenCalled()
+
+    // Unmounting the last reader unsubscribes and resets finding for future mounts.
+    second.unmount()
+    expect(offShow).toHaveBeenCalledTimes(1)
+    expect(offHide).toHaveBeenCalledTimes(1)
+
+    const third = render(<SourceEditor documentId="find-3" value="gamma" readOnly />)
+    expect(third.container.querySelector('pre')).toBeNull()
+    expect(onShowWindowFind).toHaveBeenCalledTimes(2)
+    act(() => onHide?.())
+    third.unmount()
+  } finally {
+    window.api = originalApi
+  }
+})
+
+it('resolves diff highlight extensions safely across dotfiles, directories, and plain text', () => {
+  expect(sourceLanguage('dir.py/README')).toBe('text')
+  expect(sourceLanguage('dir.v1/app.ts')).toBe('typescript')
+  expect(diffHighlightLanguage('dir.py/Makefile')).toBeUndefined()
+  expect(diffHighlightLanguage('notes.txt')).toBeUndefined()
+  expect(diffHighlightLanguage('data.csv')).toBeUndefined()
+  expect(diffHighlightLanguage('app.log')).toBeUndefined()
+  expect(diffHighlightLanguage('.gitignore')).toBeUndefined()
+  expect(diffHighlightLanguage('src/index.tsx')).toBe('tsx')
 })

@@ -1,3 +1,4 @@
+import { tokensMatchSource } from '@/components/source-editor/source-tokens'
 import { SourceReader } from '@/components/source-editor/SourceSurface'
 import { sourceLanguage } from '@/components/source-editor/source-language'
 import type { HighlightResult } from '@streamdown/code'
@@ -43,15 +44,18 @@ const fontStyleToCss = (fontStyle: number | undefined): React.CSSProperties => {
 
 // Keys a highlight request to its exact input so stale tokens never paint newer code.
 const createHighlightKey = (code: string, language: string | undefined): string =>
-  language ? `${language}${code}` : ''
+  language ? `${language}\0${code}` : ''
 
 function ReviewFallback({
   code,
   highlightedLines,
-  revealLine
-}: WorkspaceToolCodeBlockProps): React.JSX.Element {
+  revealLine,
+  focusOnMount = true
+}: WorkspaceToolCodeBlockProps & { focusOnMount?: boolean }): React.JSX.Element {
   const { t } = useTranslation()
   const viewport = useRef<HTMLPreElement>(null)
+  // Window find mounts with the last reveal request. Only a new risk link should move focus.
+  const [initialReveal] = useState(revealLine)
   const warnings = new Set(highlightedLines)
   useLayoutEffect(() => {
     const root = viewport.current
@@ -59,8 +63,8 @@ function ReviewFallback({
     const target = root.querySelector<HTMLElement>('[data-code-line="' + revealLine.line + '"]')
     if (!target) return
     root.scrollTop = target.offsetTop - (root.clientHeight - target.offsetHeight) / 2
-    target.focus({ preventScroll: true })
-  }, [code, revealLine])
+    if (focusOnMount || revealLine !== initialReveal) target.focus({ preventScroll: true })
+  }, [focusOnMount, initialReveal, code, revealLine])
   return (
     <pre
       aria-label={t('Code')}
@@ -127,7 +131,8 @@ const WorkspaceToolCodeBlock = ({
     : copyFailed
       ? t('Could not copy code. Try again.')
       : t('Copy code')
-  const highlightKey = createHighlightKey(source, language)
+  const normalizedSource = useMemo(() => source.replace(/\r\n?/g, '\n'), [source])
+  const highlightKey = createHighlightKey(normalizedSource, language)
   const highlighter = useCodeHighlighter(highlightEnabled)
 
   useEffect(() => {
@@ -166,7 +171,11 @@ const WorkspaceToolCodeBlock = ({
     }
     // The highlighter loads languages/themes asynchronously; cached hits return immediately instead.
     const immediate = highlighter.highlight(
-      { code: source, language: language as BundledLanguage, themes: highlighter.getThemes() },
+      {
+        code: normalizedSource,
+        language: language as BundledLanguage,
+        themes: highlighter.getThemes()
+      },
       apply
     )
 
@@ -175,27 +184,34 @@ const WorkspaceToolCodeBlock = ({
     return () => {
       active = false
     }
-  }, [source, language, highlightKey, highlighter, highlightEnabled])
+  }, [normalizedSource, language, highlightKey, highlighter, highlightEnabled])
 
-  // Only paint tokens that were produced for the currently rendered code and language.
+  // Only paint tokens that match the exact rendered code and language.
   const tokens =
-    highlightEnabled && highlighted?.key === highlightKey ? highlighted.result.tokens : undefined
+    highlightEnabled &&
+    highlighted?.key === highlightKey &&
+    tokensMatchSource(highlighted.result.tokens, normalizedSource)
+      ? highlighted.result.tokens
+      : undefined
 
   const renderTokens = (line: HighlightResult['tokens'][number]): React.ReactNode =>
-    line.map((token, tokenIndex) => (
-      <span
-        key={tokenIndex}
-        className="dark:[color:var(--shiki-dark)]!"
-        // Dual-theme Shiki colors use htmlStyle; the dark utility overrides inline light color.
-        style={{
-          color: token.color,
-          ...(token.htmlStyle as React.CSSProperties | undefined),
-          ...fontStyleToCss(token.fontStyle)
-        }}
-      >
-        {token.content}
-      </span>
-    ))
+    line.map((token, tokenIndex) => {
+      const tokenStyle = token.htmlStyle as React.CSSProperties | undefined
+      const lightColor = token.color ?? tokenStyle?.color ?? 'currentColor'
+      return (
+        <span
+          key={tokenIndex}
+          // Follow the local color-scheme so fixed-light Session Replay stays readable in dark mode.
+          style={{
+            ...tokenStyle,
+            color: `light-dark(${lightColor}, var(--shiki-dark, ${lightColor}))`,
+            ...fontStyleToCss(token.fontStyle)
+          }}
+        >
+          {token.content}
+        </span>
+      )
+    })
 
   return (
     <div
@@ -242,7 +258,7 @@ const WorkspaceToolCodeBlock = ({
         <div
           data-testid="tool-code-block"
           data-language={language}
-          style={{ height: Math.min(318, lineCount * 19.5 + 20) }}
+          style={{ height: Math.min(318, Math.ceil(lineCount * 19.5) + 32) }}
         >
           <SourceReader
             sourceDocument
@@ -252,6 +268,22 @@ const WorkspaceToolCodeBlock = ({
             language={source.length <= 20000 ? sourceLanguage(language ?? '') : 'text'}
             warningLines={highlightedLines}
             focusLine={revealLine}
+            loadingFallback={
+              <pre
+                aria-label={t('Code')}
+                className="size-full overflow-auto whitespace-pre-wrap break-words p-2 pe-10 font-mono text-xs"
+              >
+                {source}
+              </pre>
+            }
+            findContent={
+              <ReviewFallback
+                code={source}
+                highlightedLines={highlightedLines}
+                revealLine={revealLine}
+                focusOnMount={false}
+              />
+            }
             fallback={
               <ReviewFallback
                 code={source}

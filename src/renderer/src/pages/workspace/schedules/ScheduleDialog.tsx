@@ -419,7 +419,9 @@ function ScheduleEditor({
     base?.action.kind === 'send_session_message' ? base.action.message : ''
   )
   const [showScript, setShowScript] = useState(false)
-  const [code, setCode] = useState(base?.action.kind === 'run_script' ? base.action.code : '')
+  const [code, setCode] = useState(
+    base?.action.kind === 'run_script' ? base.action.code.replace(/\r\n?/g, '\n') : ''
+  )
   const [language, setLanguage] = useState<'python' | 'r' | 'shell'>(
     base?.action.kind === 'run_script' ? base.action.language : 'python'
   )
@@ -1035,7 +1037,12 @@ function ScheduleEditor({
                           language={language}
                           diagnostics
                           disabled={disabled || pending}
-                          className="h-48 border border-input"
+                          className={cn(
+                            'h-48 border',
+                            codeField['aria-invalid']
+                              ? 'border-destructive ring-3 ring-destructive/20 dark:border-destructive/50 dark:ring-destructive/40'
+                              : 'border-input'
+                          )}
                           contentAttributes={{
                             'aria-label': t('Script'),
                             'aria-required': 'true',

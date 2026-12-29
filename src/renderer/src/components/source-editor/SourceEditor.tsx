@@ -27,6 +27,7 @@ import {
 import { tags } from '@lezer/highlight'
 import { flushSync } from 'react-dom'
 import {
+  useContext,
   useSyncExternalStore,
   useImperativeHandle,
   useLayoutEffect,
@@ -36,7 +37,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { search } from '@codemirror/search'
-import { SourceDocument } from './source-document'
+import { SourceDocument, StaticSourceContext } from './source-document'
 import { SourceNavigation } from './SourceNavigation'
 import { loadLanguage } from './languages'
 import { supportsDiagnostics, type SourceLanguage } from './source-language'
@@ -59,8 +60,6 @@ export type SourceRange = { from: number; to: number }
 export type SourceEditorHandle = {
   focus: () => void
   getSelection: () => SourceRange
-  revealLine: (line: number, focus?: boolean) => void
-  revealRange: (range: SourceRange, focus?: boolean) => void
   selectRange: (range: SourceRange) => void
   replaceRange: (from: number, to: number, text: string) => void
   coordsAtPos: (position: number) => Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'> | null
@@ -102,7 +101,7 @@ export type SourceEditorProps = (
   matches?: readonly SourceRange[]
   onFocus?: () => void
   onFileDrop?: (file: File) => void
-  onImportChange?: (text: string) => SourceImport | undefined
+  onImportChange?: (getText: () => string, changedFrom: number) => SourceImport | undefined
   onPasteText?: (text: string, selection: SourceRange) => SourceImport | undefined
 
   firstLine?: number
@@ -212,8 +211,13 @@ function decorations(
     )
   }
   for (const { from, to, color, darkColor, fontStyle = 0 } of tokens) {
-    if (from >= 0 && from < to && to <= state.doc.length && /^#[a-f0-9]{6,8}$/i.test(color)) {
-      const themed = darkColor && /^#[a-f0-9]{6,8}$/i.test(darkColor)
+    if (
+      from >= 0 &&
+      from < to &&
+      to <= state.doc.length &&
+      /^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/i.test(color)
+    ) {
+      const themed = darkColor && /^#[a-f0-9]{6}(?:[a-f0-9]{2})?$/i.test(darkColor)
       marks.push(
         Decoration.mark({
           class: cn('cm-source-token', fontStyle & 1 && 'italic', fontStyle & 2 && 'font-semibold'),
@@ -285,11 +289,14 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
   const { t } = useTranslation()
   const { ref, documentId, value, language = 'text' } = props
   const reader = !props.onChange
-  const windowFind = useSyncExternalStore(
-    reader ? subscribeFind : noFind,
-    reader ? findActive : inactive,
+  const staticFind = useContext(StaticSourceContext)
+  const managedFind = staticFind !== null
+  const subscribedFind = useSyncExternalStore(
+    reader && !managedFind ? subscribeFind : noFind,
+    reader && !managedFind ? findActive : inactive,
     inactive
   )
+  const windowFind = managedFind ? staticFind : subscribedFind
   const translate = useRef(t)
   const diagnose =
     !!props.diagnostics &&
@@ -330,7 +337,11 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
                 tr.effects.some((effect) => effect.is(importEffect))
               )
                 return null
-              const action = transition(tr.newDoc.toString())
+              let changedFrom = Infinity
+              tr.changes.iterChangedRanges((fromA) => {
+                if (fromA < changedFrom) changedFrom = fromA
+              })
+              const action = transition(() => tr.newDoc.toString(), changedFrom)
               return action
                 ? { effects: importEffect.of(action), annotations: isolateHistory.of('full') }
                 : null
@@ -532,15 +543,17 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
 
   useLayoutEffect(() => {
     const editor = view.current!
-    if (props.sourceDocument)
-      new SourceDocument(
-        editor,
-        props.firstLine ?? 1,
-        (position) =>
-          editor.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'center' }) }),
-        props.comparison?.rows,
-        props.sourcePageByteStart
-      ).mount()
+    if (!props.sourceDocument) return
+    const document = new SourceDocument(
+      editor,
+      props.firstLine ?? 1,
+      (position) =>
+        editor.dispatch({ effects: EditorView.scrollIntoView(position, { y: 'center' }) }),
+      props.comparison?.rows,
+      props.sourcePageByteStart
+    )
+    document.mount()
+    return () => document.unmount()
   }, [
     documentId,
     props.firstLine,
@@ -579,32 +592,23 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
     observer.observe(editor.contentDOM, { subtree: true, childList: true })
     return () => observer.disconnect()
   }, [documentId, props.focusLine, props.firstLine, windowFind])
-  useImperativeHandle(ref, () => {
-    const editor = view.current!
-    const revealRange = ({ from, to }: SourceRange, focus = false): void => {
-      if (from < 0 || to < from || to > editor.state.doc.length) return
-      editor.dispatch({ effects: EditorView.scrollIntoView(from, { y: 'center' }) })
-      if (focus) editor.focus()
-    }
-    const selectRange = ({ from, to }: SourceRange): void => {
-      editor.dispatch({
-        selection: { anchor: from, head: to },
-        effects: EditorView.scrollIntoView(from, { y: 'center' })
-      })
-      editor.focus()
-    }
-    return {
-      focus: () => editor.focus(),
-      getSelection: () => editor.state.selection.main,
-      selectRange,
-      revealRange,
-      revealLine(line, focus) {
-        const n = line - (latest.current.firstLine ?? 1) + 1
-        if (Number.isInteger(n) && n >= 1 && n <= editor.state.doc.lines)
-          revealRange(editor.state.doc.line(n), focus)
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => view.current?.focus(),
+      getSelection: () => view.current?.state.selection.main ?? { from: 0, to: 0 },
+      selectRange({ from, to }: SourceRange) {
+        const editor = view.current
+        if (!editor) return
+        editor.dispatch({
+          selection: { anchor: from, head: to },
+          effects: EditorView.scrollIntoView(from, { y: 'center' })
+        })
+        editor.focus()
       },
       replaceRange(from, to, insert) {
-        if (editor.state.readOnly) return
+        const editor = view.current
+        if (!editor || editor.state.readOnly) return
         const text = editor.state.toText(insert)
         editor.dispatch({
           changes: { from, to, insert: text },
@@ -613,9 +617,10 @@ export function SourceEditor(props: SourceEditorProps): React.JSX.Element {
           scrollIntoView: true
         })
       },
-      coordsAtPos: (pos) => editor.coordsAtPos(pos)
-    }
-  })
+      coordsAtPos: (pos) => view.current?.coordsAtPos(pos) ?? null
+    }),
+    []
+  )
   return (
     <div
       className={cn(

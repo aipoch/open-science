@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
-import { beforeAll } from 'vitest'
 import { preloadSourceEditor } from '@/components/source-editor/source-loader'
-beforeAll(async () => {
-  await preloadSourceEditor()
-})
-
 import { changeNote, noteText } from '@/components/source-editor/test-helpers'
 
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
 import { SkillEditLoader } from './SkillEditor'
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 let container: HTMLDivElement
 let root: Root

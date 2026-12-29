@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
 import { noteText, changeNote, noteView } from '@/components/source-editor/test-helpers'
 import { undo } from '@codemirror/commands'
 import { act, createRef, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createInitialPreviewWorkbenchState,
@@ -182,17 +183,13 @@ const thirdDescriptor = {
 let container: HTMLDivElement
 let root: Root
 
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
+
 const click = async (element: HTMLElement | null): Promise<void> => {
   if (!element) throw new Error('element not found')
   await act(async () => element.click())
-  if (
-    element.getAttribute('aria-label')?.startsWith('Edit ') &&
-    container.querySelector('[data-source-draft]')
-  ) {
-    await act(async () => {
-      await import('@/components/source-editor/SourceEditor')
-    })
-  }
 }
 
 const discardConfirmation = (): HTMLElement | null =>
@@ -756,7 +753,7 @@ describe('PreviewFileSurface managed text versions', () => {
   })
 
   it.each([false, true])(
-    'preserves input accepted while saving (workbenchConnected=%s)',
+    'keeps the editor read-only while saving and exits edit mode on completion (workbenchConnected=%s)',
     async (workbenchConnected) => {
       type SaveResult = Awaited<ReturnType<typeof window.api.managedFileVersions.saveTextEdit>>
       let complete!: (result: SaveResult) => void
@@ -779,9 +776,9 @@ describe('PreviewFileSurface managed text versions', () => {
       await changeSource(sourceInput(), submitted)
       await click(container.querySelector('[aria-label="Save changes"]'))
       const editor = sourceInput()
-      const acceptsInput = !noteView(editor).state.readOnly
-      const newerDraft = `${submitted}New unsaved B\n`
-      if (acceptsInput) await changeSource(editor, newerDraft)
+      expect(noteView(editor).state.readOnly).toBe(true)
+      await changeSource(editor, `${submitted}Ignored while saving\n`)
+      expect(noteText(editor)).toBe(submitted)
       expect(save).toHaveBeenCalledTimes(1)
       expect(save.mock.calls[0]).toEqual([expect.objectContaining({ content: submitted })])
       await act(async () => {
@@ -795,11 +792,7 @@ describe('PreviewFileSurface managed text versions', () => {
           }
         })
       })
-      if (acceptsInput) {
-        expect(noteText(sourceInput())).toBe(newerDraft)
-      } else {
-        expect(sourceInput()).toBeNull()
-      }
+      expect(sourceInput()).toBeNull()
       expect(save).toHaveBeenCalledTimes(1)
       expect(discardConfirmation()).toBeNull()
     }

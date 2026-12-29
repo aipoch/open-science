@@ -4,12 +4,13 @@ import { Button } from '../ui/button'
 import { Textarea } from '../ui/textarea'
 import type { SourceEditorProps } from './SourceEditor'
 
+import { cn } from '@/lib/utils'
 import { preloadSourceEditor, loaded } from './source-loader'
-type Props = SourceEditorProps & { fallback?: ReactNode }
+type Props = SourceEditorProps & { fallback?: ReactNode; loadingFallback?: ReactNode }
 
 // Don't pull the editor into the preview registry or startup graph. Keep the host draft
 // authoritative even when a chunk cannot be downloaded.
-export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element {
+export function SourceSurface({ fallback, loadingFallback, ...props }: Props): React.JSX.Element {
   const { t } = useTranslation()
   const [Editor, setEditor] = useState(() => loaded)
   const [attempt, retry] = useState(0)
@@ -24,7 +25,7 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
   useEffect(() => {
     if (Editor) return
     let active = true
-    void preloadSourceEditor().then(
+    void preloadSourceEditor(attempt > 0).then(
       (editor) => {
         if (active) setEditor(() => editor)
       },
@@ -40,16 +41,16 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
     return (
       <Editor
         {...props}
-        findContent={props.comparison || props.warningLines ? fallback : undefined}
+        findContent={props.findContent ?? (props.comparison ? fallback : undefined)}
       />
     )
   const plainText = (
     <pre
       aria-label={props.contentAttributes?.['aria-label']}
-      className={
-        'overflow-auto whitespace-pre-wrap break-words font-mono ' +
-        (props.warningLines ? 'size-full p-2 pe-10 text-xs' : (props.className ?? 'size-full'))
-      }
+      className={cn(
+        'overflow-auto whitespace-pre-wrap break-words font-mono',
+        props.className ?? 'size-full'
+      )}
     >
       {props.value}
     </pre>
@@ -58,8 +59,7 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
   // Avoid building thousands of fallback DOM rows just to discard them when the
   // lazy reader resolves. Still show the full static comparison if loading fails.
   if (!failed) {
-    // Approval actions are live immediately, so always expose their full source.
-    if (props.warningLines) return plainText
+    if (loadingFallback !== undefined) return <>{loadingFallback}</>
     if (props.onChange || (props.comparison && props.comparison.rows.length > 500))
       return <div aria-busy="true" className={props.className} />
     return <>{staticBody}</>

@@ -813,10 +813,9 @@
     }
   }
 
-  /* Mermaid source view (view toggle): the container carries data-streamdown="code-block-body",
-     so it inherits the code-block body rules above; the extras tint the mermaid body with the
-     code-block surface token and clip the block so the square source panel cannot poke through
-     the frame's rounded corners (the block itself is overflow-visible for the action chip). */
+  /* Mermaid source view (view toggle): tint the mermaid body with the code-block surface token
+     and clip the block so the square source panel cannot poke through the frame's rounded corners
+     (the block itself is overflow-visible for the action chip). CodeMirror owns scrolling inside. */
   [data-streamdown='mermaid-block']:has(> div:last-child > [data-mermaid-source-view]) {
     @apply overflow-hidden;
     clip-path: inset(0 round var(--radius-xl));
