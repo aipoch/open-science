@@ -183,7 +183,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Reviewed: the list projects saved metadata. The add operation requires a separate
         // one-time human approval on the host, even under Full. Artifact saves are unchanged.
         'artifacts/mcp-server.ts':
-          'e73e132c1fce46e10454885d765c13c63c04dd2ec6bb1738a06ff641cb89314c',
+          '0e3e36589a0648d41c2130c50a9db80488e71c68a483ac11a46803cf0e8c3b0a',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
