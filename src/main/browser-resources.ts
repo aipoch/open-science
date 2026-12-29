@@ -21,6 +21,7 @@ type Application = NonNullable<ManagedPreviewResource['application']>
 type Resource = Extract<PreviewProtocolResource, { fileHandle: unknown }>
 export type ApplicationFiles = {
   application: Application
+  portable: boolean
   open?: (path: string) => Promise<Resource>
 }
 const contentTypes: Record<string, string> = {
@@ -57,17 +58,27 @@ const contentTypes: Record<string, string> = {
 const invalid = (): never => {
   throw new Error('HTML application resource unavailable.')
 }
-const member = (value: string): string => {
+const validateApplicationPath = (value: string, portable: boolean): string => {
   if (
     !value ||
     value.length > 4096 ||
-    value.split('/').some((part) => !part || part === '.' || part === '..' || /[\\:\0]/u.test(part))
+    value
+      .split('/')
+      .some(
+        (part) =>
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          /\0/u.test(part) ||
+          (portable && /[\\:]/u.test(part))
+      )
   )
     invalid()
   return value
 }
-export function applicationPath(pathname: string): string {
-  return member(
+const member = (value: string): string => validateApplicationPath(value, true)
+export function applicationPath(pathname: string, portable = false): string {
+  return validateApplicationPath(
     pathname
       .slice(1)
       .split('/')
@@ -76,7 +87,8 @@ export function applicationPath(pathname: string): string {
         if (text.includes('/')) invalid()
         return text
       })
-      .join('/')
+      .join('/'),
+    portable
   )
 }
 export const encodedApplicationPath = (path: string): string =>
@@ -217,18 +229,23 @@ async function resolveApplication(
     request.projectId,
     'sessionId' in request ? request.sessionId : undefined
   ]
-  const application = (identity: unknown, path: string): Application => ({
+  const application = (identity: unknown, path: string, portable = true): Application => ({
     id: createHash('sha256')
       .update(JSON.stringify([scope, identity]))
       .digest('hex'),
-    path: member(path)
+    path: validateApplicationPath(path, portable)
   })
   const name = lease?.version?.filename ?? basename(filePath)
   if (request.source === 'local') {
     // The active conversation is not part of a local file's identity.
     scope[2] = undefined
     return {
-      application: application(await localIdentity(filePath, options.browserIdentityRoot), name)
+      application: application(
+        await localIdentity(filePath, options.browserIdentityRoot),
+        name,
+        false
+      ),
+      portable: false
     }
   }
   if (request.source === 'artifact' || request.source === 'upload') {
@@ -240,7 +257,8 @@ async function resolveApplication(
       request.source === 'artifact' && version
         ? await options.generatedFiles?.(request.projectId, request.fileId, version)
         : undefined
-    if (!generated?.length) return { application: application([request.fileId, historical], name) }
+    if (!generated?.length)
+      return { application: application([request.fileId, historical], name), portable: true }
     if (generated.length > 2048) invalid()
     const members = new Map(
       generated.map((file) => [
@@ -251,6 +269,7 @@ async function resolveApplication(
     if (members.size !== generated.length || members.has(name)) invalid()
     return {
       application: application([request.fileId, historical], name),
+      portable: true,
       open: async (path) => {
         const file = members.get(path)
         if (!file?.fileId || !file.versionId || !options.openManagedFileVersion) return invalid()
@@ -271,6 +290,7 @@ async function resolveApplication(
     const archive = packageAttachmentPreviewPath(attachmentId, expectedSha256)
     return {
       application: application(archive, memberPath!),
+      portable: true,
       open: async (path) => {
         if (!options.openPackageAttachment) return invalid()
         return fromLease(
@@ -284,6 +304,9 @@ async function resolveApplication(
     }
   }
   if (request.source === 'caseAttachment')
-    return { application: application(request.path.slice(request.path.indexOf('/') + 1), name) }
-  return { application: application(request.path, name) }
+    return {
+      application: application(request.path.slice(request.path.indexOf('/') + 1), name),
+      portable: true
+    }
+  return { application: application(request.path, name), portable: true }
 }

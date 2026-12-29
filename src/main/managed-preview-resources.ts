@@ -761,7 +761,7 @@ class ManagedPreviewResources {
 
     let member: IntroductionAsset | undefined
     if (resource.files && pathname !== undefined) {
-      const path = applicationPath(pathname)
+      const path = applicationPath(pathname, resource.files.portable)
       member = resource.browserMembers?.get(path)
       if (!member && path !== resource.files.application.path) {
         if (!resource.files.open) throw new Error('No such member.')

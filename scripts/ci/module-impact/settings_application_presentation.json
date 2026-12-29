@@ -57,6 +57,7 @@
     "src/renderer/src/pages/settings/SettingsGlobalSearch.test.tsx",
     "src/renderer/src/pages/settings/SettingsGlobalSearch.tsx",
     "src/renderer/src/pages/settings/BrowserPanel.tsx",
+    "src/renderer/src/pages/settings/BrowserPanel.render.test.tsx",
     "src/renderer/src/pages/settings/SettingsPanelHeader.tsx",
     "src/renderer/src/pages/settings/SettingsPanelLoadingBoundary.render.test.tsx",
     "src/renderer/src/pages/settings/SettingsPanelLoadingBoundary.tsx",
@@ -160,6 +161,7 @@
     "owner": [
       "src/renderer/src/pages/settings/AppIconSection.recovery.render.test.tsx",
       "src/renderer/src/pages/settings/AppVersionSection.render.test.tsx",
+      "src/renderer/src/pages/settings/BrowserPanel.render.test.tsx",
       "src/renderer/src/pages/settings/ArchivedPanel.render.test.tsx",
       "src/renderer/src/pages/settings/ClaudeIsolatedSignInModal.render.test.tsx",
       "src/renderer/src/pages/settings/ComputeAddForm.render.test.tsx",

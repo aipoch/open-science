@@ -99,6 +99,30 @@ describe('ManagedPreviewResources', () => {
     owner.release(2, { resourceId: next.id })
   })
 
+  it('preserves POSIX HTML basenames containing colon and backslash characters', async () => {
+    const filePath = await createFile(Buffer.from('<h1>notes</h1>'), 'report:chapter\\preview.html')
+    const resources = new ManagedPreviewResources({
+      resolvePath: async () => filePath,
+      createId: () => 'posix-html-resource'
+    })
+
+    const resource = await resources.acquire(17, {
+      source: 'local',
+      path: filePath,
+      mimeType: 'text/html'
+    })
+
+    expect(resource.url).toContain('report%3Achapter%5Cpreview.html')
+    const protocolResource = await resources.resolveProtocolResource(
+      resource.id,
+      false,
+      new URL(resource.url).pathname
+    )
+    expect('fileHandle' in protocolResource).toBe(true)
+    if (!('fileHandle' in protocolResource)) throw new Error('Expected a verified handle')
+    await protocolResource.fileHandle.close()
+  })
+
   it('registers the preview scheme for streaming and cross-scheme capability fetches', () => {
     expect(MANAGED_PREVIEW_SCHEME).toEqual({
       scheme: 'open-science-preview',
