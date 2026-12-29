@@ -182,6 +182,7 @@ export const WEB_INVOKE_CHANNELS = {
   'managedFileVersions.cancelDiff': 'managed-file-versions:cancel-diff',
   'managedFileVersions.diffText': 'managed-file-versions:diff-text',
   'managedFileVersions.inspect': 'managed-file-versions:inspect',
+  'managedFileVersions.resolveMetadata': 'managed-file-versions:resolve-metadata',
   'managedFileVersions.saveBinaryEdit': 'managed-file-versions:save-binary-edit',
   'managedFileVersions.saveTextEdit': 'managed-file-versions:save-text-edit',
   'memory.clearAll': 'memory:clear-all',

@@ -747,6 +747,131 @@ describe('PreviewFileSurface managed text versions', () => {
       .mockResolvedValue({ ok: true, value: managedInspect })
   })
 
+  it('shows package omission separately from a failed version check', async () => {
+    const resolveMetadata = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ...managedInspect.versions[1], storageKey: 'excluded-storage-key' }
+    })
+    window.api.managedFileVersions.resolveMetadata = resolveMetadata
+    window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'CONTENT_INTEGRITY_FAILED', message: 'The selected version is corrupt.' }
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Imported session',
+          cwd: '/workspace',
+          status: 'idle',
+          messages: [],
+          packageOrigin: {
+            importId: 'import-1',
+            sourceProjectId: 'source-project',
+            sourceSessionId: 'source-session',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64),
+            excludedFiles: [
+              { storageKey: 'excluded-storage-key', filename: 'README.md', sizeBytes: 9 }
+            ]
+          },
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'session-1'
+    })
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(resolveMetadata).toHaveBeenCalledWith({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'upload-file-1',
+      versionId: 'upload-v2'
+    })
+    expect(container.textContent).toContain('Preview unavailable')
+    expect(container.textContent).toContain(
+      'To access this file’s contents, export a new session package with the file included.'
+    )
+    expect(container.textContent).not.toContain('Version check failed.')
+  })
+
+  it('keeps the version check error when the selected version is not excluded', async () => {
+    window.api.managedFileVersions.resolveMetadata = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ...managedInspect.versions[1], storageKey: 'included-storage-key' }
+    })
+    window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'CONTENT_INTEGRITY_FAILED', message: 'The selected version is corrupt.' }
+    })
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('Version check failed.')
+    expect(container.textContent).not.toContain(
+      'To access this file’s contents, export a new session package with the file included.'
+    )
+  })
+
+  it('keeps the omitted-file state after an imported session is forked', async () => {
+    window.api.managedFileVersions.resolveMetadata = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { ...managedInspect.versions[1], storageKey: 'excluded-storage-key' }
+    })
+    window.api.managedFileVersions.inspect = vi.fn().mockResolvedValue({
+      ok: false,
+      error: { code: 'CONTENT_INTEGRITY_FAILED', message: 'The selected version is corrupt.' }
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Forked session',
+          cwd: '',
+          status: 'idle',
+          messages: [],
+          forkOrigin: {
+            importId: 'import-1',
+            sourceProjectId: 'source-project',
+            sourceSessionId: 'source-session',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64),
+            excludedFiles: [
+              { storageKey: 'excluded-storage-key', filename: 'README.md', sizeBytes: 9 }
+            ]
+          },
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'session-1'
+    })
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={managedUploadItem} onClose={vi.fn()} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('Preview unavailable')
+    expect(container.textContent).toContain(
+      'To access this file’s contents, export a new session package with the file included.'
+    )
+    expect(container.textContent).not.toContain('Version check failed.')
+  })
+
   it.each([false, true])(
     'preserves input accepted while saving (workbenchConnected=%s)',
     async (workbenchConnected) => {

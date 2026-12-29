@@ -487,6 +487,7 @@ describe('preload bridge — public surface inventory', () => {
       'managedFileVersions.cancelDiff',
       'managedFileVersions.diffText',
       'managedFileVersions.inspect',
+      'managedFileVersions.resolveMetadata',
       'managedFileVersions.saveBinaryEdit',
       'managedFileVersions.saveTextEdit',
       'memory.clearAll',
