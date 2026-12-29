@@ -536,6 +536,131 @@ describe('spreadsheet chart fidelity', () => {
     expect(scatter?.valueAxisId).toBe('2')
     expect(scatter?.valueAxisFormatCode).toBe('0.00')
     expect(scatter?.series[0]?.valueAxisId).toBe('2')
+
+    const themedZip = await JSZip.loadAsync(bytes)
+    const workbookRelationships = await themedZip.file('xl/_rels/workbook.xml.rels')!.async('text')
+    themedZip.file(
+      'xl/_rels/workbook.xml.rels',
+      workbookRelationships.replace(
+        '</Relationships>',
+        '<Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>'
+      )
+    )
+    themedZip.file(
+      'xl/theme/theme1.xml',
+      '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Custom"><a:accent1><a:srgbClr val="123456"/></a:accent1><a:accent2><a:srgbClr val="abcdef"/></a:accent2><a:accent3><a:srgbClr val="234567"/></a:accent3><a:accent4><a:srgbClr val="345678"/></a:accent4><a:accent5><a:srgbClr val="456789"/></a:accent5><a:accent6><a:srgbClr val="56789a"/></a:accent6></a:clrScheme></a:themeElements></a:theme>'
+    )
+    const scatterXml = await themedZip.file('xl/charts/chart1.xml')!.async('text')
+    themedZip.file(
+      'xl/charts/chart1.xml',
+      scatterXml.replace('<c:chart>', '<c:chart><c:style val="10"/>')
+    )
+    const themedCharts = await parseSpreadsheetCharts(
+      await themedZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    expect(themedCharts.Data?.[0]?.style).toBe(10)
+    expect(themedCharts.Data?.[0]?.colors).toEqual([
+      '#123456',
+      '#abcdef',
+      '#234567',
+      '#345678',
+      '#456789',
+      '#56789a'
+    ])
+
+    const majorUnitZip = await JSZip.loadAsync(bytes)
+    const majorUnitChart = await majorUnitZip.file('xl/charts/chart2.xml')!.async('text')
+    majorUnitZip.file(
+      'xl/charts/chart2.xml',
+      majorUnitChart.replace(
+        '<c:valAx><c:axId val="2"/>',
+        '<c:valAx><c:axId val="2"/><c:majorUnit val="2"/>'
+      )
+    )
+    const majorUnitCharts = await parseSpreadsheetCharts(
+      await majorUnitZip.generateAsync({ type: 'arraybuffer' }),
+      workbook as never
+    )
+    expect(majorUnitCharts.Data?.[1]?.valueAxisMajorUnit).toBe(2)
+    expect(majorUnitCharts.Data?.[1]?.valueAxes?.[0]?.majorUnit).toBe(2)
+  })
+
+  it('uses real scatter x values and Excel-style automatic axes', () => {
+    const scatter = renderSpreadsheetChart(document, {
+      id: 'numeric-scatter',
+      type: 'scatter',
+      categoryAxisType: 'value',
+      categoryAxisMin: 0,
+      categoryAxisMax: 100,
+      valueAxisMin: 0,
+      valueAxisMax: 10,
+      scatterStyle: 'marker',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Measured', categories: [10, 100, 20], values: [1, 5, 9] }]
+    })
+    const points = [...scatter.querySelectorAll<SVGCircleElement>('.excel-chart-marker')]
+      .filter((point) => Number(point.getAttribute('cx')) !== 516)
+      .map((point) => Number(point.getAttribute('cx')))
+    expect(points).toHaveLength(3)
+    expect(points).toEqual([101.4, 492, 144.8].map((value) => expect.closeTo(value, 1)))
+    expect(scatter.textContent).toContain('100')
+
+    const positive = renderSpreadsheetChart(document, {
+      id: 'automatic-positive-axis',
+      type: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Pressure', categories: ['A', 'B'], values: [115, 156] }]
+    })
+    expect(positive.textContent).toContain('160')
+    expect(positive.textContent).toContain('20')
+
+    const mixed = renderSpreadsheetChart(document, {
+      id: 'automatic-mixed-axis',
+      type: 'bar',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Change', categories: ['A', 'B'], values: [-12, 4] }]
+    })
+    expect(mixed.textContent).toContain('-14')
+    expect(mixed.textContent).toContain('6')
+
+    const explicitUnit = renderSpreadsheetChart(document, {
+      id: 'explicit-major-unit',
+      type: 'line',
+      valueAxisFormatCode: '0.00',
+      valueAxisMin: 0.9,
+      valueAxisMax: 1.25,
+      valueAxisMajorUnit: 0.05,
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Ratio', categories: ['A', 'B'], values: [1, 1.2] }]
+    })
+    expect(explicitUnit.textContent).toContain('0.90')
+    expect(explicitUnit.textContent).toContain('0.95')
+    expect(explicitUnit.textContent).toContain('1.25')
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {
@@ -891,6 +1016,21 @@ describe('spreadsheet chart fidelity', () => {
     expect(
       [...general.querySelectorAll('.excel-chart-category-label')].map((label) => label.textContent)
     ).toEqual(['001', '1.2345'])
+
+    const floatingGeneral = renderSpreadsheetChart(document, {
+      id: 'general-floating-axis',
+      type: 'line',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [{ name: 'Floating', categories: ['A', 'B'], values: [31.2, 31.200000000000003] }]
+    })
+    expect(floatingGeneral.textContent).toContain('31.2')
+    expect(floatingGeneral.textContent).not.toContain('31.200000000000003')
 
     const formattedText = renderSpreadsheetChart(document, {
       id: 'formatted-text-categories',
