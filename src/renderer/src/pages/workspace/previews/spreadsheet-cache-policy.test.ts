@@ -1488,6 +1488,7 @@ describe('spreadsheet chart fidelity', () => {
     const floatingGeneral = renderSpreadsheetChart(document, {
       id: 'general-floating-axis',
       type: 'line',
+      valueAxisFormatCode: 'General',
       legendPosition: 'right',
       left: 0,
       top: 0,

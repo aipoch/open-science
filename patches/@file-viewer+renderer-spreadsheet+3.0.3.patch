@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..cc40c83 100644
+index 02d3607..7323b70 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -690,7 +690,7 @@ index 02d3607..cc40c83 100644
      return {
          left,
          top,
-@@ -189,25 +490,269 @@ const createPlot = (chart) => {
+@@ -189,25 +490,275 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -865,6 +865,12 @@ index 02d3607..cc40c83 100644
 +    if (!Number.isFinite(numericValue)) {
 +        return `${value}`;
 +    }
++    if (formatCode.trim().toLowerCase() === 'general') {
++        return new Intl.NumberFormat('en-US', {
++            useGrouping: false,
++            maximumSignificantDigits: 15
++        }).format(numericValue);
++    }
 +    if (!formatCode) {
 +        return Number.isInteger(numericValue) ? `${numericValue}` : numericValue.toFixed(1);
 +    }
@@ -977,7 +983,7 @@ index 02d3607..cc40c83 100644
  };
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
-@@ -219,130 +764,270 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,130 +770,270 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -1335,7 +1341,7 @@ index 02d3607..cc40c83 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +1038,236 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +1044,236 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
@@ -1574,7 +1580,7 @@ index 02d3607..cc40c83 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,14 +1291,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,14 +1297,16 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1595,7 +1601,7 @@ index 02d3607..cc40c83 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1311,34 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1317,34 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1630,7 +1636,7 @@ index 02d3607..cc40c83 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1346,56 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1352,56 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1693,7 +1699,7 @@ index 02d3607..cc40c83 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1422,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1428,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1706,7 +1712,7 @@ index 02d3607..cc40c83 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1452,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1458,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {
