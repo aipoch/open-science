@@ -10250,6 +10250,8 @@
     "Weekly PubMed search query": "Requête PubMed hebdomadaire",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Examinez les dernières exécutions bioinformatiques par rapport aux listes d’échantillons, aux journaux et aux fichiers de résultats. Résumez les étapes terminées, en cours et échouées, indiquez les noms de fichiers et les erreurs, et identifiez les problèmes prioritaires du jour.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Trouvez le travail récurrent, stable et efficace dans les conversations et les tâches du projet cette semaine. Réutilisez une capacité existante si possible, sinon créez et enregistrez une nouvelle capacité personnelle, puis indiquez son nom, ses cas d’usage et une commande réutilisable.",
-    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}"
+    "Every {{weekday}} at {{time}}": "Chaque {{weekday}} à {{time}}",
+    "Some files won't be included in this session package.": "Certains fichiers ne seront pas inclus dans ce paquet de session.",
+    "To access this file’s contents, export a new session package with the file included.": "Pour accéder au contenu de ce fichier, exportez un nouveau paquet de session qui l’inclut."
   }
 }

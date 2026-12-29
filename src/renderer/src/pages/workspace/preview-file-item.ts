@@ -46,6 +46,7 @@ export const createPreviewFileItem = ({
   mimeType,
   source,
   size,
+  checksum,
   mtimeMs,
   artifactId,
   managedFileId,
@@ -61,6 +62,7 @@ export const createPreviewFileItem = ({
   mimeType?: string
   source?: PreviewFileSource
   size?: number
+  checksum?: string
   mtimeMs?: number
   artifactId?: string
   managedFileId?: string
@@ -83,6 +85,7 @@ export const createPreviewFileItem = ({
   if (source) item.source = source
   if (mimeType) item.mimeType = mimeType
   if (typeof size === 'number') item.size = size
+  if (checksum) item.checksum = checksum
   if (typeof mtimeMs === 'number') item.mtimeMs = mtimeMs
   if (artifactId) item.artifactId = artifactId
   if (managedFileId) item.managedFileId = managedFileId
@@ -231,6 +234,9 @@ export const createPreviewFileItemFromArtifact = (
     name: artifactName,
     mimeType: artifact.mimeType,
     size: artifact.size,
+    checksum:
+      (artifact as { checksum?: string; sha256?: string }).checksum ??
+      (artifact as { checksum?: string; sha256?: string }).sha256,
     mtimeMs: artifact.mtimeMs,
     artifactId: artifact.artifactId,
     managedFileId: artifact.artifactId,
@@ -341,6 +347,7 @@ export const createPreviewFileItemFromUpload = (
     name: attachmentName,
     mimeType: attachment.mimeType,
     size: attachment.size,
+    checksum: attachment.sha256 ?? attachment.checksum,
     selectedVersionId: attachment.taskInput ? attachment.versionId : undefined,
     versionNumber: attachment.versionNumber
   })

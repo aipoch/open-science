@@ -313,7 +313,8 @@ const managedUploadItem: PreviewFileItem = {
   name: 'README.md',
   path: 'upload-version:project-1/session-1/upload-v2',
   format: 'markdown',
-  source: 'upload'
+  source: 'upload',
+  checksum: 'b'.repeat(64),
 }
 
 const managedInspect = {
@@ -1395,6 +1396,56 @@ describe('PreviewFileSurface managed text versions', () => {
       }
     }
   )
+
+  it('shows the package exclusion state without mounting a second preview error', async () => {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Imported research',
+          cwd: '',
+          status: 'idle',
+          messages: [],
+          createdAt: 1,
+          updatedAt: 1,
+          packageOrigin: {
+            importId: 'import-1',
+            sourceProjectId: 'source-project',
+            sourceSessionId: 'source-session',
+            importedAt: 1,
+            manifestChecksum: 'a'.repeat(64),
+            excludedFiles: [
+              {
+                storageKey: 'uploads/project-1/session-1/file/content',
+                filename: 'README.md',
+                sizeBytes: 10,
+                checksum: 'b'.repeat(64)
+              }
+            ]
+          }
+        }
+      ]
+    })
+    vi.mocked(window.api.managedFileVersions.inspect).mockResolvedValue({
+      ok: false,
+      error: {
+        code: 'CONTENT_INTEGRITY_FAILED',
+        message: 'Managed file version content is unavailable or corrupt.'
+      }
+    })
+
+    await act(async () =>
+      root.render(
+        <PreviewFileSurface item={{ ...managedUploadItem, size: 10 }} onClose={vi.fn()} />
+      )
+    )
+
+    expect(container.textContent).toContain(
+      'To access this file’s contents, export a new session package with the file included.'
+    )
+    expect(container.textContent).not.toContain('Version check failed.')
+  })
 
   it('blocks annotation when an editable managed file is not on its head Version', async () => {
     const historicalItem = {

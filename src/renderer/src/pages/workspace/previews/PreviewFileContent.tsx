@@ -30,11 +30,17 @@ export const PreviewFileContent = ({
   pdfProseRegions,
   pdfProseRegionIdentityKey,
   onPdfProseRegionsChange,
-  onPdfTranslationChange
+  onPdfTranslationChange,
+  suppressFailure
 }: PreviewFileRendererProps & {
   downloadVersionContext?: PreviewDownloadVersionContext
   onRetry?: () => Promise<void>
-}): React.JSX.Element => {
+  // The managed-version owner already renders the authoritative recovery surface.
+  // Avoid mounting a second renderer-level failure card underneath it.
+  suppressFailure?: boolean
+}): React.JSX.Element | null => {
+  if (suppressFailure) return null
+
   const content = renderPreviewFile({
     item,
     imageEditPresentation,

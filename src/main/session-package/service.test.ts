@@ -210,7 +210,10 @@ it('displays legacy Unicode upload names without changing excluded file identiti
     })
     const expanded = join(source.storageRoot, 'expanded')
     const manifest = await readPackageArchive(archive, expanded)
-    expect(manifest.excludedFiles).toEqual(legacyFiles)
+    expect(manifest.excludedFiles).toEqual([
+      { ...legacyFiles[0], checksum: sha256('sample') },
+      { ...legacyFiles[1], checksum: sha256('sample') }
+    ])
     const records = parseNativeRecords(
       JSON.parse(await readFile(join(expanded, 'records.json'), 'utf8'))
     )

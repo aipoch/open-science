@@ -84,7 +84,8 @@ export const packageExcludedFileSchema = z
   .object({
     storageKey: z.string().min(1).max(2048),
     filename: z.string().min(1).max(1000),
-    sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+    sizeBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    checksum: checksum.optional()
   })
   .strict()
 export type PackageExcludedFile = z.infer<typeof packageExcludedFileSchema>
