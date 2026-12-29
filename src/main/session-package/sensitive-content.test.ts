@@ -995,7 +995,22 @@ it.each([
 describe('positive credential evidence', () => {
   const cursor = 'token=r.next_page_token||null'
   const value = 'G9dV5nQ2pR7kT4sM'
+  const lowercase = 'abcjqnwleopkmdxeizfyhgtvus'
   const cases: [string, boolean][] = [
+    [JSON.stringify({ apiKey: lowercase }), true],
+    [String.raw`{"api\u004bey":"abcde"}`, true],
+    [`clientSecret='${lowercase}'`, true],
+    [`SERVICE_API_KEY=${lowercase}`, true],
+    [`--api-key ${lowercase}`, true],
+    [`apiKey = process.env.API_KEY || "${lowercase}"`, true],
+    [`config["apiKey"] = "${lowercase}"`, true],
+    ['{"apiKey":false,"accessToken":null}', false],
+    ['{"apiKey":"[redacted]","clientSecret":""}', false],
+    ['apiKey = os.getenv("API_KEY")', false],
+    ['apiKey = os.environ["API_KEY"]', false],
+    ['apiKey = process.env.API_KEY || null', false],
+    ['--api-key <value>', false],
+    ['{"next_page_token":"abcjqnwleopkmdxeizfyhgtvus"}', false],
     [cursor, false],
     [cursor + '; return {dups:ids.length-unique:uniq.length}', false],
     ['token=r.next_page_token ?? getNext(offset)', false],

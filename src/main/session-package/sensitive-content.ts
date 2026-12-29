@@ -16,12 +16,17 @@ export const isPrivatePackageValue = (value: string): boolean => {
   return text !== '' && text !== '[redacted]'
 }
 
-// Only credential positions qualify for the value-shape check. Log redaction
-// deliberately covers a broader set of names.
+// Generic names also occur in pagination, source code and usage metadata.
+// Explicit key and secret fields do not require any particular alphabet or entropy.
+type CredentialKind = 'generic' | 'explicit' | 'header'
+const protocolHeader =
+  /^(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)$/i
+const genericKey =
+  /^(?:auth|authentication|bearer|credentials?|passwords?|passphrases?|passwd|pat|secrets?|tokens?)$/i
 const credentialKeyPatterns = [
   /^(?:apiSecret|api_secret|api-secret|API_SECRET)$/,
   /^(?:oauth|oidc)[_-]?signatures?$/i,
-  /^(?:auth|authentication|authorization|bearer|cookies?|credentials?|passwords?|passphrases?|passwd|pat|secrets?|tokens?)$/i,
+  /^cookies$/i,
   /^(?:(?:api|access|private|secret)[_-]?keys?|(?:aws[_-]?)?secret[_-]?access[_-]?key|(?:client|jwt|signing)[_-]?secrets?)$/i,
   /^(?:proxy[_-]?authorization|set[_-]?cookie|x[_-]?(?:api[_-]?key|auth[_-]?token|amz[_-]?security[_-]?token))$/i,
   /^(?:gh|github|hf|session)[_-]?tokens?$/i
@@ -48,21 +53,23 @@ const normalizeFieldName = (key: string): string =>
     .replaceAll('-', '_')
     .toLowerCase()
 
-const isCredentialKey = (key: string): boolean => {
+const credentialKind = (key: string): CredentialKind | undefined => {
   key = key.trim().replace(/\s+/g, '_')
-  if (!/^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/i.test(key)) return false
+  if (!/^[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)*$/i.test(key)) return
   // A value wrapper inherits the underlying field's meaning. Strip one complete
   // word, preserving spelling for the exact credential rules below.
   key = key.replace(/(?:[._-](?:[Vv]alues?|VALUES?)|Values?)$/, '').replaceAll('.', '_')
-  if (credentialKeyPatterns.some((rule) => rule.test(key))) return true
+  if (protocolHeader.test(key)) return 'header'
+  if (genericKey.test(key)) return 'generic'
+  if (credentialKeyPatterns.some((rule) => rule.test(key))) return 'explicit'
   const words = normalizeFieldName(key)
   // Both predicates and token quantities can follow a business namespace.
-  if (/(?:^|_)(?:has|is|no|needs|requires|supports)_/.test(words)) return false
+  if (/(?:^|_)(?:has|is|no|needs|requires|supports)_/.test(words)) return
   if (
     words.endsWith('_tokens') &&
     /(?:^|_)(?:min|max|count|total|remaining|limit|budget)_/.test(words)
   )
-    return false
+    return
   // These protocol headers carry credentials, including when qualified by a
   // namespace. A header name, label or template ends in a different word.
   if (
@@ -70,16 +77,15 @@ const isCredentialKey = (key: string): boolean => {
       words
     )
   )
-    return true
-  return (
+    return 'explicit'
+  if (
     credentialToken.test(key) ||
     credentialToken.test(words) ||
     qualifiedCredentialSuffixes.some((rule) => rule.test(words))
   )
+    return 'explicit'
+  return undefined
 }
-
-const protocolHeader =
-  /^(?:authorization|proxy-authorization|x-api-key|x-auth-token|x-amz-security-token|cookie|set-cookie)$/i
 
 // Use the same bounded sample for fields, literals and streamed values. Entropy
 // is a heuristic for opaque strings, not a measure of password strength.
@@ -109,9 +115,11 @@ const resemblesCredential = (value: string): boolean => {
   return entropy >= 3.2
 }
 
-export const isPrivatePackageField = (key: string, value: string): boolean =>
-  isCredentialKey(key) &&
-  (protocolHeader.test(key) ? isPrivatePackageValue(value) : resemblesCredential(value.trim()))
+export const isPrivatePackageField = (key: string, value: string): boolean => {
+  const kind = credentialKind(key)
+  if (!kind) return false
+  return kind === 'generic' ? resemblesCredential(value.trim()) : isPrivatePackageValue(value)
+}
 
 const jsonStringMembers = /("(?:\\.|[^"\\])*")(?:\s*:\s*("(?:\\.|[^"\\])*"))?/g
 // A quote after a backslash cannot open a string in a JSON document. A scan
@@ -229,6 +237,7 @@ export const buildSensitiveContentEvidence = (
 // Read a literal in the credential position, including a fallback in an
 // expression. Never classify the expression itself as an opaque string.
 const assignmentValue = (
+  kind: CredentialKind,
   rest: string,
   complete: boolean
 ): { offset: number; length: number } | undefined => {
@@ -237,8 +246,9 @@ const assignmentValue = (
     bare &&
     (complete || bare.length < rest.length || bare.length >= sampleSize) &&
     !/^\s*(?:\|\||&&|\?\?|[.(])/.test(rest.slice(bare.length)) &&
-    /\d/.test(bare) &&
-    resemblesCredential(bare)
+    (kind === 'explicit'
+      ? !/^(?:true|false|null|undefined|none|example|placeholder|changeme)$/i.test(bare)
+      : /\d/.test(bare) && resemblesCredential(bare))
   )
     return { offset: 0, length: bare.length }
 
@@ -257,8 +267,10 @@ const assignmentValue = (
     if (prefix && literal[1] !== '`' && !/(?:\|\||&&|\?\?|[+=,([?:]|\b(?:or|else))$/.test(prefix))
       continue
     const authPayload = /^["'](?:Bearer|Basic|Digest|Negotiate)\s+["']\s*\+$/i.test(prefix)
+    // A string inside a call or index may name an environment variable.
+    const direct = !prefix || /(?:\|\||\?\?|\bor|\belse)$/.test(prefix)
     if (
-      authPayload
+      authPayload || (kind === 'explicit' && direct)
         ? isPrivatePackageValue(literal[2])
         : resemblesCredential(decodeEscapes(literal[2]))
     )
@@ -273,7 +285,9 @@ const assignmentValue = (
     /^["'`]/.test(rest) &&
     rest.length > sampleSize &&
     !/["'`\\]/.test(rest.slice(1, sampleSize + 1)) &&
-    resemblesCredential(rest.slice(1))
+    (kind === 'explicit'
+      ? isPrivatePackageValue(rest.slice(1, sampleSize + 1))
+      : resemblesCredential(rest.slice(1)))
   ) {
     const close = rest.indexOf(rest[0], 1)
     return { offset: 1, length: (close < 0 ? rest.length : close) - 1 }
@@ -475,7 +489,7 @@ const findPackageTextMatch = (
           const key = decodeQuery(rawKey)
           const value = decodeQuery(rawValue)
           const credentialParameter =
-            isCredentialKey(key) ||
+            credentialKind(key) ||
             /^(?:key|username|sig|signature|(?:oauth|oidc)[_-]?signature|x-(?:amz|goog)-signature)$/i.test(
               key
             )
@@ -536,18 +550,20 @@ const findPackageTextMatch = (
   )) {
     // A literal indexed write can identify a credential inside an ordinary object.
     let key = match[1].replace(/^(?:const|let|var)[ \t]+/, '')
-    if (!isCredentialKey(key)) {
+    let kind = credentialKind(key)
+    if (!kind) {
       if (!match[0].includes('[')) continue
       for (const index of match[0].matchAll(/\[[ \t]*\\*["']([a-z0-9_.-]+)\\*["']/gi)) {
-        if (isCredentialKey(index[1])) {
+        kind = credentialKind(index[1])
+        if (kind) {
           key = index[1]
           break
         }
       }
-      if (!isCredentialKey(key)) continue
+      if (!kind) continue
     }
     const start = match.index + match[0].length
-    const value = assignmentValue(text.slice(start), complete)
+    const value = assignmentValue(kind, text.slice(start), complete)
     if (value)
       return {
         offset: match.index,
@@ -561,13 +577,14 @@ const findPackageTextMatch = (
   for (const match of text.matchAll(
     /(?<![\p{L}\p{N}\p{M}_-])--?([a-z][a-z0-9_.-]*)(?:\s+|=)(["'](?:\\.|[^"'\\\r\n])*["']|["'][^\r\n]*$|(?:(?:Bearer|Basic|Digest|Negotiate)\s+)?[^\s"'&;]+)/giu
   )) {
-    if (!isCredentialKey(match[1])) continue
+    const kind = credentialKind(match[1])
+    if (!kind) continue
     const value = match[2].replace(/^(["'])(.*)\1$/, '$2').replace(/^["']/, '')
     if (
-      protocolHeader.test(match[1])
+      kind === 'header'
         ? privateValue(value, match.index + match[0].length)
         : (complete || match.index + match[0].length < text.length || value.length >= sampleSize) &&
-          resemblesCredential(value) &&
+          (kind === 'explicit' ? isPrivatePackageValue(value) : resemblesCredential(value)) &&
           (/^['"]/.test(match[2]) || /^[a-z0-9_+/-]+={0,2}$/i.test(value))
     ) {
       const quotedValue = /^['"]/.test(match[2])
@@ -664,7 +681,7 @@ const pendingStringAssignment = (discarded: string): string => {
   const separator = /[:=]$/.test(end) ? end.slice(-1) : ''
   const name = (separator ? end.slice(0, -1).trimEnd() : end).slice(-1025)
   const match = /(?:^|[^\w.-])([a-z][\w.-]*)(["']?)$/i.exec(name)
-  if (!match || match[1].length > 512 || !isCredentialKey(match[1])) return ''
+  if (!match || match[1].length > 512 || !credentialKind(match[1])) return ''
   return name.slice(Math.max(0, match.index - 511)) + separator + ' '
 }
 
