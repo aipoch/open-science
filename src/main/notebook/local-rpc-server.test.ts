@@ -1,3 +1,4 @@
+import type { PackageTurnState } from './package-turn-state'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import type { AcpPermissionRequest } from '../../shared/acp'
@@ -287,12 +288,13 @@ describe('notebook local RPC server', () => {
     }
   })
 
-  it.each(
-    (['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
+  it.each([
+    ...(['execute', 'runCell', 'executeControl', 'executeShell', 'restart'] as const).flatMap(
       (method) =>
         (['ended', 'replaced', 'activated', 'active'] as const).map((turn) => ({ method, turn }))
-    )
-  )('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
+    ),
+    { method: 'execute', turn: 'managed-close' } as const
+  ])('scopes a slow $method body to its $turn turn', async ({ method, turn }) => {
     const root = await createStorageRoot()
     const service = new NotebookRuntimeService({
       memoryPolicy: healthyNotebookMemoryPolicy(),
@@ -324,6 +326,7 @@ describe('notebook local RPC server', () => {
       }
     }
     server.setArtifactTurnBinding('session-1', binding)
+    const managed = turn === 'managed-close' ? connection.bindManagedTurn!('prompt-1') : undefined
     // Observe Node's existing HTTP request event, as the partial-body shutdown tests do.
     const underlying = (server as unknown as { server?: Server }).server
     if (!underlying) throw new Error('Expected the local RPC server to be listening.')
@@ -364,6 +367,7 @@ describe('notebook local RPC server', () => {
     try {
       request.write(payload.slice(0, -1))
       await accepted
+      managed?.close()
       if (turn === 'activated') {
         const activation = connection.prepareInitialExecution?.(
           service.createExecutionIntent({
@@ -1839,6 +1843,122 @@ describe('notebook local RPC server', () => {
       expect(execute).not.toHaveBeenCalled()
     } finally {
       connection.release?.()
+      await server.close()
+    }
+  })
+
+  it.each(['main', 'delegate'])('claims a %s proof once', async (role) => {
+    const execute = vi.fn(async () => ({ status: 'completed' }))
+    const server = new NotebookLocalRpcServer({ execute } as never)
+    const scope = { projectId: 'project', sessionId: 'session' }
+    server.setArtifactTurnBinding(scope.sessionId, {
+      ownerExecutionId: 'owner',
+      projectId: scope.projectId,
+      provenanceContext: {
+        rootFrameId: 'root',
+        agentFrameId: 'root',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment',
+        promptMessageId: 'prompt'
+      }
+    })
+    try {
+      const intent = new NotebookExecutionIntent(scope)
+      const connection =
+        role === 'delegate'
+          ? await server.issueDelegatedNotebookConnection({
+              ...scope,
+              rootFrameId: 'root',
+              agentFrameId: 'child',
+              attemptId: 'attempt',
+              messageBranchId: 'branch',
+              runtimeSegmentId: 'segment',
+              promptMessageId: 'parent',
+              workspaceCwd: '/workspace',
+              executionIntent: intent,
+              isAttemptWritable: () => true
+            })
+          : await server.issueSessionConnection(
+              scope.sessionId,
+              scope.projectId,
+              'root',
+              true,
+              intent
+            )
+      const turn = connection.bindManagedTurn!('prompt')
+      const approved = {
+        method: 'execute' as const,
+        toolCallId: 'call',
+        executionInvocationId: 'submission',
+        executionInput: { code: 'print(1)' }
+      }
+      const grant = turn.grant(approved)!
+      expect(grant.proof).not.toEqual(approved.executionInvocationId)
+      const post = (
+        proof?: string,
+        code = 'print(1)',
+        extra: Record<string, unknown> = {}
+      ): Promise<Response> =>
+        fetchLocalRpc(
+          connection,
+          {
+            method: 'POST',
+            headers: {
+              authorization: 'Bearer ' + connection.token,
+              'content-type': 'application/json',
+              ...(proof ? { 'x-open-science-execution-proof': proof } : {})
+            },
+            body: JSON.stringify({
+              method: 'execute',
+              params: { code, workspaceCwd: '/workspace', ...extra }
+            })
+          },
+          'Managed execution contract'
+        )
+      expect((await post()).status).toBe(403)
+      expect((await post(approved.executionInvocationId)).status).toBe(403)
+      expect((await post(grant.proof, 'print(2)')).status).toBe(403)
+      for (const extra of [
+        { timeoutMs: 1234 },
+        { environment: 'other' },
+        { arguments: approved.executionInput, code: 'print(2)' }
+      ]) {
+        expect(
+          turn.grant({ ...approved, executionInput: { ...approved.executionInput, ...extra } })
+        ).toBeUndefined()
+        expect((await post(grant.proof, undefined, extra)).status).toBe(403)
+      }
+      expect(execute).not.toHaveBeenCalled()
+      expect((await post(grant.proof)).status).toBe(200)
+      expect((await post(grant.proof)).status).toBe(403)
+      expect(execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ executionInvocationId: 'submission' }),
+        expect.any(AbortSignal)
+      )
+      const successor = connection.bindManagedTurn!('prompt')
+      const pending = successor.grant(approved)!
+      turn.close()
+      expect(turn.grant(approved)).toBeUndefined()
+      expect((await post()).status).toBe(403)
+      successor.close()
+      const legacy = server.authorizeExecution({
+        sessionId: scope.sessionId,
+        promptMessageId: 'prompt',
+        method: 'execute',
+        toolCallId: 'ordinary-call',
+        rawInput: approved.executionInput
+      })
+      expect(legacy).toEqual(expect.any(String))
+      expect((await post(pending.proof)).status).toBe(403)
+      expect((await post()).status).toBe(200)
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenLastCalledWith(
+        role === 'delegate'
+          ? expect.not.objectContaining({ executionInvocationId: expect.any(String) })
+          : expect.objectContaining({ executionInvocationId: legacy }),
+        expect.any(AbortSignal)
+      )
+    } finally {
       await server.close()
     }
   })
@@ -5176,6 +5296,155 @@ describe('notebook local RPC server', () => {
     ).resolves.toEqual({ path: '/managed/groups.csv' })
     expect(firstResolve).toHaveBeenCalledTimes(1)
     expect(secondResolve).not.toHaveBeenCalled()
+  })
+
+  it('stops package replay and kernel reset only for the refused language and turn', async () => {
+    const root = await createStorageRoot()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root)
+    })
+    const install = vi.spyOn(service, 'managePackages').mockResolvedValue({
+      ok: false,
+      log: '',
+      needsRestart: false,
+      reason: 'kernel_cleanup_unverified',
+      installerStarted: false
+    })
+    const server = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    const connection = await server.issueSessionConnection(
+      'session-1',
+      'default-project',
+      'root-frame-session-1',
+      true,
+      service.createExecutionIntent({ projectId: 'default-project', sessionId: 'session-1' })
+    )
+    const bind = (ownerExecutionId: string, packageState: PackageTurnState = {}): void =>
+      server.setArtifactTurnBinding('session-1', {
+        packageState,
+        ownerExecutionId,
+        projectId: 'default-project',
+        provenanceContext: {
+          rootFrameId: 'root-frame-session-1',
+          agentFrameId: 'root-frame-session-1',
+          messageBranchId: 'branch-1',
+          runtimeSegmentId: 'runtime-1',
+          promptMessageId: ownerExecutionId
+        }
+      })
+    const call = (method: string, params = {}): Promise<Response> =>
+      fetch(connection.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          method,
+          params: { sessionId: 'session-1', workspaceCwd: root, ...params }
+        })
+      })
+    const request = { language: 'python', packages: ['boltons'] }
+    try {
+      const firstState = {}
+      bind('first', firstState)
+      let finish!: () => void
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      install.mockImplementationOnce(async () => {
+        await pending
+        return {
+          ok: false,
+          log: '',
+          needsRestart: false,
+          installerStarted: false,
+          reason: 'kernel_cleanup_unverified',
+          target: {
+            language: 'python',
+            selection: 'implicit-default',
+            runtimeSource: 'managed',
+            runtimeId: 'python',
+            label: 'Python',
+            environmentName: 'default-python'
+          }
+        }
+      })
+      const first = call('managePackages', request)
+      await vi.waitFor(() => expect(install).toHaveBeenCalledOnce())
+      try {
+        expect((await call('managePackages', request)).status).toBe(409)
+      } finally {
+        finish()
+      }
+      expect((await first).status).toBe(200)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'analysis'
+        })
+      ).toBe(false)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', {
+          language: 'python',
+          environment: 'python'
+        })
+      ).toBe(true)
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'notebook_restart', {})).toBe(true)
+      expect(
+        server.blocksPackageRecovery('session-1', 'notebook_restart', { kernel: 'repl' })
+      ).toBe(false)
+      expect(server.blocksPackageRecovery('session-2', 'notebook_restart', {})).toBe(false)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', request)).toBe(true)
+      expect((await call('restart')).status).toBe(409)
+      expect((await call('shutdown')).status).toBe(409)
+      expect(install).toHaveBeenCalledOnce()
+      install.mockResolvedValue({
+        ok: false,
+        log: '',
+        needsRestart: false,
+        error: 'package missing'
+      })
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      expect((await call('managePackages', { ...request, language: 'r' })).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('first', firstState)
+      install.mockClear()
+      expect((await call('managePackages', request)).status).toBe(409)
+      expect(install).not.toHaveBeenCalled()
+      await server.clearArtifactTurnBinding('session-1', 'first')
+      bind('second')
+      install.mockResolvedValue({ ok: true, log: '', needsRestart: false, method: 'pip' })
+      const retry = { ...request, usePip: true }
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'install' })).status).toBe(409)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(200)
+      expect(server.blocksPackageRecovery('session-1', 'manage_packages', retry)).toBe(true)
+      expect((await call('managePackages', retry)).status).toBe(409)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(200)
+      expect((await call('managePackages', { ...retry, operation: 'uninstall' })).status).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      expect((await call('managePackages', { ...retry, environment: 'analysis' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, packages: ['packaging'] })).status).toBe(409)
+      expect(
+        (await call('managePackages', { ...retry, packages: ['boltons==25.0.0'] })).status
+      ).toBe(200)
+      expect((await call('managePackages', retry)).status).toBe(200)
+      await server.clearArtifactTurnBinding('session-1', 'second')
+      bind('third', { packageRetryTarget: { language: 'python', runtimeId: 'confirmed' } })
+      expect((await call('managePackages', { ...retry, language: 'r' })).status).toBe(409)
+      expect((await call('managePackages', { ...retry, expectedRuntimeId: 'other' })).status).toBe(
+        200
+      )
+      expect(install.mock.calls.at(-1)?.[0].expectedRuntimeId).toBe('confirmed')
+    } finally {
+      await server.close()
+    }
   })
 
   it('dispatches managePackages to the runtime service', async () => {

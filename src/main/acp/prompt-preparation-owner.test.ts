@@ -12,6 +12,7 @@ import { claudeCodeFramework } from '../agent-framework/claude-code'
 import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { codexFramework } from '../agent-framework/codex'
 import { opencodeFramework } from '../agent-framework/opencode'
+import { notebookReadGuidance } from '../agent-framework/opencode-desktop-plugin'
 import { harnessFramework } from '../agent-framework/harness'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
@@ -409,8 +410,11 @@ describe('AcpPromptPreparationOwner', () => {
       expect.objectContaining({ uploads: [current] })
     )
     if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.notebookInputPaths).toEqual(['inputs/old-version', 'inputs/new-version'])
     expect(handle.content).toBe(
-      'provider-content\n\nAttached files (in upload order)\n' +
+      'provider-content\n\n' +
+        notebookReadGuidance +
+        '\nAttached files (in upload order)\n' +
         '{"history":[{"name":"old.png","notebookPath":"inputs/old-version"}],' +
         '"current":[{"name":"new.txt","notebookPath":"inputs/new-version"}]}'
     )
@@ -449,6 +453,114 @@ describe('AcpPromptPreparationOwner', () => {
         { name: 'unknown.bin' }
       ])}`
     )
+  })
+
+  it('advertises all registered OpenCode inputs regardless of file type', async () => {
+    const fixture = setup()
+    const uploads = ['paper.pdf', 'data.csv', 'README', 'sample.custom-format'].map(
+      (name, index) => ({
+        id: 'file-' + index,
+        versionId: 'version-' + index,
+        sessionId: 'session-1',
+        name,
+        originalName: name,
+        path: '/unused',
+        size: 42
+      })
+    )
+    fixture.promptContent.prepare.mockResolvedValueOnce({
+      content: 'study the attachments',
+      historyImageCount: 0,
+      uploadReferences: uploads,
+      turnInputs: { uploads, references: [] },
+      close: fixture.promptClose
+    })
+    fixture.registerTurnInputs.mockResolvedValueOnce(
+      uploads.map((upload) => ({
+        sourceKind: 'upload-version',
+        inputFileVersionId: upload.versionId,
+        filename: upload.name,
+        notebookPath: 'inputs/' + upload.name
+      }))
+    )
+    const handle = await fixture.prepare({
+      backend: {
+        framework: opencodeFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [] },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+      }
+    })
+    expect(handle.status).toBe('ready')
+    if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.notebookInputPaths).toEqual(uploads.map((upload) => 'inputs/' + upload.name))
+    expect(handle.content).toContain('node:fs')
+    expect(handle.content).toContain('host.readPdfPage')
+    expect(handle.content).toContain('host.viewImage')
+    expect(handle.content).toContain(
+      'Pass the exact notebookPath string from the attached file manifest'
+    )
+    handle.close()
+  })
+
+  it('guides OpenCode to Notebook page reads for only the current linked PDF Version', async () => {
+    const fixture = setup()
+    fixture.promptContent.prepare.mockResolvedValueOnce({
+      content: 'study the attachment',
+      historyImageCount: 0,
+      uploadReferences: [
+        {
+          id: 'pdf-a',
+          versionId: 'version-a',
+          sessionId: 'session-1',
+          name: 'paper.pdf',
+          originalName: 'paper.pdf',
+          path: '/unused',
+          size: 42
+        }
+      ],
+      turnInputs: {
+        uploads: [
+          {
+            id: 'pdf-a',
+            versionId: 'version-a',
+            sessionId: 'session-1',
+            name: 'paper.pdf',
+            originalName: 'paper.pdf',
+            path: '/unused',
+            size: 42
+          }
+        ],
+        references: []
+      },
+      close: fixture.promptClose
+    })
+    fixture.registerTurnInputs.mockResolvedValueOnce([
+      {
+        sourceKind: 'upload-version',
+        inputFileVersionId: 'version-a',
+        filename: 'paper.pdf',
+        notebookPath: 'inputs/paper-123.pdf'
+      }
+    ])
+    const handle = await fixture.prepare({
+      backend: {
+        framework: opencodeFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [] },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+      }
+    })
+    expect(handle.status).toBe('ready')
+    if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.notebookInputPaths).toEqual(['inputs/paper-123.pdf'])
+    expect(handle.content).toContain(
+      'Pass the exact notebookPath string from the attached file manifest'
+    )
+    expect(handle.content).toContain('"notebookPath":"inputs/paper-123.pdf"')
+    handle.close()
   })
 
   it('maps only admitted current uploads to their positions among pasted and referenced images', () => {
