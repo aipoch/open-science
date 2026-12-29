@@ -961,7 +961,7 @@ describe('spreadsheet chart fidelity', () => {
           name: 'Completed',
           categories: ['North', 'South'],
           values: [35, 15],
-          dataLabels: { showPercent: true }
+          dataLabels: { showPercent: true, showSeriesName: true }
         }
       ]
     })
@@ -969,6 +969,11 @@ describe('spreadsheet chart fidelity', () => {
     expect(pie.textContent).toContain('South')
     expect(pie.textContent).toContain('70%')
     expect(pie.textContent).toContain('30%')
+    expect(
+      [...pie.querySelectorAll('.excel-chart-pie-label')].every((label) =>
+        label.textContent?.includes('Completed')
+      )
+    ).toBe(true)
 
     const plainPie = renderSpreadsheetChart(document, {
       id: 'plain-pie',
@@ -1764,6 +1769,19 @@ describe('spreadsheet chart fidelity', () => {
     const denseIndexes = extremaPointIndexes(denseMissing, 100)
     expect(denseIndexes.length).toBeLessThanOrEqual(100)
     expect(denseIndexes.at(-1)).toBeGreaterThan(9_000)
+
+    const retainedGapValues = Array.from({ length: 400 }, (_, index) =>
+      index % 2 === 1 ? Number.NaN : index
+    )
+    const retainedGapIndexes = extremaPointIndexes(retainedGapValues, 30)
+    const retainedGaps = retainedGapIndexes.filter((index) => Number.isNaN(retainedGapValues[index]))
+    expect(
+      retainedGaps.every(
+        (index) =>
+          (index === 0 || !Number.isFinite(retainedGapValues[index - 1]) || retainedGapIndexes.includes(index - 1)) &&
+          (index === retainedGapValues.length - 1 || !Number.isFinite(retainedGapValues[index + 1]) || retainedGapIndexes.includes(index + 1))
+      )
+    ).toBe(true)
 
     const denseChart = renderSpreadsheetChart(document, {
       id: 'dense-gaps',

@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..7dd478f 100644
+index 02d3607..cc40c83 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,7 +1,10 @@
@@ -1368,7 +1368,7 @@ index 02d3607..7dd478f 100644
 +    pointIndexes.forEach((index) => {
 +        if (previousIndex !== undefined && index > previousIndex + 1 && hasMissingPointBetween(series.values, previousIndex, index)) {
 +            points.push(undefined);
-         }
++        }
 +        const value = series.values[index];
 +        if (!Number.isFinite(value)) {
 +            points.push(undefined);
@@ -1381,9 +1381,10 @@ index 02d3607..7dd478f 100644
 +                sourceIndex,
 +                pointIndex: index
 +            });
-+        }
+         }
 +        previousIndex = index;
-+    });
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    return points;
 +};
 +const scatterXValue = (series, pointIndex, sourceIndex) => {
@@ -1492,8 +1493,7 @@ index 02d3607..7dd478f 100644
 +                y: point.y
 +            }));
 +        });
-     });
--    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    });
 +};
 +const drawMixedLineFamilyChart = (documentRef, svg, chart, plot) => {
 +    const areaSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'area');
@@ -1595,16 +1595,20 @@ index 02d3607..7dd478f 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1311,30 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1311,34 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
 +        const showPercent = labels?.showPercent === true;
 +        const showValue = labels?.showValue === true;
 +        const showCategoryName = labels?.showCategoryName === true;
-+        if (safeValue > 0 && (showPercent || showValue || showCategoryName)) {
++        const showSeriesName = labels?.showSeriesName === true;
++        if (safeValue > 0 && (showPercent || showValue || showCategoryName || showSeriesName)) {
 +            const midpoint = polarPoint(cx, cy, radius * 0.62, angle + (nextAngle - angle) / 2);
 +            const labelParts = [];
++            if (showSeriesName) {
++                labelParts.push(series.name);
++            }
 +            if (showCategoryName && categories[index] !== undefined) {
 +                labelParts.push(formatAxisValue(categories[index], chart.categoryAxisFormatCode || '', chart.date1904, true));
 +            }
@@ -1626,7 +1630,7 @@ index 02d3607..7dd478f 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1342,56 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1346,56 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1689,7 +1693,7 @@ index 02d3607..7dd478f 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1418,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1422,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1702,7 +1706,7 @@ index 02d3607..7dd478f 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1448,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1452,81 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {
@@ -1815,7 +1819,7 @@ index 02d3607..7dd478f 100644
      drawLegend(documentRef, svg, chart);
      container.appendChild(svg);
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
-index d22dea2..ccfb38b 100644
+index d22dea2..db3f3e2 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartSampling.js
 @@ -1,18 +1,37 @@
@@ -1867,7 +1871,7 @@ index d22dea2..ccfb38b 100644
              if (values[index] < values[minIndex]) {
                  minIndex = index;
              }
-@@ -27,6 +46,68 @@ export const extremaPointIndexes = (values, maxPoints) => {
+@@ -27,6 +46,74 @@ export const extremaPointIndexes = (values, maxPoints) => {
              result.push(maxIndex, minIndex);
          }
      }
@@ -1907,36 +1911,42 @@ index d22dea2..ccfb38b 100644
 +        return evenlySpaced(gapIndexes, pointLimit);
 +    }
 +
-+    const sampleRanges = (ranges, budget) => {
-+        if (budget <= 0 || !ranges.length) {
-+            return [];
-+        }
-+        const rangeCount = Math.min(ranges.length, Math.floor(budget));
-+        const selectedRangeIndexes = evenlySpaced(ranges.map((_, index) => index), rangeCount);
-+        const selectedRanges = selectedRangeIndexes.map((index) => ranges[index]);
-+        const finiteCount = selectedRanges.reduce((total, [start, end]) => total + end - start, 0);
-+        const result = [];
-+        let remainingBudget = budget;
-+        selectedRanges.forEach(([start, end], rangeIndex) => {
-+            const remainingRanges = selectedRanges.length - rangeIndex - 1;
-+            const minimumForRemaining = remainingRanges;
-+            const desired = Math.max(1, Math.round((budget * (end - start)) / finiteCount));
-+            const allocation = Math.min(end - start, desired, Math.max(1, remainingBudget - minimumForRemaining));
-+            result.push(...sampleRangeIndexes(values, start, end, allocation));
-+            remainingBudget -= allocation;
-+        });
-+        return result;
-+    }
-+
-+    if (gapIndexes.length <= pointLimit) {
-+        const selectedFinite = sampleRanges(finiteRanges, pointLimit - gapIndexes.length);
-+        return Array.from(new Set([...selectedFinite, ...gapIndexes])).sort((left, right) => left - right);
-+    }
-+
-+    const gapBudget = Math.min(gapIndexes.length, Math.max(1, Math.floor(pointLimit / 4)));
++    const gapBudget = Math.min(gapIndexes.length, Math.floor(pointLimit / 3));
 +    const selectedGaps = evenlySpaced(gapIndexes, gapBudget);
-+    const selectedFinite = sampleRanges(finiteRanges, pointLimit - selectedGaps.length);
-+    return Array.from(new Set([...selectedFinite, ...selectedGaps])).sort((left, right) => left - right).slice(0, pointLimit);
++    const selected = new Set(selectedGaps);
++    const nearestFiniteIndex = (gapIndex, direction) => {
++        let index = gapIndex + direction;
++        while (index >= 0 && index < values.length && !Number.isFinite(values[index])) {
++            index += direction;
++        }
++        return index >= 0 && index < values.length ? index : undefined;
++    };
++    selectedGaps.forEach((gapIndex) => {
++        const before = nearestFiniteIndex(gapIndex, -1);
++        const after = nearestFiniteIndex(gapIndex, 1);
++        if (before !== undefined) selected.add(before);
++        if (after !== undefined) selected.add(after);
++    });
++    const hasSelectedPoint = ([start, end]) => Array.from(selected).some((index) => index >= start && index < end);
++    const uncoveredRanges = finiteRanges.filter((range) => !hasSelectedPoint(range));
++    let remainingBudget = Math.max(0, pointLimit - selected.size);
++    const rangeRepresentatives = uncoveredRanges.map(([start, end]) => start + Math.floor((end - start - 1) / 2));
++    evenlySpaced(rangeRepresentatives, Math.min(remainingBudget, rangeRepresentatives.length)).forEach((index) => {
++        selected.add(index);
++        remainingBudget -= 1;
++    });
++    if (remainingBudget > 0) {
++        const finiteCount = finiteRanges.reduce((total, [start, end]) => total + end - start, 0);
++        const candidates = finiteRanges.flatMap(([start, end]) => sampleRangeIndexes(values, start, end, Math.max(2, Math.ceil((pointLimit * (end - start)) / finiteCount))));
++        for (const index of candidates) {
++            if (remainingBudget <= 0) break;
++            if (!selected.has(index)) {
++                selected.add(index);
++                remainingBudget -= 1;
++            }
++        }
++    }
++    return Array.from(selected).sort((left, right) => left - right).slice(0, pointLimit);
  };
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/SheetJsModel.js
 index e9f2179..a6ce914 100644
