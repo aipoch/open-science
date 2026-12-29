@@ -96,6 +96,16 @@ describe('formatRelativeTime', () => {
     expect(formatRelativeTime(INSTANT - 5 * 24 * 3_600_000, 'ja', INSTANT)).toMatch(/5\s*日前/u)
   })
 
+  it('counts whole units so a value never reaches the next unit early', () => {
+    const minutes = 60_000
+    const days = 24 * 60 * minutes
+
+    expect(formatRelativeTime(INSTANT - 59.75 * minutes, 'en', INSTANT)).toBe('59 minutes ago')
+    expect(formatRelativeTime(INSTANT - (days - 1_000), 'en', INSTANT)).toBe('23 hours ago')
+    expect(formatRelativeTime(INSTANT - 29.75 * days, 'en', INSTANT)).toBe('29 days ago')
+    expect(formatRelativeTime(INSTANT + 59.75 * minutes, 'en', INSTANT)).toBe('in 59 minutes')
+  })
+
   it('renders an unparseable value as empty rather than a bogus interval', () => {
     expect(formatRelativeTime(Number.NaN, 'en', INSTANT)).toBe('')
     expect(formatRelativeTime(INSTANT, 'en', 'not a date')).toBe('')
