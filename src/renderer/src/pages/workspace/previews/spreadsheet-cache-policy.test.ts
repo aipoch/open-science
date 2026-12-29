@@ -1775,12 +1775,18 @@ describe('spreadsheet chart fidelity', () => {
       index % 2 === 1 ? Number.NaN : index
     )
     const retainedGapIndexes = extremaPointIndexes(retainedGapValues, 30)
-    const retainedGaps = retainedGapIndexes.filter((index) => Number.isNaN(retainedGapValues[index]))
+    const retainedGaps = retainedGapIndexes.filter((index) =>
+      Number.isNaN(retainedGapValues[index])
+    )
     expect(
       retainedGaps.every(
         (index) =>
-          (index === 0 || !Number.isFinite(retainedGapValues[index - 1]) || retainedGapIndexes.includes(index - 1)) &&
-          (index === retainedGapValues.length - 1 || !Number.isFinite(retainedGapValues[index + 1]) || retainedGapIndexes.includes(index + 1))
+          (index === 0 ||
+            !Number.isFinite(retainedGapValues[index - 1]) ||
+            retainedGapIndexes.includes(index - 1)) &&
+          (index === retainedGapValues.length - 1 ||
+            !Number.isFinite(retainedGapValues[index + 1]) ||
+            retainedGapIndexes.includes(index + 1))
       )
     ).toBe(true)
 
