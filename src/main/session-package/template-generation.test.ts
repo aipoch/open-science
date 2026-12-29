@@ -7,6 +7,7 @@ import { zipSync } from 'fflate'
 import { expect, it, vi } from 'vitest'
 import { marketplaceContentDigest } from '../skill-marketplace/package'
 import { sha256 } from '../skill-marketplace/source-package'
+import { APP } from '../../shared/app-config'
 import type { PackageOperationSnapshot } from '../../shared/session-package'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { RestrictedInferenceClient } from '../acp/restricted-inference-contract'
@@ -101,7 +102,7 @@ it('loads the official static catalog by default', async () => {
   try {
     await expect(createTemplateCatalog()(lease.signal)).resolves.toHaveLength(1)
     expect(String(fetch.mock.calls[0][0])).toBe(
-      'https://statics.aipoch.com/open-science/template-marketplace/v1/templates/catalog.json'
+      `${APP.cdnBaseUrl}/template-marketplace/v1/templates/catalog.json`
     )
     expect(fetch.mock.calls[0][1]?.redirect).toBe('error')
   } finally {

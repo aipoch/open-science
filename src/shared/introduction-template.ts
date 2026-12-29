@@ -1,7 +1,7 @@
 import { z } from 'zod'
+import { APP } from './app-config'
 
-export const INTRODUCTION_TEMPLATE_MARKETPLACE_URL =
-  'https://statics.aipoch.com/open-science/template-marketplace/v1/'
+export const INTRODUCTION_TEMPLATE_MARKETPLACE_URL = `${APP.cdnBaseUrl}/template-marketplace/v1/`
 
 export type IntroductionTemplate = {
   id: string
