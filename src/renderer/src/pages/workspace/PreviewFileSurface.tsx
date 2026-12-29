@@ -910,17 +910,6 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const itemIdentityKey = `${sourceItem.projectId ?? ''}:${sourceItem.source ?? 'artifact'}:${sourceItem.id}:${sourceItem.managedFileId ?? ''}:${sourceItem.artifactId ?? ''}:${sourceItem.selectedVersionId ?? ''}:${sourceItem.managedFileId ? '' : sourceItem.path}`
     const previewItem = versionOverride?.key === itemIdentityKey ? versionOverride.item : sourceItem
     const projectId = previewItem.projectId ?? activeProjectId
-    const excludedByPackage = useSessionStore((state) => {
-      const session = state.sessions.find((candidate) => candidate.id === previewItem.sessionId)
-      return Boolean(
-        session?.packageOrigin?.excludedFiles?.some(
-          (file) =>
-            previewFilename(file.filename) === previewItem.name &&
-            Boolean(previewItem.checksum && file.checksum) &&
-            previewItem.checksum === file.checksum
-        )
-      )
-    })
     const pdfOwner = useContext(PreviewPdfOwnerContext)
     const previewIdentityKey = `${previewItem.projectId ?? ''}:${previewItem.source ?? 'artifact'}:${previewItem.id}:${previewItem.managedFileId ?? ''}:${previewItem.artifactId ?? ''}:${previewItem.selectedVersionId ?? ''}:${previewItem.path}`
     const managedWorkflow = useManagedVersionWorkflow({
@@ -938,6 +927,25 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       navigationInspect: managedNavigationInspect,
       controlsInspect: managedControlsInspect
     } = managedWorkflow
+    // Some entry points only carry the immutable Version id. Use the inspected Version checksum
+    // once available so package omission detection remains consistent across all preview routes.
+    const resolvedPreviewChecksum =
+      previewItem.checksum ??
+      managedNavigationInspect?.selectedVersion?.checksum ??
+      managedNavigationInspect?.versions.find(
+        (version) => version.id === managedNavigationInspect.selectedVersionId
+      )?.checksum
+    const excludedByPackage = useSessionStore((state) => {
+      const session = state.sessions.find((candidate) => candidate.id === previewItem.sessionId)
+      return Boolean(
+        session?.packageOrigin?.excludedFiles?.some(
+          (file) =>
+            previewFilename(file.filename) === previewItem.name &&
+            Boolean(resolvedPreviewChecksum && file.checksum) &&
+            resolvedPreviewChecksum === file.checksum
+        )
+      )
+    })
     // Remount resource-owning renderers when the confirmed selection advances. Historical
     // selections keep their lease, and pending inspections retain the last confirmed content.
     const previewContentKey = JSON.stringify([
