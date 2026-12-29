@@ -399,3 +399,28 @@ it.each([
   ui.rerender(page(1, 0))
   expect(revealSourceTarget(ui.container, target)).toBe(true)
 })
+it('drops a paginated annotation safely after switching to a full source view', async () => {
+  const pagination = {
+    pageNumber: 1,
+    startingLineNumber: 1,
+    byteStart: 0,
+    byteEnd: 6,
+    hasNext: true,
+    hasPrevious: false,
+    nextPage: vi.fn(),
+    previousPage: vi.fn()
+  }
+  const ui = render(
+    <SourcePreviewContent item={sourceItem} content="needle" pagination={pagination} />
+  )
+  await ui.findByRole('textbox', { name: 'file.txt' })
+  const target = {
+    id: 'paginated',
+    quote: 'needle',
+    anchor: { position: { start: 0, end: 6 }, sourcePage: { firstLine: 1, byteStart: 0 } }
+  }
+  ui.rerender(<SourcePreviewContent item={sourceItem} content="needle" />)
+  await ui.findByRole('textbox', { name: 'file.txt' })
+  expect(() => reconcileTextAnnotationRanges(ui.container, [target], new Map())).not.toThrow()
+  expect(reconcileTextAnnotationRanges(ui.container, [target], new Map()).size).toBe(0)
+})

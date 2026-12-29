@@ -212,7 +212,7 @@ const resolveTextPosition = (
   if (
     page &&
     (page.firstLine !== model?.sourcePage?.firstLine ||
-      page.byteStart !== model.sourcePage.byteStart)
+      page.byteStart !== model?.sourcePage?.byteStart)
   )
     return
   const matches: { start: number; occurrence: number }[] = []
