@@ -23,14 +23,17 @@ const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB
 
 export function LocalNarrationControl({
   capability = 'research-narration',
+  row,
   baseReady = false,
   focusOnOpen = false
 }: {
   capability?: VoiceCapability
+  row?: { label: string; description?: string }
   baseReady?: boolean
   focusOnOpen?: boolean
 } = {}): React.JSX.Element | null {
   const { t } = useTranslation()
+  const narration = capability === 'research-narration' || capability === 'kokoro-zh'
   const extension = capability === 'speech-recognition-whisper'
   const showDictationExtension = capability === 'speech-recognition' && isDesktopRenderer()
   const [selected, setSelected] = useState<DictationLanguage>(() => {
@@ -38,11 +41,13 @@ export function LocalNarrationControl({
     return readDictationLanguage() === 'es' ? 'es' : 'fr'
   })
   const { snapshot, failed, pending, run } = useVoiceModelSnapshot(capability)
-  const card = useRef<HTMLDivElement>(null)
+  const control = useRef<HTMLDivElement>(null)
   const loaded = !!snapshot || failed
   useEffect(() => {
-    const target = card.current
-    if (!focusOnOpen || !loaded || !target?.parentElement) return
+    const target = control.current
+    if (!focusOnOpen || !loaded || !target) return
+    const panel = target.closest('[data-slot="local-model-card"]')?.parentElement
+    if (!panel) return
     // PDF and OCR cards above this one can expand after the initial scroll.
     // Keep the focused card visible only until the user takes over navigation.
     const observer = new ResizeObserver(() => {
@@ -52,7 +57,7 @@ export function LocalNarrationControl({
     const frame = requestAnimationFrame(() => {
       target.focus({ preventScroll: true })
       target.scrollIntoView({ block: 'center' })
-      if (target.parentElement) observer.observe(target.parentElement)
+      observer.observe(panel)
     })
     const stop = (): void => {
       cancelAnimationFrame(frame)
@@ -74,8 +79,8 @@ export function LocalNarrationControl({
   const installed = snapshot?.availability === 'ready'
   const installing = snapshot?.availability === 'installing'
   const uninstallOnly = installed && !snapshot.error && !snapshot.updateAvailable
-  if (capability !== 'research-narration' && !snapshot) return null
-  if (snapshot && !snapshot.recommendedRevision && capability !== 'research-narration') {
+  if (!narration && !snapshot) return null
+  if (snapshot && !snapshot.recommendedRevision && !narration) {
     return (
       <>
         {snapshot.hasFiles && (
@@ -105,50 +110,66 @@ export function LocalNarrationControl({
     )
   }
   if (extension && !baseReady && !snapshot?.hasFiles && !installing) return null
+  const label =
+    row?.label ??
+    (capability === 'speech-recognition'
+      ? t('Offline voice input')
+      : extension
+        ? installed || installing
+          ? t('French and Spanish')
+          : t('Dictation language')
+        : t('Local speech model (Kokoro)'))
   return (
     <div
-      ref={card}
+      ref={control}
       tabIndex={focusOnOpen ? -1 : undefined}
-      data-slot={extension ? undefined : 'local-model-card'}
+      role={row ? 'group' : undefined}
+      aria-label={row?.label}
+      data-slot={row ? 'local-narration-row' : extension ? undefined : 'local-model-card'}
       className={
-        extension
-          ? 'space-y-2 border-t border-border pt-3'
-          : 'space-y-3 rounded-xl border border-border bg-card p-4'
+        row
+          ? 'space-y-2 py-3 focus-visible:-outline-offset-2'
+          : extension
+            ? 'space-y-2 border-t border-border pt-3'
+            : 'space-y-3 rounded-xl border border-border bg-card p-4'
       }
     >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          {!extension && <AudioLines className="size-5 shrink-0 text-primary" aria-hidden="true" />}
-          <span className="text-sm font-semibold">
-            {capability === 'speech-recognition'
-              ? t('Offline voice input')
-              : extension
-                ? installed || installing
-                  ? t('French and Spanish')
-                  : t('Dictation language')
-                : t('Local speech model (Kokoro)')}
-          </span>
-          {chooseInstallLanguage && (
-            <DictationLanguageSelect value={selected} onChange={setSelected} disabled={pending} />
-          )}
-          {snapshot && (!extension || installed) && (
-            <span
-              role="status"
-              className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground"
-            >
-              {capability === 'research-narration'
-                ? narrationStatus(t, snapshot, failed).label
-                : installing
-                  ? t('Downloading…')
-                  : installed
-                    ? t('Installed')
-                    : t('Not installed')}
-            </span>
+      <div
+        className={`flex min-w-0 flex-wrap justify-between gap-3 ${row ? 'items-center' : 'items-start'}`}
+      >
+        <div className={row ? 'min-w-0 flex-1 basis-44' : 'min-w-0 flex-1'}>
+          <div className="flex flex-wrap items-center gap-2">
+            {!row && !extension && (
+              <AudioLines className="size-5 shrink-0 text-primary" aria-hidden="true" />
+            )}
+            <span className="text-sm font-semibold">{label}</span>
+            {chooseInstallLanguage && (
+              <DictationLanguageSelect value={selected} onChange={setSelected} disabled={pending} />
+            )}
+            {(narration || (snapshot && (!extension || installed))) && (
+              <span
+                role="status"
+                className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+              >
+                {narration
+                  ? narrationStatus(t, snapshot, failed).label
+                  : installing
+                    ? t('Downloading…')
+                    : installed
+                      ? t('Installed')
+                      : t('Not installed')}
+              </span>
+            )}
+          </div>
+          {row?.description && (
+            <p className="mt-1 text-xs text-muted-foreground">{row.description}</p>
           )}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+        <div
+          className={`ml-auto flex items-center gap-2 text-xs text-muted-foreground ${row ? 'max-w-full flex-wrap justify-end' : 'shrink-0'}`}
+        >
           {snapshot?.recommendedRevision &&
-            (capability === 'research-narration' ||
+            (narration ||
               (installing
                 ? snapshot.downloadBytes > 0
                 : !snapshot.hasFiles ||
@@ -156,8 +177,8 @@ export function LocalNarrationControl({
               <span>{size(installed ? snapshot.installedBytes : snapshot.downloadBytes)}</span>
             )}
           {!installing &&
-            capability !== 'research-narration' &&
-            snapshot?.hasFiles &&
+            snapshot?.recommendedRevision &&
+            snapshot.hasFiles &&
             !uninstallOnly &&
             snapshot.error !== 'incompatible' && (
               <Button
@@ -231,8 +252,8 @@ export function LocalNarrationControl({
         />
       )}
       {installing && snapshot && (
-        <div className="border-t border-border pt-4">
-          <DownloadProgressLine progress={localModelDownloadProgress(snapshot)} />
+        <div className={row ? undefined : 'border-t border-border pt-4'}>
+          <DownloadProgressLine compact={!!row} progress={localModelDownloadProgress(snapshot)} />
         </div>
       )}
       {capability === 'speech-recognition' && (
@@ -248,11 +269,9 @@ export function LocalNarrationControl({
           )}
         </>
       )}
-      {capability === 'research-narration' && (
+      {narration && !row && (
         <p className="border-t border-border pt-4 text-sm text-muted-foreground">
-          {t(
-            'Only needed for local English narration. Installing it does not change the selected voice.'
-          )}
+          {t('Installing the local model does not change the selected voice.')}
         </p>
       )}
       {failed || snapshot?.error ? (

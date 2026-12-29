@@ -10,7 +10,7 @@ import {
 } from '../lib/dictation-language'
 
 export type VoiceCapability =
-  'research-narration' | 'speech-recognition' | 'speech-recognition-whisper'
+  'research-narration' | 'kokoro-zh' | 'speech-recognition' | 'speech-recognition-whisper'
 
 type NarrationStatus = { label: string; needsInstall?: boolean }
 
@@ -46,7 +46,9 @@ export function useVoiceModelSnapshot(capability?: VoiceCapability): {
   const [failed, setFailed] = useState(false)
   const mutationRevision = useRef(0)
   const mutationPending = useRef(false)
-  if (!capability && (snapshot || failed)) {
+  const [observed, setObserved] = useState(capability)
+  if (observed !== capability) {
+    setObserved(capability)
     setSnapshot(undefined)
     setFailed(false)
   }

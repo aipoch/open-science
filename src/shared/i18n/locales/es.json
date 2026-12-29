@@ -8598,12 +8598,13 @@
     "Discard retained changes…": "Descartar los cambios conservados…",
     "Discard retained changes for “{{title}}” and reload its saved version? This cannot be undone.": "¿Descartar los cambios conservados de «{{title}}» y volver a cargar la versión guardada? Esta acción no se puede deshacer.",
     "Could not reload the saved conversation. Retained changes were kept. Please try again.": "No se pudo volver a cargar la conversación guardada. Los cambios conservados se mantienen. Vuelva a intentarlo.",
+    "Basic voices": "Voces básicas",
+    "Chinese voice": "Voz en chino",
     "Local speech model (Kokoro)": "Modelo de voz local (Kokoro)",
     "Render video (MP4)": "Renderizar video (MP4)",
     "Save shareable HTML": "Guardar HTML para compartir",
     "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "El archivo HTML compartido puede incluir la conversación de esta rama, archivos CSV completos, medios incrustados y código ejecutable de la aplicación.",
     "Exporting MP4…": "Exportando MP4…",
-    "Only needed for local English narration. Installing it does not change the selected voice.": "Solo se necesita para la narración local en inglés. La instalación no cambia la voz seleccionada.",
     "Preparing research materials…": "Preparando los materiales de investigación…",
     "Loading narration engine…": "Cargando el motor de narración…",
     "Generating narration…": "Generando la narración…",
@@ -9255,7 +9256,6 @@
     "Image generation": "Generación de imágenes",
     "Image generation model": "Modelo de generación de imágenes",
     "Text to speech": "Síntesis de voz",
-    "Local Kokoro · English": "Kokoro local · Inglés",
     "Speech services": "Servicios de voz",
     "Add speech service": "Añadir servicio de voz",
     "Edit speech service": "Editar servicio de voz",
@@ -10251,6 +10251,8 @@
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Revisa las ejecuciones bioinformáticas más recientes frente a las listas de muestras, los registros y los archivos de resultados. Resume los pasos completados, en ejecución y fallidos, incluye nombres de archivos y errores, e identifica los problemas prioritarios de hoy.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Encuentra el trabajo recurrente, estable y eficaz de las conversaciones y tareas del proyecto de esta semana. Reutiliza una capacidad existente cuando sea posible. De lo contrario, crea y guarda una nueva capacidad personal e informa de su nombre, casos de uso y un comando reutilizable.",
     "Every {{weekday}} at {{time}}": "Cada {{weekday}} a las {{time}}",
-    "Some files won't be included in this session package.": "Algunos archivos no se incluirán en este paquete de sesión."
+    "Some files won't be included in this session package.": "Algunos archivos no se incluirán en este paquete de sesión.",
+    "Local Kokoro": "Kokoro local",
+    "Installing the local model does not change the selected voice.": "Instalar el modelo local no cambia la voz seleccionada."
   }
 }

@@ -502,9 +502,12 @@ test('previews a speech service without enabling it and explicitly selects a TTS
     const kokoro = settings
       .locator('[data-slot="local-model-card"]')
       .filter({ hasText: 'Local speech model (Kokoro)' })
-    await expect(kokoro).toBeFocused()
-    await expect(kokoro).toBeInViewport({ ratio: 0.9 })
-    await expect(kokoro.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
+    await expect(kokoro).toBeVisible()
+    const basicRow = kokoro.getByRole('group', { name: 'Basic voices', exact: true })
+    const defaultPack = (await basicRow.count()) ? basicRow : kokoro
+    await expect(defaultPack).toBeFocused()
+    await expect(defaultPack).toBeInViewport({ ratio: 0.9 })
+    await expect(defaultPack.getByRole('button', { name: 'Install', exact: true })).toBeEnabled()
     await settings.getByRole('button', { name: 'Back', exact: true }).click()
     await expect(row).toBeVisible()
     if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
