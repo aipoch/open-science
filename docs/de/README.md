@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.7 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.8 — Neuerungen
 
-_22. Dezember 2026_
+_28. Dezember 2026_
 
-- **Claude Opus 5.6 und Sonnet 5.6**: Neue Anthropic-Verbindungen verwenden standardmäßig Sonnet 5.6, mit Opus 5.6 direkt daneben — beide mit 1M Kontext und maximal 128K Ausgabe.
-- **Zwei neue Sprachdienste**: Alibaba Cloud Bailian (Qwen Audio 3.1 TTS, drei Regionen) und Volcengine (Seed TTS 3.0) stoßen zu MiniMax und benutzerdefinierten Diensten für die Narration von Forschungsfilmen, jeweils mit kuratierten Stimmen und benutzerdefinierten Stimmen-IDs.
-- **Fähigkeiten aus mehr als einem Marktplatz**: Abonnieren Sie zusätzliche Fähigkeitsquellen in den Einstellungen, durchsuchen Sie jeden Katalog mit erhaltener Herkunft und installieren Sie mit verschlüsselter Token-Speicherung.
-- **Ein Gateway, viele Modelle**: Eine benutzerdefinierte Gateway-Verbindung umfasst nun mehrere Modelle, die bei Bedarf abgerufen werden, mit Suche, Filtern und manuellem Ausweichweg.
-- **Pakete, die ihre eigenen Einführungen prüfen**: Der gemeinsame Quelleneditor markiert lokale Links, die im Anhangsentwurf fehlen, und die PDF-Symbolleiste ergänzt Zoom-Voreinstellungen von 50 % bis 300 %.
+- **KI-Antworten werden vorgelesen**: Hören Sie abgeschlossene KI-Antworten über Ihren konfigurierten Sprachdienst an — wählen Sie eine eigene Stimme für AI-Antworten, stoppen oder wiederholen Sie die Wiedergabe und streamen Sie Bailian- und Volcengine-Audio mit In-Memory-Caching für sofortige Wiederholungen.
+- **Paketanhang vor dem Export ansehen**: Öffnen Sie gespeicherte und neu hochgeladene Anhänge — einschließlich verschachtelter Ordner und ZIP-Inhalte — direkt aus dem Anhangsentwurf.
+- **Einführungen, die ihre Ressourcen mitführen**: Exportierte Paketeinführungen können ihre Bild- und Ressourcenordner behalten, wobei die Bilder beim Lesen bei Bedarf geladen werden.
+- **Suchtreffer werden in Literaturvorschauen hervorgehoben**: Übereinstimmende Begriffe heben sich in Titeln, Abstracts und Notizen ab, sodass Sie auf einen Blick erkennen, warum ein Paper gematcht hat.
+- **Fokussiertes PDF-Lesen**: Tastaturkürzel zum Zoomen ändern nun die Größe des gelesenen PDFs, ohne den Rest der Oberfläche zu verändern, und LaTeX übersteht Vorschauen von Agenten-Markdown.
 
-[Vollständige Versionshinweise v1.4.7](https://github.com/aipoch/open-science/releases/tag/v1.4.7)
+[Vollständige Versionshinweise v1.4.8](https://github.com/aipoch/open-science/releases/tag/v1.4.8)
 
 <a id="share-your-research"></a>
 

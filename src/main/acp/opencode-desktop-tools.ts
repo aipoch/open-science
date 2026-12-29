@@ -113,8 +113,51 @@ async function withClient<T>(
   }
 }
 
+// Notebook aliases can be virtual. For a case variant that actually exists, let
+// the filesystem distinguish it from a separate file on case-sensitive volumes.
+async function matchesNotebookInput(
+  inputs: NonNullable<Turn['readScope']>,
+  path: string
+): Promise<boolean> {
+  const absolute = (value: string): string => resolve(inputs.cwd, value.replaceAll('\\', '/'))
+  // On POSIX a backslash can be part of a native filename. Only try the
+  // Windows-style virtual alias when that literal path is absent.
+  if (sep === '/' && path.includes('\\')) {
+    try {
+      await stat(resolve(inputs.cwd, path))
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+  }
+  const requested = absolute(path)
+  const aliases = inputs.paths.map(absolute)
+  if (aliases.includes(requested)) return true
+  if (process.platform !== 'win32' && process.platform !== 'darwin') return false
+  const key = requested.normalize('NFC').toLowerCase()
+  const alias = aliases.find((candidate) => candidate.normalize('NFC').toLowerCase() === key)
+  if (!alias) return false
+  const target = await stat(requested, { bigint: true }).catch(() => undefined)
+  if (!target) return true
+  try {
+    const registered = await stat(alias, { bigint: true })
+    return registered.dev === target.dev && registered.ino === target.ino
+  } catch (error) {
+    // Only a confirmed missing alias distinguishes a native-only file on this volume.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
+type ReadProvider = { readonly sessionId: string }
+
 // Keep consumed IDs until turn release. Only an unconsumed native read carries a path.
 type Turn = {
+  readScope?: {
+    provider?: ReadProvider
+    cwd: string
+    paths: readonly string[]
+    protectedRoots: readonly string[]
+  }
   lifetime: AbortController
   mounts: ReadonlyMap<string, Mount>
   calls: Map<string, string | undefined>
@@ -128,6 +171,9 @@ export class OpenCodeDesktopTools {
   readonly token = randomUUID()
   private readonly lifetime = new AbortController()
   private readonly turns = new Map<string, Turn>()
+  // Only routing hints survive a gap between turns. A resumed session with the
+  // same native ID cannot inherit these paths, tickets or read approvals.
+  private readonly lateInputs = new WeakMap<ReadProvider, Set<string>>()
   private readonly tickets = new Map<string, { turn: Turn; tool: string; digest: string }>()
   private readonly transports = new Map<
     string,
@@ -281,11 +327,17 @@ export class OpenCodeDesktopTools {
     }
   }
 
-  bind(nativeId: string, servers: readonly McpServer[], signal: AbortSignal): () => void {
+  bind(
+    nativeId: string,
+    servers: readonly McpServer[],
+    signal: AbortSignal,
+    readScope?: Turn['readScope']
+  ): () => void {
     const desktopServers = servers.filter(
       (server) => canonicalAppMcpServerName(server.name) !== 'open-science-notebook'
     )
     const turn: Turn = {
+      readScope,
       lifetime: new AbortController(),
       mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
       calls: new Map()
@@ -304,7 +356,32 @@ export class OpenCodeDesktopTools {
     )
     signal.addEventListener('abort', release, { once: true })
     if (signal.aborted || this.lifetime.signal.aborted) release()
+    else if (readScope?.provider) {
+      const paths = this.lateInputs.get(readScope.provider)
+      if (paths) {
+        this.lateInputs.delete(readScope.provider)
+        this.appendNotebookInputs(readScope.provider, [...paths])
+      }
+    }
     return release
+  }
+
+  appendNotebookInputs(provider: ReadProvider, paths: readonly string[]): void {
+    const turn = this.turns.get(provider.sessionId)
+    if (turn?.readScope?.provider !== provider) {
+      const pending = this.lateInputs.get(provider) ?? new Set<string>()
+      for (const path of paths) pending.add(path)
+      this.lateInputs.set(provider, pending)
+      return
+    }
+    const inputs = turn.readScope
+    turn.readScope = { ...inputs, paths: [...new Set([...inputs.paths, ...paths])] }
+  }
+
+  private skillReadsFor(file: string): ResolvedAgentBackend['opencodeSkillReads'] {
+    // OpenCode executes the original path. Do not grant the exception after dropping a parent
+    // segment that may have traversed a link.
+    return file.split(sep === '\\' ? /[\\/]/ : '/').includes('..') ? undefined : this.skillReads
   }
 
   // OpenCode requests ACP approval before it publishes the read arguments. Only trust
@@ -320,24 +397,30 @@ export class OpenCodeDesktopTools {
     if (!turn || !file || !isAbsolute(cwd)) return undefined
     turn.calls.set(callID, undefined)
     const requested = resolve(cwd, file)
-    // OpenCode executes the original path. Do not grant the exception after dropping a parent
-    // segment that may have traversed a link.
-    const skillReads = file.split(sep === '\\' ? /[\\/]/ : '/').includes('..')
-      ? undefined
-      : this.skillReads
+    const skillReads = this.skillReadsFor(file)
+    // A follow-up can register this path while native approval is pending. An
+    // append replaces readScope, so also check its identity after async I/O.
+    const validate = async (scope: Turn['readScope']): ReturnType<typeof permittedReadPath> => {
+      if (!scope || (scope.paths.length && (await matchesNotebookInput(scope, file)))) return
+      return permittedReadPath(requested, protectedRoots, skillReads)
+    }
+    const scope = turn.readScope
     const [root, target] = await Promise.all([
       realpath(cwd).catch(() => undefined),
-      permittedReadPath(requested, protectedRoots, skillReads)
+      validate(scope)
     ])
-    if (!root || !target || turn.lifetime.signal.aborted) return undefined
+    if (!root || !target || turn.readScope !== scope || turn.lifetime.signal.aborted)
+      return undefined
     const { path } = target
     return {
       path,
       local: isPathInsideWorkspace(cwd, requested) && isPathInsideWorkspace(root, path),
       // Re-resolve both sides at the final allow-once response to the native read.
       isCurrent: async () => {
-        const current = await permittedReadPath(requested, protectedRoots, skillReads)
+        const latest = turn.readScope
+        const current = await validate(latest)
         return (
+          turn.readScope === latest &&
           current?.path === path &&
           current.revision === target.revision &&
           !turn.lifetime.signal.aborted
@@ -375,6 +458,34 @@ export class OpenCodeDesktopTools {
       if (tool === 'read') {
         const path = body.filePath
         if (typeof path !== 'string' || !path || path.includes('\0')) return reject(400)
+        // A Notebook alias resolves against a different cwd in native read. Stop before
+        // OpenCode asks for permission and misreports a cancelled lookup as a user denial.
+        const scope = turn.readScope
+        if (!scope || !isAbsolute(scope.cwd)) return reject(403)
+        turn.calls.set(callID, undefined)
+        const matches = scope.paths.length && (await matchesNotebookInput(scope, path))
+        if (turn.lifetime.signal.aborted) return reject(403)
+        if (matches) {
+          response
+            .writeHead(422, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: 'notebook-input' }))
+          return
+        }
+        // ACP cancellation is rendered as a user denial. Report unavailable paths before
+        // approval, without distinguishing missing files from protected resources.
+        // This check grants nothing. takeRead and isCurrent revalidate independently.
+        const target = await permittedReadPath(
+          resolve(scope.cwd, path),
+          scope.protectedRoots,
+          this.skillReadsFor(path)
+        )
+        if (turn.lifetime.signal.aborted) return reject(403)
+        if (!target) {
+          response
+            .writeHead(422, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: 'read-unavailable' }))
+          return
+        }
         turn.calls.set(callID, path)
         response.writeHead(204).end()
         return

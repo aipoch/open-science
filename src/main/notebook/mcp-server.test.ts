@@ -1399,6 +1399,39 @@ describe('notebook_execute tool', () => {
     expect(sentBody.params.sessionId).toBe('session-1')
   })
 
+  it('forwards a host-owned execution invocation only through the internal RPC header', async () => {
+    const calls: RequestInit[] = []
+    const server = createNotebookMcpServer({
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'secret-token',
+      projectId: 'default-project',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    })
+    const client = new ModelContextProtocolClient({ name: 'nonce-test', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async (_input, init) => {
+      calls.push(init!)
+      return new Response(JSON.stringify({ result: { ok: true } }))
+    }) as typeof fetch
+    try {
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+      await client.callTool({
+        name: 'notebook_execute',
+        arguments: { code: 'return 1' },
+        _meta: { 'open-science-execution-proof': 'trusted-1' }
+      })
+      const body = JSON.parse(String(calls[0].body))
+      expect(body.params).not.toHaveProperty('executionInvocationId')
+      expect(new Headers(calls[0].headers).get('x-open-science-execution-proof')).toBe('trusted-1')
+    } finally {
+      globalThis.fetch = originalFetch
+      await client.close()
+      await server.close()
+    }
+  })
+
   it.each([
     ['requestNetworkAccess', true],
     ['execute', true],
@@ -2516,6 +2549,35 @@ describe('manage_packages tool', () => {
     expect(tool?.description).toContain('notebook_execute')
   })
 
+  it('scopes package recovery to a pre-install kernel refusal', () => {
+    const guidance = NOTEBOOK_SYSTEM_PROMPT_APPEND + '\n' + tool?.description
+    expect(tool?.description).toContain('installerStarted:false')
+    for (const reason of [
+      'kernel_cleanup_unverified',
+      'kernel_record_unreadable',
+      'kernel_in_use'
+    ]) {
+      expect(guidance).toContain(reason)
+    }
+    expect(guidance).toContain('Notebook processes using this environment could not be stopped.')
+    expect(guidance).toMatch(/installation (?:has )?not started/i)
+    expect(guidance).toMatch(/only kernel_in_use confirms conflict.*permission for task details/i)
+    expect(guidance).toMatch(/new user request.*verified change/i)
+    expect(guidance).toMatch(/no .*restart.*shutdown.*channel.*switch.*replay/i)
+  })
+
+  it('keeps legacy refusals, installer errors and R restart advice distinct for the agent', () => {
+    const error = 'Notebook processes using this environment could not be stopped.'
+    expect(compactManagePackagesResult({ ok: false, error })).toEqual({ ok: false, error })
+    expect(MANAGE_PACKAGES_DOC).toContain(error)
+    const failed = { ok: false, method: 'pip', error: 'pip install failed.', needsRestart: false }
+    expect(compactManagePackagesResult(failed)).toMatchObject(failed)
+    expect(compactManagePackagesResult(failed)).not.toHaveProperty('reason')
+    const installed = { ok: true, environmentName: 'default-r', needsRestart: true }
+    expect(compactManagePackagesResult(installed)).toEqual(installed)
+    expect(MANAGE_PACKAGES_DOC).toMatch(/notebook_restart when needsRestart/)
+  })
+
   it('accepts explicit Bioconductor and GitHub installers for R requests', () => {
     const schema = z.object(tool?.inputSchema ?? {})
 
@@ -2973,6 +3035,7 @@ describe('compactManagePackagesResult', () => {
           label: 'default-python',
           prefix: '/runtime/envs/default-python'
         },
+        failureStage: 'verification',
         error: 'Package installation could not be verified: dplyr.'
       })
     ).toEqual({
@@ -2987,6 +3050,7 @@ describe('compactManagePackagesResult', () => {
         label: 'default-python',
         prefix: '/runtime/envs/default-python'
       },
+      failureStage: 'verification',
       error: 'Package installation could not be verified: dplyr.',
       diagnostics: 'very verbose diagnostics'
     })
@@ -3835,6 +3899,26 @@ describe('compactNotebookStateResult', () => {
     expect(parsed.recentRuns[0]).not.toHaveProperty('recovery')
     expect(parsed.recentRuns[1].recovery).toMatchObject(recovery)
     expect(parsed.recentRuns[1].recovery.guidance).toContain('not started')
+  })
+
+  it('identifies foreground runs in notebook_state without publishing internal receipts', () => {
+    const tool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'notebook_state')!
+    const state = tool.mapResult!(
+      {
+        runs: [
+          { runId: 'a', executionInvocationId: 'first', submissionIdentity: 'private-a' },
+          { runId: 'b', executionInvocationId: 'second', submissionIdentity: 'private-b' }
+        ]
+      },
+      {}
+    )
+    expect(state).toMatchObject({
+      recentRuns: [
+        { runId: 'a', executionInvocationId: 'first' },
+        { runId: 'b', executionInvocationId: 'second' }
+      ]
+    })
+    expect(JSON.stringify(state)).not.toContain('submissionIdentity')
   })
 
   it('requests only the recent runs used by the notebook_state projection', async () => {

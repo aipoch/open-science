@@ -47,6 +47,8 @@ vi.mock('node:fs/promises', async (original) => ({
 
 const POWERSHELL_PROCESS_TIMEOUT_MS = 30_000
 const POWERSHELL_TEST_TIMEOUT_MS = POWERSHELL_PROCESS_TIMEOUT_MS + 5_000
+const NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS = 30_000
+const NOTEBOOK_KERNEL_WAIT_TIMEOUT_MS = NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS + 15_000
 
 // Use the production native supervisor when requested, while keeping the workload harmless and
 // independent of machine PowerShell startup speed, network access, and AppContainer installation.
@@ -224,6 +226,24 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
   const elsewhere = new NotebookKernelExecutor({ processSandbox: owner })
   const cleanupEntered = Promise.withResolvers<void>()
   const releaseCleanup = Promise.withResolvers<void>()
+  // Keep the real Shell deadline paused through cold Python startup. Trigger the
+  // timeout path only after verifying that both processes are alive together.
+  const pythonReady = Promise.withResolvers<void>()
+  const wrapProcess = owner.wrap.bind(owner)
+  const shellDeadline = vi.spyOn(owner, 'wrap').mockImplementation(async (invocation) => {
+    const launch = await wrapProcess(invocation)
+    if (invocation.runtime !== 'bash') return launch
+    return {
+      ...launch,
+      beginExecution: (execution) => {
+        const end = launch.beginExecution!(execution)
+        const wait = execution!.onNetworkWaitChange!
+        wait(true)
+        void pythonReady.promise.then(() => wait(false))
+        return end
+      }
+    }
+  })
   const marker = join(workspace, 'marker.txt')
   let shellProof: string | undefined
   let shellProxy: URL | undefined
@@ -282,7 +302,7 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
     runtimeRoot,
     sessionId: 'session',
     projectId: 'project',
-    timeoutMs: 10_000
+    timeoutMs: NOTEBOOK_KERNEL_EXECUTION_TIMEOUT_MS
   }
   const pending: Array<ReturnType<typeof executor.execute>> = []
   const execute = (
@@ -296,7 +316,7 @@ async function kernelsDuringFirstShellCleanup(protectedMode: boolean): Promise<v
   const workload = shell.execute({
     ...shellRequest(workspace),
     runtimeRoot,
-    timeoutMs: 10_000,
+    timeoutMs: 1_000,
     command: `[IO.File]::AppendAllText((Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'marker.txt'), [string]$PID)
 while (!(Test-Path -LiteralPath (Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'release-shell'))) { Start-Sleep -Milliseconds 50 }`
   })
@@ -319,6 +339,7 @@ while (!(Test-Path -LiteralPath (Join-Path $env:OPEN_SCIENCE_HANDOFF_DIR 'releas
       stdout: expect.stringMatching(/^\d+\n$/)
     })
     expect(windowsProcessStartTicks(shellPid)).toBe(shellBirth)
+    pythonReady.resolve()
 
     await Promise.race([
       cleanupEntered.promise,
@@ -356,7 +377,7 @@ print(os.getpid(), access)`,
         resolvedInterpreter: { command: executable }
       })
     ])
-    const during = await vi.waitUntil(() => results, { timeout: 15_000 })
+    const during = await vi.waitUntil(() => results, { timeout: NOTEBOOK_KERNEL_WAIT_TIMEOUT_MS })
     expect(during, during.map((result) => result.stderr).join('\n')).toMatchObject([
       { status: 'completed', stdout: '42\n' },
       { status: 'completed', stdout: '43\n' },
@@ -406,6 +427,8 @@ print(os.getpid(), access)`,
       })
     ).resolves.toMatchObject({ status: 'completed', stdout: `${crossProjectPid} new\n` })
   } finally {
+    pythonReady.resolve()
+    shellDeadline.mockRestore()
     releaseCleanup.resolve()
     // Release the real workload even if an assertion fails before its command deadline.
     await writeFile(join(workspace, 'release-shell'), '')
