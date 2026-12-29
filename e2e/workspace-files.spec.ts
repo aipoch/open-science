@@ -1,4 +1,4 @@
-import { visibleSource, fillSource } from './fixtures/source-editor'
+import { visibleSource, fillSource, redoSource } from './fixtures/source-editor'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import type { Locator, Page } from 'playwright'
@@ -1135,7 +1135,7 @@ test('diagnoses an editable JSON upload and restores error state across undo and
   await expect(errors).toHaveCount(0)
   await editor.press('ControlOrMeta+z')
   await expect(errors.first()).toBeAttached()
-  await editor.press('ControlOrMeta+Shift+z')
+  await redoSource(editor)
   await expect(errors).toHaveCount(0)
   await expect.poll(() => visibleSource(editor)).toBe('{"input": 42}')
   await page.screenshot({ path: testInfo.outputPath('corrected.png') })

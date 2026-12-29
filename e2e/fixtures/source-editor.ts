@@ -23,3 +23,7 @@ export async function fillSource(editor: Locator, text: string): Promise<void> {
   await editor.press('ControlOrMeta+a')
   await editor.page().keyboard.insertText(text)
 }
+
+export async function redoSource(editor: Locator): Promise<void> {
+  await editor.press(process.platform === 'win32' ? 'Control+y' : 'ControlOrMeta+Shift+z')
+}

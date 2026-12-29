@@ -819,6 +819,7 @@
      the frame's rounded corners (the block itself is overflow-visible for the action chip). */
   [data-streamdown='mermaid-block']:has(> div:last-child > [data-mermaid-source-view]) {
     @apply overflow-hidden;
+    clip-path: inset(0 round var(--radius-xl));
   }
 
   [data-streamdown='mermaid-block'] > div:last-child:has(> [data-mermaid-source-view]) {

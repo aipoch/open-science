@@ -1,4 +1,4 @@
-import { visibleSource, fillSource } from '../fixtures/source-editor'
+import { visibleSource, fillSource, redoSource } from '../fixtures/source-editor'
 import { expect, test, type Locator } from '@playwright/test'
 
 const observeExit = async (surface: Locator): Promise<void> => {
@@ -185,7 +185,7 @@ test('Skill imports preserve manual fields through undo and route file drops thr
   await expect(body.locator('.cm-placeholder')).toBeVisible()
   await expect.soft(name).toHaveValue('manual', { timeout: 1000 })
   await expect.soft(description).toHaveValue('Manual edits', { timeout: 1000 })
-  await body.press('ControlOrMeta+Shift+z')
+  await redoSource(body)
   await expect.soft(name).toHaveValue('manual', { timeout: 1000 })
   await name.fill('')
   await body.evaluate((el, text) => {

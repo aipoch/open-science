@@ -1,4 +1,4 @@
-import { visibleSource, fillSource, pageSource } from '../fixtures/source-editor'
+import { visibleSource, fillSource, pageSource, redoSource } from '../fixtures/source-editor'
 import { expect, test } from '@playwright/test'
 
 test('Markdown footnotes do not leave an empty outer scroll region', async ({ page }) => {
@@ -43,7 +43,7 @@ test('conflict keeps source editor undo and offers complete draft copy', async (
   await editor.focus()
   await editor.press('ControlOrMeta+z')
   await expect.poll(() => visibleSource(editor)).toBe('# Current\n')
-  await editor.press('ControlOrMeta+Shift+z')
+  await redoSource(editor)
   await expect.poll(() => visibleSource(editor)).toBe('# Current\nRetained draft')
   await page.getByRole('button', { name: 'Copy draft', exact: true }).click()
   await expect
@@ -99,7 +99,7 @@ for (const dark of [false, true]) {
       await page.screenshot({ path: testInfo.outputPath('corrected.png') })
       await editor.press('ControlOrMeta+z')
       await expect(errors.first()).toBeAttached()
-      await editor.press('ControlOrMeta+Shift+z')
+      await redoSource(editor)
       await expect(errors).toHaveCount(0)
     }
   )
