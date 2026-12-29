@@ -6039,6 +6039,57 @@ describe('notebook runtime service', () => {
       expect(execute).toHaveBeenCalledOnce()
     })
 
+    it.each([false, true])(
+      'recovers the original submission after an identical Shell call completes (background: %s)',
+      async (background) => {
+        const root = await createStorageRoot()
+        let effects = 0
+        const execute = vi.fn<NotebookShellProcess['execute']>(async () => ({
+          stdout: String(++effects),
+          stderr: '',
+          exitCode: 0
+        }))
+        const service = new NotebookRuntimeService({
+          memoryPolicy: healthyNotebookMemoryPolicy(),
+          configRoot: root,
+          dataRoot: root,
+          projectId: 'default-project',
+          shellProcess: { execute },
+          backgroundExecutionEnabled: true
+        })
+        const scope = { sessionId: 'lost-receipt', workspaceCwd: root }
+        const original = { ...scope, command: 'count', executionInvocationId: 'submission-a' }
+        const second = { ...original, executionInvocationId: 'submission-b' }
+        try {
+          // The caller loses A's receipt and observes B first. Recover by identity, never by order.
+          if (background) {
+            await service.executeShellBackground(original)
+            const b = await service.executeShellBackground(second)
+            await service.waitForBackgroundRun(b.runId)
+            const recovered = await service.getBackgroundRun({
+              ...scope,
+              submissionIdentity: original.executionInvocationId
+            })
+            expect(recovered.run.runId).not.toBe(b.runId)
+            expect(recovered.run.text.stdout).toBe('1')
+          } else {
+            await service.executeShell(original)
+            const b = await service.executeShell(second)
+            expect(b.stdout).toBe('2')
+            const state = await service.state(scope)
+            const recovered = state.runs.find(
+              (run) => run.executionInvocationId === original.executionInvocationId
+            )
+            expect(recovered?.runId).not.toBe(b.runId)
+            expect(recovered?.text.stdout).toBe('1')
+          }
+          expect(effects).toBe(2)
+        } finally {
+          await service.dispose()
+        }
+      }
+    )
+
     it('does not spawn a Shell process when durable admission fails', async () => {
       const root = await createStorageRoot()
       const repository = new NotebookRunRepository(root)

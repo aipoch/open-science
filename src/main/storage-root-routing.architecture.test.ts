@@ -11,15 +11,15 @@ import {
 } from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-import { listProductionSources } from '../../test/architecture-source-index'
+import { listProductionSources, readProductionSource } from '../../test/architecture-source-index'
 
 const projectRoot = resolve(__dirname, '../..')
 const source = (path: string): string => readFileSync(resolve(projectRoot, path), 'utf8')
 
 const referencesIdentifier = (path: string, name: string): boolean => {
-  const contents = readFileSync(path, 'utf8')
-  // Escaped identifiers still require parsing even when the literal name is absent.
-  if (!contents.includes(name) && !contents.includes('\\')) return false
+  const contents = readProductionSource(path, projectRoot)
+  // Both identifier escape forms (\uXXXX and \u{...}) begin with \u.
+  if (!contents.includes(name) && !contents.includes('\\u')) return false
   const file = createSourceFile(
     path,
     contents,

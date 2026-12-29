@@ -235,10 +235,16 @@ describe('Auto operation completeness against real tool registrations', () => {
         // and environment listing retain their existing RPC methods and Auto classifications.
         // The credential tool requests a desktop decision. It accepts no secret value and cannot
         // run code. Foreground execution still checks each selected name against live grants.
+        // Reviewed: the managed route forwards a per-call proof through internal metadata.
+        // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
+        // Reviewed: missing or incomplete receipts and ambiguous 5xx responses require lookup.
+        // Auto classifications, accepted inputs and execution permissions are unchanged.
         // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
         // Only the compact result exposes installer state, reason and verification failure stage.
+        // Reviewed: foreground Shell exit receipts are classified after dispatch. bash_execute
+        // still requires the legacy permission decision before the RPC can run.
         'notebook/mcp-server.ts':
-          '22a2b3233274115f2e5b3ed9ac9623d879cd008de8d1aaef2f40b1f79f3b4b0a',
+          '53671e59ed5f7a03cf0fea8bdb3067af56f43cc4f0eaacc15a676f5c77e7a79c',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

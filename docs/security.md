@@ -236,7 +236,9 @@ and switching regions clears region-specific credentials and private voice IDs. 
 presets (Qwen Audio 3.1 TTS) send narration to the selected workspace endpoint for **China
 (Beijing)**, **Singapore**, or **Germany (Frankfurt)**, and **Volcengine** (Seed TTS 3.0) sends it
 to the Beijing **Doubao Speech** endpoint; voice lists are region- or endpoint-specific, a private
-voice ID applies only where it was created, and each provider's charges may apply. The finished film is
+voice ID applies only where it was created, and each provider's charges may apply. The same
+services receive the answer text when you play a completed AI answer aloud; synthesized answer
+audio is cached only in the desktop's memory for a few minutes and is never written to disk. The finished film is
 rendered on the machine, and a paired
 browser receives it through a bridge that transfers the film into a sandboxed document with its own
 opaque origin. That document runs the film's scripts, but it has no network connections, cannot
@@ -386,6 +388,10 @@ stores its OAuth token as a OS-encrypted provider key and uses an app-owned
 `CLAUDE_CONFIG_DIR` under the Open-Science configuration root, separate from `~/.claude`.
 
 ## Diagnostics
+
+Codex startup failure diagnostics record proxy presence, loopback-bypass flags, authenticated
+initialize outcomes, and bounded network codes; raw transport messages, URLs, headers, and
+request content are never logged.
 
 In-app report dialogs show the exact payload and require review and consent before it is
 shared. Treat every diagnostic payload as potentially sensitive and manually remove
