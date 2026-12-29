@@ -70,6 +70,44 @@ function setup(catalog = createTemplateCatalog('')): {
   })
   return { command, run }
 }
+it('loads the official static catalog by default', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        schemaVersion: 1,
+        templates: [
+          {
+            type: 'introduction-html',
+            id: 'lab',
+            version: '1.0.0',
+            title: 'Lab',
+            description: 'Design a lab',
+            archiveRoot: 'lab',
+            archive: {
+              key: 'templates/lab/1.0.0/template.zip',
+              bytes: 1,
+              sha256: 'a'.repeat(64),
+              contentSha256: 'b'.repeat(64),
+              fileCount: 1,
+              uncompressedBytes: 1
+            },
+            output: { entry: 'introduction.html', assetMode: 'package-relative' }
+          }
+        ]
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    )
+  )
+  try {
+    await expect(createTemplateCatalog()(lease.signal)).resolves.toHaveLength(1)
+    expect(String(fetch.mock.calls[0][0])).toBe(
+      'https://statics.aipoch.com/open-science/template-marketplace/v1/templates/catalog.json'
+    )
+    expect(fetch.mock.calls[0][1]?.redirect).toBe('error')
+  } finally {
+    fetch.mockRestore()
+  }
+})
 it('uses the selected Session target and a limited context for the active export only', async () => {
   const { command, run } = setup()
   await expect(

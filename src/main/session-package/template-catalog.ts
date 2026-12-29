@@ -4,7 +4,10 @@ import { z } from 'zod'
 import { researchPreview, templatePreview } from './template-preview'
 import { MAX_DECODED_IMAGE_PIXELS, isAnimatedPng } from '../raster-image-safety'
 import { verifyMarketplacePackage } from '../skill-marketplace/package'
-import type { IntroductionTemplate } from '../../shared/introduction-template'
+import {
+  INTRODUCTION_TEMPLATE_MARKETPLACE_URL,
+  type IntroductionTemplate
+} from '../../shared/introduction-template'
 
 const maxArchive = 16 * 1024 * 1024
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
@@ -95,7 +98,7 @@ type Loaded = {
   instructions: (signal: AbortSignal) => Promise<string>
 }
 
-export function createTemplateCatalog(root = process.env.OPEN_SCIENCE_TEMPLATE_ROOT) {
+export function createTemplateCatalog(root = INTRODUCTION_TEMPLATE_MARKETPLACE_URL) {
   let cached: { hash: string; text: string } | undefined
   return async (signal: AbortSignal): Promise<Loaded[]> => {
     if (!root)

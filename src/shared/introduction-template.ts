@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const INTRODUCTION_TEMPLATE_MARKETPLACE_URL =
+  'https://statics.aipoch.com/open-science/template-marketplace/v1/'
+
 export type IntroductionTemplate = {
   id: string
   version: string
