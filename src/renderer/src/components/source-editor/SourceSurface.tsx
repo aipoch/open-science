@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '../ui/button'
 import { Textarea } from '../ui/textarea'
@@ -14,6 +14,13 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
   const [Editor, setEditor] = useState(() => loaded)
   const [attempt, retry] = useState(0)
   const [failed, setFailed] = useState(false)
+  const acceptedSelection = useRef({ from: props.value.length, to: props.value.length })
+  const rememberSelection = (input: HTMLTextAreaElement): void => {
+    acceptedSelection.current = {
+      from: input.selectionStart,
+      to: input.selectionEnd
+    }
+  }
   useEffect(() => {
     if (Editor) return
     let active = true
@@ -70,26 +77,36 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
           value={props.value}
           disabled={props.disabled}
           readOnly={props.readOnly}
-          onFocus={props.onFocus}
+          onFocus={(event) => {
+            rememberSelection(event.currentTarget)
+            props.onFocus?.()
+          }}
           onBlur={(event) => props.onBlur?.(event.nativeEvent)}
-          onKeyDown={(event) => props.onKeyDown?.(event.nativeEvent)}
-          onClick={props.onClick}
+          onKeyDown={(event) => {
+            rememberSelection(event.currentTarget)
+            props.onKeyDown?.(event.nativeEvent)
+          }}
+          onClick={(event) => {
+            rememberSelection(event.currentTarget)
+            props.onClick?.()
+          }}
           onCompositionStart={() => props.onCompositionChange?.(true)}
           onCompositionEnd={() => props.onCompositionChange?.(false)}
-          onSelect={({ currentTarget }) =>
-            props.onSelectionChange?.({
-              from: currentTarget.selectionStart,
-              to: currentTarget.selectionEnd
-            })
-          }
+          onSelect={({ currentTarget }) => {
+            rememberSelection(currentTarget)
+            const selection = acceptedSelection.current
+            props.onSelectionChange?.(selection)
+          }}
           onDrop={(event) => {
             const file = event.dataTransfer.files[0]
             if (!file) return
+            rememberSelection(event.currentTarget)
             event.preventDefault()
             if (!props.disabled && !props.readOnly) props.onFileDrop?.(file)
           }}
           onPaste={(event) => {
             const { selectionStart: from, selectionEnd: to } = event.currentTarget
+            acceptedSelection.current = { from, to }
             if (props.readOnly || from !== 0 || to !== props.value.length) return
             const text = event.clipboardData.getData('text/plain')
             const action = props.onPasteText?.(text, { from, to })
@@ -100,11 +117,16 @@ export function SourceSurface({ fallback, ...props }: Props): React.JSX.Element 
           }}
           onChange={(event) => {
             const input = event.currentTarget
-            props.onChange?.(
-              input.value,
-              { from: input.selectionStart, to: input.selectionEnd },
-              { from: 0, to: 0 }
-            )
+            const previousSelection = acceptedSelection.current
+            const nextSelection = { from: input.selectionStart, to: input.selectionEnd }
+            const accepted = props.onChange?.(input.value, nextSelection, previousSelection)
+            if (accepted === false) {
+              input.value = props.value
+              input.setSelectionRange(
+                Math.min(previousSelection.from, props.value.length),
+                Math.min(previousSelection.to, props.value.length)
+              )
+            } else acceptedSelection.current = nextSelection
           }}
         />
       ) : (

@@ -263,6 +263,18 @@ it('anchors across blank lines without gutter text and recovers a second legacy 
     reconcileTextAnnotationRanges(container, [{ id: 'b', quote: 'same' }], new Map()).size
   ).toBe(0)
 })
+it('keeps explicit BibTeX previews on the highlighted fallback', () => {
+  const ui = render(
+    <SourcePreviewContent
+      item={{ ...sourceItem, name: 'references.bib' }}
+      content="@article{example, title={Source editor}}"
+      language="bibtex"
+    />
+  )
+  expect(ui.queryByRole('textbox')).toBeNull()
+  expect(ui.container.querySelector('pre')).not.toBeNull()
+  expect(ui.container.textContent).toContain('@article')
+})
 it('searches the entire displayed slice and keeps the next slice separate', async () => {
   const value = 'needle\n'.repeat(2000) + 'last'
   const ui = render(

@@ -96,6 +96,8 @@ export const SourcePreviewContent = ({
       </code>
     </pre>
   )
+  // BibTeX is a Shiki-only preview language. Keep its highlighted fallback because
+  // the lazy CodeMirror reader intentionally supports the managed source languages only.
   const reader =
     item && language !== 'bibtex' ? (
       <div className="min-h-0 flex-1">
