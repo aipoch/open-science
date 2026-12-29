@@ -1,6 +1,7 @@
 {
   "ownerPaths": [
     "src/renderer/src/components/source-editor/SourceEditor.test.tsx",
+    "src/renderer/src/components/source-editor/SourceSurface.test.tsx",
     "src/renderer/src/components/source-editor/SourceEditor.tsx",
     "src/renderer/src/components/source-editor/SourceNavigation.tsx",
     "src/renderer/src/components/source-editor/MarkdownDraft.tsx",
@@ -176,6 +177,7 @@
   "testFiles": {
     "owner": [
       "src/renderer/src/components/source-editor/SourceEditor.test.tsx",
+      "src/renderer/src/components/source-editor/SourceSurface.test.tsx",
       "src/renderer/src/components/ui/control-primitives.render.test.tsx",
       "src/renderer/src/components/ui/dialog.render.test.tsx",
       "src/renderer/src/components/ui/editable-number-combobox.render.test.tsx",
