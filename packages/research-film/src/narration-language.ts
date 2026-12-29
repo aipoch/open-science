@@ -3,6 +3,7 @@ import type { ResearchVideoSessionSource } from './source.js'
 import { z } from 'zod'
 
 import {
+  englishKokoroReferences,
   speechLanguages as filmLanguages,
   speechLanguageSchema as filmLanguageSchema,
   type SpeechLanguage as FilmLanguage
@@ -108,7 +109,7 @@ export function validateFilmLine(
           /[\p{Script=Cyrillic}\p{Script=Arabic}]/u.test(text)
         : plan.spoken === 'ja'
           ? hangul.test(text) || /[\p{Script=Cyrillic}\p{Script=Arabic}]/u.test(text)
-          : incompatibleWithKokoro(text)
+          : incompatibleWithKokoro(plan.spoken === 'en' ? englishKokoroReferences(text) : text)
     if (incompatible) throw new FilmLanguageError(location, plan.spoken)
   }
   if (plan.auxiliary && !aux?.trim()) {
@@ -190,7 +191,7 @@ function incompatibleWithKokoro(text: string): boolean {
 }
 
 export function assertEnglishNarrationText(text: string, location: string): void {
-  if (!text.trim() || incompatibleWithKokoro(text))
+  if (!text.trim() || incompatibleWithKokoro(englishKokoroReferences(text)))
     throw new ResearchFilmEnglishNarrationError(location)
 }
 

@@ -237,3 +237,28 @@ it('separates Japanese decimal values from the next observation and preserves sc
   expect(ja('5×10³')).toEqual(ja('5×10^3'))
   expect(ja('−.05')).toEqual(ja('−0.05'))
 })
+
+it.each([
+  ['图2', 'Figure 2'],
+  ['See Figure 2 for details.', 'See Figure 2 for details.'],
+  ['See 图 2 for details.', 'See Figure 2 for details.'],
+  ['See 圖2 and 表 1.', 'See Figure 2 and Table 1.'],
+  ['Refer to the paper by 王 et al. (2023).', 'Refer to the paper by Wang et al. (2023).'],
+  ['The paper is titled 水温变化.', 'The paper is titled 水温变化.'],
+  ['See the appendix あ for details.', 'See the appendix あ for details.']
+])('uses the same English reading for duration and playback: %s', async (input, expected) => {
+  const narrator = await createKokoroNarrator('models', 'runtime')
+  await narrator.measureDuration!(input)
+  await narrator.synthesize(input)
+  expect(state.generate.mock.calls.map(([text]) => text)).toEqual([expected, expected])
+})
+
+it.each(['实验结论见图 2。', '请检查 AI 回答。', 'これは日本語です。'])(
+  'blocks a mismatched English track before inference: %s',
+  async (text) => {
+    const narrator = await createKokoroNarrator('models', 'runtime')
+    await expect(narrator.synthesize(text)).rejects.toThrow('Unsupported')
+    await expect(narrator.measureDuration!(text)).rejects.toThrow('Unsupported')
+    expect(state.generate).not.toHaveBeenCalled()
+  }
+)

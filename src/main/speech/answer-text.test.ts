@@ -110,6 +110,11 @@ describe('Mandarin answer pull boundaries', () => {
     '1.2 × 10^-3',
     '5×10⁻⁶',
     '4.2 mg/mL',
+    'R²=0.85',
+    'α=0.05',
+    'x₁=2',
+    '1/2',
+    '3 × 4',
     'sampleCountZh'
   ])('keeps %s intact at every boundary', (term) => {
     for (let n = 1; n <= 36; n++) {
@@ -132,6 +137,8 @@ describe('Mandarin answer pull boundaries', () => {
 })
 
 it.each([
+  ['建议在 20-25 °C 下保存', '20到25 °C'],
+  ['95% CI: 0.5-1.0', '0.5到1.0'],
   ['温度为 20-25 °C', '20到25 °C'],
   ['范围为 20 - 25 mg/L', '20到25 mg/L'],
   ['剂量为 1-3 mg', '1到3 mg'],

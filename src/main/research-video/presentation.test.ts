@@ -1,5 +1,6 @@
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import { randomUUID } from 'node:crypto'
+import { localNarrationIdentity } from '@aipoch/speech/kokoro'
 import { remoteSpeechIdentity } from '@aipoch/research-film'
 import {
   parseResearchVideoScreenplay,
@@ -2372,7 +2373,8 @@ it.each([false, true])(
   'binds Mandarin narration to its own lease and rechecks the voice after installation (changed: %s)',
   async (changed) => {
     const { options, release } = await fixture()
-    const identity = 'kokoro-zh-v11-uint8-r1/zm_009/g2p-2/speed-1'
+    const identity = localNarrationIdentity('zm_009')!
+    expect(identity).not.toBe('kokoro-zh-v11-uint8-r1/zm_009/g2p-2/speed-1')
     const draft = JSON.parse(script)
     draft.conversationLanguage = 'en'
     draft.scenes[0].lines = [

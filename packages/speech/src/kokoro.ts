@@ -6,6 +6,7 @@ import { createChineseNarrator } from './kokoro-chinese.js'
 import { createKokoroFrontend } from './kokoro-frontend.js'
 import { prepareNarrationRuntime, isMultilingualCdnEnabled } from './runtime.js'
 import {
+  englishKokoroReferences,
   localKokoroVoice,
   kokoroLanguage,
   chineseKokoroRevision,
@@ -25,7 +26,7 @@ export {
 } from './runtime.js'
 
 export function kokoroIdentity(speed = 1, voice: KokoroVoice = 'af_heart'): string {
-  if (voice === 'zm_009') return `${chineseKokoroRevision}/zm_009/g2p-2/speed-${speed}`
+  if (voice === 'zm_009') return `${chineseKokoroRevision}/zm_009/g2p-3/speed-${speed}`
   if (voice === 'af_heart') return `kokoro-js-1.2.1/af_heart/q8/speed-${speed}`
   const frontend =
     (voice === 'ef_dora' || voice === 'ff_siwis') &&
@@ -37,6 +38,16 @@ export function kokoroIdentity(speed = 1, voice: KokoroVoice = 'af_heart'): stri
 // English checkpoints predate per-voice identities.
 export const localNarrationIdentity = (voice: KokoroVoice): string | undefined =>
   voice === 'af_heart' ? undefined : kokoroIdentity(1, voice)
+
+// A reference or name in another script must not abort an otherwise English answer.
+// Reject predominantly CJK prose rather than spelling out every character name.
+function englishSpeechText(text: string): string {
+  const spoken = englishKokoroReferences(text)
+  const cjk = spoken.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length ?? 0
+  if (cjk && cjk >= (text.match(/\p{Script=Latin}/gu)?.length ?? 0))
+    throw new Error('Unsupported text for this local voice.')
+  return spoken
+}
 
 type RuntimeTensor = {
   type: string
@@ -190,22 +201,22 @@ export async function createKokoroNarrator(
   }
   return {
     identity: kokoroIdentity(speed, voice),
-    async measureDuration(text) {
+    async measureDuration(input) {
+      const text = englishSpeechText(input)
       const measure = await (durationModel ??= loadDurationModel())
       if (measure) return measure(text)
       const audio = await model.generate(text, { voice, speed })
       return audio.audio.length / audio.sampling_rate
     },
-    async synthesize(text) {
-      if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text))
-        throw new Error('Unsupported text for this local voice.')
+    async synthesize(input) {
+      const text = englishSpeechText(input)
       const audio = await model.generate(text, { voice, speed })
       if (alignWords) {
         const measure = await (durationModel ??= loadDurationModel())
         if (measure) {
           const duration = await measure(text)
           if (
-            wordEdges.length === text.trim().split(/\s+/u).length + 1 &&
+            wordEdges.length === input.trim().split(/\s+/u).length + 1 &&
             Math.abs(duration - audio.audio.length / audio.sampling_rate) < 0.026
           )
             return {

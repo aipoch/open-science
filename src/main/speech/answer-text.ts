@@ -95,7 +95,7 @@ const measurement =
 
 // Short Mandarin pulls need additional protection for dates, scientific notation and identifiers.
 const chineseExpression =
-  /(?:[A-Za-zα-ωΑ-Ω_]{1,24}\s*(?:[<>=≤≥±≈≠]{1,2})\s*)?[+−-]?(?:\d+|\.\d+)(?:[.,]\d+)*(?:[eE][+−-]?\d+|\s*×\s*10\s*(?:\^[+−-]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|-\d{2}-\d{2}|\s*[到比±-]\s*[+−-]?\d+(?:\.\d+)?)?(?:\s?%|\s?°[CF]?|\s?℃)?(?:[ \t]?[a-zA-Zµμ]{1,10}(?:\/[a-zA-Z]{1,4})?\b[²³]?)?|[a-zA-Z]+(?:[-_][a-zA-Z0-9]+)*/gu
+  /(?:[A-Za-zα-ωΑ-Ω_]{1,24}[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]*\s*(?:[<>=≤≥±≈≠]{1,2})\s*)?[+−-]?(?:\d+|\.\d+)(?:[.,]\d+)*(?:[eE][+−-]?\d+|\s*×\s*10\s*(?:\^[+−-]?\d+|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)|-\d{2}-\d{2}|\s*[到比±×/-]\s*[+−-]?\d+(?:\.\d+)?)?(?:\s?%|\s?°[CF]?|\s?℃)?(?:[ \t]?[a-zA-Zµμ]{1,10}(?:\/[a-zA-Z]{1,4})?\b[²³]?)?|[a-zA-Zα-ωΑ-Ω]+(?:[-_][a-zA-Z0-9]+)*(?:[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|[₀-₉]+|\^[+−-]?\d+)?/gu
 
 export const splitSpeakableAnswer = (text: string, maxLength = 480): string[] => {
   if (!Number.isInteger(maxLength) || maxLength < 2) throw new RangeError('Invalid segment length.')

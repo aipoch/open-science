@@ -127,3 +127,79 @@ it.each([
 ])('normalizes %s for Mandarin narration as well as answers', (input, expected) => {
   expect(normalizeChineseSpeech(input)).toBe(expected)
 })
+
+// Exercise the entire text -> pronunciation path with a small, independent reading table.
+// Unknown symbols and words must not disappear between normalization and inference.
+const expressions = [
+  ['5 × 10⁻³', '五乘以十的负三次方'],
+  ['95% CI: 0.5-1.0', '百分之九十五置信区间：零点五到一点零'],
+  ['95% CI: -1.5--0.5', '百分之九十五置信区间：负一点五到负零点五'],
+  ['建议在 20-25 °C 下保存', '建议在二十到二十五摄氏度下保存'],
+  ['-10--5 °C', '负十到负五摄氏度'],
+  ['10 - 5 = 5', '十减五等于五'],
+  ['10−5 °C', '十减五摄氏度'],
+  ['R²=0.85', 'R的平方等于零点八五'],
+  ['x₁=2', 'x下标一等于二'],
+  ['x² + R²', 'x的平方加R的平方'],
+  ['α=0.05', '阿尔法等于零点零五'],
+  ['β≤0.10', '贝塔小于等于零点一零'],
+  ['1/2', '二分之一'],
+  ['3×4', '三乘以四']
+]
+
+it.each(expressions)('pronounces the complete scientific expression %s', (raw, spoken) => {
+  const reading = {
+    零: 'ling2',
+    一: 'yi1',
+    二: 'er4',
+    三: 'san1',
+    四: 'si4',
+    五: 'wu3',
+    八: 'ba1',
+    九: 'jiu3',
+    十: 'shi2',
+    百: 'bai3',
+    负: 'fu4',
+    点: 'dian3',
+    分: 'fen1',
+    之: 'zhi1',
+    到: 'dao4',
+    减: 'jian3',
+    加: 'jia1',
+    乘: 'cheng2',
+    以: 'yi3',
+    的: 'de5',
+    次: 'ci4',
+    方: 'fang1',
+    平: 'ping2',
+    标: 'biao1',
+    置: 'zhi4',
+    信: 'xin4',
+    区: 'qu1',
+    间: 'jian1',
+    建: 'jian4',
+    议: 'yi4',
+    在: 'zai4',
+    摄: 'she4',
+    氏: 'shi4',
+    度: 'du4',
+    下: 'xia4',
+    保: 'bao3',
+    存: 'cun2',
+    等: 'deng3',
+    于: 'yu2',
+    小: 'xiao3',
+    阿: 'a1',
+    尔: 'er3',
+    法: 'fa3',
+    贝: 'bei4',
+    塔: 'ta3'
+  }
+  const pronounce = createChineseFrontend((file) => {
+    if (file === 'en.bin.gz') return JSON.stringify({ R: 'ɑɹ', x: 'ɛks' })
+    if (file === 'segment.bin.gz') return files[file]
+    return JSON.stringify({ reading, soft: [], keep: [], er: [], keepEr: [] })
+  })
+  expect(normalizeChineseSpeech(raw)).toBe(spoken)
+  expect(pronounce(raw)).toEqual(pronounce(spoken))
+})

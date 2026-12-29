@@ -87,6 +87,33 @@ const cmp: Record<string, string> = {
   '≠': '不等于',
   '≈': '约等于'
 }
+const greek: Record<string, string> = {
+  α: '阿尔法',
+  β: '贝塔',
+  γ: '伽马',
+  δ: '德尔塔',
+  ε: '艾普西隆',
+  ζ: '泽塔',
+  η: '伊塔',
+  θ: '西塔',
+  ι: '约塔',
+  κ: '卡帕',
+  λ: '拉姆达',
+  μ: '缪',
+  ν: '纽',
+  ξ: '克西',
+  ο: '奥密克戎',
+  π: '派',
+  ρ: '柔',
+  σ: '西格玛',
+  τ: '陶',
+  υ: '宇普西隆',
+  φ: '斐',
+  χ: '卡伊',
+  ψ: '普西',
+  ω: '欧米伽'
+}
+
 export function normalizeChineseSpeech(input: string): string {
   if (input.length > 50000) throw Error('Input too long')
   const canonical = prepareMandarinExpressions(input)
@@ -98,7 +125,9 @@ export function normalizeChineseSpeech(input: string): string {
         ({ mm: '毫米', cm: '厘米', m: '米', km: '千米' } as Record<string, string>)[u]
     )
     .replaceAll('，', ', ')
-    .replace(/([0-9])([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)/gu, '$1^$2')
+    // Preserve the operator before NFKC folds superscripts/subscripts to digits.
+    .replace(/([A-Za-zα-ωΑ-Ω0-9])([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)/gu, '$1^$2')
+    .replace(/([A-Za-zα-ωΑ-Ω])([₀-₉]+)/gu, '$1下标$2')
     .normalize('NFKC')
     .replace(/(?<![0-9-])(\d{4})-(\d{2})-(\d{2})(?![0-9-])/g, (raw, y, m, d) => {
       const date = new Date(raw + 'T00:00:00Z')
@@ -111,7 +140,16 @@ export function normalizeChineseSpeech(input: string): string {
     .replace(/(?<=\d)\s*[-−]\s*(?=\d)/g, '减')
     .replace(/(?<=\d)\s*(?:[eE]|×\s*10\s*\^)\s*([+−-]?\d+)/g, '乘以十的$1次方')
     .replace(/(?<![\d.])10\s*\^\s*([+−-]?\d+)/g, '十的$1次方')
-    .replace(/(?<=\d)\s*\+\s*(?=\d)/g, '加')
+    .replace(
+      /([A-Za-zα-ωΑ-Ω0-9])\^([+−-]?\d+)/gu,
+      (_, base, exponent) =>
+        base + (exponent === '2' ? '的平方' : exponent === '3' ? '的立方' : `的${exponent}次方`)
+    )
+    .replace(/(?<=[\d方])\s*\+\s*(?=[\dA-Za-zα-ωΑ-Ω])/gu, '加')
+    .replace(/×/g, '乘以')
+    // Blood pressure and compound units have distinct readings. Never reverse
+    // the components of a date or part of a decimal as if it were a fraction.
+    .replace(/(?<![\d./])(\d+)\s*\/\s*(\d+)(?![\d/]|\.\d)/gu, '$2分之$1')
     .replace(/<=|>=|[<>=≤≥±≠≈]/g, (c) => ' ' + cmp[c] + ' ')
     .replace(/\b([A-Z]+)-seq\b/g, '$1 sequencing')
     .replace(/([A-Za-z])[-_](?=[A-Za-z])/g, '$1 ')
@@ -120,6 +158,8 @@ export function normalizeChineseSpeech(input: string): string {
       /([+−-]?)(\d+)(?:\.(\d+))?(?:[ \t]*(%|°[CF]?|(?:km\/h|m\/s|mg\/mL|mg\/kg|mg\/L|μg\/mL|μg\/L|μmol\/L|mmol\/L|mmHg|μg|min|ms|kg|mg|cm|mm|mL|μL|μm|km|nm|kHz|Hz|h)(?![a-zA-Z])))?/g,
       (_, sg, n, d, u) => number(sg, n, d, u)
     )
+    // Units such as μg/mL have already consumed their micro prefix.
+    .replace(/[α-ωΑ-Ω]/gu, (c) => greek[c.toLowerCase()] ?? c)
     .replace(/\b[a-z]+(?:[A-Z][a-z]*)+\b/g, (w) =>
       w
         .replace(/([a-z])([A-Z])/g, '$1 $2')
