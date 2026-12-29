@@ -1,18 +1,22 @@
 import type { Locator } from '@playwright/test'
 // CodeMirror only renders the viewport. Copy through a private DataTransfer so tests
 // can assert the entire page without reading or changing the system clipboard.
-export async function selectedSource(editor: Locator): Promise<string> {
-  return editor.evaluate((element) => {
+export async function selectedSource(
+  editor: Locator,
+  options?: { raw?: boolean }
+): Promise<string> {
+  return editor.evaluate((element, raw) => {
     const clipboardData = new DataTransfer()
     element.dispatchEvent(
       new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true })
     )
-    return clipboardData.getData('text/plain').replace(/\r\n/g, '\n')
-  })
+    const text = clipboardData.getData('text/plain')
+    return raw ? text : text.replace(/\r\n/g, '\n')
+  }, options?.raw ?? false)
 }
-export async function pageSource(editor: Locator): Promise<string> {
+export async function pageSource(editor: Locator, options?: { raw?: boolean }): Promise<string> {
   await editor.press('ControlOrMeta+a')
-  return selectedSource(editor)
+  return selectedSource(editor, options)
 }
 export function visibleSource(editor: Locator): Promise<string> {
   return editor

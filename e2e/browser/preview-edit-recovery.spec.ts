@@ -34,12 +34,10 @@ test('conflict keeps source editor undo and offers complete draft copy', async (
   await draft.getByRole('button', { name: 'Preview', exact: true }).click()
   await expect(draft.locator('h1')).toHaveText('Current')
   await expect(draft.locator('.agent-markdown')).toContainText('Retained draft')
-  await page.screenshot({ path: test.info().outputPath('markdown-preview.png') })
   await draft.getByRole('button', { name: 'Source', exact: true }).click()
   await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(page.getByText('This file has a newer version.')).toBeVisible()
   await expect.poll(() => visibleSource(editor)).toBe('# Current\nRetained draft')
-  await page.screenshot({ path: test.info().outputPath('conflict.png') })
   await editor.focus()
   await editor.press('ControlOrMeta+z')
   await expect.poll(() => visibleSource(editor)).toBe('# Current\n')
@@ -66,44 +64,41 @@ test('conflict keeps source editor undo and offers complete draft copy', async (
   expect(saves[1]).toEqual(saves[0])
 })
 
-for (const dark of [false, true]) {
-  test(
-    'JSON diagnostics follow the accepted draft ' + (dark ? 'dark' : 'light'),
-    async ({ page }, testInfo) => {
-      const diagnostics: string[] = []
-      page.on('request', (req) => {
-        if (/\/diagnostics(?:-[^/]+\.js|\.ts)(?:\?|$)/.test(req.url())) diagnostics.push(req.url())
-      })
-      await page.goto('/preview-edit-recovery.html?json')
-      await page.evaluate((mode) => document.documentElement.classList.toggle('dark', mode), dark)
-      const reader = page.getByRole('textbox', { name: 'example.json' })
-      await expect(reader).toHaveAttribute('aria-readonly', 'true')
-      await page.screenshot({ path: testInfo.outputPath('reader.png') })
-      expect(await pageSource(reader)).toBe('{"sample":true}')
-      await reader.press('Backspace')
-      await reader.press('ControlOrMeta+z')
-      expect(await pageSource(reader)).toBe('{"sample":true}')
-      expect(diagnostics).toHaveLength(0)
-      await page.getByRole('button', { name: 'Edit example.json', exact: true }).click()
-      const editor = page.getByRole('textbox', { name: 'Edit example.json source' })
-      await fillSource(editor, '{')
-      await expect.poll(() => visibleSource(editor)).toBe('{')
-      const errors = page.locator('.cm-lintRange-error,.cm-lintPoint-error')
-      await expect(errors.first()).toBeAttached()
-      expect(diagnostics.length).toBeGreaterThan(0)
-      await expect(page.locator('.cm-gutter-lint')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Save changes' })).toBeEnabled()
-      await page.screenshot({ path: testInfo.outputPath('diagnostic.png') })
-      await fillSource(editor, '{"valid":true}')
-      await expect(errors).toHaveCount(0)
-      await page.screenshot({ path: testInfo.outputPath('corrected.png') })
-      await editor.press('ControlOrMeta+z')
-      await expect(errors.first()).toBeAttached()
-      await redoSource(editor)
-      await expect(errors).toHaveCount(0)
-    }
-  )
-}
+test('JSON diagnostics follow the accepted draft and adapt colors across themes', async ({
+  page
+}) => {
+  const diagnostics: string[] = []
+  page.on('request', (req) => {
+    if (/\/diagnostics(?:-[^/]+\.js|\.ts)(?:\?|$)/.test(req.url())) diagnostics.push(req.url())
+  })
+  await page.goto('/preview-edit-recovery.html?json')
+  const reader = page.getByRole('textbox', { name: 'example.json' })
+  await expect(reader).toHaveAttribute('aria-readonly', 'true')
+  const lightColor = await reader.evaluate((el) => getComputedStyle(el).color)
+  await page.evaluate(() => document.documentElement.classList.add('dark'))
+  await expect.poll(() => reader.evaluate((el) => getComputedStyle(el).color)).not.toBe(lightColor)
+  await page.evaluate(() => document.documentElement.classList.remove('dark'))
+  expect(await pageSource(reader)).toBe('{"sample":true}')
+  await reader.press('Backspace')
+  await reader.press('ControlOrMeta+z')
+  expect(await pageSource(reader)).toBe('{"sample":true}')
+  expect(diagnostics).toHaveLength(0)
+  await page.getByRole('button', { name: 'Edit example.json', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: 'Edit example.json source' })
+  await fillSource(editor, '{')
+  await expect.poll(() => visibleSource(editor)).toBe('{')
+  const errors = page.locator('.cm-lintRange-error,.cm-lintPoint-error')
+  await expect(errors.first()).toBeAttached()
+  expect(diagnostics.length).toBeGreaterThan(0)
+  await expect(page.locator('.cm-gutter-lint')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  await fillSource(editor, '{"valid":true}')
+  await expect(errors).toHaveCount(0)
+  await editor.press('ControlOrMeta+z')
+  await expect(errors.first()).toBeAttached()
+  await redoSource(editor)
+  await expect(errors).toHaveCount(0)
+})
 
 test('Markdown source and rendered preview keep separate reading positions', async ({ page }) => {
   await page.goto('/preview-edit-recovery.html?footnotes')
@@ -127,9 +122,12 @@ test('Markdown source and rendered preview keep separate reading positions', asy
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(350)
 })
 
-test('a failed editor download still allows the host to recover the draft', async ({ page }) => {
+test('a failed editor download still allows the host to recover the draft and retry', async ({
+  page
+}) => {
   let interrupted = false
-  await page.route(/\/SourceEditor-[^/]+\.js$/, (route) => {
+  const chunkPattern = /\/SourceEditor-[^/]+\.js$/
+  await page.route(chunkPattern, (route) => {
     interrupted = true
     return route.abort()
   })
@@ -142,6 +140,11 @@ test('a failed editor download still allows the host to recover the draft', asyn
   await page.getByRole('button', { name: 'Save changes', exact: true }).click()
   await expect(page.getByText('This file has a newer version.')).toBeVisible()
   await expect(editor).toHaveValue('# Offline')
+  // Unblock the lazy chunk and verify Retry upgrades back to CodeMirror with the preserved draft.
+  await page.unroute(chunkPattern)
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.locator('.cm-content')).toBeVisible()
+  await expect.poll(() => visibleSource(page.locator('.cm-content'))).toBe('# Offline')
 })
 
 test('find marks every match and keyboard close clears them', async ({ page }) => {
@@ -156,7 +159,6 @@ test('find marks every match and keyboard close clears them', async ({ page }) =
   await search.press('Enter')
   await expect.soft(editor.locator('.cm-searchMatch')).toHaveCount(2, { timeout: 1000 })
   await expect.soft(editor.locator('.cm-searchMatch-selected')).toHaveCount(1, { timeout: 1000 })
-  await page.screenshot({ path: test.info().outputPath('find.png') })
   await draft.getByRole('button', { name: 'Close', exact: true }).press('Enter')
   await expect(search).toHaveCount(0, { timeout: 1000 })
   await expect(editor.locator('.cm-searchMatch')).toHaveCount(0)

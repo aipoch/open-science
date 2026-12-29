@@ -102,7 +102,6 @@ test('frames the mermaid source view without corner bleed and restores the diagr
   const toolbar = await actions.boundingBox()
   const viewport = await sourceView.locator('.cm-scroller').boundingBox()
   expect(viewport!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height)
-  await block.screenshot({ path: test.info().outputPath('mermaid-source.png') })
 
   // Hit-test each rounded-corner cutout: paint there must belong behind the block, never to
   // the square-cornered source panel.

@@ -507,6 +507,19 @@
       "capabilities": ["renderer_browser_e2e"]
     },
     {
+      "id": "source_editor_browser_regressions",
+      "role": "overlay",
+      "paths": [
+        "src/renderer/src/components/source-editor/source-loader.ts",
+        "src/renderer/src/components/source-editor/SourceSurface.tsx",
+        "src/renderer/src/components/source-editor/SourceEditor.tsx",
+        "src/renderer/src/components/source-diff-viewer.tsx",
+        "src/renderer/src/components/source-editor/SourceDiffViewer.tsx",
+        "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.tsx"
+      ],
+      "capabilities": ["renderer_browser_e2e"]
+    },
+    {
       "id": "desktop_e2e_source_editor",
       "role": "owner",
       "runner": "playwright",
