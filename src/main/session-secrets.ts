@@ -50,13 +50,11 @@ const validPurpose = (value: unknown): value is string =>
   !!value.trim() &&
   value.length <= 300 &&
   !/[\p{Cc}\p{Cf}]/u.test(value)
-function validHostHint(value: unknown): value is string | undefined {
-  if (value === undefined) return true
-  if (typeof value !== 'string' || value.length > 253) return false
-  const match = /^[a-z0-9.-]+(?::([0-9]{1,5}))?$/i.exec(value)
-  if (!match) return false
-  const port = match[1]
-  return port === undefined || (Number(port) >= 1 && Number(port) <= 65535)
+
+function cleanHostHint(value: unknown): string | undefined {
+  if (typeof value !== 'string') return
+  const hint = value.trim()
+  return hint && hint.length <= 253 && !/[\p{Cc}\p{Cf}]/u.test(hint) ? hint : undefined
 }
 
 const commandSchema = z.discriminatedUnion('action', [
@@ -101,10 +99,10 @@ export class SessionSecretVault {
           typeof item.projectId !== 'string' ||
           typeof item.sessionId !== 'string' ||
           !validSecretName(item.envVar) ||
-          !validPurpose(item.purpose) ||
-          !validHostHint(item.hostHint)
+          !validPurpose(item.purpose)
         )
           throw new Error()
+        item.hostHint = cleanHostHint(item.hostHint)
         this.grants.set(keyOf(item, item.envVar), item)
       }
     } catch (error) {
@@ -241,7 +239,9 @@ export class SessionCredentialsDelivery {
     const nonempty = grants.length > 0
     if (!nonempty && !state.accepted?.nonempty) return
     const epoch = this.compactionEpoch.get(scope.sessionId) ?? 0
-    const payload = JSON.stringify(grants.map(({ envVar, hostHint }) => ({ envVar, hostHint })))
+    const payload = JSON.stringify(
+      grants.map(({ envVar, hostHint }) => ({ envVar, hostHint }))
+    ).replaceAll('<', '\\u003c')
     const revision = JSON.stringify([scope.projectId, scope.sessionId, epoch, payload])
     if (state.accepted?.revision === revision) return
     this.compactionEpoch.set(scope.sessionId, epoch)
@@ -282,12 +282,11 @@ export class SessionSecretRequestBroker {
     input: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<Decision> {
-    const { envVar, purpose, hostHint, reason } = input
+    const { envVar, purpose, reason } = input
     if (
       !validSecretName(envVar) ||
       !validPurpose(purpose) ||
       !sourceMessageId ||
-      !validHostHint(hostHint) ||
       typeof reason !== 'string' ||
       !['missing', '401', '403', '429'].includes(reason)
     )
@@ -316,7 +315,7 @@ export class SessionSecretRequestBroker {
       sessionId: scope.sessionId,
       envVar,
       purpose,
-      hostHint,
+      hostHint: cleanHostHint(input.hostHint),
       sourceMessageId,
       id: randomUUID(),
       persistent: this.vault.persistent

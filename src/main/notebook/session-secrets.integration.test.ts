@@ -110,7 +110,7 @@ it.skipIf(process.platform === 'win32')(
           arguments: {
             envVar,
             purpose: 'Test the local endpoint',
-            hostHint: new URL(url).host,
+            hostHint: 'x'.repeat(254),
             reason: 'missing'
           }
         })
@@ -118,9 +118,9 @@ it.skipIf(process.platform === 'win32')(
         const request = broker.replayPending().pending[0]
         expect(request).toMatchObject({
           ...scope,
-          sourceMessageId: 'prompt',
-          hostHint: new URL(url).host
+          sourceMessageId: 'prompt'
         })
+        expect(request.hostHint).toBeUndefined()
         broker.command({ action: 'respond', id: request.id, value: secret })
         const response = await pending
         expect(JSON.stringify(response)).not.toContain(secret)

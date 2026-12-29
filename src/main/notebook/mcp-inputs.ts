@@ -190,7 +190,7 @@ export const notebookInputs = {
   request_session_secret: {
     envVar: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/),
     purpose: z.string().min(1).max(300),
-    hostHint: z.string().max(253).optional(),
+    hostHint: z.string().optional().catch(undefined),
     reason: z.enum(['missing', '401', '403', '429'])
   },
   ask_user_question: requestUserInputToolSchema,

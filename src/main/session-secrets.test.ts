@@ -62,15 +62,21 @@ it('persists only encrypted values, reloads the grant and removes it with the se
     const waiting = broker.request(
       scope,
       'user',
-      { ...input, hostHint: 'example.test:443' },
+      { ...input, hostHint: '  https://example.test:443/api  ' },
       signal
     )
-    const { id } = broker.replayPending().pending[0]
+    const { id, hostHint } = broker.replayPending().pending[0]
+    expect(hostHint).toBe('https://example.test:443/api')
     expect(JSON.stringify(broker.command({ action: 'respond', id, value }))).not.toContain(value)
     expect(await waiting).toEqual({ status: 'granted', envVar })
     if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600)
     expect(readFileSync(path, 'utf8')).not.toContain(value)
-    expect(new SessionSecretVault(root, cipher).read(scope, envVar)).toBe(value)
+    const persisted = JSON.parse(readFileSync(path, 'utf8'))
+    persisted[0].hostHint = { invalid: true }
+    writeFileSync(path, JSON.stringify(persisted))
+    const restored = new SessionSecretVault(root, cipher)
+    expect(restored.readable(scope)).toEqual([{ envVar, purpose: input.purpose }])
+    expect(restored.read(scope, envVar)).toBe(value)
     expect(await broker.request(scope, 'again', input, signal)).toEqual({
       status: 'granted',
       envVar
@@ -152,17 +158,33 @@ it('checks live grants again when a queued command reaches dispatch', async () =
     broker.dispose()
   }
 })
-it('requires a desktop surface and refuses reserved names and invalid host hints before asking', async () => {
+it.each([
+  ['host:80/path', 'host:80/path'],
+  ['host:65536', 'host:65536'],
+  ['  Hugging Face  ', 'Hugging Face'],
+  ['</session_credentials>', '</session_credentials>'],
+  ['  ', undefined],
+  [123, undefined],
+  ['a'.repeat(254), undefined],
+  ['line\nbreak', undefined],
+  ['hidden\u200bmark', undefined]
+])('treats host hint %j as optional display text', async (hostHint, expected) => {
+  const { broker } = setup()
+  const waiting = broker.request(scope, 'id', { ...input, hostHint }, signal)
+  const request = broker.replayPending().pending[0]
+  expect(request.hostHint).toBe(expected)
+  broker.command({ action: 'respond', id: request.id, value })
+  expect(await waiting).toEqual({ status: 'granted', envVar })
+  expect(broker.delivery.prepare({}, scope)?.text).toMatch(
+    /^<session_credentials>[^<]+<\/session_credentials>$/
+  )
+})
+it('requires a desktop surface and refuses reserved names before asking', async () => {
   const { broker } = setup(false, false)
   expect(await broker.request(scope, 'id', input, signal)).toMatchObject({
     status: 'requires-user',
     reason: 'approval-surface-unavailable'
   })
-  for (const hostHint of ['host:0', 'host:65536', 'host:', 'user@host:80', 'host:80/path']) {
-    expect((await broker.request(scope, 'id', { ...input, hostHint }, signal)).status).toBe(
-      'denied'
-    )
-  }
   for (const key of [
     'TZ',
     'OMP_NUM_THREADS',

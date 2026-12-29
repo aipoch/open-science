@@ -259,10 +259,11 @@ describe('Auto operation completeness against real tool registrations', () => {
         background_run: '4198921bb3f61261431524f7e57c92d8713bfe5db49c360a30b66b3cc4e027fd',
         manage_environments: '15d33c6e75c14aaddad62bc062f714238ae7c87ab08976d77efd1f77e8641675',
         request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf',
-        request_session_secret: 'aedc2eb0253a55052e2d96c74823476a6c6c1db91680958e81be5cfbd446e1f9'
+        // Reviewed: hostHint is optional display text. The broker still requires desktop approval.
+        request_session_secret: '71fe9be8a7fddc5d94ea3de865c1020472cb257a0e6c18eecfc3edc71e0b25f4'
       },
       sharedContracts: {
-        notebookInputs: '4a654a6c2e38b3ab7bb35f3a7f79c61da81c4d2bbe796f8a47a1bb9e70dc4be6',
+        notebookInputs: '6a7f0bb0e3358cb96f01bcf3d715fda652f639181cca828d092a3eef8a4af933',
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
         planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',
