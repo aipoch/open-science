@@ -2,7 +2,7 @@ import type { BrowserContext, Cookie } from 'playwright-core'
 import { createHash } from 'node:crypto'
 import { access, constants, realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { basename, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { compactBrowserId } from '../../shared/source-preview'
 
 const profilePath = (root: string, principal: string): string => {
@@ -12,14 +12,7 @@ const profilePath = (root: string, principal: string): string => {
     : join(root, 'browser-profiles', id)
 }
 
-// Only the host operator can pin a binary. A broken pin must not silently
-// switch profiles to another installation. Discovery never installs anything.
 function* browserCandidates(): Generator<{ channel?: string; path?: string }> {
-  const configured = process.env.OPEN_SCIENCE_BROWSER_EXECUTABLE
-  if (configured !== undefined) {
-    yield { path: configured }
-    return
-  }
   // Use the pinned driver's registry, as Film does, including shell-only installs.
   const { registry } = createRequire(import.meta.url)('playwright-core/lib/coreBundle')
     .registry as {
@@ -30,6 +23,13 @@ function* browserCandidates(): Generator<{ channel?: string; path?: string }> {
       channel: name === 'chromium-headless-shell' ? undefined : name,
       path: registry.findExecutable(name).executablePath()
     }
+  }
+  // Playwright's Chromium entries only cover its own browser cache.
+  if (process.platform === 'linux') {
+    yield { path: '/usr/bin/chromium' }
+    yield { path: '/usr/bin/chromium-browser' }
+  } else if (process.platform === 'darwin') {
+    yield { path: '/Applications/Chromium.app/Contents/MacOS/Chromium' }
   }
 }
 
@@ -58,10 +58,8 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // Edge clears session cookies when its last page closes. Keep one blank
       // page until idle shutdown captures the cookies and closes the profile.
       const startup = profile.pages()
-      const isEdge =
-        channel === 'msedge' || /^(msedge(\.exe)?|Microsoft Edge)$/i.test(basename(executablePath))
       const keepAlive =
-        isEdge && !principal.startsWith('application:')
+        channel === 'msedge' && !principal.startsWith('application:')
           ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
           : undefined
       // Do not restore pages left behind by an unclean process exit.

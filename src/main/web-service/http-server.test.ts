@@ -8,7 +8,7 @@ import { RemoteSessionPairingManager } from '../remote-access/pairing'
 import { RemoteAccessRepository } from '../remote-access/repository'
 import { requirePairingManager } from '../remote-access/ipc'
 import { remoteAccessApplicationCommandContracts } from '../../shared/remote-access'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import {
   request as httpRequest,
   IncomingMessage,
@@ -51,6 +51,7 @@ import {
   type ExternalWebAccessAuthorization,
   type RunningWebServer
 } from './http-server'
+import { HostedProfiles } from './hosted-profiles'
 import { HeadlessTaskApi, TaskApiError } from './task-api'
 import { createNotebookEnvironmentLifecycle } from '../notebook/environment-lifecycle-workflows'
 import { ManagedPreviewResources } from '../managed-preview-resources'
@@ -7282,55 +7283,38 @@ it('only upgrades authenticated same-origin browser clients and never accepts ra
   expect(await connect({ origin })).toBe(401)
   expect(await connect({ origin: 'https://other.invalid', cookie })).toBe(401)
   expect(await connect({ origin, cookie })).toBe(1008)
-  const launch = vi.fn().mockRejectedValue(new Error('missing engine'))
-  vi.doMock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
+  const context = vi
+    .spyOn(HostedProfiles.prototype, 'context')
+    .mockRejectedValue(new Error('Browser unavailable'))
   try {
-    const browser = process.platform === 'win32' ? process.execPath : join(staticRoot, 'browser')
-    if (browser !== process.execPath) await symlink(process.execPath, browser)
-    for (const executable of [
-      'relative-browser',
-      staticRoot,
-      join(staticRoot, 'missing'),
-      browser
-    ]) {
-      vi.stubEnv('OPEN_SCIENCE_BROWSER_EXECUTABLE', executable)
-      const socket = new WebSocket(endpoint, { headers: { origin, cookie } })
-      await new Promise<void>((resolve) => socket.once('open', resolve))
-      const observed: string[] = []
-      socket.on('message', (data) => observed.push(data.toString()))
-      applicationEvents.publish('project:created', {
-        id: 'browser-test',
-        name: 'Browser',
-        description: '',
-        isExample: false,
-        createdAt: 1,
-        updatedAt: 1
-      })
-      const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
-      socket.send(
-        JSON.stringify({
-          type: 'attach',
-          width: 640,
-          height: 480,
-          id: 'bfc91111-9935-4f0d-b718-8c7eedc5abee',
-          url: 'https://example.invalid'
-        })
-      )
-      await closed
-      expect(observed.map((data) => JSON.parse(data))).toEqual([
-        { type: 'error', reason: 'unavailable' }
-      ])
-      if (executable !== browser) expect(launch).not.toHaveBeenCalled()
-    }
-    expect(launch).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      expect.objectContaining({
-        executablePath: await realpath(process.execPath),
-        chromiumSandbox: true
+    const socket = new WebSocket(endpoint, { headers: { origin, cookie } })
+    await new Promise<void>((resolve) => socket.once('open', resolve))
+    const observed: string[] = []
+    socket.on('message', (data) => observed.push(data.toString()))
+    applicationEvents.publish('project:created', {
+      id: 'browser-test',
+      name: 'Browser',
+      description: '',
+      isExample: false,
+      createdAt: 1,
+      updatedAt: 1
+    })
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+    socket.send(
+      JSON.stringify({
+        type: 'attach',
+        width: 640,
+        height: 480,
+        id: 'bfc91111-9935-4f0d-b718-8c7eedc5abee',
+        url: 'https://example.invalid'
       })
     )
+    await closed
+    expect(observed.map((data) => JSON.parse(data))).toEqual([
+      { type: 'error', reason: 'unavailable' }
+    ])
+    expect(context).toHaveBeenCalledOnce()
   } finally {
-    vi.unstubAllEnvs()
-    vi.doUnmock('playwright-core')
+    context.mockRestore()
   }
 })

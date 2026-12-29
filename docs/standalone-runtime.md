@@ -52,10 +52,9 @@ task/job cancellation separately from stopping a client wait.
 
 ## Web built-in browser prerequisites
 
-For website and interactive HTML previews in the Web UI, install Chrome, Edge or Playwright-compatible Chromium on the **backend host**. Desktop uses Electron.
-
-To override automatic detection, set `OPEN_SCIENCE_BROWSER_EXECUTABLE` to the browser's absolute path when starting the backend. For example, on Linux, run
-`OPEN_SCIENCE_BROWSER_EXECUTABLE=/usr/bin/chromium open-science start --no-open`.
+Web previews automatically detect Chrome, Edge or Chromium on the **backend host**.
+If no browser is available, install one in its standard location and select **Try again**.
+Desktop uses Electron.
 
 ## Install from npm
 

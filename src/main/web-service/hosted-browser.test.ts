@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import * as fs from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
@@ -9,29 +10,32 @@ import { HostedBrowsers, HostedApplicationResponses } from './hosted-browser'
 
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>())
+}))
 
 // Resolve test installations independently of browsers installed on the runner.
 const { registry } = createRequire(import.meta.url)('playwright-core/lib/coreBundle').registry as {
   registry: { findExecutable(name: string): { executablePath(): string | undefined } }
 }
 beforeEach(() => {
-  vi.stubEnv('OPEN_SCIENCE_BROWSER_EXECUTABLE', undefined)
   vi.spyOn(registry, 'findExecutable').mockReturnValue({ executablePath: () => process.execPath })
   launch.mockReset()
 })
 afterEach(() => {
   vi.restoreAllMocks()
-  vi.unstubAllEnvs()
 })
 
 it('does not start a profile without an installed engine and detects a newly provisioned shell on retry', async () => {
   const profiles = new HostedProfiles('test')
   const lookup = vi.mocked(registry.findExecutable)
   lookup.mockReturnValue({ executablePath: () => undefined })
+  const resolve = vi.spyOn(fs, 'realpath').mockRejectedValue(new Error('missing'))
   launch.mockRejectedValue(new Error('Browser unavailable'))
   try {
     await expect(profiles.context('local')).rejects.toThrow('Browser unavailable')
     expect(launch).not.toHaveBeenCalled()
+    resolve.mockRestore()
     lookup.mockImplementation((name) => ({
       executablePath: () => (name === 'chromium-headless-shell' ? process.execPath : undefined)
     }))
@@ -46,6 +50,33 @@ it('does not start a profile without an installed engine and detects a newly pro
     await profiles.close()
   }
 })
+
+it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
+  'detects a system Chromium installation outside the Playwright cache',
+  async () => {
+    const profiles = new HostedProfiles('test')
+    vi.mocked(registry.findExecutable).mockReturnValue({ executablePath: () => undefined })
+    const systemPath =
+      process.platform === 'darwin'
+        ? '/Applications/Chromium.app/Contents/MacOS/Chromium'
+        : '/usr/bin/chromium'
+    vi.spyOn(fs, 'realpath').mockImplementation(async (path) => {
+      if (path !== systemPath) throw Error('missing')
+      return process.execPath
+    })
+    const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+    launch.mockResolvedValueOnce(profile)
+    try {
+      expect(await profiles.context('local')).toBe(profile)
+      expect(launch).toHaveBeenCalledExactlyOnceWith(
+        expect.any(String),
+        expect.objectContaining({ executablePath: process.execPath, chromiumSandbox: true })
+      )
+    } finally {
+      await profiles.close()
+    }
+  }
+)
 
 it('closes a stale popup tab when its callback finished before the client attached', async () => {
   const service = new HostedBrowsers('test')
