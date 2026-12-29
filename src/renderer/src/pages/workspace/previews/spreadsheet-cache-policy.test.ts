@@ -681,6 +681,10 @@ describe('spreadsheet chart fidelity', () => {
         '<c:barDir val="col"/><c:gapWidth val="50"/><c:overlap val="50"/>'
       )
       .replace(
+        '<c:ser><c:tx>',
+        '<c:ser><c:dLbls><c:showVal val="1"/><c:numFmt formatCode="0%"/></c:dLbls><c:tx>'
+      )
+      .replace(
         '<c:majorGridlines/>',
         '<c:majorGridlines><c:spPr><a:ln w="19050"><a:solidFill><a:srgbClr val="ff0000"/></a:solidFill><a:prstDash val="dash"/></a:ln></c:spPr></c:majorGridlines>'
       )
@@ -706,6 +710,7 @@ describe('spreadsheet chart fidelity', () => {
     expect(parsed?.legendOverlay).toBe(true)
     expect(parsed?.gapWidth).toBe(50)
     expect(parsed?.overlap).toBe(50)
+    expect(parsed?.series[0]?.dataLabels).toMatchObject({ showValue: true, numberFormat: '0%' })
     expect(parsed?.valueAxisMajorGridlines).toMatchObject({
       visible: true,
       color: '#ff0000',
@@ -784,6 +789,61 @@ describe('spreadsheet chart fidelity', () => {
     const firstBarWidth = (chart: HTMLElement): number =>
       Number(chart.querySelector('rect[rx="1"]')?.getAttribute('width'))
     expect(firstBarWidth(narrowGap)).toBeGreaterThan(firstBarWidth(wideGap))
+  })
+
+  it('renders stacked columns, percentage ticks, and series data labels', () => {
+    const stacked = renderSpreadsheetChart(document, {
+      id: 'stacked-columns',
+      type: 'bar',
+      grouping: 'stacked',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        { name: '电话', categories: ['第1周'], values: [12] },
+        { name: '到院', categories: ['第1周'], values: [8] }
+      ]
+    })
+    const stackedBars = [...stacked.querySelectorAll<SVGRectElement>('rect[rx="1"]')]
+    expect(stackedBars).toHaveLength(2)
+    expect(stackedBars[0]?.getAttribute('x')).toBe(stackedBars[1]?.getAttribute('x'))
+    expect(Number(stackedBars[0]?.getAttribute('y'))).toBeGreaterThan(
+      Number(stackedBars[1]?.getAttribute('y'))
+    )
+    expect(stacked.textContent).toContain('25')
+
+    const percentage = renderSpreadsheetChart(document, {
+      id: 'percentage-labels',
+      type: 'line',
+      valueAxisMin: 0,
+      valueAxisMax: 1,
+      valueAxisFormatCode: '0%',
+      legendPosition: 'right',
+      left: 0,
+      top: 0,
+      width: 640,
+      height: 360,
+      row: 0,
+      col: 0,
+      series: [
+        {
+          name: '完成率',
+          categories: ['第1周', '第2周', '第3周', '第4周'],
+          values: [0.9, 0.7, 1, 0.5],
+          dataLabels: { showValue: true, numberFormat: '0%' }
+        }
+      ]
+    })
+    expect(percentage.textContent).toContain('90%')
+    expect(percentage.textContent).toContain('70%')
+    expect(percentage.textContent).toContain('100%')
+    expect(percentage.textContent).toContain('50%')
+    expect(percentage.querySelectorAll('.excel-chart-data-label')).toHaveLength(4)
+    expect(percentage.querySelectorAll('.excel-chart-major-gridline')).toHaveLength(11)
   })
 
   it('renders pie legends by category and breaks a line at missing points', async () => {

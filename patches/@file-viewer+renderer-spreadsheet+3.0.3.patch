@@ -291,7 +291,7 @@ index 30a62b9..bbc6478 100644
                      throw signal.reason;
                  }
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
-index 02d3607..67de745 100644
+index 02d3607..f4f739d 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/chartRenderer.js
 @@ -1,6 +1,8 @@
@@ -376,7 +376,47 @@ index 02d3607..67de745 100644
  const showsSeriesLine = (chart, series) => {
      var _a;
      if (series.lineVisible === false) {
-@@ -156,10 +200,20 @@ const categoryLabels = (chart) => {
+@@ -150,16 +194,83 @@ const drawSeriesMarker = (documentRef, svg, series, color, x, y) => {
+             break;
+     }
+ };
++const dataLabelText = (chart, series, point) => {
++    const labels = series.dataLabels;
++    if (!labels || (!labels.showValue && !labels.showCategoryName && !labels.showPercent && !labels.showSeriesName)) {
++        return '';
++    }
++    const parts = [];
++    if (labels.showSeriesName) {
++        parts.push(series.name);
++    }
++    if (labels.showCategoryName) {
++        const category = series.categories[point.pointIndex];
++        if (category !== undefined) {
++            parts.push(formatAxisValue(category, chart.categoryAxisFormatCode || '', chart.date1904, true));
++        }
++    }
++    if (labels.showValue || labels.showPercent) {
++        parts.push(formatAxisValue(point.value, labels.numberFormat || chart.valueAxisFormatCode || '', chart.date1904));
++    }
++    return parts.join(' ');
++};
++const drawDataLabel = (documentRef, svg, chart, series, point) => {
++    const value = dataLabelText(chart, series, point);
++    if (!value) {
++        return;
++    }
++    const label = svgText(documentRef, value, point.x, point.y + (point.value < 0 ? 14 : -7), {
++        anchor: 'middle',
++        size: 10,
++        fill: '#1f2937'
++    });
++    label.classList.add('excel-chart-data-label');
++    label.dataset.sourcePointIndex = `${point.sourceIndex ?? point.pointIndex}`;
++    svg.appendChild(label);
++};
+ const categoryLabels = (chart) => {
+     var _a;
+     const labels = ((_a = chart.series.find((series) => series.categories.length)) === null || _a === void 0 ? void 0 : _a.categories) || [];
      const valueCount = chart.series.reduce((count, series) => Math.max(count, series.values.length), 0);
      return labels.length ? labels : Array.from({ length: valueCount }, (_, index) => `${index + 1}`);
  };
@@ -394,14 +434,37 @@ index 02d3607..67de745 100644
 +    return niceFraction * 10 ** exponent;
 +};
 +const nearlyEqual = (left, right) => Math.abs(left - right) <= Math.max(1, Math.abs(left), Math.abs(right)) * 1e-9;
-+const axisDataBounds = (seriesList) => {
++const axisDataBounds = (seriesList, options = {}) => {
++    if (options.stacked) {
++        let min = Infinity;
++        let max = -Infinity;
++        const pointCount = seriesList.reduce((count, series) => Math.max(count, series.values.length), 0);
++        for (let pointIndex = 0; pointIndex < pointCount; pointIndex += 1) {
++            let positive = 0;
++            let negative = 0;
++            seriesList.forEach((series) => {
++                const value = series.values[pointIndex];
++                if (!Number.isFinite(value)) {
++                    return;
++                }
++                if (value >= 0) positive += value;
++                else negative += value;
++            });
++            min = Math.min(min, negative);
++            max = Math.max(max, positive);
++        }
++        return {
++            min: Number.isFinite(min) ? min : 0,
++            max: Number.isFinite(max) ? max : 1
++        };
++    }
 +    let min = Infinity;
 +    let max = -Infinity;
 +    seriesList.forEach((series) => {
          series.values.forEach((value) => {
              if (!Number.isFinite(value)) {
                  return;
-@@ -168,19 +222,118 @@ const valueDomain = (chart) => {
+@@ -168,19 +279,128 @@ const valueDomain = (chart) => {
              max = Math.max(max, value);
          });
      });
@@ -412,6 +475,7 @@ index 02d3607..67de745 100644
 +};
 +const autoAxisDomain = (dataMin, dataMax, axis, options = {}) => {
 +    const includeZero = options.includeZero === true;
++    const percentage = options.percentage === true;
 +    const explicitMin = Number.isFinite(axis?.min) ? axis.min : undefined;
 +    const explicitMax = Number.isFinite(axis?.max) ? axis.max : undefined;
 +    const hasExplicitMajorUnit = Number.isFinite(axis?.majorUnit) && axis.majorUnit > 0;
@@ -424,9 +488,10 @@ index 02d3607..67de745 100644
 +        const padding = Math.abs(min) || 1;
 +        min -= includeZero ? 0 : padding / 2;
 +        max += padding;
-+    }
+     }
+-    return { min, max, span: max - min };
 +    const rawSpan = Math.max(Math.abs(max - min), Math.abs(dataMax - dataMin), Number.EPSILON);
-+    const majorUnit = hasExplicitMajorUnit ? Math.abs(axis.majorUnit) : niceAxisStep(rawSpan / 8);
++    const majorUnit = hasExplicitMajorUnit ? Math.abs(axis.majorUnit) : niceAxisStep(rawSpan / (percentage ? 10 : options.stacked ? 5 : 8));
 +    if (!hasExplicitMajorUnit) {
 +        if (explicitMin === undefined) {
 +            min = Math.floor(min / majorUnit) * majorUnit;
@@ -445,6 +510,9 @@ index 02d3607..67de745 100644
 +            else if (includeZero && dataMin < 0 && dataMax > 0 && nearlyEqual(max, dataMax)) {
 +                max += majorUnit;
 +            }
++            else if (includeZero && options.stacked && nearlyEqual(max, dataMax)) {
++                max += majorUnit;
++            }
 +        }
 +    }
 +    else {
@@ -459,7 +527,8 @@ index 02d3607..67de745 100644
 +    const axisKey = axis?.id || chart.valueAxisId || seriesAxisKey(chart, seriesList[0]);
 +    const axisSeries = chart.series.filter((series) => seriesAxisKey(chart, series) === axisKey);
 +    const domainSeries = axisSeries.length ? axisSeries : seriesList;
-+    const { min: dataMin, max: dataMax } = axisDataBounds(domainSeries);
++    const stacked = chart.grouping === 'stacked' || chart.grouping === 'percentStacked';
++    const { min: dataMin, max: dataMax } = axisDataBounds(domainSeries, { stacked });
 +    const includeZero = chart.type === 'bar'
 +        || chart.type === 'area'
 +        || domainSeries.some((series) => ['bar', 'area'].includes(seriesChartType(chart, series)));
@@ -468,16 +537,21 @@ index 02d3607..67de745 100644
 +        ? {
 +            min: Number.isFinite(chart.valueAxisMin) ? chart.valueAxisMin : undefined,
 +            max: Number.isFinite(chart.valueAxisMax) ? chart.valueAxisMax : undefined,
-+            majorUnit: Number.isFinite(chart.valueAxisMajorUnit) ? chart.valueAxisMajorUnit : undefined
++            majorUnit: Number.isFinite(chart.valueAxisMajorUnit) ? chart.valueAxisMajorUnit : undefined,
++            formatCode: chart.valueAxisFormatCode
 +        }
 +        : undefined;
 +    return autoAxisDomain(
 +        dataMin,
 +        dataMax,
 +        axis || chartAxis,
-+        { includeZero }
++        {
++            includeZero,
++            stacked,
++            percentage: /%/.test(axis?.formatCode || chart.valueAxisFormatCode || '')
++        }
 +    );
-+};
+ };
 +const categoryAxisDomain = (chart, seriesList = chart.series) => {
 +    const numericValues = seriesList.flatMap((series) => series.categories
 +        .map((value) => typeof value === 'number' ? value : Number(value))
@@ -499,13 +573,12 @@ index 02d3607..67de745 100644
 +    const maxTicks = 20;
 +    for (let value = domain.min + unit; value < domain.max - Math.abs(unit) * 1e-9 && values.length < maxTicks; value += unit) {
 +        values.push(value);
-     }
--    return { min, max, span: max - min };
++    }
 +    if (!nearlyEqual(values.at(-1), domain.max)) {
 +        values.push(domain.max);
 +    }
 +    return values;
- };
++};
 +const baselineValue = (domain) => domain.min > 0 ? domain.min : domain.max < 0 ? domain.max : 0;
  const createPlot = (chart) => {
      const hasTitle = !!chart.title;
@@ -526,7 +599,7 @@ index 02d3607..67de745 100644
      return {
          left,
          top,
-@@ -189,25 +342,265 @@ const createPlot = (chart) => {
+@@ -189,25 +409,265 @@ const createPlot = (chart) => {
          bottom
      };
  };
@@ -712,7 +785,7 @@ index 02d3607..67de745 100644
 +const gridlineAttributes = (gridline, index, ticks) => {
 +    const boundary = index === 0 || index === ticks.length - 1;
 +    return {
-+        stroke: gridline?.color || (boundary ? '#9ca3af' : '#e5e7eb'),
++        stroke: gridline?.color || (boundary ? '#808080' : '#b7b7b7'),
 +        'stroke-width': gridline?.width || 1,
 +        ...(gridline?.dash ? { 'stroke-dasharray': seriesDashArray({ lineDash: gridline.dash }) } : {})
 +    };
@@ -809,7 +882,7 @@ index 02d3607..67de745 100644
  };
  const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) => {
      const categories = categoryLabels(chart);
-@@ -219,130 +612,197 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
+@@ -219,130 +679,235 @@ const drawCategoryLabels = (documentRef, svg, chart, plot, pointAxis = false) =>
      const step = plot.width / categories.length;
      categoryLabelIndexes(categories.length, plot.width).forEach((index) => {
          var _a, _b;
@@ -882,7 +955,8 @@ index 02d3607..67de745 100644
 -                rx: 1
 +    const seriesList = options.series || chart.series;
 +    const layoutSeries = options.layoutSeries || seriesList;
-+    const seriesCount = Math.max(layoutSeries.length, 1);
++    const stacked = chart.grouping === 'stacked' || chart.grouping === 'percentStacked';
++    const seriesCount = stacked ? 1 : Math.max(layoutSeries.length, 1);
 +    const gapRatio = Math.max(0, Math.min(5, (Number.isFinite(chart.gapWidth) ? chart.gapWidth : 150) / 100));
 +    const overlapRatio = Math.max(-1, Math.min(1, (Number.isFinite(chart.overlap) ? chart.overlap : 0) / 100));
 +    const slotWidth = groupWidth / (seriesCount + gapRatio);
@@ -901,16 +975,27 @@ index 02d3607..67de745 100644
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
 +        const zeroY = plot.bottom - ((baselineValue(domain) - domain.min) / domain.span) * plot.height;
++        const positiveStack = [];
++        const negativeStack = [];
 +        group.series.forEach((series) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const seriesIndex = Math.max(0, layoutSeries.indexOf(series));
++            const seriesIndex = stacked ? 0 : Math.max(0, layoutSeries.indexOf(series));
 +            series.values.forEach((value, valueIndex) => {
 +                if (!Number.isFinite(value)) {
 +                    return;
 +                }
-+                const valueY = plot.bottom - ((value - domain.min) / domain.span) * plot.height;
++                const baseValue = stacked
++                    ? (value >= 0 ? positiveStack[valueIndex] ?? baselineValue(domain) : negativeStack[valueIndex] ?? baselineValue(domain))
++                    : baselineValue(domain);
++                const endValue = stacked ? baseValue + value : value;
++                if (stacked) {
++                    if (value >= 0) positiveStack[valueIndex] = endValue;
++                    else negativeStack[valueIndex] = endValue;
++                }
++                const valueY = plot.bottom - ((endValue - domain.min) / domain.span) * plot.height;
++                const baseY = plot.bottom - ((baseValue - domain.min) / domain.span) * plot.height;
 +                const x = plot.left + valueIndex * groupWidth + clusterOffset + seriesIndex * seriesStep;
-+                const clippedZeroY = Math.max(plot.top, Math.min(plot.bottom, zeroY));
++                const clippedZeroY = Math.max(plot.top, Math.min(plot.bottom, stacked ? baseY : zeroY));
 +                const clippedValueY = Math.max(plot.top, Math.min(plot.bottom, valueY));
 +                const height = Math.abs(clippedZeroY - clippedValueY);
 +                if (height <= 0) {
@@ -929,6 +1014,13 @@ index 02d3607..67de745 100644
 +                title.textContent = `${series.name}: ${value}`;
 +                rect.appendChild(title);
 +                svg.appendChild(rect);
++                drawDataLabel(documentRef, svg, chart, series, {
++                    x: x + slotWidth / 2,
++                    y: clippedValueY,
++                    value,
++                    sourceIndex: valueIndex,
++                    pointIndex: valueIndex
++                });
              });
 -            const title = svgElement(documentRef, 'title');
 -            title.textContent = `${series.name}: ${value}`;
@@ -963,7 +1055,8 @@ index 02d3607..67de745 100644
 -        }));
 +    const seriesList = options.series || chart.series;
 +    const layoutSeries = options.layoutSeries || seriesList;
-+    const seriesCount = Math.max(layoutSeries.length, 1);
++    const stacked = chart.grouping === 'stacked' || chart.grouping === 'percentStacked';
++    const seriesCount = stacked ? 1 : Math.max(layoutSeries.length, 1);
 +    const gapRatio = Math.max(0, Math.min(5, (Number.isFinite(chart.gapWidth) ? chart.gapWidth : 150) / 100));
 +    const overlapRatio = Math.max(-1, Math.min(1, (Number.isFinite(chart.overlap) ? chart.overlap : 0) / 100));
 +    const slotHeight = groupHeight / (seriesCount + gapRatio);
@@ -994,16 +1087,27 @@ index 02d3607..67de745 100644
 +    groupSeriesByAxis(chart, seriesList).forEach((group) => {
 +        const domain = valueDomain(chart, group.series, group.axis);
 +        const zeroX = plot.left + ((baselineValue(domain) - domain.min) / domain.span) * plot.width;
++        const positiveStack = [];
++        const negativeStack = [];
 +        group.series.forEach((series) => {
 +            const colorIndex = chart.series.indexOf(series);
-+            const seriesIndex = Math.max(0, layoutSeries.indexOf(series));
++            const seriesIndex = stacked ? 0 : Math.max(0, layoutSeries.indexOf(series));
 +            series.values.forEach((value, valueIndex) => {
 +                if (!Number.isFinite(value)) {
 +                    return;
 +                }
-+                const valueX = plot.left + ((value - domain.min) / domain.span) * plot.width;
++                const baseValue = stacked
++                    ? (value >= 0 ? positiveStack[valueIndex] ?? baselineValue(domain) : negativeStack[valueIndex] ?? baselineValue(domain))
++                    : baselineValue(domain);
++                const endValue = stacked ? baseValue + value : value;
++                if (stacked) {
++                    if (value >= 0) positiveStack[valueIndex] = endValue;
++                    else negativeStack[valueIndex] = endValue;
++                }
++                const valueX = plot.left + ((endValue - domain.min) / domain.span) * plot.width;
++                const baseX = plot.left + ((baseValue - domain.min) / domain.span) * plot.width;
 +                const y = plot.top + valueIndex * groupHeight + clusterOffset + seriesIndex * seriesStep;
-+                const clippedZeroX = Math.max(plot.left, Math.min(plot.left + plot.width, zeroX));
++                const clippedZeroX = Math.max(plot.left, Math.min(plot.left + plot.width, stacked ? baseX : zeroX));
 +                const clippedValueX = Math.max(plot.left, Math.min(plot.left + plot.width, valueX));
 +                const width = Math.abs(clippedZeroX - clippedValueX);
 +                if (width <= 0) {
@@ -1017,6 +1121,13 @@ index 02d3607..67de745 100644
 +                    fill: seriesColor(series, colorIndex < 0 ? seriesIndex : colorIndex, chart),
 +                    rx: 1
 +                }));
++                drawDataLabel(documentRef, svg, chart, series, {
++                    x: clippedValueX,
++                    y: y + slotHeight / 2,
++                    value,
++                    sourceIndex: valueIndex,
++                    pointIndex: valueIndex
++                });
 +            });
          });
      });
@@ -1091,13 +1202,14 @@ index 02d3607..67de745 100644
                  d: pathData,
                  fill: 'none',
                  stroke: color,
-@@ -353,10 +813,196 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
+@@ -353,10 +918,202 @@ const drawLineChart = (documentRef, svg, chart, plot, fillArea) => {
              }));
          }
          if (showsSeriesMarker(chart, series)) {
 -            points.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
 +            segment.forEach((point) => drawSeriesMarker(documentRef, svg, series, color, point.x, point.y));
 +        }
++        segment.forEach((point) => drawDataLabel(documentRef, svg, chart, series, point));
 +        segment = [];
 +    };
 +    points.forEach((point) => {
@@ -1127,11 +1239,16 @@ index 02d3607..67de745 100644
 +        const value = series.values[index];
 +        if (!Number.isFinite(value)) {
 +            points.push(undefined);
-+        }
+         }
 +        else {
 +            const sourceIndex = series.sourcePointIndexes?.[index] ?? index;
-+            points.push(project(value, sourceIndex, index));
-         }
++            points.push({
++                ...project(value, sourceIndex, index),
++                value,
++                sourceIndex,
++                pointIndex: index
++            });
++        }
 +        previousIndex = index;
 +    });
 +    return points;
@@ -1184,7 +1301,8 @@ index 02d3607..67de745 100644
 +                y: baselineY
 +            }));
 +        });
-+    });
+     });
+-    drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    if (options.drawLabels !== false && !scatter) {
 +        drawCategoryLabels(documentRef, svg, chart, plot, true);
 +    }
@@ -1213,8 +1331,7 @@ index 02d3607..67de745 100644
 +                y: point.y
 +            }));
 +        });
-     });
--    drawCategoryLabels(documentRef, svg, chart, plot, true);
++    });
 +};
 +const drawMixedLineFamilyChart = (documentRef, svg, chart, plot) => {
 +    const areaSeries = chart.series.filter((series) => seriesChartType(chart, series) === 'area');
@@ -1290,7 +1407,7 @@ index 02d3607..67de745 100644
  };
  const polarPoint = (cx, cy, radius, angle) => {
      const radians = ((angle - 90) * Math.PI) / 180;
-@@ -380,14 +1026,15 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -380,14 +1137,15 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
      const series = chart.series[0];
      const values = (series === null || series === void 0 ? void 0 : series.values) || [];
      const categories = (series === null || series === void 0 ? void 0 : series.categories) || [];
@@ -1310,7 +1427,7 @@ index 02d3607..67de745 100644
          const path = svgElement(documentRef, 'path', {
              d: pieSlicePath(cx, cy, radius, doughnut ? 62 : 0, angle, nextAngle),
              fill: color,
-@@ -398,6 +1045,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
+@@ -398,6 +1156,17 @@ const drawPieChart = (documentRef, svg, chart, doughnut) => {
          title.textContent = `${categories[index] || index + 1}: ${value}`;
          path.appendChild(title);
          svg.appendChild(path);
@@ -1328,7 +1445,7 @@ index 02d3607..67de745 100644
          angle = nextAngle;
      });
  };
-@@ -405,12 +1063,48 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -405,12 +1174,50 @@ const drawLegend = (documentRef, svg, chart) => {
      if (!chart.legendPosition) {
          return;
      }
@@ -1349,7 +1466,9 @@ index 02d3607..67de745 100644
 +            series: undefined,
 +            index
 +        }))
-+        : chart.series.slice(0, 8).map((series, index) => ({
++        : (chart.grouping === 'stacked' || chart.grouping === 'percentStacked'
++            ? [...chart.series].reverse()
++            : chart.series).slice(0, 8).map((series, index) => ({
 +            name: series.name,
 +            color: seriesColor(series, index, chart),
 +            series,
@@ -1383,7 +1502,7 @@ index 02d3607..67de745 100644
          if (lineLike) {
              if (showsSeriesLine(chart, series)) {
                  const dashArray = seriesDashArray(series);
-@@ -437,8 +1131,10 @@ const drawLegend = (documentRef, svg, chart) => {
+@@ -437,8 +1244,10 @@ const drawLegend = (documentRef, svg, chart) => {
                  fill: color
              }));
          }
@@ -1396,7 +1515,7 @@ index 02d3607..67de745 100644
      });
  };
  export const renderSpreadsheetChart = (documentRef, chart) => {
-@@ -465,53 +1161,67 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
+@@ -465,53 +1274,67 @@ export const renderSpreadsheetChart = (documentRef, chart) => {
          stroke: '#d1d5db'
      }));
      if (chart.title) {
@@ -1650,7 +1769,7 @@ index e9f2179..a6ce914 100644
                  left: Math.max(0, left),
                  top: Math.max(0, top),
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
-index 7798a11..4fb7d80 100644
+index 7798a11..4710042 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/sheetjs/chartParser.js
 @@ -4,6 +4,7 @@ import { extremaPointIndexes, MAX_TRANSFERRED_LINE_CHART_POINTS } from '../../ch
@@ -1908,11 +2027,31 @@ index 7798a11..4fb7d80 100644
  };
  const parseSeriesLine = (series) => {
      var _a;
-@@ -302,8 +437,11 @@ const parseSeriesMarker = (series) => {
+@@ -302,8 +437,31 @@ const parseSeriesMarker = (series) => {
          size: Number.isFinite(sizeValue) && sizeValue > 0 ? sizeValue : undefined
      };
  };
 -const parseSeries = (chartNode, workbook) => {
++const parseDataLabels = (element) => {
++    const labels = firstChildByLocal(element, 'dLbls');
++    if (!labels) {
++        return undefined;
++    }
++    const numberFormat = firstChildByLocal(labels, 'numFmt')?.getAttribute('formatCode') || undefined;
++    const readFlag = (name) => {
++        const value = firstChildByLocal(labels, name)?.getAttribute('val');
++        return value === null || value === undefined ? undefined : parseXmlBoolean(value, false);
++    };
++    const result = {
++        showValue: readFlag('showVal'),
++        showCategoryName: readFlag('showCatName'),
++        showPercent: readFlag('showPercent'),
++        showSeriesName: readFlag('showSerName'),
++        showLegendKey: readFlag('showLegendKey'),
++        numberFormat
++    };
++    return Object.values(result).some((value) => value !== undefined) ? result : undefined;
++};
 +const parseSeries = (chartNode, workbook, plotVisibleOnly, valueAxisId, categoryAxisFormatCode, themeColors) => {
      const chartType = CHART_TYPE_MAP[localName(chartNode)];
 +    const barDirection = firstChildByLocal(chartNode, 'barDir')?.getAttribute('val') === 'bar'
@@ -1921,7 +2060,7 @@ index 7798a11..4fb7d80 100644
      const compactLineSeries = chartType === 'line'
          || chartType === 'area'
          || chartType === 'scatter'
-@@ -312,15 +450,24 @@ const parseSeries = (chartNode, workbook) => {
+@@ -312,17 +470,27 @@ const parseSeries = (chartNode, workbook) => {
          const tx = firstChildByLocal(series, 'tx');
          const category = firstChildByLocal(series, 'cat') || firstChildByLocal(series, 'xVal');
          const value = firstChildByLocal(series, 'val') || firstChildByLocal(series, 'yVal');
@@ -1947,9 +2086,13 @@ index 7798a11..4fb7d80 100644
 +            valueAxisId,
 +            color: parseSeriesColor(series, themeColors),
              ...parseSeriesLine(series),
-             marker: parseSeriesMarker(series)
+-            marker: parseSeriesMarker(series)
++            marker: parseSeriesMarker(series),
++            dataLabels: parseDataLabels(series) || parseDataLabels(chartNode)
          };
-@@ -340,24 +487,83 @@ const parseSeries = (chartNode, workbook) => {
+         if (!compactLineSeries || values.length <= MAX_TRANSFERRED_LINE_CHART_POINTS) {
+             return result;
+@@ -340,24 +508,83 @@ const parseSeries = (chartNode, workbook) => {
          };
      });
  };
@@ -2038,7 +2181,7 @@ index 7798a11..4fb7d80 100644
      return {
          type: chartEntry.type,
          title: chartText(firstChildByLocal(chart, 'title'), workbook) || undefined,
-@@ -367,10 +573,35 @@ const parseChart = (document, workbook) => {
+@@ -367,10 +594,35 @@ const parseChart = (document, workbook) => {
          grouping: ((_c = firstChildByLocal(chartEntry.element, 'grouping')) === null || _c === void 0 ? void 0 : _c.getAttribute('val')) || undefined,
          scatterStyle: ((_d = firstChildByLocal(chartEntry.element, 'scatterStyle')) === null || _d === void 0 ? void 0 : _d.getAttribute('val')) || undefined,
          legendPosition: legend ? LEGEND_POSITION_MAP[legendPositionValue] || 'bottom' : undefined,
@@ -2076,7 +2219,7 @@ index 7798a11..4fb7d80 100644
      const [document, relationships] = await Promise.all([
          loadXml(zip, drawingPart),
          loadRelationships(zip, drawingPart)
-@@ -387,7 +618,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
+@@ -387,7 +639,7 @@ const parseDrawingCharts = async (zip, drawingPart, workbook) => {
              return null;
          }
          const chartDocument = await loadXml(zip, chartRelationship.target);
@@ -2085,7 +2228,7 @@ index 7798a11..4fb7d80 100644
          if (!chart || !chart.series.length || chart.series.every((series) => !series.values.length)) {
              return null;
          }
-@@ -426,6 +657,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -426,6 +678,11 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
      if (!workbookDocument) {
          return result;
      }
@@ -2097,7 +2240,7 @@ index 7798a11..4fb7d80 100644
      for (const sheet of elementsByLocal(workbookDocument.documentElement, 'sheet')) {
          const name = sheet.getAttribute('name') || '';
          const worksheetRelationship = relationById(workbookRelationships, relationshipId(sheet));
-@@ -441,7 +677,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
+@@ -441,7 +698,7 @@ export const parseSpreadsheetCharts = async (data, workbook) => {
          const drawingParts = Array.from(new Set(worksheetRelationships
              .filter((relationship) => relationship.type.endsWith(DRAWING_RELATIONSHIP_SUFFIX))
              .map((relationship) => relationship.target)));
@@ -2144,7 +2287,7 @@ index 76cd22e..e118a8b 100644
          if (!worksheet) {
              continue;
 diff --git a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
-index 58c79eb..f9e4e9c 100644
+index 58c79eb..b8b81fe 100644
 --- a/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 +++ b/node_modules/@file-viewer/renderer-spreadsheet/dist/spreadsheet/worker/type.d.ts
 @@ -47,8 +47,13 @@ export interface SheetDrawingMarker {
@@ -2162,10 +2305,19 @@ index 58c79eb..f9e4e9c 100644
      sourcePointCount?: number;
      sourcePointIndexes?: number[];
      color?: string;
-@@ -60,6 +65,19 @@ export interface SheetChartSeries {
+@@ -59,6 +64,27 @@ export interface SheetChartSeries {
+         symbol: string;
          size?: number;
      };
- }
++    dataLabels?: {
++        showValue?: boolean;
++        showCategoryName?: boolean;
++        showPercent?: boolean;
++        showSeriesName?: boolean;
++        showLegendKey?: boolean;
++        numberFormat?: string;
++    };
++}
 +export interface SheetChartFont {
 +    fontFamily?: string;
 +    fontSize?: number;
@@ -2178,11 +2330,10 @@ index 58c79eb..f9e4e9c 100644
 +    color?: string;
 +    width?: number;
 +    dash?: string;
-+}
+ }
  export interface SheetChartDefinition {
      id: string;
-     type: SheetChartType;
-@@ -70,6 +88,43 @@ export interface SheetChartDefinition {
+@@ -70,6 +96,43 @@ export interface SheetChartDefinition {
      grouping?: string;
      scatterStyle?: string;
      legendPosition?: 'top' | 'right' | 'bottom' | 'left';
