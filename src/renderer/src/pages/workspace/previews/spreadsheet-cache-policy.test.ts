@@ -1436,9 +1436,17 @@ describe('spreadsheet chart fidelity', () => {
       height: 360,
       row: 0,
       col: 0,
-      series: [{ name: 'Scientific', categories: ['A'], values: [1] }]
+      series: [
+        {
+          name: 'Scientific',
+          categories: ['A', 'B'],
+          values: [0.1, 1],
+          dataLabels: { showValue: true, numberFormat: '0.00E+00' }
+        }
+      ]
     })
     expect(scientific.textContent).toContain('1.00E+00')
+    expect(scientific.textContent).toContain('1.00E-01')
     expect(scientific.textContent).not.toContain('E+00E+00')
   })
 
