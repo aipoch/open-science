@@ -236,8 +236,9 @@ export const createPreviewFileItemFromArtifact = (
     managedFileId: artifact.artifactId,
     versionNumber: artifact.versionNumber
   })
-  // A message image represents this result, not the mutable head of the Artifact.
-  if (item.format === 'image' && artifact.versionId) item.selectedVersionId = artifact.versionId
+  // A message artifact card represents this exact result, not the mutable head of the Artifact.
+  // Keep every managed format pinned so previews and downloads use the version the user clicked.
+  if (artifact.versionId) item.selectedVersionId = artifact.versionId
   return item
 }
 

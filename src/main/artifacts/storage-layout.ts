@@ -9,7 +9,8 @@ const SAFE_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 // JavaScript has no native toCaseFold. These additional folds cover sharp-s and final sigma.
 const normalizeArtifactFilename = (filename: string): string =>
   filename
-    .normalize('NFC')
+    .normalize('NFKC')
+    .trim()
     .toLocaleLowerCase('und')
     .replace(/\u00df/gu, 'ss')
     .replace(/\u03c2/gu, '\u03c3')

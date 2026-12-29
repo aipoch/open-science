@@ -174,10 +174,39 @@ const readVersionAllocation = async (
       })
     : undefined
   // Cross-session outputs belong to the task session. The input edge records their origin.
+  const exactFilenameLineage =
+    source?.sessionId === sessionId
+      ? undefined
+      : await transaction.artifactLineage.findUnique({
+          where: {
+            projectId_sessionId_normalizedFilename: {
+              projectId,
+              sessionId,
+              normalizedFilename
+            }
+          },
+          select: { id: true, filename: true, normalizedFilename: true }
+        })
+  const equivalentFilenameLineages =
+    source?.sessionId === sessionId || exactFilenameLineage
+      ? []
+      : await transaction.artifactLineage.findMany({
+          where: { projectId, sessionId },
+          select: { id: true, filename: true, normalizedFilename: true }
+        })
+  const equivalentFilenameMatches = equivalentFilenameLineages.filter(
+    (lineage) => normalizeArtifactFilename(lineage.filename) === normalizedFilename
+  )
+  if (!exactFilenameLineage && equivalentFilenameMatches.length > 1) {
+    throw new Error(`Artifact filename matches multiple lineages: ${normalizedFilename}`)
+  }
+  const filenameLineage = exactFilenameLineage ?? equivalentFilenameMatches[0]
   const target =
     source?.sessionId === sessionId
       ? Prisma.sql`a.id = ${sourceId}`
-      : Prisma.sql`a.normalizedFilename = ${normalizedFilename}`
+      : filenameLineage
+        ? Prisma.sql`a.id = ${filenameLineage.id}`
+        : Prisma.sql`a.normalizedFilename = ${normalizedFilename}`
   // A null SUM means no counted versions, even though a zero SUM can
   // include empty files. Only the former can skip the same-run search.
   const base =
