@@ -1309,6 +1309,10 @@ class AcpPermissionBroker {
       result.outcome.outcome === 'selected' ? result.outcome.optionId : undefined
     )
     const abort = (): void => {
+      const responding = this.respondingRequests.get(requestId)
+      if (responding && !responding.settled) {
+        this.settlePending(responding, { outcome: { outcome: 'cancelled' } }, 'cancelled')
+      }
       void this.respond({ requestId, cancelled: true }).catch(() => undefined)
     }
     input.signal?.addEventListener('abort', abort, { once: true })

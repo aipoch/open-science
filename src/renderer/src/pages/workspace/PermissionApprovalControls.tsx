@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { dialogTitleClassName } from '@/components/ui/dialog-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { isSensitiveLocalPath } from '../../../../shared/local-fs'
 import type { AcpPermissionRequest } from '../../../../shared/acp-permission-contract'
 import type { NotebookSessionRequest } from '../../../../shared/notebook'
 import { isEnvEnabled } from '../../../../shared/notebook-runtime'
@@ -46,6 +47,7 @@ import {
   describePermissionRequest,
   getLiteratureLibraryRequestAction,
   getNotebookNetworkApproval,
+  getNotebookFolderApproval,
   isArtifactWriteRequest,
   isLiteratureReadRequest,
   isMcpPermissionRequest,
@@ -243,7 +245,8 @@ const resolveNotebookToolName = (request: AcpPermissionRequest): string | undefi
 
 // Derives displayable code and language from the tool's raw input.
 const extractPermissionCode = (request: AcpPermissionRequest): PermissionCode | undefined => {
-  if (isNotebookNetworkApprovalRequest(request)) return undefined
+  if (isNotebookNetworkApprovalRequest(request) || getNotebookFolderApproval(request))
+    return undefined
   const raw = request.rawInput
   const rawInput =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -694,7 +697,7 @@ const PermissionHeaderBadges = ({
   lookup: NotebookSessionRequest | undefined
   runtime?: NotebookRuntime
   categoryLabel: string
-  scopeDescription: string
+  scopeDescription?: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const kernelKind = runtime === 'python' ? 'python' : runtime === 'r' ? 'r' : undefined
@@ -710,21 +713,23 @@ const PermissionHeaderBadges = ({
           {envName}
         </Badge>
       ) : null}
-      <TooltipProvider delayDuration={200}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t('Permission information')}
-              data-testid="permission-tool-info"
-              className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Info className="size-3.5" aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{scopeDescription}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      {scopeDescription ? (
+        <TooltipProvider delayDuration={200}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t('Permission information')}
+                data-testid="permission-tool-info"
+                className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <Info className="size-3.5" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{scopeDescription}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : null}
     </span>
   )
 }
@@ -739,6 +744,7 @@ const PermissionApprovalCard = ({
   onSubmitted
 }: PermissionApprovalCardProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const folderApproval = getNotebookFolderApproval(request)
   const networkRuntime = getNotebookNetworkApproval(request)?.runtime
   const [scope, setScope] = useState<PermissionScope>('session')
   const [scopeOpen, setScopeOpen] = useState(false)
@@ -1136,7 +1142,7 @@ const PermissionApprovalCard = ({
                 lookup={notebookLookup}
                 runtime={presentation.notebookRuntime}
                 categoryLabel={presentation.categoryLabel}
-                scopeDescription={scopeDescription}
+                scopeDescription={folderApproval ? undefined : scopeDescription}
               />
             )}
           </>
@@ -1236,6 +1242,40 @@ const PermissionApprovalCard = ({
         </div>
       ) : literatureSummary ? (
         <WorkspaceLiteratureToolCard summary={literatureSummary} isApproval />
+      ) : folderApproval ? (
+        <div data-testid="folder-access-permission-card" className="min-w-0 space-y-3 text-sm">
+          <p className="text-muted-foreground">{presentation.description}</p>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
+            <dt className="text-muted-foreground">{t('Access level')}</dt>
+            <dd className="font-medium text-foreground">{t('Read & write')}</dd>
+            <dt className="text-muted-foreground">{t('Folder path')}</dt>
+            <dd className="select-text break-all font-mono text-xs text-foreground">
+              {folderApproval.path}
+            </dd>
+          </dl>
+          {folderApproval.createDirectory ? (
+            <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <p>{t('This folder does not exist and will be created.')}</p>
+            </div>
+          ) : null}
+          {isSensitiveLocalPath(folderApproval.path, window.api?.platform ?? '') ? (
+            <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <p>
+                {t(
+                  'This folder may contain credentials or secrets. Open it only if you trust its contents.'
+                )}
+              </p>
+            </div>
+          ) : null}
+          <PermissionCodeSection
+            key={requestId}
+            title={t('Run command')}
+            code={folderApproval.command}
+            language={folderApproval.language}
+          />
+        </div>
       ) : isNotebookNetworkApprovalRequest(request) ? (
         <NotebookNetworkApprovalDetail request={request} />
       ) : isSpecialistSwitchRequest(request) ? (
@@ -1289,6 +1329,7 @@ const PermissionApprovalCard = ({
               data-testid="allow-primary"
               className={cn(
                 'inline-flex h-8 select-none items-center justify-center gap-1 whitespace-nowrap border-0 px-3 text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50',
+                folderApproval && 'h-auto min-h-8 max-w-full whitespace-normal py-1 text-center',
                 isDeleteRequest
                   ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
                   : 'bg-primary text-primary-foreground hover:bg-primary/90'
@@ -1299,7 +1340,9 @@ const PermissionApprovalCard = ({
                 respondOnce(allowOptionId)
               }}
             >
-              {isFixedOnce ? (
+              {folderApproval ? (
+                <span className="font-semibold">{t('Grant and retry')}</span>
+              ) : isFixedOnce ? (
                 <span className="font-semibold">{t('Allow')}</span>
               ) : isDeleteRequest ? (
                 <span className="font-semibold">{t('Delete')}</span>

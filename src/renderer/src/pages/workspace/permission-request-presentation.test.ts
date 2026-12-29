@@ -1,7 +1,10 @@
 import type { AcpPermissionRequest } from '../../../../shared/acp'
 import { describe, expect, it } from 'vitest'
 
-import { describePermissionRequest } from './permission-request-presentation'
+import {
+  describePermissionRequest,
+  getNotebookFolderApproval
+} from './permission-request-presentation'
 
 const request = (overrides: Partial<AcpPermissionRequest>): AcpPermissionRequest => ({
   requestId: 'request-1',
@@ -430,5 +433,41 @@ describe('describePermissionRequest', () => {
 
   it.each(['edit', 'delete', 'move'] as const)('classifies %s as a file change', (toolKind) => {
     expect(describePermissionRequest(request({ toolKind })).categoryLabel).toBe('File change')
+  })
+
+  it('uses the Notebook folder approval card only for app-owned requests and preserves powershell language', () => {
+    const rawInput = {
+      notebookFolderApproval: {
+        path: String.raw`C:\Users\fixture\.config\fixture-cli`,
+        command: 'Get-Content ./token.txt',
+        access: 'rw',
+        createDirectory: false,
+        language: 'powershell'
+      }
+    }
+    const approvedRequest = request({
+      appOwned: true,
+      providerToolName: 'Open-Science',
+      rawInput
+    })
+    expect(describePermissionRequest(approvedRequest)).toMatchObject({
+      actionTitle: 'Folder access required',
+      categoryLabel: 'Files',
+      hideToolIdentity: true,
+      notebookRuntime: 'bash'
+    })
+    expect(getNotebookFolderApproval(approvedRequest)).toEqual({
+      path: String.raw`C:\Users\fixture\.config\fixture-cli`,
+      command: 'Get-Content ./token.txt',
+      createDirectory: false,
+      language: 'powershell'
+    })
+    expect(
+      getNotebookFolderApproval(request({ appOwned: 'yes' as never, rawInput }))
+    ).toBeUndefined()
+    expect(describePermissionRequest(request({ rawInput }))).toHaveProperty(
+      'actionTitle',
+      'Allow tool access?'
+    )
   })
 })

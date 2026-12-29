@@ -1589,6 +1589,47 @@ describe('ACP permission broker', () => {
     expect(broker.getPendingRequests()).toEqual([])
   })
 
+  it('settles an in-flight requestAppPermission respond call as cancelled when signal aborts during beforeRespond', async () => {
+    const emitted: EmittedPermissionRequest[] = []
+    const broker = new AcpPermissionBroker((request) => emitted.push(request))
+    const controller = new AbortController()
+    const inBeforeRespond = Promise.withResolvers<void>()
+    const finishBeforeRespond = Promise.withResolvers<void>()
+
+    const resultPromise = broker.requestAppPermission({
+      sessionId: 'session-folder',
+      title: 'Folder access required',
+      rawInput: {
+        notebookFolderApproval: {
+          path: '/fixture/external',
+          createDirectory: false,
+          access: 'rw',
+          command: 'fixture-cli login'
+        }
+      },
+      options: [
+        { optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once', scope: 'once' }
+      ],
+      signal: controller.signal,
+      beforeRespond: async () => {
+        inBeforeRespond.resolve()
+        await finishBeforeRespond.promise
+      }
+    })
+
+    const respondPromise = broker.respond({
+      requestId: emitted[0].requestId,
+      optionId: 'grant-and-retry'
+    })
+    await inBeforeRespond.promise
+    controller.abort(new Error('stopped'))
+    finishBeforeRespond.resolve()
+
+    await expect(resultPromise).resolves.toBeUndefined()
+    await expect(respondPromise).resolves.toBe(true)
+    expect(broker.getPendingRequests()).toEqual([])
+  })
+
   it('re-evaluates pending tool requests after a live profile change without approving app actions', async () => {
     const emitted: EmittedPermissionRequest[] = []
     const broker = new AcpPermissionBroker((request) => emitted.push(request))

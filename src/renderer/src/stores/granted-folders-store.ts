@@ -37,7 +37,8 @@ type GrantedFoldersStore = GrantedFoldersStoreData & {
   grant: (
     path: string,
     access: GrantedLocalRootAccess,
-    expected?: FolderGrantSnapshot | null
+    expected?: FolderGrantSnapshot | null,
+    createDirectory?: boolean
   ) => Promise<GrantedLocalRoot[]>
   setAccess: (
     id: string,
@@ -158,13 +159,14 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
       }
     },
 
-    grant: (path, access, expected) =>
+    grant: (path, access, expected, createDirectory) =>
       mutate(
         () =>
           window.api.localFs.grantRoot({
             path,
             access,
-            expected: expected ? snapshot(expected) : expected
+            ...(expected !== undefined ? { expected: expected ? snapshot(expected) : null } : {}),
+            ...(createDirectory ? { createDirectory: true } : {})
           }),
         path,
         expected,

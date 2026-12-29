@@ -315,6 +315,45 @@ describe('Notebook filesystem policy', () => {
     expect(result).toContain('request_network_access cannot grant filesystem access')
   })
 
+  it.each(['/external/token', String.raw`C:\external folder\token`])(
+    'pairs a structured permission error with the exact path field %s',
+    (path) => {
+      const log = new ViolationLog()
+      const output = JSON.stringify({ error: 'permission denied', cwd: '/workspace', path })
+      expect(log.attach('split', '', undefined, output)).toContain(
+        `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+      )
+      const pretty = JSON.stringify(
+        { error: 'permission denied', cwd: '/workspace', path },
+        null,
+        2
+      )
+      expect(log.attach('pretty', 'CLI warning', undefined, pretty)).toContain(
+        `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+      )
+      const conflict = JSON.stringify({ path, message: "permission denied, open '/other'" })
+      expect(log.attach('ambiguous', conflict)).toContain(
+        'OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED Filesystem'
+      )
+      expect(
+        log.attach(
+          'relative',
+          '',
+          undefined,
+          JSON.stringify({ error: 'permission denied', path: 'token' })
+        )
+      ).toBe('')
+    }
+  )
+
+  it('retains the quoted target in a PowerShell access denial', () => {
+    const path = String.raw`C:\External Folder\token.txt`
+    const stderr = `Set-Content: Access to the path '${path}' is denied.`
+    expect(new ViolationLog().attach('pwsh', stderr)).toContain(
+      `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} Filesystem`
+    )
+  })
+
   it('identifies JSON-escaped filesystem errors redirected to stdout without rewriting output', () => {
     const log = new ViolationLog()
     const path = String.raw`C:\Users\fixture\.config\sample-tool\access-token.txt`
@@ -328,7 +367,8 @@ describe('Notebook filesystem policy', () => {
     )}\n`
     const result = log.attach('redirected', '', undefined, stdout)
     expect(result).toContain(`OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path} `)
-    expect(result).toContain('grant that specific folder and access mode in the Files view')
+    expect(result).toContain('Folder access is handled by the app.')
+    expect(result).toContain('Do not redirect HOME or store credentials in the workspace')
     expect(result).not.toContain('"ok"')
     expect(
       log.attach('ordinary-json', '', undefined, '{"message":"socket: Operation not permitted"}')
@@ -611,5 +651,24 @@ describe('Notebook filesystem policy', () => {
     expect(log.attach('command', 'curl: (22) The requested URL returned error: 403')).toContain(
       'OPEN_SCIENCE_NETWORK_DOMAIN_BLOCKED'
     )
+  })
+
+  it('emits ambiguous multi-path denials without guessing one path and decodes unicode JSON escapes', () => {
+    const log = new ViolationLog()
+    log.record('command', 'deny file-write-data /fixture/a')
+    const multi = log.attach(
+      'command',
+      "EACCES: permission denied, rename '/fixture/a' -> '/fixture/b'"
+    )
+    expect(multi).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED Filesystem access failed')
+    expect(multi).not.toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /fixture/a')
+    expect(multi).toContain('native permissions, read-only mounts, or the sandbox')
+
+    const logUnicode = new ViolationLog()
+    const encoded = JSON.stringify({
+      message: "can't access: EACCES: permission denied, \\u006fpen '/fixture/secret/token.json'"
+    }).replace('\\\\u006f', '\\u006f')
+    const attached = logUnicode.attach('command', '', undefined, encoded)
+    expect(attached).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /fixture/secret/token.json')
   })
 })

@@ -269,6 +269,22 @@ describe('NotebookNetworkSandboxOwner', () => {
         scope: 'tree'
       })
     )
+
+    const controller = new AbortController()
+    backend.preflightGrantedRoot.mockClear()
+    await owner.preflightGrantedRoot('C:\\data', 'rw', 'C:\\data', {
+      signal: controller.signal,
+      scope: 'target'
+    })
+    expect(backend.preflightGrantedRoot).toHaveBeenCalledExactlyOnceWith(
+      'C:\\data',
+      'rw',
+      'C:\\data',
+      expect.objectContaining({
+        signal: controller.signal,
+        scope: 'target'
+      })
+    )
     await owner.dispose()
   })
 
@@ -2056,6 +2072,60 @@ describe('NotebookNetworkSandboxOwner', () => {
       }
     }
   )
+
+  it('keeps managed workspaces writable while excluding grants inside restricted config', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-authority-ro-')))
+    fixtureDirectories.push(root)
+    const configRoot = join(root, 'config')
+    const authorityChild = join(configRoot, 'secrets')
+    const workspace = join(configRoot, 'workspace')
+    await mkdir(workspace, { recursive: true })
+    const external = join(root, 'external')
+    await mkdir(authorityChild, { recursive: true })
+    await mkdir(external, { recursive: true })
+    const owner = new NotebookNetworkSandboxOwner({
+      configRoot,
+      resourceRoot: root,
+      temporaryRoot: join(root, 'tmp'),
+      platform: 'linux',
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      getFolderRestrictionEnabled: async () => true,
+      getGrantedLocalRoots: async () => [
+        { id: 'auth-child', name: 'secrets', path: authorityChild, access: 'rw' },
+        { id: 'external', name: 'external', path: external, access: 'ro' }
+      ],
+      persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      requestDecision: async () => 'deny'
+    })
+    try {
+      const wrapped = await owner.wrap({
+        executable: process.execPath,
+        args: [],
+        env: {},
+        cwd: root,
+        commandText: 'echo test',
+        sessionId: 'auth-session',
+        projectId: 'auth-project',
+        runtime: 'bash',
+        filesystem: {
+          readOnlyRoots: [],
+          readWriteRoots: [workspace, configRoot, root],
+          deniedReadRoots: [],
+          deniedWriteRoots: []
+        }
+      })
+      const filesystem = backend.wrap.mock.calls.at(-1)![0].filesystem
+      expect(filesystem.readOnlyRoots).toContain(external)
+      expect(filesystem.readOnlyRoots).not.toContain(authorityChild)
+      expect(filesystem.readWriteRoots).toContain(workspace)
+      expect(filesystem.readWriteRoots).not.toContain(authorityChild)
+      expect(filesystem.readWriteRoots).not.toContain(configRoot)
+      expect(filesystem.readWriteRoots).not.toContain(root)
+      await wrapped.cleanup('exit', { processesTerminated: true })
+    } finally {
+      await owner.dispose()
+    }
+  })
 
   it.each([true, false])(
     'parks a Shell network request, deduplicates it, and releases only a live connection (%s)',

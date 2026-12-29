@@ -35,6 +35,8 @@ export const NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT = 256
 export const NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000 + 15_000
 export const NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS = 300_000
 
+export type NotebookShellCommandLanguage = 'bash' | 'powershell'
+
 export type ShellRuntimeBinding =
   | Readonly<{
       kind: 'powershell'
@@ -472,6 +474,11 @@ export type NotebookRunRecord = {
   // Exact shell capability captured before a shell Run. Optional keeps legacy run.json
   // documents readable without inventing a backend that was never recorded.
   shellRuntime?: ShellRuntimeBinding
+  // Host classification for display-only diagnostics. Never infer grant authority from its absence.
+  managedFolderAccess?: true
+  // Host-owned folder recovery outcome. This is trusted metadata and must not be inferred from
+  // command output, which a shell can spoof.
+  folderAccessResolution?: 'approved' | 'denied' | 'review-required'
   cellId: string
   source: NotebookRunSource
   inputKind?: NotebookRunInputKind

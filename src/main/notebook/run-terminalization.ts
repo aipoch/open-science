@@ -41,6 +41,8 @@ type NotebookRunTerminalResult = {
   outputs: NotebookOutput[]
   truncated?: boolean
   exitCode?: number | null
+  managedFolderAccess?: true
+  folderAccessResolution?: NotebookRunRecord['folderAccessResolution']
   runtimeStatus?: NotebookRunRecord['shellRuntimeStatus']
   errorCode?: NotebookRunRecord['shellErrorCode']
   shellCommandState?: NotebookRunRecord['shellCommandState']
@@ -511,6 +513,10 @@ class NotebookRunTerminalizationOwner {
       inputFiles: inputsWithConfirmedAccess(runningRun, limitedResult, inherited),
       ...(limitedResult.truncated ? { truncated: true } : {}),
       ...(limitedResult.exitCode !== undefined ? { exitCode: limitedResult.exitCode } : {}),
+      ...(limitedResult.managedFolderAccess ? { managedFolderAccess: true } : {}),
+      ...(limitedResult.folderAccessResolution
+        ? { folderAccessResolution: limitedResult.folderAccessResolution }
+        : {}),
       ...(limitedResult.runtimeStatus ? { shellRuntimeStatus: limitedResult.runtimeStatus } : {}),
       ...(limitedResult.errorCode ? { shellErrorCode: limitedResult.errorCode } : {}),
       ...(limitedResult.shellCommandState

@@ -80,6 +80,8 @@ export type GrantLocalRootRequest = {
   path: string
   access: GrantedLocalRootAccess
   expected?: FolderGrantSnapshot | null
+  // Explicit user confirmation to create this directory, never inferred from a diagnostic.
+  createDirectory?: boolean
 }
 export type SetGrantedLocalRootAccessRequest = {
   id: string
@@ -93,9 +95,71 @@ export type RemoveGrantedLocalRootRequest = { id: string; expected?: FolderGrant
 export const LOCAL_DIR_ENTRY_CAP = 5000
 
 const isWindowsDrivePath = (path: string): boolean => /^[A-Za-z]:[\\/]/.test(path)
-const isWindowsUncPath = (path: string): boolean => /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(path)
+const isWindowsUncPath = (path: string): boolean =>
+  /^[\\/]{2}(?![?.](?:[\\/]|$))[^\\/]+[\\/][^\\/]+/.test(path)
 const isWindowsLocalPath = (path: string, platform: string): boolean =>
   platform === 'win32' && (isWindowsDrivePath(path) || isWindowsUncPath(path))
+
+// Decodes Python OSError repr()-escaped Windows drive/UNC prefixes while preserving ordinary UNC paths.
+export const decodeWindowsPythonDiagnosticPath = (path: string, platform: string): string =>
+  platform === 'win32' && /^(?:[A-Za-z]:\\\\|\\{4})/.test(path)
+    ? path.replaceAll('\\\\', '\\')
+    : path
+
+// Python includes the repr spelling in tracebacks even when the sandbox reports a native path.
+export const escapedWindowsPythonDiagnosticPath = (
+  path: string,
+  platform: string
+): string | undefined =>
+  isWindowsLocalPath(path, platform) ? path.replaceAll('\\', '\\\\') : undefined
+
+// Recognize literal cmdlet arguments only. Never evaluate substitutions, infer
+// a file from its extension, or treat the value being written as the target.
+export const windowsShellPathTargetKind = (
+  path: string,
+  command: string,
+  language?: string
+): 'file' | 'directory' | undefined => {
+  if (language !== 'powershell') return undefined
+  const kinds = new Set<'file' | 'directory'>()
+  let args: string[] = []
+  const inspect = (): void => {
+    const cmdlet = args[0]?.toLowerCase()
+    if (!['set-content', 'add-content', 'out-file', 'new-item', 'remove-item'].includes(cmdlet))
+      return
+    const option = args.findIndex((arg) => /^-(?:literalpath|filepath|path)$/i.test(arg))
+    const target = args[option < 0 ? 1 : option + 1]
+    if (target !== path) return
+    if (cmdlet === 'new-item') {
+      const type = args.findIndex((arg) => /^-(?:itemtype|type)$/i.test(arg))
+      if (type < 0) return
+      const kind = args[type + 1]?.toLowerCase()
+      if (kind === 'directory' || kind === 'file') kinds.add(kind)
+    } else {
+      // Removing an item also needs access to its parent, never creation of the item.
+      kinds.add('file')
+    }
+  }
+  const tokens = /'((?:''|[^'])*)'|"([^"]*)"|[;|\r\n]|[^\s;|'"\r\n]+/gy
+  for (let index = 0; index < command.length;) {
+    if (/[ \t]/.test(command[index])) {
+      index++
+      continue
+    }
+    tokens.lastIndex = index
+    const match = tokens.exec(command)
+    if (!match) return undefined
+    index = tokens.lastIndex
+    if (/^[;|\r\n]$/.test(match[0])) {
+      inspect()
+      args = []
+    } else {
+      args.push(match[1]?.replaceAll("''", "'") ?? match[2] ?? match[0])
+    }
+  }
+  inspect()
+  return kinds.size === 1 ? [...kinds][0] : undefined
+}
 
 // Validates a local path before touching the filesystem. Returns an error kind or undefined.
 // The security model is "Home start, full-disk navigable": we do NOT restrict to a root, but we
@@ -224,7 +288,11 @@ export const validateGrantCandidate = (
 
 const localPathRoot = (path: string, platform: string): string => {
   if (isWindowsDrivePath(path)) return path.slice(0, 3)
-  return (platform === 'win32' ? path.match(/^[\\/]{2}[^\\/]+[\\/][^\\/]+/)?.[0] : undefined) ?? '/'
+  return (
+    (platform === 'win32'
+      ? path.match(/^[\\/]{2}(?![?.](?:[\\/]|$))[^\\/]+[\\/][^\\/]+/)?.[0]
+      : undefined) ?? '/'
+  )
 }
 
 // Canonicalizes only lexical dot segments. The main process still resolves symlinks with realpath;
@@ -244,13 +312,15 @@ const normalizeLocalPathSegments = (path: string, platform: string): string => {
     return `/${segments.join('/')}`
   }
 
-  const normalized = path.replace(/\//g, '\\')
-  const drive = normalized.match(/^[A-Za-z]:\\/)
-  const unc = normalized.match(/^\\\\[^\\]+\\[^\\]+/)
-  const root = drive?.[0] ?? unc?.[0]
+  const rawUnc = path.match(/^[\\/]{2}(?![?.](?:[\\/]|$))[^\\/]+[\\/][^\\/]+/)?.[0]
+  const rawDrive = path.match(/^[A-Za-z]:[\\/]/)?.[0]
+  const root = rawUnc ?? rawDrive
   if (!root) return path
+  const separator = rawUnc?.startsWith('//') ? '/' : '\\'
+  const normalizedRoot = rawDrive ? `${rawDrive.slice(0, 2)}\\` : root
+  const normalized = path.slice(root.length).replace(/\//g, '\\')
   const segments: string[] = []
-  for (const segment of normalized.slice(root.length).split('\\')) {
+  for (const segment of normalized.split('\\')) {
     if (!segment || segment === '.') continue
     if (segment === '..') {
       segments.pop()
@@ -258,20 +328,38 @@ const normalizeLocalPathSegments = (path: string, platform: string): string => {
     }
     segments.push(segment)
   }
-  return `${root}${segments.length > 0 ? `${root.endsWith('\\') ? '' : '\\'}${segments.join('\\')}` : ''}`
+  return `${normalizedRoot}${segments.length > 0 ? `${normalizedRoot.endsWith(separator) ? '' : separator}${segments.join(separator)}` : ''}`
 }
 
 const withoutTrailingSeparators = (path: string, platform: string): string => {
   const root = localPathRoot(path, platform)
   if (path.length <= root.length) return root
-  return path.replace(isWindowsLocalPath(path, platform) ? /[\\/]+$/ : /\/+$/, '')
+  const stripped = path.replace(isWindowsLocalPath(path, platform) ? /[\\/]+$/ : /\/+$/, '')
+  return stripped.length < root.length ? root : stripped
 }
 
 export const sameLocalDirectory = (a: string, b: string, platform: string): boolean => {
-  const left = withoutTrailingSeparators(a, platform)
-  const right = withoutTrailingSeparators(b, platform)
+  const normA =
+    validateLocalPath(a, platform) === undefined ? normalizeLocalPathSegments(a, platform) : a
+  const normB =
+    validateLocalPath(b, platform) === undefined ? normalizeLocalPathSegments(b, platform) : b
+  const left = withoutTrailingSeparators(normA, platform)
+  const right = withoutTrailingSeparators(normB, platform)
   if (!isWindowsLocalPath(left, platform)) return left === right
   return left.replace(/\//g, '\\').toLowerCase() === right.replace(/\//g, '\\').toLowerCase()
+}
+
+export const isSameOrInsideLocalDirectory = (
+  candidate: string,
+  root: string,
+  platform: string
+): boolean => {
+  // Canonical paths may differ only by case on case-sensitive macOS volumes.
+  const normalize = (value: string): string =>
+    validateLocalPath(value, platform) === undefined
+      ? normalizeLocalPathSegments(value, platform)
+      : value
+  return localDirectoryContains(normalize(root), normalize(candidate), platform)
 }
 
 const directoryPrefix = (value: string, platform: string): string => {
@@ -300,8 +388,12 @@ export const effectiveLocalRoot = (
 }
 
 export const parentLocalPath = (path: string, platform: string): string => {
-  const root = localPathRoot(path, platform)
-  const normalized = withoutTrailingSeparators(path, platform)
+  const base =
+    validateLocalPath(path, platform) === undefined
+      ? normalizeLocalPathSegments(path, platform)
+      : path
+  const root = localPathRoot(base, platform)
+  const normalized = withoutTrailingSeparators(base, platform)
   if (sameLocalDirectory(normalized, root, platform)) return root
   const separator = isWindowsLocalPath(normalized, platform)
     ? Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))

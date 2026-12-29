@@ -100,6 +100,7 @@ async function setup(): Promise<{
       notebookService: {
         setMcpRpcConnectionResolver: setResolver,
         setExecutionApproval: setApproval,
+        setFolderAccessApproval: vi.fn(),
         setRuntimeBindingApproval: vi.fn()
       },
       notebookLocalRpc: {},

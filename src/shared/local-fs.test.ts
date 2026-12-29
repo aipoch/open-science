@@ -5,6 +5,7 @@ import {
   describeLocalListingError,
   effectiveLocalRoot,
   isLocalPathRoot,
+  isSameOrInsideLocalDirectory,
   isSensitiveLocalPath,
   localDriveRootFor,
   parentLocalPath,
@@ -204,6 +205,31 @@ describe('local path navigation', () => {
     expect(sameLocalDirectory('C:/Users/Roxi', 'c:\\users\\roxi', 'win32')).toBe(true)
     expect(sameLocalDirectory('//server/share', '\\\\SERVER\\share\\', 'win32')).toBe(true)
     expect(sameLocalDirectory('C:\\Users', 'D:\\Users', 'win32')).toBe(false)
+    expect(sameLocalDirectory('/Users/roxi/./sub/..', '/Users/roxi', 'linux')).toBe(true)
+    expect(sameLocalDirectory(String.raw`C:\Users\Roxi\.\sub\..`, 'C:\\Users\\Roxi', 'win32')).toBe(
+      true
+    )
+    expect(parentLocalPath('/Users/roxi/./Documents/../Notes', 'linux')).toBe('/Users/roxi')
+    expect(parentLocalPath('///', 'linux')).toBe('/')
+  })
+
+  it('excludes Windows device prefixes from UNC share parsing', () => {
+    expect(validateLocalPath('\\\\?\\C:\\Users\\roxi', 'win32')).toBe('not_absolute')
+    expect(validateLocalPath('\\\\.\\pipe\\test', 'win32')).toBe('not_absolute')
+    expect(
+      localDriveRootFor('\\\\?\\C:\\Users\\roxi', [{ path: 'C:\\', label: 'C:' }], 'win32')
+    ).not.toBe('\\\\?\\C:')
+  })
+
+  it('checks directory containment with boundary and platform case semantics', () => {
+    expect(isSameOrInsideLocalDirectory('/Users/roxi/docs', '/Users/roxi', 'linux')).toBe(true)
+    expect(isSameOrInsideLocalDirectory('/Users/roxi2', '/Users/roxi', 'linux')).toBe(false)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi/Docs', '/Users/roxi', 'darwin')).toBe(false)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi/Docs', '/Users/Roxi', 'darwin')).toBe(true)
+    expect(isSameOrInsideLocalDirectory('/Users/Roxi', '/Users/roxi', 'darwin')).toBe(false)
+    expect(
+      isSameOrInsideLocalDirectory('C:/Users/Roxi/Docs/', String.raw`c:\users\roxi`, 'win32')
+    ).toBe(true)
   })
 })
 

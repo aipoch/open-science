@@ -4,7 +4,7 @@ import type { GrantedLocalRoot as PrismaGrantedLocalRoot, PrismaClient } from '@
 
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../shared/local-fs'
 
-type GrantedLocalRootClient = Pick<PrismaClient, 'grantedLocalRoot'>
+type GrantedLocalRootClient = Pick<PrismaClient, 'grantedLocalRoot' | '$transaction'>
 
 // Resolves the Prisma client on demand so a failed schema-ensure initialization is not held
 // forever (see projects/repository.ts).
@@ -133,13 +133,31 @@ class GrantedLocalRootsRepository {
     }
   }
 
-  // Inserts a new grant, or updates the access of the existing row with the same resolved path
-  // (grant de-dupe: re-granting keeps the original id). Returns the stored row.
-  async upsertByPath(root: GrantedLocalRoot): Promise<GrantedLocalRoot> {
+  private async writeGrant<T>(
+    signal: AbortSignal | undefined,
+    operation: (table: GrantedLocalRootClient['grantedLocalRoot']) => Promise<T>
+  ): Promise<T> {
     await this.migrateLegacy()
     const client = await this.getClient()
-    const row = await this.write(() =>
-      client.grantedLocalRoot.upsert({
+    return this.write(async () => {
+      if (!signal) return operation(client.grantedLocalRoot)
+      signal.throwIfAborted()
+      return client.$transaction(async (tx) => {
+        signal.throwIfAborted()
+        const result = await operation(tx.grantedLocalRoot)
+        // Throw before returning control to Prisma for commit. This rolls back
+        // both insertions and upgrades cancelled while SQLite was writing.
+        signal.throwIfAborted()
+        return result
+      })
+    })
+  }
+
+  // Inserts a new grant, or updates the access of the existing row with the same resolved path
+  // (grant de-dupe: re-granting keeps the original id). Returns the stored row.
+  async upsertByPath(root: GrantedLocalRoot, signal?: AbortSignal): Promise<GrantedLocalRoot> {
+    const row = await this.writeGrant(signal, (table) =>
+      table.upsert({
         where: { path: root.path },
         create: { id: root.id, path: root.path, name: root.name, access: root.access },
         update: { access: root.access, name: root.name }
@@ -151,11 +169,8 @@ class GrantedLocalRootsRepository {
 
   // Changes the access level of one granted root. Callers verify the id exists first (the service
   // throws a readable error for unknown ids).
-  async setAccess(id: string, access: GrantedLocalRootAccess): Promise<void> {
-    await this.migrateLegacy()
-    const client = await this.getClient()
-
-    await this.write(() => client.grantedLocalRoot.update({ where: { id }, data: { access } }))
+  async setAccess(id: string, access: GrantedLocalRootAccess, signal?: AbortSignal): Promise<void> {
+    await this.writeGrant(signal, (table) => table.update({ where: { id }, data: { access } }))
   }
 
   // Revokes one granted root. deleteMany keeps a repeated remove of the same id a no-op.

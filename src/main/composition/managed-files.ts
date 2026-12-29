@@ -160,10 +160,11 @@ export function composeManagedFiles({
   const localFsService = new LocalFsService(
     grantedRootsRepository,
     (path) => notebookNetworkSandbox.restrictFolderWrites(path),
-    (path, access, requestedPath) =>
-      notebookNetworkSandbox.preflightGrantedRoot(path, access, requestedPath),
+    (path, access, requestedPath, options) =>
+      notebookNetworkSandbox.preflightGrantedRoot(path, access, requestedPath, options),
     (path) => notebookNetworkSandbox.writeRestriction(path),
-    (roots) => notebookNetworkSandbox.describeFolderAccess(roots)
+    (roots) => notebookNetworkSandbox.describeFolderAccess(roots),
+    () => ({ configRoot: resolveConfigRoot(), dataRoot: resolveDataRoot() })
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (

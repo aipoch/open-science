@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import {
+  createInitialGrantedFoldersState,
+  useGrantedFoldersStore
+} from '../../stores/granted-folders-store'
 import { join } from 'node:path'
 import { act, type JSX } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -24,6 +28,8 @@ import {
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import {
   SESSION_SIZE_LIMIT_ERROR_CODE,
   type PersistedChatSession,
@@ -233,6 +239,8 @@ describe('workspace Agent Runtime hook contract', () => {
   })
 
   afterEach(() => {
+    document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+    document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
     act(() => root.unmount())
     container.remove()
     vi.restoreAllMocks()
@@ -1924,6 +1932,70 @@ describe('workspace Agent Runtime hook contract', () => {
     expect(useSessionStore.getState().sessions[0].permissionProfile).toBe('ask')
   })
 
+  it.each(['approved', 'denied', 'failed'] as const)(
+    'refreshes the shared folder list only after a committed permission response (%s)',
+    async (decision) => {
+      const folder = {
+        id: 'folder',
+        name: 'fixture-cli',
+        path: '/fixture/.config/fixture-cli',
+        access: 'rw' as const
+      }
+      const request: AcpPermissionRequest = {
+        requestId: 'folder-request',
+        sessionId: 'session-1',
+        toolCallId: 'app-approval:folder-request',
+        title: 'Folder access required',
+        appOwned: true,
+        rawInput: {
+          notebookFolderApproval: {
+            path: folder.path,
+            access: 'rw',
+            createDirectory: false,
+            command: 'fixture-cli login'
+          }
+        },
+        options: [
+          {
+            optionId: 'grant-and-retry',
+            name: 'Grant and retry',
+            kind: 'allow_once',
+            scope: 'once'
+          },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+        ]
+      }
+      const listGrantedRoots = vi.fn().mockResolvedValue([folder])
+      window.api = { ...window.api, localFs: { listGrantedRoots } } as unknown as Window['api']
+      useGrantedFoldersStore.setState({ roots: [], loaded: true })
+      const runtime = createRuntime(
+        createSnapshot({ sessionIds: ['session-1'], pendingPermissions: [request] })
+      )
+      const deferred = Promise.withResolvers<AcpStateSnapshot>()
+      runtime.respondToPermission.mockReturnValue(deferred.promise)
+      runtimeMock.current = runtime
+      await render()
+      let response!: Promise<void>
+      act(() => {
+        response = latest.respondToPermission(
+          request.requestId,
+          decision === 'denied' ? 'deny' : 'grant-and-retry'
+        )
+      })
+      expect(listGrantedRoots).not.toHaveBeenCalled()
+      await act(async () => {
+        if (decision === 'failed') deferred.reject(new Error('Grant failed'))
+        else deferred.resolve(createSnapshot({ sessionIds: ['session-1'] }))
+        await response
+      })
+      expect(listGrantedRoots).toHaveBeenCalledTimes(decision === 'approved' ? 1 : 0)
+      expect(useGrantedFoldersStore.getState().roots).toEqual(
+        decision === 'approved' ? [folder] : []
+      )
+      useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
+    }
+  )
+
   it('hides a live permission immediately while its response is pending', async () => {
     const request = {
       requestId: 'permission-live',
@@ -2586,5 +2658,39 @@ describe('workspace Agent Runtime hook contract', () => {
     expect(latest.pendingPermissions).toEqual([])
     await act(async () => latest.respondToPermission(request.requestId, 'allow-once'))
     expect(runtime.respondToPermission).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips granted-folder store refreshes on remote web surfaces', async () => {
+    const refresh = vi.fn(async () => [])
+    useGrantedFoldersStore.setState({ ...createInitialGrantedFoldersState(), refresh })
+    const folderRequest: AcpPermissionRequest = {
+      requestId: 'folder-remote-skip',
+      sessionId: 'session-1',
+      toolCallId: 'app-approval:folder-remote-skip',
+      title: 'Folder access required',
+      appOwned: true,
+      rawInput: {
+        notebookFolderApproval: {
+          path: '/fixture/external',
+          command: 'fixture-cli login',
+          access: 'rw',
+          createDirectory: false
+        }
+      },
+      options: [{ optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once' }]
+    }
+    const runtime = createRuntime(
+      createSnapshot({ sessionIds: ['session-1'], pendingPermissions: [folderRequest] })
+    )
+    runtimeMock.current = runtime
+    window.api = {
+      ...window.api,
+      localFs: {} as Window['api']['localFs']
+    } as never
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'remote')
+    await render()
+    await act(async () => latest.respondToPermission(folderRequest.requestId, 'grant-and-retry'))
+    expect(refresh).not.toHaveBeenCalled()
   })
 })

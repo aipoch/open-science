@@ -2624,6 +2624,130 @@ describe('startWebHttpServer', () => {
     ])
   })
 
+  it('excludes app-owned notebook folder approvals from remote event projections', async () => {
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'local-token',
+      staticRoot: '/unused',
+      rpc: { channels: () => [], invoke: vi.fn() },
+      externalAccess: {
+        authorizeHttp: async () => accessOnlyExternalAccess('remote-principal'),
+        authorizeWebSocket: async () => accessOnlyExternalAccess('remote-principal')
+      },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: '0.0.0',
+        configRoot: '/fake/root',
+        platform: 'test',
+        versions: { electron: '1', chrome: '1', node: '1' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}`
+    const bootstrap = (await (
+      await fetch(`${base}/api/bootstrap`, {
+        headers: { 'x-test-principal': 'remote-principal' }
+      })
+    ).json()) as { eventStream: { streamId: string } }
+    const url = new URL(`${base.replace('http:', 'ws:')}/events`)
+    url.searchParams.set('eventProtocol', String(WEB_EVENT_STREAM_PROTOCOL_VERSION))
+    url.searchParams.set('stream', bootstrap.eventStream.streamId)
+    url.searchParams.set('after', '0')
+    const socket = new WebSocket(url, { headers: { 'x-test-principal': 'remote-principal' } })
+    const frames: Array<Record<string, unknown>> = []
+    socket.on('message', (data) => frames.push(JSON.parse(data.toString())))
+    await new Promise<void>((resolve) => socket.once('open', resolve))
+
+    const folderPermission = {
+      sessionId: 'session-1',
+      requestId: 'folder-1',
+      toolCallId: 'app-approval:folder-1',
+      title: 'Folder access required',
+      appOwned: true as const,
+      rawInput: {
+        notebookFolderApproval: {
+          path: '/fixture/external',
+          command: 'fixture-cli login',
+          access: 'rw' as const,
+          createDirectory: false
+        }
+      },
+      options: [{ optionId: 'grant-and-retry', name: 'Grant and retry', kind: 'allow_once' }]
+    }
+    const regularPermission = {
+      sessionId: 'session-1',
+      requestId: 'tool-1',
+      toolCallId: 'call-1',
+      title: 'Read file',
+      options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]
+    }
+
+    const folderEvent = {
+      id: 'local-only',
+      timestamp: 1,
+      level: 'info' as const,
+      kind: 'permission' as const,
+      permissionRequestId: folderPermission.requestId,
+      sessionId: folderPermission.sessionId,
+      text: folderPermission.title,
+      raw: folderPermission
+    }
+    const regularEvent = {
+      ...folderEvent,
+      id: 'visible',
+      permissionRequestId: regularPermission.requestId,
+      raw: regularPermission
+    }
+    let replay: WebSocket | undefined
+    try {
+      applicationEvents.publish('acp:event', [folderEvent])
+      applicationEvents.publish('acp:event', [folderEvent, regularEvent])
+      applicationEvents.publish('acp:permission-request', folderPermission)
+      applicationEvents.publish('acp:state', {
+        status: 'connected',
+        cwd: '/workspace',
+        sessionIds: ['session-1'],
+        pendingPermissions: [folderPermission, regularPermission],
+        permissionProfiles: {},
+        permissionGrants: {},
+        contextUsageBySession: {},
+        promptInFlight: false,
+        promptInFlightSessionIds: [],
+        events: [folderEvent, regularEvent]
+      })
+      await vi.waitFor(() =>
+        expect(
+          frames.some((frame) => frame.kind === 'event' && frame.channel === 'acp:state')
+        ).toBe(true)
+      )
+      expect(
+        frames.some((frame) => frame.kind === 'event' && frame.channel === 'acp:permission-request')
+      ).toBe(false)
+      const stateFrame = frames.find(
+        (frame) => frame.kind === 'event' && frame.channel === 'acp:state'
+      ) as { payload: { pendingPermissions: unknown[] } }
+      expect(stateFrame.payload.pendingPermissions).toEqual([regularPermission])
+      expect(stateFrame.payload).toMatchObject({ events: [regularEvent] })
+      expect(
+        frames.filter((frame) => frame.channel === 'acp:event').map((frame) => frame.payload)
+      ).toEqual([[regularEvent]])
+      expect(JSON.stringify(frames)).not.toContain('/fixture/external')
+      replay = new WebSocket(url, { headers: { 'x-test-principal': 'remote-principal' } })
+      const replayed: unknown[] = []
+      replay.on('message', (data) => replayed.push(JSON.parse(data.toString())))
+      await vi.waitFor(() =>
+        expect(replayed).toEqual([
+          ...frames.filter((frame) => frame.kind === 'event'),
+          expect.objectContaining({ kind: 'ready', latestSequence: 2 })
+        ])
+      )
+    } finally {
+      replay?.close()
+      socket.close()
+    }
+  })
+
   it('invalidates remote replay floors for one principal or the current authorization generation', async () => {
     const authorizationFor = (request: IncomingMessage): ExternalWebAccessAuthorization =>
       accessOnlyExternalAccess(String(request.headers['x-test-principal']))
