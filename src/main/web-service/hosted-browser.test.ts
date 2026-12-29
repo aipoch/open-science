@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import * as fs from 'node:fs/promises'
+import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
@@ -24,6 +25,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 it('does not start a profile without an installed engine and detects a newly provisioned shell on retry', async () => {
@@ -77,6 +79,29 @@ it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
     }
   }
 )
+
+it('detects Chromium from PATH when it is outside standard browser locations', async () => {
+  const profiles = new HostedProfiles('test')
+  vi.mocked(registry.findExecutable).mockReturnValue({ executablePath: () => undefined })
+  const executable = process.platform === 'win32' ? 'chromium.exe' : 'chromium'
+  const systemPath = join('/custom/bin', executable)
+  vi.stubEnv('PATH', '/custom/bin')
+  vi.spyOn(fs, 'realpath').mockImplementation(async (path) => {
+    if (path !== systemPath) throw Error('missing')
+    return process.execPath
+  })
+  const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+  launch.mockResolvedValueOnce(profile)
+  try {
+    expect(await profiles.context('local')).toBe(profile)
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ executablePath: process.execPath, chromiumSandbox: true })
+    )
+  } finally {
+    await profiles.close()
+  }
+})
 
 it('closes a stale popup tab when its callback finished before the client attached', async () => {
   const service = new HostedBrowsers('test')

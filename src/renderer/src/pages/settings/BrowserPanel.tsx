@@ -76,7 +76,6 @@ type Action = {
   kind: 'clear' | 'cache' | 'cookies' | 'history'
   targets: Target[]
   tabs?: string[][]
-  validated?: boolean
 }
 const targetInput = (target: Target): { app: string } | { site: string } =>
   target.app ? { app: target.id } : { site: target.id }
@@ -220,15 +219,15 @@ function RowAction({
   disabled,
   destructive,
   pressed,
-  withHint = true
+  tooltip = label
 }: {
   label: string
   icon: LucideIcon
-  onClick: () => void
+  onClick?: () => void
   disabled?: boolean
   destructive?: boolean
   pressed?: boolean
-  withHint?: boolean
+  tooltip?: string | false
 }): React.JSX.Element {
   const button = (
     <Button
@@ -246,10 +245,10 @@ function RowAction({
       <Icon />
     </Button>
   )
-  return withHint ? <Hint label={label}>{button}</Hint> : button
+  return tooltip ? <Hint label={tooltip}>{button}</Hint> : button
 }
 
-function ConfirmPopover({
+export function ConfirmPopover({
   title,
   description,
   cancelLabel,
@@ -270,8 +269,14 @@ function ConfirmPopover({
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild disabled={disabled}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen && disabled) return
+        setOpen(nextOpen)
+      }}
+    >
+      <PopoverTrigger asChild>
         <span className="inline-flex">
           <Hint label={title}>{children}</Hint>
         </span>
@@ -457,7 +462,7 @@ export default function BrowserPanel(): React.JSX.Element {
   const clearFromPopover = (kind: 'clear' | 'cookies', targets: Target[]): void => {
     void run(async () => {
       const tabs = await inspectTabs(targets)
-      await confirm({ kind, targets, tabs, validated: true })
+      await confirm({ kind, targets, tabs })
     })
   }
   const confirm = async (a: Action): Promise<void> => {
@@ -466,8 +471,8 @@ export default function BrowserPanel(): React.JSX.Element {
     } else if (a.kind === 'cache') {
       await clearBrowserCache(groups(readBrowserLibrary().applications).map((x) => x.id))
     } else {
-      const tabs = a.validated ? a.tabs : await inspectTabs(a.targets)
-      if (!a.validated && JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
+      const tabs = await inspectTabs(a.targets)
+      if (JSON.stringify(tabs) !== JSON.stringify(a.tabs)) {
         ask({ ...a, tabs })
         return
       }
@@ -607,6 +612,13 @@ export default function BrowserPanel(): React.JSX.Element {
             }
   const selectedApps =
     tab === 'applications' ? apps.filter((item) => selected.includes(item.id)) : []
+  const targetDetails = (items: Target[]): React.JSX.Element => (
+    <div className="max-h-40 space-y-2 overflow-y-auto [overflow-wrap:anywhere]">
+      {items.flatMap((item) =>
+        item.pages.map((p) => placeSummary(p, undefined, item.app ? undefined : item.id))
+      )}
+    </div>
+  )
   const actions = sectionAction && (
     <div data-browser-section-actions="" className="flex items-center gap-1">
       {selectedApps.length > 0 && (
@@ -618,9 +630,7 @@ export default function BrowserPanel(): React.JSX.Element {
           cancelLabel={t('Cancel')}
           confirmLabel={t('Clear selected')}
           disabled={busy}
-          details={selectedApps.map((item) => (
-            <div key={item.id}>{placeSummary(item.pages[0])}</div>
-          ))}
+          details={targetDetails(selectedApps)}
           onConfirm={() => clearFromPopover('clear', selectedApps)}
         >
           <Button
@@ -905,8 +915,7 @@ export default function BrowserPanel(): React.JSX.Element {
                                   icon={Cookie}
                                   destructive
                                   disabled={busy}
-                                  onClick={() => {}}
-                                  withHint={false}
+                                  tooltip={false}
                                 />
                               </ConfirmPopover>
                             )}
@@ -918,11 +927,7 @@ export default function BrowserPanel(): React.JSX.Element {
                               cancelLabel={t('Cancel')}
                               confirmLabel={item.app ? t('Delete') : t('Clear site data')}
                               disabled={busy}
-                              details={placeSummary(
-                                item.pages[0],
-                                undefined,
-                                item.app ? undefined : item.id
-                              )}
+                              details={targetDetails([item])}
                               onConfirm={() => clearFromPopover('clear', [item])}
                             >
                               <RowAction
@@ -930,8 +935,7 @@ export default function BrowserPanel(): React.JSX.Element {
                                 label={item.app ? t('Delete') : t('Clear site data')}
                                 icon={Trash2}
                                 disabled={busy}
-                                onClick={() => {}}
-                                withHint={false}
+                                tooltip={false}
                               />
                             </ConfirmPopover>
                           </RowActions>

@@ -2,8 +2,11 @@ import type { BrowserContext, Cookie } from 'playwright-core'
 import { createHash } from 'node:crypto'
 import { access, constants, realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { isAbsolute, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { compactBrowserId } from '../../shared/source-preview'
+
+const log = createLogger('web-service:hosted-profiles')
 
 const profilePath = (root: string, principal: string): string => {
   const id = createHash('sha256').update(principal).digest('hex')
@@ -12,7 +15,9 @@ const profilePath = (root: string, principal: string): string => {
     : join(root, 'browser-profiles', id)
 }
 
-function* browserCandidates(): Generator<{ channel?: string; path?: string }> {
+type BrowserCandidate = { name: string; channel?: string; path?: string }
+
+function* browserCandidates(): Generator<BrowserCandidate> {
   // Use the pinned driver's registry, as Film does, including shell-only installs.
   const { registry } = createRequire(import.meta.url)('playwright-core/lib/coreBundle')
     .registry as {
@@ -20,21 +25,36 @@ function* browserCandidates(): Generator<{ channel?: string; path?: string }> {
   }
   for (const name of ['chrome', 'msedge', 'chromium-headless-shell', 'chromium']) {
     yield {
+      name,
       channel: name === 'chromium-headless-shell' ? undefined : name,
       path: registry.findExecutable(name).executablePath()
     }
   }
-  // Playwright's Chromium entries only cover its own browser cache.
-  if (process.platform === 'linux') {
-    yield { path: '/usr/bin/chromium' }
-    yield { path: '/usr/bin/chromium-browser' }
-  } else if (process.platform === 'darwin') {
-    yield { path: '/Applications/Chromium.app/Contents/MacOS/Chromium' }
+  const paths = new Set<string>()
+  const add = (path: string): void => {
+    if (!paths.has(path)) paths.add(path)
   }
+  if (process.platform === 'linux') {
+    add('/usr/bin/chromium')
+    add('/usr/bin/chromium-browser')
+    add('/snap/bin/chromium')
+  } else if (process.platform === 'darwin') {
+    add('/Applications/Chromium.app/Contents/MacOS/Chromium')
+  }
+  const names =
+    process.platform === 'win32'
+      ? ['chrome.exe', 'msedge.exe', 'chromium.exe']
+      : ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge']
+  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+    if (!directory) continue
+    for (const name of names) add(join(directory, name))
+  }
+  for (const path of paths) yield { name: `system:${path}`, path }
 }
 
 async function launch(root: string, principal: string): Promise<BrowserContext> {
-  for (const { channel, path } of browserCandidates()) {
+  let lastFailure: { candidate: string; error: unknown } | undefined
+  for (const { name, channel, path } of browserCandidates()) {
     if (!path || !isAbsolute(path)) continue
     let profile: BrowserContext | undefined
     try {
@@ -81,10 +101,17 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
         )
       }
       return profile
-    } catch {
+    } catch (error) {
+      lastFailure = { candidate: name, error }
       await profile?.close().catch(() => {})
     }
   }
+  if (lastFailure) {
+    log.warn('No supported browser could be started', {
+      candidate: lastFailure.candidate,
+      ...diagnosticErrorFields(lastFailure.error)
+    })
+  } else log.warn('No supported browser installation was detected')
   throw new Error('Browser unavailable')
 }
 
