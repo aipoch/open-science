@@ -12,7 +12,7 @@ import {
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
-import { attachmentTools, type AttachmentMethod } from './agent-attachment-tools'
+import { attachmentTools, type AttachmentMethod } from '../artifacts/attachment-tools'
 import type {
   ArtifactProducerInputScope,
   ManagedFileVersionReadPort,

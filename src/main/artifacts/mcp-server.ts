@@ -1,4 +1,4 @@
-import { attachmentTools, type AttachmentMethod } from '../session-package/agent-attachment-tools'
+import { attachmentTools, type AttachmentMethod } from './attachment-tools'
 import { nodeRuntimeEnvironmentEntries } from '../node-process-host'
 import type { McpServerStdio } from '@agentclientprotocol/sdk'
 import { McpServer as ModelContextProtocolServer } from '@modelcontextprotocol/sdk/server/mcp.js'

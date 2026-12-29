@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { attachmentTools } from '../session-package/agent-attachment-tools'
+import { attachmentTools } from '../artifacts/attachment-tools'
 import { ARTIFACT_MCP_SERVER_NAME, writeArtifactFileToolDefinition } from '../artifacts/mcp-server'
 import { NOTEBOOK_MCP_SERVER_NAME, NOTEBOOK_RPC_TOOLS } from '../notebook/mcp-server'
 import {
