@@ -343,6 +343,57 @@ it('retries a failed visit on the same page after storage becomes writable', asy
   }
 })
 
+it('records internal application chapters separately from the root file visit', async () => {
+  const applicationId = 'a'.repeat(64)
+  const origin = 'open-science-preview://app-' + applicationId
+  const item = {
+    type: 'file' as const,
+    format: 'html' as const,
+    id: 'course',
+    source: 'local' as const,
+    path: 'course.html',
+    name: 'course.html',
+    title: 'Course',
+    projectId: 'p',
+    sessionId: 's'
+  }
+  const current = {
+    url: origin + '/chapter.html',
+    attempt: 0,
+    history: {
+      type: 'history' as const,
+      guestId: 1,
+      index: 0,
+      entries: [{ url: origin + '/chapter.html', title: 'Chapter', method: 'GET' as const }]
+    }
+  }
+
+  const hook = renderHook(() =>
+    useBrowserVisits({
+      active: 'file',
+      activeTab: true,
+      current,
+      applicationId,
+      origin,
+      file: false,
+      item
+    })
+  )
+  try {
+    await waitFor(() =>
+      expect(readBrowserLibrary().applications[0]).toMatchObject({
+        applicationId,
+        pagePath: 'chapter.html',
+        title: 'Chapter',
+        projectId: 'p'
+      })
+    )
+    expect(readBrowserLibrary().history).toEqual([])
+  } finally {
+    hook.unmount()
+  }
+})
+
 it('observes a preference written between render and subscription', () => {
   const hook = renderHook(() => {
     useLayoutEffect(() => {

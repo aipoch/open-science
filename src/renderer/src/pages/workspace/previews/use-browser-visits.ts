@@ -26,14 +26,19 @@ export function useBrowserVisits({
 }): { place?: BrowserPlace; failed: boolean; retry: () => void } {
   const entry = current.history?.entries[current.history.index]
   const [failedEntry, setFailedEntry] = useState<typeof entry>()
+  const chapterPath =
+    active === 'file' && applicationId && !file && entry?.url.startsWith(origin + '/')
+      ? new URL(entry.url).pathname.slice(1)
+      : undefined
   const place = useMemo(() => {
     if (online) {
       const safe = onlinePlace(online, entry?.title || online, item.projectId, entry?.method)
       if (safe) return { ...safe, sessionId: item.sessionId }
     }
-    if (file && applicationId && item.type === 'file') return filePlace(item, applicationId)
+    if (!chapterPath && file && applicationId && item.type === 'file')
+      return filePlace(item, applicationId)
     return
-  }, [online, entry, item, file, applicationId])
+  }, [online, entry, item, file, applicationId, chapterPath])
 
   const last = useRef<string | undefined>(undefined)
   const visit = useCallback(() => {
@@ -44,14 +49,13 @@ export function useBrowserVisits({
       return
     }
     if (!activeTab) return
-    const chapter =
-      active === 'file' && !place && entry.url.startsWith(origin + '/') ? applicationId : undefined
+    const chapter = applicationId && chapterPath ? { applicationId, path: chapterPath } : undefined
     const key = chapter ? entry.url : (place?.key ?? browserAddress(entry.url)?.origin)
     if (!key || key === last.current) return
     const saved = chapter
       ? recordApplicationPage(
-          chapter,
-          new URL(entry.url).pathname.slice(1),
+          chapter.applicationId,
+          chapter.path,
           entry.title || item.title,
           item.projectId
         )
@@ -59,13 +63,12 @@ export function useBrowserVisits({
     last.current = saved ? key : undefined
     queueMicrotask(() => setFailedEntry(saved ? undefined : entry))
   }, [
-    active,
     activeTab,
     current.paused,
     entry,
     place,
+    chapterPath,
     applicationId,
-    origin,
     item.title,
     item.projectId
   ])
