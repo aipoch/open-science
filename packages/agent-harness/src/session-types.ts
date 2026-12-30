@@ -37,6 +37,8 @@ export type ToolDefinition = {
   version: string
   description: string
   parameters: Json
+  /** Host-verified read-only capability; safe to retry after an unknown outcome. */
+  readOnly?: boolean
 }
 export type ModelRequest = {
   requestId: string

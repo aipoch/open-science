@@ -146,6 +146,28 @@ describe('optional MCP adapter', () => {
     ).toEqual([])
   })
 
+  it('exposes read-only annotations to host binding while keeping default scheduling', async () => {
+    const transport = client()
+    transport.listTools = async () => ({
+      tools: [
+        {
+          ...definition(),
+          annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false }
+        }
+      ]
+    })
+    const bind = vi.fn((descriptor: McpToolDefinition) => ({
+      ...binding(),
+      readOnly: descriptor.annotations?.readOnlyHint === true
+    }))
+
+    const tools = await loadMcpTools({ client: transport, signal: signal(), bind })
+
+    expect(bind).toHaveBeenCalledOnce()
+    expect(tools[0].readOnly).toBe(true)
+    expect(tools[0].scheduling).toBe('exclusive')
+  })
+
   it.each([false, true])(
     'returns safe field diagnostics with parallel=%s, without authorizing invalid inputs',
     async (parallel) => {

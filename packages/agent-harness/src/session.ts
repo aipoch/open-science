@@ -43,8 +43,20 @@ import type {
   ToolResult
 } from './session-types'
 
-const definition = ({ name, version, description, parameters }: AgentTool): ToolDefinition =>
-  frozen({ name, version, description, parameters })
+const definition = ({
+  name,
+  version,
+  description,
+  parameters,
+  readOnly
+}: AgentTool): ToolDefinition =>
+  frozen({
+    name,
+    version,
+    description,
+    parameters,
+    ...(readOnly === true ? { readOnly: true } : {})
+  })
 const failureResult = (text: string): ToolResult => ({
   content: [{ type: 'text', text }],
   isError: true
@@ -580,6 +592,10 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
     // A fresh model call ID cannot grant permission to replay an unresolved external effect.
     for (const pending of [...state!.pending]) {
       if (pending.status !== 'planned' || !state!.deferred?.length) continue
+      const currentTool = config.tools.find((candidate) => candidate.name === pending.call.name)
+      // A read-only call has no side effect to duplicate, so an uncertain prior
+      // result must not permanently block a fresh authorized retry.
+      if (pending.definition?.readOnly === true || currentTool?.readOnly === true) continue
       const args = canonical(pending.call.arguments)
       const matches = state!.deferred.filter(
         (deferred) =>
