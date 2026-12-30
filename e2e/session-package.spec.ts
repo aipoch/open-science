@@ -731,6 +731,10 @@ test('exports a Session package and opens the imported Session with inline actio
   await page.screenshot({ path: testInfo.outputPath('session-package-import-completed.png') })
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
+  await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+  const previewPanel = page.locator('#right-panel-resizable')
+  await expect(previewPanel).toHaveJSProperty('clientWidth', 0)
+  const available = await page.locator('#main-content').evaluate((el) => el.clientWidth)
   await page
     .getByRole('region', { name: 'Imported research history', exact: true })
     .getByRole('button', { name: 'View replay', exact: true })
@@ -738,6 +742,7 @@ test('exports a Session package and opens the imported Session with inline actio
   await expect(
     page.getByTestId('replay-panel').getByRole('button', { name: 'Play replay', exact: true })
   ).toBeVisible()
+  await expect(previewPanel).toHaveJSProperty('clientWidth', Math.round(available * 0.4))
   const replay = page.getByTestId('replay-panel')
   const imported = page.getByRole('region', { name: 'Imported research history', exact: true })
   await expect(imported).toBeVisible()
@@ -2505,26 +2510,7 @@ test('first package import from Home into a new project adjusts the workspace sp
   await page.screenshot({ path: testInfo.outputPath('new-project-import.png'), scale: 'css' })
 })
 
-test('only the first package import adjusts the workspace split', async ({ app }, testInfo) => {
-  const { page, importStudy, widths } = await guideFixture(app, testInfo)
-  await app.setMainWindowSize(1440, 900)
-  await expect(page.locator('#left-panel')).toBeVisible()
-  await importStudy('Station measurements', 'files')
-  const { available, preview } = await expectFirstImportLayout(widths)
-
-  await page.screenshot({ path: testInfo.outputPath('first-import.png'), scale: 'css' })
-  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
-  await expect.poll(async () => (await widths())[0]).toBeCloseTo(available * 0.16, 1)
-  await page.getByRole('separator', { name: 'Resize right panel' }).press('ArrowLeft')
-  await expect.poll(async () => (await widths())[2]).toBeGreaterThan(preview + 1)
-  const adjusted = await widths()
-  await importStudy('Follow-up study', 'files')
-  // Preview activation rounds the remembered width to a CSS pixel.
-  await expect.poll(async () => (await widths()).map(Math.round)).toEqual(adjusted.map(Math.round))
-  await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
-})
-
-for (const decision of ['approve', 'cancel', 'approve-after-resize'] as const) {
+for (const decision of ['approve', 'approve-after-resize'] as const) {
   test(`sizes the first package guide only after accepting a deferred preview change (${decision})`, async ({
     app
   }, testInfo) => {
@@ -2555,6 +2541,10 @@ for (const decision of ['approve', 'cancel', 'approve-after-resize'] as const) {
     await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
     await expect.poll(width).toBeCloseTo(original, 0)
     const discard = confirm.getByRole('button', { name: 'Discard changes' })
+    if (decision === 'approve') {
+      await app.setMainWindowSize(1250, 900)
+      await expect.poll(width).toBeLessThan(original - 1)
+    }
     let userWidth = original
     if (decision === 'approve-after-resize') {
       await page.locator('[aria-label="Resize right panel"]').evaluate((element) => {
@@ -2566,48 +2556,19 @@ for (const decision of ['approve', 'cancel', 'approve-after-resize'] as const) {
       userWidth = await width()
     }
     await page.screenshot({ path: testInfo.outputPath('before-approval.png'), scale: 'css' })
-    if (decision !== 'cancel') await discard.click()
-    else await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await discard.click()
     await expect(confirm).toBeHidden()
     if (await dialog.isVisible())
       await dialog.getByRole('button', { name: 'Close', exact: true }).click()
-    if (decision === 'cancel') {
-      await expect(right.getByRole('textbox', { name: 'Edit notes.md source' })).toHaveValue(
-        'Unsaved findings'
-      )
-      await expect.poll(width).toBeCloseTo(original, 0)
-      // A manual open must keep the original split, even after any resize has settled.
-      await page.emulateMedia({ reducedMotion: 'reduce' })
-      await main.getByRole('button', { name: 'Session package guide', exact: true }).click()
-      await discard.click()
-    }
     await expect(right.getByRole('heading', { name: 'Field report' })).toBeVisible()
     if (decision === 'approve') {
-      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(available * 0.3 + 1, 1)
-    } else if (decision === 'approve-after-resize') {
-      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(userWidth, 0)
+      await expectFirstImportLayout(widths)
     } else {
-      await expect.poll(width).toBeCloseTo(original, 0)
+      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(userWidth, 0)
     }
     await page.screenshot({ path: testInfo.outputPath(`after-${decision}.png`), scale: 'css' })
   })
 }
-
-test('first import without attachments gives the whole workspace to the conversation', async ({
-  app
-}, testInfo) => {
-  const { page, importStudy } = await guideFixture(app, testInfo)
-  const actions = await importStudy('Field observations', 'empty')
-  await expect(actions).toBeVisible()
-  await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
-  const right = page.locator('#right-panel-resizable')
-  await expect(right).toHaveJSProperty('clientWidth', 0)
-  const available = await page.locator('#main-content').evaluate((el) => el.clientWidth)
-  await actions.getByRole('button', { name: 'View replay', exact: true }).click()
-  await expect(right).toHaveJSProperty('clientWidth', Math.round(available * 0.4), {
-    timeout: 5000
-  })
-})
 
 test('package guide: first reading and inline actions without an attachment index', async ({
   app
@@ -2654,10 +2615,25 @@ test('package guide: first reading and inline actions without an attachment inde
   )
 })
 
-test('package guide: source actions stay bound across two imports', async ({ app }, testInfo) => {
-  const { page, main, right, importStudy } = await guideFixture(app, testInfo)
+test('package guide: preserves the user split and source actions across two imports', async ({
+  app
+}, testInfo) => {
+  const { page, main, right, importStudy, widths } = await guideFixture(app, testInfo)
+  await app.setMainWindowSize(1440, 900)
+  await expect(page.locator('#left-panel')).toBeVisible()
   const first = await importStudy('First study', 'files')
+  const { available, preview } = await expectFirstImportLayout(widths)
+
+  await page.screenshot({ path: testInfo.outputPath('first-import.png'), scale: 'css' })
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
+  await expect.poll(async () => (await widths())[0]).toBeCloseTo(available * 0.16, 1)
+  await page.getByRole('separator', { name: 'Resize right panel' }).press('ArrowLeft')
+  await expect.poll(async () => (await widths())[2]).toBeGreaterThan(preview + 1)
+  const adjusted = await widths()
   const second = await importStudy('Second study', 'files')
+  // Preview activation rounds the remembered width to a CSS pixel.
+  await expect.poll(async () => (await widths()).map(Math.round)).toEqual(adjusted.map(Math.round))
+  await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
   await right.getByRole('tab', { name: /Session package guide · First study/ }).click()
   await expect(main.getByRole('tab', { name: 'Second study', exact: true })).toHaveAttribute(
     'aria-selected',

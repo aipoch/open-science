@@ -14,6 +14,7 @@ import {
 import {
   emptyWorkspaceTabs,
   openWorkspaceTab,
+  previewTab,
   sessionTab,
   useWorkspaceTabs
 } from '@/stores/workspace-tabs-store'
@@ -300,7 +301,11 @@ describe('WorkspacePage preview panel resize sync', () => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     useWorkspaceTabs.setState({ projects: {}, panelRequest: undefined })
     previewLeaveGuards.clear()
-    useNavigationStore.setState({ view: 'home', activeProjectId: undefined })
+    useNavigationStore.setState({
+      view: 'home',
+      activeProjectId: undefined,
+      explicitNavigationRevision: 0
+    })
     useSessionStore.setState(createInitialSessionState())
     workspacePageHarness.sidebarSize = 16
     workspacePageHarness.sidebarPanelDefaultSize = undefined
@@ -638,6 +643,48 @@ describe('WorkspacePage preview panel resize sync', () => {
       expect.objectContaining({ onUpdate: expect.any(Function) })
     )
   })
+
+  it('discards desktop panel requests on mobile', async () => {
+    workspacePageHarness.isMobile = true
+    selectSession('session-1', 'project-1')
+    const tab = sessionTab('session-1')
+    openWorkspaceTab('project-1', tab, 'conversation')
+    useWorkspaceTabs
+      .getState()
+      .requestPanelAction({ projectId: 'project-1', tab, revision: 0, action: 'collapse-sidebar' })
+    await renderPage(false)
+    expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+    expect(motionHarness.animate).not.toHaveBeenCalled()
+  })
+
+  it.each([1000, 0])(
+    'waits for an open preview and consumes the resize once at %i px',
+    async (width) => {
+      selectSession('session-1', 'project-1')
+      const tab = previewTab('guide')
+      openWorkspaceTab('project-1', tab, 'preview')
+      const request = {
+        projectId: 'project-1',
+        tab,
+        revision: 0,
+        action: 'narrow-preview' as const
+      }
+      useWorkspaceTabs.setState({ panelRequest: request })
+      await renderPage(false)
+      expect(useWorkspaceTabs.getState().panelRequest).toBe(request)
+      expect(motionHarness.animate).not.toHaveBeenCalled()
+      const main = container.querySelector<HTMLElement>('[data-testid="main-content"]')!
+      main.dataset.panel = ''
+      vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width }))
+      await act(async () =>
+        usePreviewWorkbenchStore.setState({ panelState: 'open', openRequestVersion: 1 })
+      )
+      expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+      expect(motionHarness.animate.mock.calls.map(([, target]) => target)).toEqual([
+        width ? 30.1 : 40
+      ])
+    }
+  )
 
   it('discards a collapse request from an abandoned navigation revision', async () => {
     useNavigationStore.setState({

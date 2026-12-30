@@ -2,6 +2,7 @@ import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
+import { previewLeaveGuards } from '@/stores/preview-leave-guard'
 import { useSessionStore } from '@/stores/session-store'
 import {
   emptyWorkspaceTabs,
@@ -28,8 +29,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import {
   SessionPackageOperation,
   PackageExportProgressButton,
-  PackageOperationIndicator,
-  shouldApplyFirstImportPreviewResize
+  PackageOperationIndicator
 } from './SessionPackageOperation'
 import { PackageNoteEditor } from './PackageNoteEditor'
 import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
@@ -1152,34 +1152,6 @@ it.each([4, 16, 64])(
     expect(select.textContent).toBe('Auto')
   }
 )
-
-it('does not narrow the preview after a deferred guide layout change', () => {
-  const source = sessionTab('imported')
-  const guide = previewTab('guide')
-  const initialLayout: WorkspaceTabs = {
-    ...emptyWorkspaceTabs,
-    conversation: { tabs: [source], active: source },
-    preview: { tabs: [], active: undefined }
-  }
-  const changedLayout: WorkspaceTabs = {
-    ...initialLayout,
-    preview: { tabs: [previewTab('manual')], active: previewTab('manual') }
-  }
-
-  expect(
-    shouldApplyFirstImportPreviewResize({
-      stillSelected: true,
-      source,
-      guide,
-      initialLayout,
-      initialPanelState: 'open',
-      initialPreviewWidth: 560,
-      currentLayout: changedLayout,
-      currentPanelState: 'open',
-      currentPreviewWidth: 560
-    })
-  ).toBe(false)
-})
 
 it('does not relock the source Session while retrying temporary cleanup', () => {
   const session = { id: 's', projectId: 'p' }
@@ -2879,14 +2851,14 @@ const receipt: PackageOperationSnapshot = {
 function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
   vi.clearAllMocks()
   useNavigationStore.setState({ view: 'workspace', activeProjectId: 'target' })
-  useSessionStore.setState({ selectedSessionId: 'imported' })
+  useSessionStore.setState({ selectedSessionId: 'imported', sessions: [importedSession] })
   usePreviewWorkbenchStore.setState({
     activeProjectId: 'target',
     items: [],
     panelState: 'collapsed',
     activeItemId: undefined
   })
-  useWorkspaceTabs.setState({ projects: { target: emptyWorkspaceTabs } })
+  useWorkspaceTabs.setState({ projects: { target: emptyWorkspaceTabs }, panelRequest: undefined })
   openWorkspaceTab('target', sessionTab('imported'), 'conversation')
   const list = vi.fn<() => Promise<PackageAttachmentGroup[]>>().mockResolvedValue([study])
   vi.stubGlobal('api', {
@@ -2902,57 +2874,71 @@ function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
   return list
 }
 
-it.each([
-  ['first', false, true],
-  ['marker only', false, true],
-  ['existing import', true, false],
-  ['mobile', false, false]
-] as const)(
-  'requests the first import layout from session history only (%s)',
-  async (scenario, history, expected) => {
-    prepareImport()
-    const sessions = history
-      ? [importedSession, { ...importedSession, id: 'previous' }]
-      : [importedSession]
-    useSessionStore.setState({ sessions })
-    const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
-    usePackageOperationStore.setState({ operation: receipt, open: true })
-    await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Open imported Session').click())
-    if (scenario === 'marker only')
-      window.localStorage.setItem('open-science:first-session-package-layout', 'true')
-    if (scenario === 'mobile') vi.stubGlobal('matchMedia', () => ({ matches: true }))
-    useWorkspaceTabs.setState({ panelRequest: undefined })
-    await act(async () => navigate.mock.calls[0][3]!())
-    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
-      expected ? 'collapse-sidebar' : undefined
-    )
-    useWorkspaceTabs.setState({ panelRequest: undefined })
-    useSessionStore.setState({ sessions: [] })
-    window.localStorage.removeItem('open-science:first-session-package-layout')
-  }
-)
-
-it('clears the first import collapse request when the guide owner unmounts', async () => {
-  const list = prepareImport()
-  const attachments = Promise.withResolvers<PackageAttachmentGroup[]>()
-  list.mockReturnValue(attachments.promise)
-  useSessionStore.setState({ sessions: [importedSession] })
+async function openImportReceipt(): Promise<void> {
   const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
   usePackageOperationStore.setState({ operation: receipt, open: true })
   await act(async () => root.render(<SessionPackageOperation />))
   await act(async () => button('Open imported Session').click())
   await act(async () => navigate.mock.calls[0][3]!())
-  await act(async () => root.render(<ImportedSessionControls session={importedSession} />))
+  await act(async () => root.render(<StrictMode>{controls}</StrictMode>))
+}
 
-  expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
-  expect(usePackageOperationStore.getState().pendingGuide).toBeDefined()
-
-  await act(async () => root.render(<SessionPackageOperation />))
-
+it('opens the guide without resizing when session history contains a previous import', async () => {
+  prepareImport()
+  useSessionStore.setState({ sessions: [importedSession, { ...importedSession, id: 'previous' }] })
+  await openImportReceipt()
+  expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
   expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
-  expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
-  await act(async () => attachments.resolve([]))
+})
+
+it.each(['ready', 'resized', 'unmounted'])(
+  'keeps a loading guide through StrictMode replay until %s',
+  async (state) => {
+    const list = prepareImport()
+    const attachments = Promise.withResolvers<PackageAttachmentGroup[]>()
+    list.mockReturnValue(attachments.promise)
+    if (state === 'resized') usePreviewWorkbenchStore.setState({ panelState: 'open' })
+    await openImportReceipt()
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
+    expect(usePackageOperationStore.getState().pendingGuide).toBeDefined()
+    if (state === 'unmounted') await act(async () => root.render(null))
+    if (state === 'resized') {
+      const tabs = useWorkspaceTabs.getState()
+      tabs.clearPanelRequest(tabs.panelRequest!)
+      tabs.recordPreviewResize()
+    }
+    await act(async () => attachments.resolve([study]))
+    expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
+    if (state === 'unmounted') {
+      expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+      expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+      return
+    }
+    expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
+      state === 'ready' ? 'narrow-preview' : undefined
+    )
+  }
+)
+
+it('does not resize on a manual open after cancelling a deferred guide', async () => {
+  prepareImport()
+  openWorkspaceTab('target', previewTab('notes'), 'preview')
+  usePreviewWorkbenchStore.setState({ panelState: 'open', activeItemId: 'notes' })
+  const cancel = vi.fn(() => false)
+  const unregister = previewLeaveGuards.register('workbench:target:notes', cancel)
+  try {
+    await openImportReceipt()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(previewTab('notes'))
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
+  } finally {
+    unregister()
+  }
+  useWorkspaceTabs.setState({ panelRequest: undefined })
+  await act(async () => button('Session package guide').click())
+  expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
+  expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
 })
 
 it('opens a fork without scheduling an imported guide', async () => {

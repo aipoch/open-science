@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { useWorkspaceTabs } from '@/stores/workspace-tabs-store'
 import { Alert } from '@/components/ui/alert'
 import { Compass, GitBranch, Play } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -37,12 +38,20 @@ export function ImportedSessionControls({ session }: { session: ChatSession }): 
     usePackageOperationStore.setState({ pendingGuide: undefined })
     if (group) guide.open()
   }, [guide, group, loading, error, session.projectId, session.id])
+  const guideOwner = useRef({ version: 0 })
   useEffect(() => {
     if (!guide || guide.projectId !== session.projectId || guide.sessionId !== session.id) return
+    const owner = guideOwner.current
+    const version = ++owner.version
     return () => {
-      if (usePackageOperationStore.getState().pendingGuide !== guide) return
-      guide.cancel()
-      usePackageOperationStore.setState({ pendingGuide: undefined })
+      // StrictMode replays the subscription before this microtask. Only a real departure abandons it.
+      queueMicrotask(() => {
+        if (owner.version !== version || usePackageOperationStore.getState().pendingGuide !== guide)
+          return
+        if (guide.collapseRequest)
+          useWorkspaceTabs.getState().clearPanelRequest(guide.collapseRequest)
+        usePackageOperationStore.setState({ pendingGuide: undefined })
+      })
     }
   }, [guide, session.projectId, session.id])
   if (loading) {

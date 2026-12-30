@@ -126,6 +126,7 @@ type AnimatedResizablePanelOptions = {
   defaultOpenSize: number
   minOpenSize: number
   requestVersion?: number
+  hasOpeningTarget?: boolean
   onPanelStateChange: (state: ResizablePanelState) => boolean | void
   applySize?: (
     panel: PanelImperativeHandle,
@@ -154,6 +155,7 @@ const useAnimatedResizablePanel = ({
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
+  hasOpeningTarget = false,
   applySize,
   onPanelStateChange,
   onPixelWidthChange,
@@ -311,6 +313,9 @@ const useAnimatedResizablePanel = ({
     ]
   )
 
+  // Consuming a one-shot target must not re-run the normal opening animation.
+  const openingWithTarget = useEffectEvent(() => hasOpeningTarget)
+
   // Synchronize restored state on first layout without introducing an entrance animation.
   useLayoutEffect(() => {
     if (!enabled) {
@@ -339,7 +344,7 @@ const useAnimatedResizablePanel = ({
 
     // The side panels own the initial split. Resizing the center here would reopen
     // a collapsed preview or overwrite its restored size.
-    if (fillRemainingSpace && !shouldAnimate) return
+    if ((fillRemainingSpace && !shouldAnimate) || openingWithTarget()) return
     animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening', {
       animate: shouldAnimate
     })
@@ -420,16 +425,18 @@ const useWorkspacePanelLayout = (
   const previewToggleRef = useRef<HTMLButtonElement | null>(null)
   const isMobile = useMediaQuery('(max-width: 767px)')
   const request = useWorkspaceTabs((state) => state.panelRequest)
-  const currentNavigationRevision = useNavigationStore((state) => state.explicitNavigationRevision)
-  const collapseSidebar =
-    !isMobile &&
-    request?.action === 'collapse-sidebar' &&
-    request.projectId === projectId &&
-    request.revision === currentNavigationRevision &&
-    request.tab === tabs.conversation.active
+  const currentNavigationRevision = useNavigationStore((state) =>
+    request ? state.explicitNavigationRevision : undefined
+  )
+  const currentRequest =
+    !isMobile && request?.projectId === projectId && request.revision === currentNavigationRevision
   // A newly mounted workspace must not rely on an animation that StrictMode can cancel.
-  const [sidebarState, setSidebarState] = useState<ResizablePanelState>(
-    collapseSidebar ? 'collapsed' : 'open'
+  const [sidebarState, setSidebarState] = useState<ResizablePanelState>(() =>
+    currentRequest &&
+    request.action === 'collapse-sidebar' &&
+    request.tab === tabs.conversation.active
+      ? 'collapsed'
+      : 'open'
   )
   const [initialSidebarDefaultSize] = useState(() =>
     sidebarState === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : SIDEBAR_PANEL_DEFAULT_SIZE_CSS
@@ -529,7 +536,13 @@ const useWorkspacePanelLayout = (
   const [initialPreviewDefaultSize] = useState(() =>
     previewPort.state === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : PREVIEW_PANEL_DEFAULT_SIZE_CSS
   )
+  const narrowPreview =
+    currentRequest &&
+    request.action === 'narrow-preview' &&
+    tabs.preview.active === request.tab &&
+    previewPort.state === 'open'
   const preview = useAnimatedResizablePanel({
+    hasOpeningTarget: narrowPreview,
     isPreview: true,
     enabled: !isMobile,
     panelState: previewPort.state,
@@ -541,28 +554,26 @@ const useWorkspacePanelLayout = (
   })
 
   const applyPanelRequest = useEffectEvent(() => {
-    if (!request || useWorkspaceTabs.getState().panelRequest !== request) return
-    if (isMobile) {
-      useWorkspaceTabs.setState({ panelRequest: undefined })
-      return
-    }
-    if (projectId !== request.projectId) return
-    if (request.revision !== currentNavigationRevision) {
-      useWorkspaceTabs.setState({ panelRequest: undefined })
+    const store = useWorkspaceTabs.getState()
+    if (!request || store.panelRequest !== request || projectId !== request.projectId) return
+    if (!currentRequest) {
+      store.clearPanelRequest(request)
       return
     }
     if (request.action === 'collapse-sidebar') {
       if (tabs.conversation.active !== request.tab) return
-      useWorkspaceTabs.setState({ panelRequest: undefined })
+      store.clearPanelRequest(request)
       if (sidebarState !== 'collapsed') sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
       return
     }
-    if (tabs.preview.active !== request.tab || previewPort.state !== 'open') return
+    if (!narrowPreview) return
+    store.clearPanelRequest(request)
     const group = preview.separatorRef.current?.parentElement
     const available = group && availablePanelWidth(group)
-    if (!available) return
-    useWorkspaceTabs.setState({ panelRequest: undefined })
-    preview.animatePanelSize(PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available, 'opening')
+    preview.animatePanelSize(
+      available ? PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available : PREVIEW_PANEL_DEFAULT_SIZE,
+      'opening'
+    )
   })
   useLayoutEffect(() => {
     applyPanelRequest()
@@ -842,6 +853,7 @@ const WorkspacePanelLayout = ({
   )
   useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)
 
+  const lastPreviewSize = useRef<number | undefined>(undefined)
   const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
   const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)
   const [leftBody, setLeftBody] = useState<HTMLDivElement | null>(null)
@@ -1042,6 +1054,12 @@ const WorkspacePanelLayout = ({
         ) : null}
         <ResizablePanelGroup
           groupRef={groupRef}
+          onLayoutChanged={(layout, { isUserInteraction }) => {
+            const size = layout['right-panel-resizable']
+            if (isUserInteraction && size !== lastPreviewSize.current)
+              useWorkspaceTabs.getState().recordPreviewResize()
+            lastPreviewSize.current = size
+          }}
           orientation="horizontal"
           resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
           aria-hidden={isMobile && mobileSidebar.isOpen ? true : undefined}
