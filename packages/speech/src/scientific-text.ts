@@ -26,6 +26,9 @@ export function prepareMandarinExpressions(text: string): string {
         '到'
       )
       .replace(/(?<=\d)\s*[–—]\s*(?=[+−-]?\d)/gu, '到')
+      // Remaining em/en dashes are prose punctuation. Turn them into a pause before
+      // the phoneme frontend sees them; numeric ranges were handled above.
+      .replace(/[—–]+/gu, '，')
       .replace(/(\d)\s*\/\s*(\d+)(?=\s*mmHg\b)/gu, '$1比$2')
       .replace(/\b([A-Z])\s*\/\s*(?=[A-Z]\b)/gu, '$1 斜杠 ')
   )

@@ -137,6 +137,7 @@ const expressions = [
   ['建议在 20-25 °C 下保存', '建议在二十到二十五摄氏度下保存'],
   ['-10--5 °C', '负十到负五摄氏度'],
   ['10 - 5 = 5', '十减五等于五'],
+  ['标点：, 。；？！「」()——……', '标点：，。;？！，......'],
   ['10−5 °C', '十减五摄氏度'],
   ['R²=0.85', 'R的平方等于零点八五'],
   ['x₁=2', 'x下标一等于二'],
@@ -146,6 +147,12 @@ const expressions = [
   ['1/2', '二分之一'],
   ['3×4', '三乘以四']
 ]
+
+it('converts prose em dashes into pauses before phoneme conversion', () => {
+  const pronounce = createChineseFrontend((file) => files[file])
+  expect(normalizeChineseSpeech('你好——一样')).toBe('你好，一样')
+  expect(pronounce('你好——一样')).toEqual(pronounce('你好，一样'))
+})
 
 it.each(expressions)('pronounces the complete scientific expression %s', (raw, spoken) => {
   const reading = {

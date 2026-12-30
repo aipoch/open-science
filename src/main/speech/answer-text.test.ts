@@ -136,6 +136,13 @@ describe('Mandarin answer pull boundaries', () => {
   })
 })
 
+it('normalizes prose em dashes before Chinese synthesis segmentation', () => {
+  const input = '字与字之间的呼吸——行距、字距、留白，以及标点挤压时的位置。'
+  const parts = splitChineseAnswer(input, 128)
+  expect(parts.join('')).toBe('字与字之间的呼吸，行距、字距、留白，以及标点挤压时的位置。')
+  expect(parts.join('')).not.toContain('—')
+})
+
 it.each([
   ['建议在 20-25 °C 下保存', '20到25 °C'],
   ['95% CI: 0.5-1.0', '0.5到1.0'],

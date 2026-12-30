@@ -26,7 +26,7 @@ export {
 } from './runtime.js'
 
 export function kokoroIdentity(speed = 1, voice: KokoroVoice = 'af_heart'): string {
-  if (voice === 'zm_009') return `${chineseKokoroRevision}/zm_009/g2p-3/speed-${speed}`
+  if (voice === 'zm_009') return `${chineseKokoroRevision}/zm_009/g2p-4/speed-${speed}`
   if (voice === 'af_heart') return `kokoro-js-1.2.1/af_heart/q8/speed-${speed}`
   const frontend =
     (voice === 'ef_dora' || voice === 'ff_siwis') &&
