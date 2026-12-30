@@ -264,6 +264,23 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "Installer failed": "Ошибка установщика",
+    "Removal unconfirmed": "Удаление не подтверждено",
+    "Installation has not started": "Установка не началась",
+    "Removal has not started": "Удаление не началось",
+    "Installation unconfirmed": "Установка не подтверждена",
+    "Installation failed": "Ошибка установки",
+    "Removal failed": "Ошибка удаления",
+    "The kernel record could not be read.": "Не удалось прочитать запись о ядре.",
+    "A task is using this environment. Check again when it finishes.": "Задача использует это окружение. Повторите проверку после её завершения.",
+    "Could not verify whether the kernel released this environment.": "Не удалось выяснить, освободило ли ядро это окружение.",
+    "Choose a runtime to draft a request for review.": "Выберите среду выполнения, чтобы подготовить запрос для проверки.",
+    "Switching may restart the kernel and clear in-memory variables.": "При переключении ядро может перезапуститься, а переменные в памяти могут быть потеряны.",
+    "Please retry installing {{specs}} in {{runtime}} once and verify the result.": "Повторите установку {{specs}} в {{runtime}} один раз и проверьте результат.",
+    "Please retry removing {{specs}} from {{runtime}} once and verify the result.": "Повторите удаление {{specs}} из {{runtime}} один раз и проверьте результат.",
+    "Switch to {{runtime}}.": "Переключитесь на {{runtime}}.",
+    "Only if this session still uses {{runtime}}, recheck with {{manager}} once and verify the result. Request: {{request}}": "Только если эта сессия по-прежнему использует {{runtime}}, повтори проверку с помощью {{manager}} один раз и проверь результат. Запрос: {{request}}",
+    "Only if this session still uses {{current}}, use {{tool}} for {{language}} with runtimeId {{runtime}}. After confirming the new binding, run {{manager}} once and verify the result. Request: {{request}}": "Только если эта сессия по-прежнему использует {{current}}, примени {{tool}} для {{language}} с runtimeId {{runtime}}. Подтвердив новую привязку, выполни {{manager}} один раз и проверь результат. Запрос: {{request}}",
     "Fetching models…": "Загрузка моделей…",
     "Could not fetch the model list.": "Не удалось получить список моделей.",
     "You can still add models manually.": "Вы по-прежнему можете добавлять модели вручную.",
@@ -10463,6 +10480,8 @@
     "Weekly PubMed search query": "Еженедельный запрос PubMed",
     "Review the latest bioinformatics runs against sample lists, logs, and result files. Summarize completed, running, and failed steps, include result filenames and errors, and identify today’s highest-priority issues.": "Проверьте последние биоинформатические запуски по спискам образцов, журналам и файлам результатов. Обобщите завершенные, выполняющиеся и неудачные шаги, укажите имена файлов результатов и ошибки, определите сегодняшние приоритетные проблемы.",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Найдите повторяющуюся, стабильную и эффективную работу в диалогах и задачах проекта на этой неделе. По возможности используйте существующую возможность, иначе создайте и сохраните новую личную возможность, затем сообщите ее название, варианты использования и повторно применимую команду.",
-    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}"
+    "Every {{weekday}} at {{time}}": "Каждый {{weekday}} в {{time}}",
+    "Some files won't be included in this session package.": "Некоторые файлы не будут включены в этот пакет сеанса.",
+    "To access this file’s contents, export a new session package with the file included.": "Чтобы получить доступ к содержимому файла, экспортируйте новый пакет сеанса, включив этот файл."
   }
 }

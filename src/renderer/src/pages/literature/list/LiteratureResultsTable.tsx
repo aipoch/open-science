@@ -31,6 +31,7 @@ export function LiteratureResultsTable({
   selectedCollection,
   smartTableBlocked,
   items,
+  query,
   selectionStore,
   visibleOrderedTableColumns,
   tableColumnLabels,
@@ -56,6 +57,7 @@ export function LiteratureResultsTable({
   selectedCollection: LiteratureCollectionView | undefined
   smartTableBlocked: boolean
   items: LiteratureItemView[]
+  query?: string
   selectionStore: LiteratureSelectionStore
   visibleOrderedTableColumns: ReturnType<typeof useLiteratureTable>['visibleOrderedTableColumns']
   tableColumnLabels: ReturnType<typeof useLiteratureTable>['tableColumnLabels']
@@ -78,6 +80,7 @@ export function LiteratureResultsTable({
   entriesPagination: React.JSX.Element | null
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const searchQuery = query ?? ''
   const selectionBlocked = smartTableBlocked || isBatching || entriesPageTransitionLoading
   const ratingLabels = useMemo(
     () => [1, 2, 3, 4, 5].map((rating) => t('Set rating to {{rating}}', { rating })),
@@ -186,6 +189,7 @@ export function LiteratureResultsTable({
                     <LiteratureItemRow
                       key={entry.id}
                       entry={entry}
+                      query={searchQuery}
                       trash={section === 'trash'}
                       smart={Boolean(selectedCollection?.smart)}
                       smartTableBlocked={smartTableBlocked}

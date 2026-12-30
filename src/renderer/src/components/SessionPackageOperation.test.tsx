@@ -1,3 +1,4 @@
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
@@ -11,10 +12,7 @@ import {
   useWorkspaceTabs,
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
-import {
-  packageGuideId,
-  packagePreviewId
-} from '@/lib/package-attachments/package-attachment-actions'
+import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
 import { PreviewToolContent } from '@/pages/workspace/previews/PreviewToolContent'
 import type { PackageAttachmentGroup } from '../../../shared/package-attachment'
 import { ApplicationStartup } from './ApplicationStartup'
@@ -310,10 +308,9 @@ it('offers full and compact export without exposing customization and preserves 
   await act(async () => preset('Essential export').click())
   expect(usePackageOperationStore.getState().excludedStorageKeys).toEqual(['artifacts/p/s/large'])
   await act(async () => button('Customize contents').click())
-  const required = document.querySelector<HTMLButtonElement>(
-    '[role="checkbox"][aria-label="plot.png"]'
-  )!
-  expect(required.disabled).toBe(true)
+  await act(async () => button('Required files').click())
+  expect(document.querySelector('[role="checkbox"][aria-label="plot.png"]')).toBeNull()
+  expect(document.body.textContent).toContain('plot.png')
   await act(async () => button('Choose save location…').click())
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'select',
@@ -1564,8 +1561,14 @@ it('shows a matching renamed version beyond the initial version page without cha
       </>
     )
   )
+  expect(document.body.textContent).toContain(
+    "Some files won't be included in this session package."
+  )
   act(() => button('Customize contents').click())
   act(() => button('Select all').click())
+  expect(document.body.textContent).not.toContain(
+    "Some files won't be included in this session package."
+  )
   const search = document.querySelector('input:not([type])') as HTMLInputElement
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'final')

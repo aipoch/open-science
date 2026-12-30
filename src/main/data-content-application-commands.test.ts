@@ -204,6 +204,7 @@ const createDependencies = () => {
   const events = { publish: vi.fn() }
   const managedFileVersions = {
     inspect: vi.fn(async () => ({ ok: false })),
+    resolveMetadata: vi.fn(async () => ({ ok: false })),
     saveTextEdit: vi.fn(async () => ({ ok: false })),
     saveBinaryEdit: vi.fn(async () => ({ ok: false })),
     diffText: vi.fn(async () => ({ ok: false })),
@@ -1113,6 +1114,7 @@ describe('Data and content application commands', () => {
         'uploads:stage-local-path',
         'uploads:transfer-status',
         'managed-file-versions:inspect',
+        'managed-file-versions:resolve-metadata',
         'managed-file-versions:save-text-edit',
         'managed-file-versions:save-binary-edit',
         'managed-file-versions:diff-text',
@@ -1375,6 +1377,11 @@ describe('Data and content application commands', () => {
         key: 'managedFileInspect',
         args: [request('inspect')],
         owner: deps.managedFileVersions.inspect
+      },
+      {
+        key: 'managedFileResolveMetadata',
+        args: [request('resolve-metadata')],
+        owner: deps.managedFileVersions.resolveMetadata
       },
       {
         key: 'managedFileSaveTextEdit',

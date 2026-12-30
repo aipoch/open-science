@@ -3,6 +3,8 @@ import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate'
 import { OFFICE_PREVIEW_MAX_FILE_BYTES } from '../office-preview'
 import { PptxEditError } from './errors'
 
+type XmlNode = Parameters<InstanceType<typeof XMLSerializer>['serializeToString']>[0]
+
 export const NS = {
   p: 'http://schemas.openxmlformats.org/presentationml/2006/main',
   a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
@@ -78,14 +80,14 @@ export const parseXml = (xml: string, label: string): Document => {
   const parser = new DOMParser({
     errorHandler: { warning: () => {}, error: fail, fatalError: fail }
   })
-  return parser.parseFromString(xml, 'text/xml')
+  return parser.parseFromString(xml, 'text/xml') as unknown as Document
 }
 
 export const readXml = (pkg: PptxPackage, name: string): Document =>
   parseXml(readPart(pkg, name), name)
 
 export const writeXml = (pkg: PptxPackage, name: string, doc: Document): void => {
-  pkg.files.set(name, strToU8(new XMLSerializer().serializeToString(doc)))
+  pkg.files.set(name, strToU8(new XMLSerializer().serializeToString(doc as unknown as XmlNode)))
   pkg.dirty.add(name)
 }
 

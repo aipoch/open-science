@@ -21,6 +21,7 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
+  FileWarning,
   GitBranch,
   Link2,
   Link2Off,
@@ -104,7 +105,7 @@ import {
   PackageAttachmentPreviewStatus
 } from './previews/PackageAttachmentArchivePreview'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { PreviewLoadingContent } from './previews/PreviewFallback'
+import { PreviewFallbackCard, PreviewLoadingContent } from './previews/PreviewFallback'
 import { PreviewRuntimeBoundary } from './previews/preview-runtime'
 import { usePackageAttachmentPreview } from './previews/use-package-attachment-preview'
 import { getFileExtension, isLocalFilmPreview } from './preview-support'
@@ -135,6 +136,7 @@ import { useManagedVersionWorkflow, type ManagedVersionMode } from './useManaged
 
 type PreviewFileSurfaceProps = PreviewInteractionPort & {
   item: PreviewFileItem
+  allowAddToChat?: boolean
   allowReadingContext?: boolean
   onReadWithAgent?: (item: PreviewFileItem) => void
   onPdfPageCountChange?: (pageCount: number | undefined) => void
@@ -896,6 +898,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
   (
     {
       item,
+      allowAddToChat = true,
       allowReadingContext = true,
       onReadWithAgent,
       onPdfPageCountChange,
@@ -1021,6 +1024,60 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       navigationInspect: managedNavigationInspect,
       controlsInspect: managedControlsInspect
     } = managedWorkflow
+    const metadataRequestKey = managedIdentity
+      ? `${managedIdentity.source}:${managedIdentity.projectId ?? ''}:${managedIdentity.fileId}:${previewItem.selectedVersionId ?? ''}`
+      : undefined
+    const [metadataResolution, setMetadataResolution] = useState<{
+      requestKey: string
+      storageKey?: string
+    }>()
+    useEffect(() => {
+      if (
+        !managedIdentity ||
+        !managedWorkflow.inspectError ||
+        typeof window.api.managedFileVersions.resolveMetadata !== 'function'
+      ) {
+        return
+      }
+      let active = true
+      void window.api.managedFileVersions
+        .resolveMetadata({
+          ...managedIdentity,
+          ...(previewItem.selectedVersionId ? { versionId: previewItem.selectedVersionId } : {})
+        })
+        .then((result) => {
+          if (active) {
+            setMetadataResolution({
+              requestKey: metadataRequestKey!,
+              ...(result.ok ? { storageKey: result.value.storageKey } : {})
+            })
+          }
+        })
+        .catch(() => {
+          if (active) setMetadataResolution({ requestKey: metadataRequestKey! })
+        })
+      return () => {
+        active = false
+      }
+    }, [
+      managedIdentity,
+      managedWorkflow.inspectError,
+      metadataRequestKey,
+      previewItem.selectedVersionId
+    ])
+    const excludedByPackage = useSessionStore((state) => {
+      const session = state.sessions.find((candidate) => candidate.id === previewItem.sessionId)
+      const storageKey =
+        metadataResolution?.requestKey === metadataRequestKey
+          ? metadataResolution?.storageKey
+          : undefined
+      const packageOrigin = session?.packageOrigin ?? session?.forkOrigin
+      return Boolean(
+        managedWorkflow.inspectError &&
+        storageKey &&
+        packageOrigin?.excludedFiles?.some((file) => file.storageKey === storageKey)
+      )
+    })
     // Remount resource-owning renderers when the confirmed selection advances. Historical
     // selections keep their lease, and pending inspections retain the last confirmed content.
     const previewContentKey = JSON.stringify([
@@ -1209,7 +1266,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           : resolvedPreviewItem,
       [managedNavigationInspect, contentVersion, previewItem.selectedVersionId, resolvedPreviewItem]
     )
-    const attachmentPreview = usePackageAttachmentPreview(contentItem, Boolean(workbenchConnected))
+    const attachmentPreview = usePackageAttachmentPreview(
+      contentItem,
+      workbenchConnected || contentItem.attachmentIsZip === true
+    )
     // An editor owns a draft of its confirmed baseline, even when a newer head arrives.
     const actionItem = imageEditorItem ?? resolvedPreviewItem
     const provenanceItem =
@@ -1964,21 +2024,23 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const previewActionBindings: PreviewActionBindings =
       resolvedPreviewItem.source === 'packageAttachment'
         ? {
-            'add-to-chat': {
-              execute: async () => {
-                setAttachmentActionFailed(false)
-                if (
-                  !(await addPackageAttachmentToChat({
-                    projectId: resolvedPreviewItem.projectId!,
-                    sessionId: resolvedPreviewItem.sessionId,
-                    attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
-                      .attachmentId
-                  }))
-                )
-                  throw new Error(t('Could not attach the file. Try again.'))
-                contextMenuComposerFocusRequestedRef.current = true
-              }
-            },
+            'add-to-chat': allowAddToChat
+              ? {
+                  execute: async () => {
+                    setAttachmentActionFailed(false)
+                    if (
+                      !(await addPackageAttachmentToChat({
+                        projectId: resolvedPreviewItem.projectId!,
+                        sessionId: resolvedPreviewItem.sessionId,
+                        attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
+                          .attachmentId
+                      }))
+                    )
+                      throw new Error(t('Could not attach the file. Try again.'))
+                    contextMenuComposerFocusRequestedRef.current = true
+                  }
+                }
+              : undefined,
             close: { execute: closePreview }
           }
         : resolvedPreviewItem.source === 'local'
@@ -2299,6 +2361,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 />
               )}
               {browserView ? null : !provenanceFocused &&
+                !excludedByPackage &&
                 !managedWorkflow.inspectLoading &&
                 managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
@@ -2613,6 +2676,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       item={contentItem}
                       preview={attachmentPreview.preview}
                       retry={attachmentPreview.retry}
+                    />
+                  ) : excludedByPackage ? (
+                    <PreviewFallbackCard
+                      icon={FileWarning}
+                      name={previewItem.name}
+                      title={t('Preview unavailable')}
+                      message={t(
+                        'To access this file’s contents, export a new session package with the file included.'
+                      )}
                     />
                   ) : renderContent ? (
                     <PptxDraftFrame

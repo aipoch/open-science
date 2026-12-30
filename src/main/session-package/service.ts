@@ -3155,7 +3155,10 @@ export class SessionPackageService {
           sourceSessionId: sourceSession.id,
           importedAt: Date.now(),
           manifestChecksum,
-          excludedFiles: packageFilesForDisplay(records, manifest.excludedFiles)
+          excludedFiles: packageFilesForDisplay(records, manifest.excludedFiles).map((file) => ({
+            ...file,
+            storageKey: remapStorageKey(file.storageKey, native.identities)
+          }))
         }
       }
       if (forkSource) {

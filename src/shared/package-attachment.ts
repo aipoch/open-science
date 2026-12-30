@@ -279,6 +279,9 @@ export const packageAttachmentDraftSchema = z
           .strictObject({
             id: file.shape.id.optional(),
             pendingId: z.uuid().optional(),
+            pendingPreview: z
+              .strictObject({ sha256: file.shape.sha256, mimeType: z.string().optional() })
+              .optional(),
             categoryId: categoryId.nullable(),
             deleted: z.boolean().optional(),
             canonicalName: file.shape.name.optional(),
@@ -560,8 +563,32 @@ export const packageAttachmentVersionSchema = packageAttachmentReferenceSchema.e
 })
 export const packageAttachmentDeleteSchema = packageAttachmentVersionSchema
 
+// Draft references are accepted only by preview reads, never by persisted attachment actions.
+const pendingPreviewId = z.templateLiteral(['pending_', z.uuid(), '_', z.uuid()])
+export const pendingAttachmentPreviewId = (operationId: string, pendingId: string): string =>
+  `pending_${operationId}_${pendingId}`
+export const isPendingAttachmentPreview = (path: string): boolean => path.startsWith('pending_')
+export function parsePendingAttachmentPreviewId(
+  id: string
+): { operationId: string; pendingId: string } | undefined {
+  if (!isPendingAttachmentPreview(id)) return undefined
+  const [, operationId, pendingId] = pendingPreviewId.parse(id).split('_')
+  return { operationId, pendingId }
+}
+const previewReference = { attachmentId: z.union([file.shape.id, pendingPreviewId]) }
+export const packageAttachmentPreviewVersionSchema = packageAttachmentVersionSchema.extend({
+  ...previewReference,
+  inspectOnly: z.literal(true).optional()
+})
+export const packageAttachmentPreviewReadSchema =
+  packageAttachmentReadSchema.extend(previewReference)
+
 const attachmentPreviewSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('file'), kind: packageResourceKindSchema.optional() }),
+  z.strictObject({
+    status: z.literal('file'),
+    kind: packageResourceKindSchema.optional(),
+    archiveSupported: z.literal(true).optional()
+  }),
   z.strictObject({ status: z.literal('invalid'), kind: packageResourceKindSchema }),
   z.strictObject({
     status: z.literal('archive'),
@@ -589,10 +616,12 @@ export function parsePackageAttachmentPreviewPath(path: string): {
 } {
   const [attachmentId, expectedSha256, extra] = path.split(':', 3)
   if (extra !== undefined) throw new Error('Invalid package attachment preview reference.')
-  return packageAttachmentVersionSchema.pick({ attachmentId: true, expectedSha256: true }).parse({
-    attachmentId,
-    expectedSha256
-  })
+  return packageAttachmentPreviewVersionSchema
+    .pick({ attachmentId: true, expectedSha256: true })
+    .parse({
+      attachmentId,
+      expectedSha256
+    })
 }
 export const packageAttachmentMemberPreviewPath = (
   archivePath: string,
@@ -643,11 +672,11 @@ export const packageAttachmentCommandContracts = {
     )
   ),
   preparePreview: defineApplicationCommandContract(
-    z.tuple([packageAttachmentVersionSchema]),
+    z.tuple([packageAttachmentPreviewVersionSchema]),
     attachmentPreviewSchema
   ),
   read: defineApplicationCommandContract(
-    z.tuple([packageAttachmentReadSchema]),
+    z.tuple([packageAttachmentPreviewReadSchema]),
     z.strictObject({
       content: z.string(),
       encoding: z.enum(['utf8', 'base64']),
@@ -676,10 +705,10 @@ export interface PackageAttachmentApi {
   ): Promise<PackageAttachmentResourceStatus | null>
   list(request: z.infer<typeof packageAttachmentProjectSchema>): Promise<PackageAttachmentGroup[]>
   preparePreview(
-    request: z.infer<typeof packageAttachmentVersionSchema>
+    request: z.infer<typeof packageAttachmentPreviewVersionSchema>
   ): Promise<PackageAttachmentPreview>
   read(
-    request: z.infer<typeof packageAttachmentReadSchema>
+    request: z.infer<typeof packageAttachmentPreviewReadSchema>
   ): Promise<import('./artifacts').ArtifactPreviewResult>
   delete(request: z.infer<typeof packageAttachmentDeleteSchema>): Promise<void>
   stageForChat(

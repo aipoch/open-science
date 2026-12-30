@@ -17,6 +17,7 @@ type FilePreviewDialogProps = PreviewInteractionPort & {
   item: PreviewFileItem | undefined
   onClose: (skipGuard?: boolean) => void
   onItemChange?: (item: PreviewFileItem, skipGuard?: boolean) => void
+  allowAddToChat?: boolean
   allowReadingContext?: boolean
   onReadWithAgent?: (item: PreviewFileItem) => void
   onPdfContextError?: (message: string | null) => void
@@ -59,6 +60,7 @@ const FilePreviewDialog = ({
   item,
   onClose,
   onItemChange,
+  allowAddToChat,
   allowReadingContext = true,
   onReadWithAgent,
   onPdfContextError,
@@ -221,6 +223,7 @@ const FilePreviewDialog = ({
                     // The modal overlays the conversation panel, so a View in context navigation must
                     // also close the dialog for the switched session to become visible.
                     onViewInContextNavigate={onViewInContextNavigate ?? onClose}
+                    allowAddToChat={allowAddToChat}
                     allowReadingContext={allowReadingContext}
                     onReadWithAgent={onReadWithAgent}
                     onPdfContextError={onPdfContextError}
