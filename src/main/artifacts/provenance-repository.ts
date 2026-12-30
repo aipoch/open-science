@@ -885,7 +885,23 @@ class ArtifactProvenanceRepository {
     if (!sourceScope || !Array.isArray(sourceScope.allowedImportRoots)) {
       throw new Error('Artifact save requires a trusted source scope.')
     }
-    return this.writeGeneratedVersion(request, sourceScope, signal, undefined, { onMetadataBytes })
+    const { legacyWriteOperationId, ...versionRequest } = request
+    let effectiveRequest = versionRequest
+    if (legacyWriteOperationId && legacyWriteOperationId !== request.writeOperationId) {
+      const legacy = await readReplayVersion(
+        await this.options.getClient(),
+        legacyWriteOperationId,
+        request.producerRunId === undefined
+      )
+      // Only reuse the legacy key for the same physical filename. A reused old request id for a
+      // different file must proceed under the new filename-qualified identity.
+      if (legacy?.filename === request.filename) {
+        effectiveRequest = { ...versionRequest, writeOperationId: legacyWriteOperationId }
+      }
+    }
+    return this.writeGeneratedVersion(effectiveRequest, sourceScope, signal, undefined, {
+      onMetadataBytes
+    })
   }
 
   private writeGeneratedVersion(
