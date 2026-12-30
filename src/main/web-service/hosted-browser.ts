@@ -401,9 +401,21 @@ export class HostedBrowsers {
         this.dispose(tab)
       }
     })
+    page.on('framenavigated', (frame) => {
+      if (frame !== page.mainFrame()) return
+      // A redirect or browser-managed document may skip request routing. Never
+      // publish it to the client if Chromium could not cancel the navigation.
+      if (!browserAddress(frame.url()) && !(tab.child && frame.url() === 'about:blank')) {
+        fail(tab)
+        this.dispose(tab)
+        return
+      }
+      void this.history(tab).catch(() => {})
+    })
     page.on('popup', (child) => {
       if (
         tab.stopped ||
+        (child.url() !== 'about:blank' && !browserAddress(child.url())) ||
         !connected(tab.link) ||
         this.tabs.size >= 32 ||
         [...this.tabs.values()].filter((t) => t.principal === tab.principal).length >= 12
@@ -469,9 +481,6 @@ export class HostedBrowsers {
         void this.history(tab).catch(() => {})
     })
     page.on('crash', () => fail(tab, 'unavailable'))
-    page.on('framenavigated', (frame) => {
-      if (frame === page.mainFrame()) void this.history(tab).catch(() => {})
-    })
     page.on(
       'load',
       () =>
@@ -600,7 +609,8 @@ export class HostedBrowsers {
           else emit(tab, { type: 'open-web', url: target })
           return route.abort('aborted')
         }
-        await route.continue()
+        // Let the context guard check external destinations, including POSTs.
+        await route.fallback()
       })
     }
     if (tab.child) {

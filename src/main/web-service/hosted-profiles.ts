@@ -4,6 +4,7 @@ import { access, constants, realpath, stat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { addressLimit, browserAddress } from '../../shared/browser-navigation'
 import { compactBrowserId } from '../../shared/source-preview'
 
 const log = createLogger('web-service:hosted-profiles')
@@ -57,6 +58,44 @@ function* browserCandidates(): Generator<BrowserCandidate> {
     for (const name of names) add(join(directory, name))
   }
   for (const path of paths) yield { name: `system:${path}`, path }
+}
+
+async function guardNavigation(profile: BrowserContext): Promise<void> {
+  // The first request of a popup precedes its Page and sometimes even its Frame.
+  await profile.route(
+    (url) => !browserAddress(url.href),
+    (route) => {
+      const request = route.request()
+      if (!request.isNavigationRequest()) return route.continue()
+      try {
+        if (request.frame().parentFrame()) return route.continue()
+      } catch {
+        // Treat an unbound navigation as top-level until its frame exists.
+      }
+      return route.abort('blockedbyclient')
+    }
+  )
+  // Chromium handles non-network documents (e.g. about:blank) without a route.
+  // Initial blank popup creation is not a navigation. Preserve downloads as well.
+  await profile.addInitScript((limit) => {
+    if (window !== top) return
+    const { navigation } = window as Window & { navigation?: EventTarget }
+    navigation?.addEventListener('navigate', (event) => {
+      const { destination, downloadRequest } = event as Event & {
+        destination: { url: string }
+        downloadRequest: string | null
+      }
+      if (!event.cancelable || downloadRequest != null) return
+      const url = new URL(destination.url)
+      if (
+        (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+        url.username ||
+        url.password ||
+        url.href.length > limit
+      )
+        event.preventDefault()
+    })
+  }, addressLimit)
 }
 
 async function launch(root: string, principal: string): Promise<BrowserContext> {
@@ -119,6 +158,7 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
           }
         )
       }
+      await guardNavigation(profile)
       return profile
     } catch (error) {
       lastFailure = { candidate: name, error }

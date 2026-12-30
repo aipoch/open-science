@@ -31,6 +31,52 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+class MockProfile {
+  pages = vi.fn(() => [])
+  cookies = vi.fn(async () => [])
+  route = vi.fn()
+  addInitScript = vi.fn()
+  close = vi.fn()
+}
+
+it.each(['local', applicationProfile('local', 'a'.repeat(64))])(
+  'guards top-level requests including the first popup request in %s',
+  async (key) => {
+    const profiles = new HostedProfiles('test')
+    const profile = new MockProfile()
+    launch.mockResolvedValueOnce(profile)
+    try {
+      await profiles.context(key)
+      const policy = profile.route.mock.calls.find(([matches]) =>
+        matches(new URL('file:///blocked'))
+      )
+      expect(policy).toBeDefined()
+      const [matches, handle] = policy!
+      expect(matches(new URL('http://paper.test/'))).toBe(false)
+      expect(matches(new URL('https://paper.test/'))).toBe(false)
+      expect(matches(new URL('https://user@paper.test/'))).toBe(true)
+      expect(matches(new URL('chrome://settings/'))).toBe(true)
+      const frame = vi.fn().mockReturnValue({ parentFrame: () => null })
+      const request = { isNavigationRequest: () => true, frame }
+      const route = { request: () => request, abort: vi.fn(), continue: vi.fn() }
+      await handle(route)
+      expect(route.abort).toHaveBeenCalledOnce()
+      frame.mockImplementationOnce(() => {
+        throw Error('Popup frame not created yet')
+      })
+      await handle(route)
+      expect(route.abort).toHaveBeenCalledTimes(2)
+      frame.mockReturnValue({ parentFrame: () => ({}) })
+      await handle(route)
+      request.isNavigationRequest = () => false
+      await handle(route)
+      expect(route.continue).toHaveBeenCalledTimes(2)
+    } finally {
+      await profiles.close()
+    }
+  }
+)
+
 it('does not start a profile without an installed engine and detects a newly provisioned shell on retry', async () => {
   const profiles = new HostedProfiles('test')
   const lookup = vi.mocked(registry.findExecutable)
@@ -44,7 +90,7 @@ it('does not start a profile without an installed engine and detects a newly pro
     lookup.mockImplementation((name) => ({
       executablePath: () => (name === 'chromium-headless-shell' ? process.execPath : undefined)
     }))
-    const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+    const profile = new MockProfile()
     launch.mockResolvedValueOnce(profile)
     expect(await profiles.context('local')).toBe(profile)
     expect(launch).toHaveBeenCalledExactlyOnceWith(
@@ -69,7 +115,7 @@ it.runIf(process.platform === 'darwin' || process.platform === 'linux')(
       if (path !== systemPath) throw Error('missing')
       return process.execPath
     })
-    const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+    const profile = new MockProfile()
     launch.mockResolvedValueOnce(profile)
     try {
       expect(await profiles.context('local')).toBe(profile)
@@ -93,7 +139,7 @@ it('detects Chromium from PATH when it is outside standard browser locations', a
     if (path !== systemPath) throw Error('missing')
     return process.execPath
   })
-  const profile = { pages: () => [], cookies: async () => [], close: vi.fn() }
+  const profile = new MockProfile()
   launch.mockResolvedValueOnce(profile)
   try {
     expect(await profiles.context('local')).toBe(profile)
@@ -164,6 +210,7 @@ it.each([
     const blank = { url: () => 'about:blank', close: vi.fn() }
     const restored = { url: () => 'https://paper.test/', close: vi.fn() }
     const profile = {
+      ...new MockProfile(),
       cookies: vi.fn(async () => [
         session,
         { ...session, name: 'persistent', expires: 2_000_000_000 }
@@ -359,8 +406,7 @@ it('clears only the selected principal’s active and persisted application cach
     const send = vi.fn()
     return {
       send,
-      pages: () => [],
-      route: vi.fn(),
+      ...new MockProfile(),
       newPage: async () => ({ close: vi.fn(async () => {}) }),
       newCDPSession: async () => ({ send }),
       cookies: async () => [],
@@ -477,7 +523,7 @@ it('does not resurrect a remote profile revoked while launching', async () => {
   const context = profiles.context('remote:temporary')
   await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce())
   profiles.revoke('temporary')
-  gate.resolve({ pages: () => [], close })
+  gate.resolve({ ...new MockProfile(), close })
   try {
     await expect(context).rejects.toThrow()
     expect(close).toHaveBeenCalledOnce()

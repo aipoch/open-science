@@ -1082,9 +1082,11 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       'X-Frame-Options': 'DENY',
       'Cache-Control': 'no-store'
     })
+    const blank = `<button style="position:absolute;top:60px;left:250px;width:100px;height:44px"
+      onclick="location.assign('about:blank');requestAnimationFrame(()=>fetch('/kept'+location.pathname))">Blank</button>`
     if (path === '/start')
       res.end(`<!doctype html><title>Reading room</title><style>body{margin:12px;font:16px system-ui}a,input,button{display:block;font:inherit;width:230px;line-height:46px;height:48px;box-sizing:border-box;margin:0;padding:0}</style>
-    <input id=note><button onclick="open('/auth','signIn','width=400,height=340')">Sign in</button>
+    ${blank}<input id=note><button onclick="open('/auth','signIn','width=400,height=340')">Sign in</button>
     <form method=post target=answer action=/submit><input type=hidden name=exercise value=42><button>Submit exercise</button></form>
     <a target=_blank rel=noopener href=/paper>New paper</a>
     <a href=/attachment>Save CSV</a><a href=/paper>Paper</a>
@@ -1096,7 +1098,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       )
     else if (path === '/paper')
       res.end(
-        `<title>Companion</title><a href="/other">Next</a><script>fetch('/paper-opener-'+!!opener)</script>`
+        `<title>Companion</title><a href="/other">Next</a>${blank}<script>fetch('/paper-opener-'+!!opener)</script>`
       )
     else res.end('OK')
   })
@@ -1112,6 +1114,11 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       const address = bar.getByRole('textbox')
       const surface = browserSurface(page).last()
       const click = clickBrowserRow(surface, 62)
+      const checkBlockedNavigation = async (path: string): Promise<void> => {
+        await surface.click({ position: { x: 280, y: 80 } })
+        await expect.poll(() => log.includes('GET /kept' + path + ' ')).toBe(true)
+        await expect(address).toHaveValue(origin + path)
+      }
       const ready = async (): Promise<void> => {
         await expect(address).toHaveValue(origin + '/start', { timeout: 9000 })
         await expect(surface).toBeVisible()
@@ -1135,6 +1142,8 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
         await start.keyboard.insertText('note')
         await expect(start.locator('#note')).toHaveValue('note')
       } else {
+        // A non-network navigation must leave the original document interactive.
+        await checkBlockedNavigation('/start')
         await click(35)
         await page.keyboard.insertText('note')
       }
@@ -1166,8 +1175,12 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
             })
           )
           .toBe(true)
-      if (label === 'Web')
+      if (label === 'Web') {
         await expect(bar.getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled()
+        await checkBlockedNavigation('/paper')
+        await surface.click({ position: { x: 23, y: 16 } })
+        await expect(address).toHaveValue(origin + '/other')
+      }
 
       await bar.getByRole('button', { name: /Close preview/ }).click()
       await ready()
