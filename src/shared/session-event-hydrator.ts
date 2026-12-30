@@ -52,14 +52,27 @@ export function createSessionEventHydrator(options: {
   }
   const pump = async (): Promise<void> => {
     if (active || disposed) return
+    // A single read can cover multiple origins waiting behind unrelated events.
+    // Only retain the last snapshot for this drain, never across idle periods.
+    let snapshot: { key: string; session: PersistedChatSession } | undefined
     try {
       while (queue.length > 0 && !disposed) {
         const entry = queue[0]
         active = entry
+        if (
+          entry.event.channel === 'session:deleted' ||
+          entry.event.channel === 'project:deleted' ||
+          (entry.key && !entry.invalidation)
+        )
+          snapshot = undefined
         if (!entry.cancelled) {
           if (entry.invalidation) {
-            let session: PersistedChatSession | undefined
-            do {
+            const key = entry.key!
+            let session: PersistedChatSession | undefined =
+              entry.invalidation.revision > 0 && snapshot?.key === key
+                ? snapshot.session
+                : undefined
+            while (!session || (session.revision ?? 0) < entry.targetRevision) {
               const revisionAtStart = entry.targetRevision
               session = (await options.load({
                 projectId: entry.invalidation.projectId,
@@ -74,12 +87,14 @@ export function createSessionEventHydrator(options: {
                 throw new Error('Session invalidation could not be resolved.')
               if ((session.revision ?? 0) < revisionAtStart)
                 throw new Error('Session revision is unavailable.')
-            } while ((session.revision ?? 0) < entry.targetRevision)
-            if (!disposed && !entry.cancelled)
+            }
+            if (!disposed && !entry.cancelled && session) {
+              snapshot = { key, session }
               options.deliver({
                 channel: entry.event.channel,
                 payload: { session, originClientId: entry.invalidation.originClientId }
               })
+            }
           } else options.deliver(entry.event)
         }
         if (disposed) return
