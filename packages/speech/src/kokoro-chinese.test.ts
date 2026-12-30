@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createChineseFrontend, normalizeChineseSpeech } from './kokoro-chinese-frontend.js'
 import { localKokoroVoice, kokoroLanguage } from './contracts.js'
 import { chineseSpeechIds } from './kokoro-chinese.js'
-import { createKokoroNarrator, kokoroIdentity, localNarrationIdentity } from './kokoro.js'
+import { createKokoroNarrator, kokoroIdentity } from './kokoro.js'
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), prepare: vi.fn() }))
 vi.mock('node:fs', () => ({ readFileSync: mocks.read }))
