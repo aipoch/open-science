@@ -221,6 +221,8 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: `Close preview of ${name}` }).click()
   const third = await publish(page, true)
   expect(third.artifactId).toBe(first.artifactId)
+  // The Files panel represents the current head. The conversation-card assertion below verifies
+  // that a historical card keeps its captured version instead of following this head.
   await openFile()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await expect(provenance.locator('[data-alert-level="warning"]')).toHaveAttribute(
@@ -231,7 +233,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   expect(await inspect(second.selectedVersionId)).toMatchObject({ text: edited })
   await preview.getByRole('button', { name: `Close preview of ${name}` }).click()
   await verifyTaskRead('original', second.selectedVersionId)
-  // Reopen the original message's card after v3 exists; its captured v1 is not a history choice.
+  // Reopen the original message's card after v3 exists; its captured v1 stays selected.
   await page
     .locator('[data-message-id]')
     .getByRole('button', { name: `Preview generated file ${name}`, exact: true })
@@ -242,6 +244,14 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(preview.getByText('Original result.', { exact: true })).toBeVisible()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await provenance.evaluate((element) => element.setAttribute('data-continuously-open', 'true'))
+  const originalCardVersionNavigation = preview.getByTestId('managed-preview-version-navigation')
+  await expect(originalCardVersionNavigation.getByText('v1', { exact: true })).toBeVisible()
+  await expect(provenance.locator('[data-alert-level="warning"]')).toHaveCount(0)
+  await expect(provenance.getByRole('button', { name: 'Generate script' })).toBeEnabled()
+  await originalCardVersionNavigation.getByRole('button', { name: 'Next file version' }).click()
+  await expect(originalCardVersionNavigation.getByText('v2', { exact: true })).toBeVisible()
+  await originalCardVersionNavigation.getByRole('button', { name: 'Next file version' }).click()
+  await expect(originalCardVersionNavigation.getByText('v3', { exact: true })).toBeVisible()
   let warning = provenance.locator('[data-alert-level="warning"]')
   await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
   let tooltip = page.locator('[data-slot="tooltip-content"]')
@@ -368,7 +378,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   ).toBe(true)
 })
 
-test('legacy Markdown v3 opens from an old message card as current after restart', async ({
+test('legacy Markdown v1 opens from an old message card after restart', async ({
   app
 }, testInfo) => {
   await app.completeOnboarding()
@@ -418,6 +428,8 @@ test('legacy Markdown v3 opens from an old message card as current after restart
     await page.getByRole('button', { name: `Open full screen preview of ${name}` }).click()
     const preview = page.getByRole('dialog', { name: `Preview ${name}` })
     await expect(preview.getByText('Original result.', { exact: true })).toBeVisible()
+    const versionNavigation = preview.getByTestId('managed-preview-version-navigation')
+    await expect(versionNavigation.getByText('v1', { exact: true })).toBeVisible()
     await expect
       .poll(async () =>
         page.evaluate(async (request) => {
@@ -429,7 +441,7 @@ test('legacy Markdown v3 opens from an old message card as current after restart
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
     await expect(
       page.getByTestId('artifact-provenance').locator('[data-alert-level="warning"]')
-    ).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
+    ).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v1')
     await expect
       .poll(async () => {
         const lineage = await client.artifactLineage.findUniqueOrThrow({
@@ -437,9 +449,10 @@ test('legacy Markdown v3 opens from an old message card as current after restart
         })
         return lineage.currentVersionId
       })
-      .toBe(third.versionId)
-    await page.screenshot({ path: testInfo.outputPath('legacy-opened-v3.png') })
-    await preview.getByRole('button', { name: 'Previous file version' }).click()
+      .toBe(second)
+    await page.screenshot({ path: testInfo.outputPath('legacy-opened-v1.png') })
+    await versionNavigation.getByRole('button', { name: 'Next file version' }).click()
+    await expect(versionNavigation.getByText('v2', { exact: true })).toBeVisible()
     await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
     await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
     await preview.getByRole('button', { name: 'Save changes' }).click()
