@@ -9867,6 +9867,7 @@
     "Check the Session model and try again.": "세션 모델을 확인하고 다시 시도하세요.",
     "Generation stopped.": "생성이 중지되었습니다.",
     "Repairing links ({{attempt}}/2)…": "링크 수정 중({{attempt}}/2)…",
-"Some files won't be included in this session package.": "이 세션 패키지에 포함되지 않는 파일이 있습니다."
+    "Some files won't be included in this session package.": "이 세션 패키지에 포함되지 않는 파일이 있습니다.",
+    "To access this file’s contents, export a new session package with the file included.": "이 파일의 내용에 액세스하려면 이 파일을 포함한 새 세션 패키지를 내보내세요."
   }
 }

@@ -2218,6 +2218,14 @@ it.each(['direct', 'forward'] as const)(
     await expect(
       stat(join(target.storageRoot, localVersion.contentStorageKey))
     ).rejects.toMatchObject({ code: 'ENOENT' })
+    const importedSession = await new SessionRepository(target.storageRoot).loadSession(
+      identity.projectId,
+      identity.sessionId
+    )
+    expect(
+      importedSession?.packageOrigin?.excludedFiles?.find((file) => file.filename === 'plot.png')
+        ?.storageKey
+    ).toBe(localVersion.contentStorageKey)
     await target.client.$disconnect()
     const reader = new ArtifactProvenanceRepository(target.repositoryOptions)
     await expect(
@@ -2228,14 +2236,9 @@ it.each(['direct', 'forward'] as const)(
         versionId: importedVersionId
       })
     ).resolves.toMatchObject({ contentStatus: { state: 'unavailable', reason: 'missing' } })
-    expect(
-      (
-        await new SessionRepository(target.storageRoot).loadSession(
-          identity.projectId,
-          identity.sessionId
-        )
-      )?.packageOrigin?.excludedFiles
-    ).toEqual(expect.arrayContaining([expect.objectContaining({ filename: 'plot.png' })]))
+    expect(importedSession?.packageOrigin?.excludedFiles).toEqual(
+      expect.arrayContaining([expect.objectContaining({ filename: 'plot.png' })])
+    )
   },
   // Multiple real archive imports each migrate a validation database; hosted Windows I/O
   // exceeded two minutes even with one worker. Keep this bound local to these round trips.

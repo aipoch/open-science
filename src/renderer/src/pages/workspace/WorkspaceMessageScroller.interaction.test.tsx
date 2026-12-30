@@ -3326,7 +3326,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
         path: 'artifact-version:default/session-42/child-artifact/child-version'
       })
     )
-    expect(rootInvocationPreview).not.toHaveProperty('selectedVersionId')
+    expect(rootInvocationPreview).toHaveProperty('selectedVersionId', 'child-version')
 
     const childGraph = structuredClone(normalized.conversationGraph)!
     childGraph.activeFrameId = 'child-frame'

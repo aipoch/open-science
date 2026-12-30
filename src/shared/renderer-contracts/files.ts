@@ -21,6 +21,8 @@ import type {
   ManagedFileVersionDiffResult,
   ManagedFileVersionInspectRequest,
   ManagedFileVersionInspectResult,
+  ManagedFileVersionMetadataRequest,
+  ManagedFileVersionDescriptor,
   ManagedFileVersionIpcResult,
   ManagedFileVersionSaveBinaryEditRequest,
   ManagedFileVersionSaveTextEditRequest,
@@ -153,6 +155,11 @@ export const managedFileVersionsCancelDiffContracts = {
       request: ManagedFileVersionInspectRequest
     ) => Promise<ManagedFileVersionIpcResult<ManagedFileVersionInspectResult>>
   >()('managed-file-versions', ['managed-file-versions:inspect', WEB]),
+  'managedFileVersions.resolveMetadata': callable<
+    (
+      request: ManagedFileVersionMetadataRequest
+    ) => Promise<ManagedFileVersionIpcResult<ManagedFileVersionDescriptor>>
+  >()('managed-file-versions', ['managed-file-versions:resolve-metadata', WEB]),
   'managedFileVersions.saveTextEdit': callable<
     (
       request: ManagedFileVersionSaveTextEditRequest

@@ -9869,6 +9869,7 @@
     "Check the Session model and try again.": "請檢查工作階段的模型設定後重試。",
     "Generation stopped.": "已停止生成。",
     "Repairing links ({{attempt}}/2)…": "正在修復連結（{{attempt}}/2）…",
-"Some files won't be included in this session package.": "此工作階段套件不會包含部分檔案。"
+    "Some files won't be included in this session package.": "此工作階段套件不會包含部分檔案。",
+    "To access this file’s contents, export a new session package with the file included.": "要存取此檔案的內容，請匯出一個包含此檔案的新工作階段套件。"
   }
 }

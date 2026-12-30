@@ -14,6 +14,7 @@ import {
   type WorkspaceTabs,
   type WorkspacePane
 } from '@/stores/workspace-tabs-store'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -49,6 +50,15 @@ const SIDEBAR_TOGGLE_RIGHT_INSET = 38
 const PREVIEW_PANEL_DEFAULT_SIZE = 40
 const PREVIEW_PANEL_DEFAULT_SIZE_CSS = `${PREVIEW_PANEL_DEFAULT_SIZE}%`
 const PREVIEW_PANEL_MIN_OPEN_SIZE = 30
+
+function availablePanelWidth(group: HTMLElement): number {
+  // Dividers occupy space outside the percentage-based panel allocation.
+  return Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
+    (sum, child) => sum + child.getBoundingClientRect().width,
+    0
+  )
+}
+
 const useNotebookOutputDragWidth = (
   separatorRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean
@@ -116,6 +126,7 @@ type AnimatedResizablePanelOptions = {
   defaultOpenSize: number
   minOpenSize: number
   requestVersion?: number
+  hasOpeningTarget?: boolean
   onPanelStateChange: (state: ResizablePanelState) => boolean | void
   applySize?: (
     panel: PanelImperativeHandle,
@@ -127,6 +138,7 @@ type AnimatedResizablePanelOptions = {
 }
 
 type AnimatedResizablePanel = {
+  animatePanelSize: (percentage: number, direction: PanelAnimationDirection) => void
   animationTarget: number | null
   panelRef: React.RefObject<PanelImperativeHandle | null>
   separatorRef: React.RefObject<HTMLDivElement | null>
@@ -143,6 +155,7 @@ const useAnimatedResizablePanel = ({
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
+  hasOpeningTarget = false,
   applySize,
   onPanelStateChange,
   onPixelWidthChange,
@@ -300,6 +313,9 @@ const useAnimatedResizablePanel = ({
     ]
   )
 
+  // Consuming a one-shot target must not re-run the normal opening animation.
+  const openingWithTarget = useEffectEvent(() => hasOpeningTarget)
+
   // Synchronize restored state on first layout without introducing an entrance animation.
   useLayoutEffect(() => {
     if (!enabled) {
@@ -328,7 +344,7 @@ const useAnimatedResizablePanel = ({
 
     // The side panels own the initial split. Resizing the center here would reopen
     // a collapsed preview or overwrite its restored size.
-    if (fillRemainingSpace && !shouldAnimate) return
+    if ((fillRemainingSpace && !shouldAnimate) || openingWithTarget()) return
     animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening', {
       animate: shouldAnimate
     })
@@ -354,6 +370,7 @@ const useAnimatedResizablePanel = ({
   )
 
   return {
+    animatePanelSize,
     panelRef,
     separatorRef,
     animationTarget,
@@ -399,13 +416,31 @@ type PreviewPanelLayoutPort = {
 const useWorkspacePanelLayout = (
   previewPort: PreviewPanelLayoutPort,
   mobileSidebarDialogRef: React.RefObject<HTMLDivElement | null>,
+  projectId: string,
+  tabs: WorkspaceTabs,
   sidebarOpenRequest?: number
 ): WorkspacePanelLayout => {
   const { t } = useTranslation()
-  const [sidebarState, setSidebarState] = useState<ResizablePanelState>('open')
   const sidebarToggleRef = useRef<HTMLButtonElement | null>(null)
   const previewToggleRef = useRef<HTMLButtonElement | null>(null)
   const isMobile = useMediaQuery('(max-width: 767px)')
+  const request = useWorkspaceTabs((state) => state.panelRequest)
+  const currentNavigationRevision = useNavigationStore((state) =>
+    request ? state.explicitNavigationRevision : undefined
+  )
+  const currentRequest =
+    !isMobile && request?.projectId === projectId && request.revision === currentNavigationRevision
+  // A newly mounted workspace must not rely on an animation that StrictMode can cancel.
+  const [sidebarState, setSidebarState] = useState<ResizablePanelState>(() =>
+    currentRequest &&
+    request.action === 'collapse-sidebar' &&
+    request.tab === tabs.conversation.active
+      ? 'collapsed'
+      : 'open'
+  )
+  const [initialSidebarDefaultSize] = useState(() =>
+    sidebarState === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : SIDEBAR_PANEL_DEFAULT_SIZE_CSS
+  )
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
   const mobileSidebarReturnFocusRef = useRef<HTMLElement | null>(null)
   const mobileSidebarWasOpenRef = useRef(false)
@@ -501,7 +536,13 @@ const useWorkspacePanelLayout = (
   const [initialPreviewDefaultSize] = useState(() =>
     previewPort.state === 'collapsed' ? PANEL_COLLAPSED_SIZE_CSS : PREVIEW_PANEL_DEFAULT_SIZE_CSS
   )
+  const narrowPreview =
+    currentRequest &&
+    request.action === 'narrow-preview' &&
+    tabs.preview.active === request.tab &&
+    previewPort.state === 'open'
   const preview = useAnimatedResizablePanel({
+    hasOpeningTarget: narrowPreview,
     isPreview: true,
     enabled: !isMobile,
     panelState: previewPort.state,
@@ -512,16 +553,46 @@ const useWorkspacePanelLayout = (
     collapseFocusTargetRef: previewToggleRef
   })
 
+  const applyPanelRequest = useEffectEvent(() => {
+    const store = useWorkspaceTabs.getState()
+    if (!request || store.panelRequest !== request || projectId !== request.projectId) return
+    if (!currentRequest) {
+      store.clearPanelRequest(request)
+      return
+    }
+    if (request.action === 'collapse-sidebar') {
+      if (tabs.conversation.active !== request.tab) return
+      store.clearPanelRequest(request)
+      if (sidebarState !== 'collapsed') sidebar.animatePanelSize(PANEL_COLLAPSED_SIZE, 'closing')
+      return
+    }
+    if (!narrowPreview) return
+    store.clearPanelRequest(request)
+    const group = preview.separatorRef.current?.parentElement
+    const available = group && availablePanelWidth(group)
+    preview.animatePanelSize(
+      available ? PREVIEW_PANEL_MIN_OPEN_SIZE + 100 / available : PREVIEW_PANEL_DEFAULT_SIZE,
+      'opening'
+    )
+  })
+  useLayoutEffect(() => {
+    applyPanelRequest()
+  }, [
+    request,
+    projectId,
+    isMobile,
+    currentNavigationRevision,
+    tabs.conversation.active,
+    tabs.preview.active,
+    previewPort.state
+  ])
+
   useLayoutEffect(() => {
     if (isMobile || !preview.animationTarget) return
     const group = preview.separatorRef.current?.parentElement
     const panel = group?.querySelector<HTMLElement>(':scope > #right-panel-resizable')
     if (!group || !panel) return
-    // Separators take space outside the percentage-based panel allocation.
-    const available = Array.from(group.querySelectorAll(':scope > [data-panel]')).reduce(
-      (sum, child) => sum + child.getBoundingClientRect().width,
-      0
-    )
+    const available = availablePanelWidth(group)
     const width = (available * preview.animationTarget) / 100
     if (!width) return
     panel.style.setProperty('--notebook-opening-extra-width', `calc(${width}px - 100cqw)`)
@@ -641,7 +712,7 @@ const useWorkspacePanelLayout = (
     sidebar: {
       ...sidebar,
       state: sidebarState,
-      defaultSize: SIDEBAR_PANEL_DEFAULT_SIZE_CSS,
+      defaultSize: initialSidebarDefaultSize,
       toggle: toggleSidebar,
       toggleRef: sidebarToggleRef,
       renderToggle: (inStrip) => (
@@ -776,10 +847,13 @@ const WorkspacePanelLayout = ({
   const { groupRef, isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
     previewPort,
     mobileSidebarDialogRef,
+    projectId,
+    tabs,
     sidebarOpenRequest
   )
   useBlockingOverlaySurface(mobileSidebarDialogRef, isMobile && mobileSidebar.isOpen)
 
+  const lastPreviewSize = useRef<number | undefined>(undefined)
   const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
   const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)
   const [leftBody, setLeftBody] = useState<HTMLDivElement | null>(null)
@@ -980,6 +1054,12 @@ const WorkspacePanelLayout = ({
         ) : null}
         <ResizablePanelGroup
           groupRef={groupRef}
+          onLayoutChanged={(layout, { isUserInteraction }) => {
+            const size = layout['right-panel-resizable']
+            if (isUserInteraction && size !== lastPreviewSize.current)
+              useWorkspaceTabs.getState().recordPreviewResize()
+            lastPreviewSize.current = size
+          }}
           orientation="horizontal"
           resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
           aria-hidden={isMobile && mobileSidebar.isOpen ? true : undefined}

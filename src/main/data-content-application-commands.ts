@@ -518,6 +518,10 @@ const dataContentApplicationCommands = Object.freeze({
     'resolveVersionDescriptors'
   ),
   managedFileInspect: managedFileCommand('managed-file-versions:inspect', 'inspect'),
+  managedFileResolveMetadata: managedFileCommand(
+    'managed-file-versions:resolve-metadata',
+    'resolveMetadata'
+  ),
   managedFileSaveTextEdit: managedFileCommand(
     'managed-file-versions:save-text-edit',
     'saveTextEdit'
@@ -1058,6 +1062,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
   ] as const),
   defineApplicationCommandGroup('managed-file-versions', [
     dataContentApplicationCommands.managedFileInspect,
+    dataContentApplicationCommands.managedFileResolveMetadata,
     dataContentApplicationCommands.managedFileSaveTextEdit,
     dataContentApplicationCommands.managedFileSaveBinaryEdit,
     dataContentApplicationCommands.managedFileDiffText,
@@ -2110,6 +2115,11 @@ const registerDataContentApplicationCommands = (
           return { ...result, value: { ...result.value, canEdit: false, canDiff: false } }
         }
         return result
+      },
+      'managed-file-versions:resolve-metadata': async (invocation) => {
+        if (!dependencies.managedFileVersions.resolveMetadata)
+          throw new Error('Managed file metadata lookup is unavailable.')
+        return dependencies.managedFileVersions.resolveMetadata(invocation.args[0])
       },
       'managed-file-versions:save-text-edit': ({ args }) =>
         dependencies.managedFileVersions.saveTextEdit(args[0]),

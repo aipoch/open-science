@@ -10271,6 +10271,7 @@
     "Check the Session model and try again.": "Compruebe el modelo de la sesión e inténtelo de nuevo.",
     "Generation stopped.": "Generación detenida.",
     "Repairing links ({{attempt}}/2)…": "Reparando enlaces ({{attempt}}/2)…",
-"Some files won't be included in this session package.": "Algunos archivos no se incluirán en este paquete de sesión."
+    "Some files won't be included in this session package.": "Algunos archivos no se incluirán en este paquete de sesión.",
+    "To access this file’s contents, export a new session package with the file included.": "Para acceder al contenido de este archivo, exporta un nuevo paquete de sesión que lo incluya."
   }
 }

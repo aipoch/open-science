@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { PanelRequest } from './workspace-tabs-store'
 import { PACKAGE_MAX_FILE_BYTES, packageOperationActive } from '../../../shared/session-package'
 import type {
   BrowserPackageTransfer,
@@ -173,7 +174,13 @@ export class PackageIntroductionEditor {
 
 export const usePackageOperationStore = create<{
   operation: PackageOperationSnapshot | null
-  pendingGuide?: { projectId: string; sessionId: string; open: () => void }
+  pendingGuide?: {
+    projectId: string
+    sessionId: string
+    isCurrent: () => boolean
+    open: () => void
+    collapseRequest?: PanelRequest
+  }
   browserReceipt?: BrowserPackageTransfer
   errorKind?: 'fork'
   useCaseFailure?: string

@@ -9869,6 +9869,7 @@
     "Check the Session model and try again.": "セッションのモデルを確認して再試行してください。",
     "Generation stopped.": "生成を停止しました。",
     "Repairing links ({{attempt}}/2)…": "リンクを修復中（{{attempt}}/2）…",
-"Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。"
+    "Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。",
+    "To access this file’s contents, export a new session package with the file included.": "このファイルの内容にアクセスするには、このファイルを含む新しいセッションパッケージをエクスポートしてください。"
   }
 }

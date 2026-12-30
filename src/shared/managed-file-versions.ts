@@ -56,6 +56,7 @@ type ManagedFileVersionDescriptor = {
   contentType: string | null
   sizeBytes: number
   checksum: string
+  storageKey?: string
   createdAt: string
   /** Who produced the version, when the history records it. */
   author?: ManagedFileVersionBinaryEditActor
@@ -122,6 +123,7 @@ type ManagedFileVersionInspectRequest = Omit<ManagedFileIdentity, 'projectId'> &
   versionNumber?: number
   cursor?: string
 }
+type ManagedFileVersionMetadataRequest = ManagedFileVersionInspectRequest
 type ManagedFileVersionDiffRequest = ManagedFileIdentity & { versionId: string; requestId: string }
 type ManagedFileVersionCancelDiffRequest = { requestId: string }
 
@@ -308,6 +310,7 @@ export {
   type ManagedFileVersionDiffResult,
   type ManagedFileVersionDiffSegment,
   type ManagedFileVersionInspectRequest,
+  type ManagedFileVersionMetadataRequest,
   type ManagedFileVersionOriginKind,
   type ManagedFileVersionSaveTextEditRequest,
   type ManagedFileVersionSaveBinaryEditRequest,

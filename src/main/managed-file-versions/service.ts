@@ -32,6 +32,7 @@ import {
   type ManagedFileVersionDiffResult,
   type ManagedFileVersionErrorCode,
   type ManagedFileVersionInspectRequest,
+  type ManagedFileVersionMetadataRequest,
   type ManagedFileVersionInspectResult,
   type ManagedFileVersionSaveBinaryEditRequest,
   type ManagedFileVersionSaveTextEditRequest,
@@ -189,6 +190,7 @@ const toDescriptor = (
   contentType: version.contentType,
   sizeBytes: Number(version.sizeBytes),
   checksum: version.checksum,
+  storageKey: version.contentStorageKey,
   createdAt: version.createdAt.toISOString(),
   ...(authorship?.get(version.id) ??
     (ORIGIN_AUTHORS[version.originKind] ? { author: ORIGIN_AUTHORS[version.originKind] } : {}))
@@ -531,6 +533,19 @@ class ManagedFileVersionService {
           ? {}
           : { unavailableReason: eligibility.reason })
     }
+  }
+
+  async resolveMetadata(
+    request: ManagedFileVersionMetadataRequest
+  ): Promise<ManagedFileVersionDescriptor> {
+    const resolved = await this.resolveRecord(request)
+    const authorship = await this.loadAuthorship([resolved.version])
+    return toDescriptor(
+      request.source,
+      resolved.logicalFile.displayName,
+      resolved.version,
+      authorship
+    )
   }
 
   private async loadAuthorship(

@@ -10449,6 +10449,7 @@
     "Check the Session model and try again.": "Проверьте модель сессии и повторите попытку.",
     "Generation stopped.": "Генерация остановлена.",
     "Repairing links ({{attempt}}/2)…": "Исправление ссылок ({{attempt}}/2)…",
-"Some files won't be included in this session package.": "Некоторые файлы не будут включены в этот пакет сеанса."
+    "Some files won't be included in this session package.": "Некоторые файлы не будут включены в этот пакет сеанса.",
+    "To access this file’s contents, export a new session package with the file included.": "Чтобы получить доступ к содержимому файла, экспортируйте новый пакет сеанса, включив этот файл."
   }
 }

@@ -9869,6 +9869,7 @@
     "Check the Session model and try again.": "请检查会话模型配置后重试。",
     "Generation stopped.": "生成已停止。",
     "Repairing links ({{attempt}}/2)…": "正在修复链接（{{attempt}}/2）…",
-"Some files won't be included in this session package.": "此会话包不会包含部分文件。"
+    "Some files won't be included in this session package.": "此会话包不会包含部分文件。",
+    "To access this file’s contents, export a new session package with the file included.": "要访问此文件的内容，请导出一个包含此文件的新会话包。"
   }
 }
