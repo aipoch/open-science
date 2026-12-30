@@ -67,12 +67,12 @@ export async function createKokoroNarrator(
   const language = kokoroLanguage(voice)
   if (!language || (language !== 'en' && alignWords)) throw new Error('Unsupported local voice.')
   if (language === 'zh') {
-    if (speed !== 1) throw Error('Unsupported Chinese speech speed.')
     return createChineseNarrator(
       modelDirectory,
       runtimeDirectory,
       threads ?? 4,
-      kokoroIdentity(speed, voice)
+      kokoroIdentity(speed, voice),
+      speed
     )
   }
   const requireRuntime = await prepareNarrationRuntime(modelDirectory, runtimeDirectory, language)

@@ -45,7 +45,7 @@ if ('kind' in input && input.kind === 'speech') {
     input.runtimeDirectory,
     input.threads,
     input.alignWords,
-    input.alignWords ? 1.2 : 1,
+    input.speed ?? (input.alignWords ? 1.2 : 1),
     input.voice
   )
   void narrator.catch(fail)

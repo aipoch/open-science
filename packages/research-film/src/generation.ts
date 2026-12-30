@@ -60,6 +60,7 @@ export type ResearchVideoSpeechInput = {
   modelDirectory: string
   runtimeDirectory: string
   threads: number
+  speed?: number
   voice?: KokoroVoice
 }
 export type ResearchVideoSpeechResult = {

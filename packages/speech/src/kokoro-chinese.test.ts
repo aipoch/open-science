@@ -93,8 +93,8 @@ describe('Mandarin Kokoro v1.1', () => {
       if (file === 'zm_009.bin') return Buffer.from(style.buffer)
       return gzipSync(files[file])
     })
-    const voice = await createKokoroNarrator('model', 'runtime', 4, false, 1, 'zm_009')
-    expect(voice.identity).toBe(localNarrationIdentity('zm_009'))
+    const voice = await createKokoroNarrator('model', 'runtime', 4, false, 1.1, 'zm_009')
+    expect(voice.identity).toBe(kokoroIdentity(1.1, 'zm_009'))
     expect(voice.identity).not.toBe(kokoroIdentity(1, 'af_heart'))
     expect(mocks.prepare).toHaveBeenCalledWith('model', 'runtime', 'zh', true)
     expect(create).toHaveBeenCalledWith(
@@ -104,6 +104,7 @@ describe('Mandarin Kokoro v1.1', () => {
     await expect(voice.synthesize('你好。')).resolves.toMatchObject({ sampleRate: 24000 })
     expect(run).toHaveBeenCalledOnce()
     expect(run.mock.calls[0][0].style.data[0]).toBe(0.5)
+    expect(run.mock.calls[0][0].speed.data[0]).toBeCloseTo(1.1)
     expect([...run.mock.calls[0][0].input_ids.data]).toEqual([0n, 1n, 2n, 3n, 4n, 5n, 0n])
     for (const v of [0, NaN, Infinity]) {
       run.mockResolvedValueOnce({ waveform: { type: 'float32', data: Float32Array.of(v) } })

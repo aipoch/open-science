@@ -865,7 +865,7 @@ describe('Kokoro ownership', () => {
 })
 
 it('uses the dedicated Mandarin lease, reuses only complete audio and rejects replay after removal', async () => {
-  const messages: { input: { voice: string; threads: number }; text: string }[] = []
+  const messages: { input: { voice: string; threads: number; speed?: number }; text: string }[] = []
   vi.mocked(forkSpeechProcess).mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {
       kill: () => child.emit('exit', 0),
@@ -914,7 +914,11 @@ it('uses the dedicated Mandarin lease, reuses only complete audio and rejects re
     ])
     expect(
       messages.every(
-        (m) => m.input.voice === 'zm_009' && m.input.threads >= 1 && m.input.threads <= 4
+        (m) =>
+          m.input.voice === 'zm_009' &&
+          m.input.threads >= 1 &&
+          m.input.threads <= 4 &&
+          m.input.speed === 1.1
       )
     ).toBe(true)
     expect(chinese.acquireUse).toHaveBeenCalledOnce()

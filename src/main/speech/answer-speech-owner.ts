@@ -112,6 +112,8 @@ const FALLBACK_IDLE_MS = 30_000
 // Even an 8 MiB, 8 kHz PCM16 segment plays in less than nine minutes.
 const PULL_IDLE_MS = 10 * 60_000
 
+const localAnswerSpeechSpeed = (voice: KokoroVoice): number => (voice === 'zm_009' ? 1.1 : 1)
+
 // The PCM probe and WAV continuation are separate calls. Keep only an opaque
 // binding on the caller lease, never the service credentials or the answer.
 const fallbackKey = (
@@ -122,7 +124,12 @@ const fallbackKey = (
   const voice =
     target.kind === 'external'
       ? [target.revision, remoteSpeechIdentity(target.speech)]
-      : [kokoroIdentity(1, target.voice ?? localKokoroVoice(target.language ?? 'en'))]
+      : [
+          kokoroIdentity(
+            localAnswerSpeechSpeed(target.voice ?? localKokoroVoice(target.language ?? 'en')),
+            target.voice ?? localKokoroVoice(target.language ?? 'en')
+          )
+        ]
   return createHash('sha256')
     .update(JSON.stringify([target.kind, voice, messageId, text]))
     .digest('hex')
@@ -149,6 +156,7 @@ const createLocalSynthesizer = async (
   revision: string | undefined
 ): Promise<{ synthesizer: SpeechSynthesizer; close: () => Promise<void> }> => {
   signal.throwIfAborted()
+  const speed = localAnswerSpeechSpeed(voice)
   const lease = await models.acquireUse()
   let temporaryDirectory: string | undefined
   let child: ReturnType<typeof forkSpeechProcess> | undefined
@@ -201,12 +209,13 @@ const createLocalSynthesizer = async (
             voice,
             modelDirectory,
             runtimeDirectory: runtimePath,
-            threads: voice === 'zm_009' ? Math.min(4, availableParallelism()) : 1
+            threads: voice === 'zm_009' ? Math.min(4, availableParallelism()) : 1,
+            speed
           }
         })
       })
     const synthesizer: SpeechSynthesizer = {
-      identity: kokoroIdentity(1, voice),
+      identity: kokoroIdentity(speed, voice),
       synthesize
     }
     const close = (): Promise<void> =>

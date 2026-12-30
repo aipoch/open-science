@@ -30,8 +30,11 @@ export async function createChineseNarrator(
   modelDirectory: string,
   runtimeDirectory: string,
   threads: number,
-  identity: string
+  identity: string,
+  speed = 1
 ): Promise<SpeechSynthesizer> {
+  if (!Number.isFinite(speed) || speed < 0.8 || speed > 1.5)
+    throw Error('Unsupported Chinese speech speed.')
   const load = await prepareNarrationRuntime(modelDirectory, runtimeDirectory, 'zh', true)
   const { InferenceSession, Tensor } = load('onnxruntime-node') as Ort
   const data = (file: string): Buffer => readFileSync(join(modelDirectory, file))
@@ -52,7 +55,7 @@ export async function createChineseNarrator(
     intraOpNumThreads: threads,
     interOpNumThreads: 1
   })
-  const speed = new Tensor('float32', Float32Array.of(1), [1])
+  const speedTensor = new Tensor('float32', Float32Array.of(speed), [1])
   return {
     identity,
     proportionalTiming: true,
@@ -66,7 +69,7 @@ export async function createChineseNarrator(
         const { waveform } = await session.run({
           input_ids: new Tensor('int64', ids, [1, ids.length]),
           style: new Tensor('float32', styles.slice(offset, offset + 256), [1, 256]),
-          speed
+          speed: speedTensor
         })
         const samples = waveform?.data
         if (
