@@ -99,11 +99,16 @@ describe('ManagedPreviewResources', () => {
     owner.release(2, { resourceId: next.id })
   })
 
-  it('preserves POSIX HTML basenames containing colon and backslash characters', async () => {
-    const filePath = await createFile(Buffer.from('<h1>notes</h1>'), 'report:chapter\\preview.html')
+  const htmlNames = [['report #50%.html', 'report%20%2350%25.html']]
+  // Windows reserves colon and treats backslash as a directory separator.
+  if (process.platform !== 'win32') {
+    htmlNames.push(['report:chapter\\preview.html', 'report%3Achapter%5Cpreview.html'])
+  }
+  it.each(htmlNames)('preserves HTML basename %s', async (name, encoded) => {
+    const filePath = await createFile(Buffer.from('<h1>notes</h1>'), name)
     const resources = new ManagedPreviewResources({
       resolvePath: async () => filePath,
-      createId: () => 'posix-html-resource'
+      createId: () => 'encoded-html-resource'
     })
 
     const resource = await resources.acquire(17, {
@@ -112,12 +117,9 @@ describe('ManagedPreviewResources', () => {
       mimeType: 'text/html'
     })
 
-    expect(resource.url).toContain('report%3Achapter%5Cpreview.html')
-    const protocolResource = await resources.resolveProtocolResource(
-      resource.id,
-      false,
-      new URL(resource.url).pathname
-    )
+    const { pathname } = new URL(resource.url)
+    expect(pathname).toBe('/' + encoded)
+    const protocolResource = await resources.resolveProtocolResource(resource.id, false, pathname)
     expect('fileHandle' in protocolResource).toBe(true)
     if (!('fileHandle' in protocolResource)) throw new Error('Expected a verified handle')
     await protocolResource.fileHandle.close()
