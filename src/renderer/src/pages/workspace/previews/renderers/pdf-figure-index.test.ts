@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { buildPdfFigureIndex, pdfReferenceKey } from './pdf-figure-index'
+import {
+  buildPdfFigureIndex,
+  isPdfFigureSearchMatch,
+  pdfFigureSearchAlternatives,
+  pdfFigureSearchReference,
+  pdfReferenceKey
+} from './pdf-figure-index'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -35,6 +41,59 @@ function documentWithPages(pages: object[][]): PDFDocumentProxy {
 }
 
 describe('figure reference identity', () => {
+  it.each([
+    ['Figure 3. Survival by treatment group.', 'Figure 3'],
+    ['Figure 3 — Survival by treatment group.', 'Figure 3'],
+    ['Fig. 3. Survival by treatment group.', 'Fig. 3'],
+    ['Fig. S3(b). Supplementary result.', 'Fig. S3'],
+    ['Figure 3a. Panel result.', 'Figure 3'],
+    ['Figure 3(b). Panel result.', 'Figure 3'],
+    ['Figure 3.2. Compound figure label.', undefined],
+    ['Supplementary Figure 3. Supplementary result.', 'Supplementary Figure 3'],
+    ['Suppl. Fig. 3. Supplementary result.', 'Suppl. Fig. 3'],
+    ['图 4：治疗组结果', '图 4'],
+    ['圖5.結果', '圖 5']
+  ])('builds a body-search reference from %s', (caption, expected) => {
+    expect(pdfFigureSearchReference(caption)).toBe(expected)
+  })
+
+  it.each([
+    ['Figure 3', ['Fig. 3']],
+    ['Fig. 3', ['Figure 3']],
+    ['FIGURE 3', ['Fig. 3']],
+    ['Supplementary Fig. S3', ['Supplementary Figure S3', 'Fig. S3', 'Figure S3']],
+    ['图 3', []]
+  ])('builds search fallbacks for %s', (reference, expected) => {
+    expect(pdfFigureSearchAlternatives(reference)).toEqual(expect.arrayContaining(expected))
+  })
+
+  it('accepts compact and plural figure labels in body-search aliases', () => {
+    const alternatives = pdfFigureSearchAlternatives('Figure 3')
+    expect(alternatives).toEqual(
+      expect.arrayContaining(['Fig.3', 'Fig 3', 'Figs. 3', 'Figures 3', 'Figure3'])
+    )
+  })
+
+  it.each([
+    ['Figure 30', 'Figure 3', false],
+    ['Fig. 30', 'Fig. 3', false],
+    ['Figure 3a', 'Figure 3', true],
+    ['Figure 3(b)', 'Figure 3', true],
+    ['Figure 3.2', 'Figure 3', false]
+  ])('applies figure-number boundaries to %s', (text, query, expected) => {
+    expect(isPdfFigureSearchMatch(text, 0, query)).toBe(expected)
+  })
+
+  it.each([
+    'Figures 1 and 2. Combined result.',
+    'Figure 3 shows the results.',
+    'Figure 3–5. Combined result.',
+    'Figure 3, 4. Combined result.',
+    'Table 3. Outcomes'
+  ])('does not build a figure body-search reference from %s', (caption) => {
+    expect(pdfFigureSearchReference(caption)).toBeUndefined()
+  })
+
   it.each(['Figure 3', 'Fig. 3b', 'Figure 3(b)', '图 3', '圖3'])('%s names figure 3', (label) => {
     expect(pdfReferenceKey(label)).toBe('figure:3')
   })

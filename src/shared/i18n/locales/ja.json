@@ -6173,6 +6173,7 @@
     "PDF extraction progress": "PDF抽出の進行状況",
     "PDF parsing results cleared.": "PDFの解析結果を消去しました。",
     "Show in PDF": "PDFで表示",
+    "Find {{reference}} in the text": "本文で{{reference}}を検索",
     "Some unrecognized files were retained.": "識別できない一部のファイルを保持しました。",
     "Clear Notebook caches": "Notebook のキャッシュを消去",
     "Clearing Notebook caches…": "Notebook のキャッシュを消去中…",

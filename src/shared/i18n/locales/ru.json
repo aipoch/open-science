@@ -6642,6 +6642,7 @@
     "PDF extraction progress": "Ход извлечения из PDF",
     "PDF parsing results cleared.": "Результаты разбора PDF удалены.",
     "Show in PDF": "Показать в PDF",
+    "Find {{reference}} in the text": "Найти {{reference}} в тексте",
     "Some unrecognized files were retained.": "Некоторые неопознанные файлы сохранены.",
     "Clear Notebook caches": "Очистить кэши Notebook",
     "Clearing Notebook caches…": "Очистка кэшей Notebook…",

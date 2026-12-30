@@ -6173,6 +6173,7 @@
     "PDF extraction progress": "PDF 提取进度",
     "PDF parsing results cleared.": "已清除 PDF 解析结果。",
     "Show in PDF": "在 PDF 中查看",
+    "Find {{reference}} in the text": "在正文中查找 {{reference}}",
     "Some unrecognized files were retained.": "已保留部分无法识别的文件。",
     "Clear Notebook caches": "清除 Notebook 缓存",
     "Clearing Notebook caches…": "正在清除 Notebook 缓存…",

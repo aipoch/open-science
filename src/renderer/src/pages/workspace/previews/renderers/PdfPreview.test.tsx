@@ -627,6 +627,238 @@ describe('PdfPreviewContent', () => {
       expect(scroll.scrollLeft).toBeCloseTo(35)
     })
 
+    it('opens original PDF search with the figure reference from the figure card', async () => {
+      await renderReader()
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      const findButtons = await screen.findAllByRole('button', {
+        name: 'Find Figure 2 in the text'
+      })
+      await act(async () => fireEvent.click(findButtons[0]))
+      const search = await screen.findByRole('searchbox', { name: 'Search document' })
+      expect((search as HTMLInputElement).value).toBe('Figure 2')
+      expect(screen.getByRole('tab', { name: 'Original PDF' }).getAttribute('aria-selected')).toBe(
+        'true'
+      )
+    })
+
+    it('selects the first body mention and keeps next-match navigation intact', async () => {
+      const highlights = new Map<string, Set<Range>>()
+      vi.stubGlobal('CSS', {
+        highlights: {
+          delete: (name: string) => highlights.delete(name),
+          set: (name: string, value: Set<Range>) => highlights.set(name, value)
+        }
+      })
+      vi.stubGlobal(
+        'Highlight',
+        class extends Set<Range> {
+          constructor(...ranges: Range[]) {
+            super(ranges)
+          }
+        }
+      )
+      const bodyPage = {
+        getViewport: vi.fn(() => ({ width: 600, height: 800 })),
+        getTextContent: vi.fn().mockResolvedValue({
+          items: [{ str: 'Figure 2 is discussed here. Fig. 2 appears again.' }],
+          styles: {}
+        }),
+        render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+        cleanup: vi.fn()
+      }
+      getPage.mockResolvedValue(bodyPage)
+      await renderReader()
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      const findButton = (
+        await screen.findAllByRole('button', {
+          name: 'Find Figure 2 in the text'
+        })
+      )[0]
+      await act(async () => fireEvent.click(findButton))
+      const search = await screen.findByRole('searchbox', { name: 'Search document' })
+
+      await waitFor(() => expect(search.parentElement?.textContent).toContain('1/2'))
+      expect((search as HTMLInputElement).value).toBe('Figure 2')
+      expect(
+        [...(highlights.get('pdf-search-results') ?? [])].map((range) => range.toString())
+      ).toEqual(['Figure 2', 'Fig. 2'])
+      expect([...(highlights.get('pdf-search-current') ?? [])][0]?.toString()).toBe('Figure 2')
+      await act(async () => screen.getByRole('button', { name: 'Next match' }).click())
+      await waitFor(() => expect(search.parentElement?.textContent).toContain('2/2'))
+      expect([...(highlights.get('pdf-search-current') ?? [])][0]?.toString()).toBe('Fig. 2')
+    })
+
+    it('scans split figure labels across pages in document order', async () => {
+      const highlights = new Map<string, Set<Range>>()
+      vi.stubGlobal('CSS', {
+        highlights: {
+          delete: (name: string) => highlights.delete(name),
+          set: (name: string, value: Set<Range>) => highlights.set(name, value)
+        }
+      })
+      vi.stubGlobal(
+        'Highlight',
+        class extends Set<Range> {
+          constructor(...ranges: Range[]) {
+            super(ranges)
+          }
+        }
+      )
+
+      const page = (items: Array<{ str: string; transform: number[]; width: number }>): object => ({
+        getViewport: vi.fn(() => ({ width: 600, height: 800 })),
+        getTextContent: vi.fn().mockResolvedValue({ items, styles: {} }),
+        render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+        cleanup: vi.fn()
+      })
+      const firstPage = page([
+        { str: 'Figure', transform: [10, 0, 0, 10, 40, 700], width: 30 },
+        { str: ' 2 appears on page one.', transform: [10, 0, 0, 10, 70, 700], width: 110 }
+      ])
+      const secondPage = page([
+        { str: 'Fig.', transform: [10, 0, 0, 10, 40, 700], width: 20 },
+        { str: ' 2 appears on page two.', transform: [10, 0, 0, 10, 60, 700], width: 105 }
+      ])
+      const documentGetPage = vi.fn(async (pageNumber: number) =>
+        pageNumber === 1 ? firstPage : secondPage
+      )
+      vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+        promise: Promise.resolve({
+          numPages: 2,
+          getPage: documentGetPage,
+          destroy: destroyDocument
+        }),
+        destroy: vi.fn().mockResolvedValue(undefined)
+      } as never)
+
+      await act(async () => {
+        root.render(
+          <PdfPreviewContent
+            path="literature-attachment-version:version-1"
+            name="paper.pdf"
+            source="literature"
+          />
+        )
+      })
+      await waitFor(() => expect(renderPdfNativeLinks).toHaveBeenCalled())
+      for (const [pageNumber, labels] of [
+        [1, ['Figure', ' 2 appears on page one.']],
+        [2, ['Fig.', ' 2 appears on page two.']]
+      ] as const) {
+        const page = container.querySelector<HTMLElement>(`[data-pdf-page-number="${pageNumber}"]`)!
+        if (page.querySelector('[data-pdf-text-layer]')) continue
+        const layer = document.createElement('div')
+        layer.dataset.pdfTextLayer = 'true'
+        for (const label of labels) {
+          const span = document.createElement('span')
+          span.textContent = label
+          layer.appendChild(span)
+        }
+        page.appendChild(layer)
+      }
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      const findButton = (
+        await screen.findAllByRole('button', { name: 'Find Figure 2 in the text' })
+      )[0]
+      await act(async () => fireEvent.click(findButton))
+      const search = await screen.findByRole('searchbox', { name: 'Search document' })
+
+      await waitFor(() => expect(search.parentElement?.textContent).toContain('1/2'))
+      expect(
+        [...(highlights.get('pdf-search-results') ?? [])].map((range) => range.toString())
+      ).toEqual(['Figure 2', 'Fig. 2'])
+      expect([...(highlights.get('pdf-search-current') ?? [])][0]?.toString()).toBe('Figure 2')
+
+      await act(async () => screen.getByRole('button', { name: 'Next match' }).click())
+      await waitFor(() => expect(search.parentElement?.textContent).toContain('2/2'))
+      expect([...(highlights.get('pdf-search-current') ?? [])][0]?.toString()).toBe('Fig. 2')
+      expect(documentGetPage.mock.calls.map(([pageNumber]) => pageNumber)).toContain(2)
+    })
+
+    it('keeps Chinese figure references bounded when no alias is available', async () => {
+      window.api.pdfStructure.readCached = vi.fn().mockResolvedValue({
+        ...figureResult,
+        elements: [
+          {
+            ...figureResult.elements[0],
+            caption: { ...figureResult.elements[0].caption, text: '图 3：治疗组结果' }
+          }
+        ]
+      })
+      getPage.mockResolvedValue({
+        getViewport: vi.fn(() => ({ width: 600, height: 800 })),
+        getTextContent: vi.fn().mockResolvedValue({
+          items: [{ str: '图 30 显示另一组结果。' }],
+          styles: {}
+        }),
+        render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+        cleanup: vi.fn()
+      })
+      await renderReader()
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      const findButton = (
+        await screen.findAllByRole('button', { name: 'Find 图 3 in the text' })
+      )[0]
+      await act(async () => fireEvent.click(findButton))
+      const search = await screen.findByRole('searchbox', { name: 'Search document' })
+
+      await waitFor(() => expect(search.parentElement?.textContent).toContain('0/0'))
+      expect((search as HTMLInputElement).value).toBe('图 3')
+    })
+
+    it('restores search focus after returning from the figure view', async () => {
+      await renderReader()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click()
+      )
+      const search = await screen.findByRole('searchbox', { name: 'Search document' })
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      const findButton = (
+        await screen.findAllByRole('button', {
+          name: 'Find Figure 2 in the text'
+        })
+      )[0]
+      await act(async () => fireEvent.click(findButton))
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
+      expect(document.activeElement).toBe(search)
+    })
+
+    it('cancels pending search focus when leaving the original PDF view', async () => {
+      const cancelAnimationFrame = vi.spyOn(window, 'cancelAnimationFrame')
+      await renderReader()
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click()
+      )
+      expect(cancelAnimationFrame).not.toHaveBeenCalled()
+
+      await act(async () =>
+        fireEvent.mouseDown(screen.getByRole('tab', { name: 'Figures & Tables' }), {
+          button: 0
+        })
+      )
+      expect(cancelAnimationFrame).toHaveBeenCalled()
+    })
+
     it.each(['missing', 'failed'] as const)(
       'keeps native destination navigation when the figure lookup is %s',
       async (outcome) => {
@@ -6151,7 +6383,7 @@ describe('PdfPreviewContent', () => {
       await act(async () => vi.advanceTimersByTimeAsync(20))
       await changeQuery(input, 'last')
       await act(async () => vi.advanceTimersByTimeAsync(39))
-      expect(input.parentElement?.textContent).toContain('0/0')
+      expect(input.parentElement?.textContent).toContain('Searching…')
       await act(async () => vi.advanceTimersByTimeAsync(1))
       expect(input.parentElement?.textContent).toContain('1/6')
       expect(getPage).toHaveBeenCalledTimes(3)

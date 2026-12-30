@@ -32,7 +32,8 @@ import {
   Expand,
   Copy,
   Download,
-  X
+  X,
+  Search
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
@@ -47,6 +48,7 @@ import {
 } from '../../../../../../shared/pdf-structure'
 import { type PdfStructureResult } from '@aipoch/pdf-structure/result'
 import { copyPdfTable, pdfTableLayout } from '../../../../../../shared/pdf-table-copy'
+import { pdfFigureSearchReference } from './pdf-figure-index'
 
 const formatBytes = (bytes: number): string => `${(bytes / 1024 ** 2).toFixed(1)} MiB`
 import { groupPdfFigureSelections, type Selection } from './pdf-figure-selections'
@@ -297,7 +299,8 @@ const CandidateDetails = ({
   hideCaption = false,
   showPage = false,
   imageOnly = false,
-  analysisOptions
+  analysisOptions,
+  onFindInText
 }: {
   selected: Selection
   source: PdfStructureSource
@@ -307,6 +310,7 @@ const CandidateDetails = ({
   showPage?: boolean
   imageOnly?: boolean
   analysisOptions?: React.ReactNode
+  onFindInText?: (reference: string) => void
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const { result, element } = selected
@@ -379,6 +383,8 @@ const CandidateDetails = ({
   const aspectRatio = thumbnail
     ? thumbnail.width / thumbnail.height
     : (region.width * (page?.width ?? 1)) / (region.height * (page?.height ?? 1))
+  const findReference =
+    element.kind === 'figure' ? pdfFigureSearchReference(element.caption?.text) : undefined
   useEffect(() => {
     let live = true
     if (element.thumbnailId && needsImage)
@@ -456,6 +462,18 @@ const CandidateDetails = ({
           {t('Show in PDF')}
           <ArrowUpRight className="size-3.5" aria-hidden="true" />
         </Button>
+        {findReference && onFindInText ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => onFindInText(findReference)}
+            aria-label={t('Find {{reference}} in the text', { reference: findReference })}
+            title={t('Find {{reference}} in the text', { reference: findReference })}
+          >
+            <Search className="size-3.5" aria-hidden="true" />
+            {t('Find {{reference}} in the text', { reference: findReference })}
+          </Button>
+        ) : null}
         {analysisOptions ? (
           <div className="hidden @min-[640px]:block">{analysisOptions}</div>
         ) : null}
@@ -679,13 +697,15 @@ export const PdfFiguresView = ({
   pageCount,
   active: visible = true,
   onBusyChange,
-  onNavigate
+  onNavigate,
+  onFindInText
 }: {
   source: PdfStructureSource
   pageCount: number
   active?: boolean
   onBusyChange?: (busy: boolean) => void
   onNavigate: (page: number) => void
+  onFindInText?: (reference: string) => void
 }): React.JSX.Element => {
   const { t, i18n } = useTranslation()
   const [model, setModel] = useState<LocalModelSnapshot>()
@@ -979,6 +999,10 @@ export const PdfFiguresView = ({
       : entry.element.kind === 'figure'
         ? t('Figure')
         : t('Table'))
+  const activeFindReference =
+    active?.element.kind === 'figure'
+      ? pdfFigureSearchReference(active.element.caption?.text)
+      : undefined
   const downloading = model?.availability === 'installing'
   const percent = pageCount > 0 ? Math.min(100, Math.round((completed / pageCount) * 100)) : 0
   const busyLabel = downloading ? t('Downloading and verifying…') : t('Analyzing PDF…')
@@ -1299,6 +1323,27 @@ export const PdfFiguresView = ({
             >
               <ArrowUpRight className="size-4" aria-hidden="true" />
             </Button>
+            {activeFindReference && onFindInText ? (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={t('Find {{reference}} in the text', {
+                        reference: activeFindReference
+                      })}
+                      onClick={() => onFindInText(activeFindReference)}
+                    >
+                      <Search className="size-4" aria-hidden="true" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t('Find {{reference}} in the text', { reference: activeFindReference })}
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : null}
             {analysisComplete ? analysisOptions : null}
           </div>
           <nav
@@ -1383,6 +1428,7 @@ export const PdfFiguresView = ({
                     analysisOptions={analysisComplete && index === 0 ? analysisOptions : undefined}
                     hideCaption={active.combinedTable ? index > 0 : index < parts.length - 1}
                     imageOnly={!!active.combinedTable && index > 0}
+                    onFindInText={index === 0 ? onFindInText : undefined}
                   />
                 ))
               : null}
