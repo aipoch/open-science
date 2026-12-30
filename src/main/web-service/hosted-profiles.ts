@@ -144,19 +144,17 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // Do not restore pages left behind by an unclean process exit.
       for (const page of startup) if (page !== keepAlive) await page.close()
       if (principal.startsWith('application:')) {
-        // The first popup request precedes Playwright's popup event, so it
-        // has no trusted opener yet. Page routes take precedence once bound.
+        // Popup requests precede Playwright's popup event. Hold the first GET
+        // on an inert document until the opener can route it to the correct
+        // profile. Bound application pages have their own higher-priority route.
         await profile.route(
           (url) => Boolean(browserAddress(url.href)),
           (route) => {
             const request = route.request()
             const url = new URL(request.url())
-            if (url.protocol !== 'https:' || !url.hostname.endsWith('.invalid')) {
-              if (request.method() !== 'GET' && isTopLevelNavigation(request))
-                return route.abort('aborted')
-              return route.continue()
-            }
-            if (!request.isNavigationRequest() || request.method() !== 'GET') return route.abort()
+            const internal = url.protocol === 'https:' && url.hostname.endsWith('.invalid')
+            if (!isTopLevelNavigation(request)) return internal ? route.abort() : route.continue()
+            if (request.method() !== 'GET') return route.abort('aborted')
             return route.fulfill({
               contentType: 'text/html',
               headers: { 'cache-control': 'no-store', 'content-security-policy': 'sandbox' },

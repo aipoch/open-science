@@ -77,7 +77,7 @@ it.each(['local', applicationProfile('local', 'a'.repeat(64))])(
   }
 )
 
-it('blocks external POSTs before an application popup has a page or frame', async () => {
+it('blocks external popup POSTs and defers GETs to the online profile before page binding', async () => {
   const profiles = new HostedProfiles('test')
   const profile = new MockProfile()
   launch.mockResolvedValueOnce(profile)
@@ -90,15 +90,26 @@ it('blocks external POSTs before an application popup has a page or frame', asyn
       url: () => target.href,
       method: () => 'POST',
       isNavigationRequest: () => true,
-      frame: vi.fn(() => {
+      frame: () => {
         throw Error('Popup frame not created yet')
-      })
+      }
     }
     const route = { request: () => request, abort: vi.fn(), continue: vi.fn(), fulfill: vi.fn() }
     await policy![1](route)
     expect(route.abort).toHaveBeenCalledOnce()
     expect(route.continue).not.toHaveBeenCalled()
     expect(route.fulfill).not.toHaveBeenCalled()
+    request.method = () => 'GET'
+    await policy![1](route)
+    expect(route.fulfill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'content-security-policy': 'sandbox' })
+      })
+    )
+    expect(route.continue).not.toHaveBeenCalled()
+    request.isNavigationRequest = () => false
+    await policy![1](route)
+    expect(route.continue).toHaveBeenCalledOnce()
   } finally {
     await profiles.close()
   }

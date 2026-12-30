@@ -423,9 +423,16 @@ export class HostedBrowsers {
         void child.close().catch(() => {})
         return
       }
+      const local = tab.origin && child.url().startsWith(tab.origin + '/')
+      if (tab.origin && !local && child.url() !== 'about:blank') {
+        // The application profile held this GET without contacting the site.
+        // Open it once as a regular web tab so the site can use its own forms.
+        void child.close().catch(() => {})
+        emit(tab, { type: 'new-tab', url: child.url(), background: !!tab.background })
+        return
+      }
       const id = randomUUID()
       const key = JSON.stringify([tab.principal, tab.client, id])
-      const local = tab.origin && child.url().startsWith(tab.origin + '/')
       const pageTab: Tab = {
         resource: local || child.url() === 'about:blank' ? tab.resource : undefined,
         pendingPopup: local ? child.url() : undefined,

@@ -452,9 +452,12 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
       const root = join(info.outputDir, route)
       await mkdir(root, { recursive: true })
       const requests: string[] = []
+      const exercise: string[] = []
       const movie = await readFile(join(__dirname, 'fixtures', 'video-preview', 'landscape.mp4'))
       const site = createServer((request, response) => {
         requests.push(request.url!)
+        if (request.url === '/exercise' || request.url === '/answer')
+          exercise.push(request.method + ' ' + request.url)
         if (request.url === '/submission') return response.writeHead(204).end()
         if (request.url === '/tone.wav')
           return response.writeHead(200, { 'Content-Type': 'audio/wav' }).end(tone())
@@ -471,6 +474,12 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           'X-Frame-Options': 'DENY',
           'Content-Security-Policy': "frame-ancestors 'none'"
         })
+        if (request.url === '/exercise')
+          return response.end(
+            '<form method="post" action="/answer"></form><script>document.forms[0].submit()</script>'
+          )
+        if (request.url === '/answer')
+          return response.end('<title>Answer</title>Exercise submitted')
         return response.end(
           `<title>Research</title><style>body{font:18px system-ui;padding:16px}a{display:block;line-height:48px}</style><a href="/second.html">Research article</a><h2>${request.url === '/second.html' ? 'Findings' : 'Journal'}</h2>
           <style>input,button,#csv,video{position:absolute;left:24px;font:inherit;height:42px}input{top:170px}button{top:220px}#csv{top:270px}video{top:330px;width:256px;height:144px}</style>
@@ -490,6 +499,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
  <textarea id=note></textarea><button id=save>导出笔记</button><a href="${origin}/journal.html">阅读期刊</a>
  <form method=post action="${origin}/submission" onsubmit="attempts.push(event.submitter.formTarget)">
  <button formtarget="_self">Submit</button><button formtarget="_blank">Submit in a new tab</button></form>
+ <a target="_blank" href="${origin}/exercise">Open exercise</a>
  <h1>Confidence intervals</h1><p id=out></p>
  <script>const attempts=[];localStorage.progress='第一章';out.textContent=localStorage.progress;save.onclick=()=>{const a=document.createElement('a');a.download='笔记.json';a.href=URL.createObjectURL(new Blob([JSON.stringify({text:note.value,progress:localStorage.progress,attempts})]));a.click()}</script>`
       let forward: Awaited<ReturnType<typeof forwardRemote>> | undefined
@@ -728,6 +738,13 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           await readFile(path, 'utf8')
         )
         expect(requests).toEqual(expect.arrayContaining(['/journal.html', '/second.html']))
+        if (route === 'local') {
+          // A linked web page can submit its own form, independently of the application.
+          await surface.click({ position: { x: 80, y: 328 } })
+          await expect.poll(() => exercise).toEqual(['GET /exercise', 'POST /answer'])
+          await expect(bar.last().getByRole('textbox')).toHaveValue(origin + '/answer')
+          expect(openedTabs).toBe(1)
+        }
         expect(web.url()).toBe(home)
       } finally {
         await web.close()
