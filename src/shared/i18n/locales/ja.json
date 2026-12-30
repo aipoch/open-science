@@ -9862,7 +9862,7 @@
     "Adjust prompt": "プロンプトを調整",
     "Describe changes": "変更内容を入力",
     "Generation failed": "生成に失敗しました",
-    "Generation timed out. Check your connection and try again.": "生成がタイムアウトしました。接続を確認して再試行してください。",
+    "No output from the agent for 10 minutes. Try again.": "エージェントからの出力が10分間ありませんでした。もう一度お試しください。",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "2 回修復しましたが無効なリンクが残っています。別のリソースを指定するかリンクを削除してください。",
     "The generated page could not be previewed.": "生成したページをプレビューできません。",
     "Could not load the template.": "テンプレートを読み込めませんでした。",

@@ -1677,8 +1677,8 @@
       const failures = {
         timeout: {
           title: '生成请求超时',
-          description: 'AI 服务未及时响应。请检查网络连接后重新生成。',
-          details: '生成页面结构时，等待 AI 响应超过 60 秒，本次请求已结束。'
+          description: '连续 10 分钟未收到智能体输出，请重试。',
+          details: '每次收到正文或思考片段后重新计时。本轮等待已结束。'
         },
         links: {
           title: '找不到课程封面',

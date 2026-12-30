@@ -10059,7 +10059,7 @@
     "Adjust prompt": "Prompt anpassen",
     "Describe changes": "Änderungen beschreiben",
     "Generation failed": "Erstellung fehlgeschlagen",
-    "Generation timed out. Check your connection and try again.": "Zeitüberschreitung. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "No output from the agent for 10 minutes. Try again.": "Der Agent hat seit 10 Minuten keine Ausgabe geliefert. Versuchen Sie es erneut.",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "Nach zwei Korrekturen sind noch Links ungültig. Andere Ressource angeben oder Link entfernen.",
     "The generated page could not be previewed.": "Die erstellte Seite kann nicht angezeigt werden.",
     "Could not load the template.": "Vorlage konnte nicht geladen werden.",

@@ -10264,7 +10264,7 @@
     "Adjust prompt": "Ajustar prompt",
     "Describe changes": "Describa los cambios",
     "Generation failed": "Error al generar",
-    "Generation timed out. Check your connection and try again.": "Se agotó el tiempo de espera. Compruebe la conexión e inténtelo de nuevo.",
+    "No output from the agent for 10 minutes. Try again.": "El agente lleva 10 minutos sin generar contenido. Vuelve a intentarlo.",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "Quedan enlaces rotos tras dos intentos. Indique otro recurso o elimine el enlace.",
     "The generated page could not be previewed.": "No se pudo previsualizar la página generada.",
     "Could not load the template.": "No se pudo cargar la plantilla.",

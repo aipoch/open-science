@@ -10442,7 +10442,7 @@
     "Adjust prompt": "Изменить запрос",
     "Describe changes": "Опишите изменения",
     "Generation failed": "Не удалось создать страницу",
-    "Generation timed out. Check your connection and try again.": "Время ожидания истекло. Проверьте подключение и повторите попытку.",
+    "No output from the agent for 10 minutes. Try again.": "От агента не поступало данных в течение 10 минут. Повторите попытку.",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "После двух попыток остались неверные ссылки. Укажите другой ресурс или удалите ссылку.",
     "The generated page could not be previewed.": "Не удалось открыть предпросмотр страницы.",
     "Could not load the template.": "Не удалось загрузить шаблон.",

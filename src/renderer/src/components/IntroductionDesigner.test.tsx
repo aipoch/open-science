@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect, useState } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type {
   IntroductionTemplate,
@@ -52,6 +52,7 @@ function Harness({ command }: { command: TemplateCommand }): React.JSX.Element {
 }
 
 afterEach(() => {
+  cleanup()
   vi.restoreAllMocks()
 })
 
@@ -84,4 +85,21 @@ it('switches to the rendered version, opens a large preview, and edits prompts i
   fireEvent.change(input, { target: { value: 'Keep the summary concise' } })
   await act(async () => fireEvent.click(within(prompt).getByRole('button', { name: 'Regenerate' })))
   expect(command.mock.calls.some(([request]) => request.action === 'generate')).toBe(true)
+})
+
+it('explains the idle timeout and lets the author retry without showing source', async () => {
+  const command = vi.fn<TemplateCommand>(async (request) => {
+    if (request.action === 'list') return { kind: 'catalog', templates: [template] }
+    return { kind: 'error', reason: 'timeout' }
+  })
+  render(<Harness command={command} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Use' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('No output from the agent for 10 minutes. Try again.')
+  expect(document.querySelector('pre')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Adjust prompt' })).toBeTruthy()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Regenerate' })))
+  const calls = command.mock.calls.filter(([req]) => req.action === 'generate')
+  expect(calls).toHaveLength(2)
+  expect(calls[0][0]).not.toEqual(calls[1][0])
 })

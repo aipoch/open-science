@@ -9862,7 +9862,7 @@
     "Adjust prompt": "调整提示词",
     "Describe changes": "描述你想调整的内容",
     "Generation failed": "生成失败",
-    "Generation timed out. Check your connection and try again.": "生成超时。请检查网络连接后重试。",
+    "No output from the agent for 10 minutes. Try again.": "连续 10 分钟未收到智能体输出，请重试。",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "自动修复两次后仍有链接失效。请指定其他资源或移除链接。",
     "The generated page could not be previewed.": "无法预览生成的页面。",
     "Could not load the template.": "无法加载模板。",

@@ -150,6 +150,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
     const started = performance.now()
     const elapsed = (): number => Math.round(performance.now() - started)
     let promptSentMs: number | undefined
+    let onOutputActivity: RestrictedInferenceRunInput['onOutputActivity']
     let firstUpdateMs: number | undefined
     let firstTextTimer: ReturnType<typeof setTimeout> | undefined
     let firstTextMs: number | undefined
@@ -223,6 +224,17 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
           }
         )
         return
+      }
+      if (
+        onOutputActivity &&
+        !cancelRequested &&
+        !active.controller.signal.aborted &&
+        event.sessionId === sessionId &&
+        (event.kind === 'message' || event.kind === 'thought') &&
+        event.role === 'assistant' &&
+        event.text.trim()
+      ) {
+        onOutputActivity()
       }
       if (event.kind === 'message' && event.role === 'assistant' && event.text) {
         if (cancelRequested) return
@@ -402,6 +414,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
             }, input.firstTextTimeoutMs)
           })
         : undefined
+      onOutputActivity = input.onOutputActivity
       const prompt = runtime.sendPrompt({
         sessionId,
         text: input.prompt,
@@ -478,6 +491,7 @@ class RestrictedInferenceRunner implements RestrictedInferenceClient {
       }
       throw error
     } finally {
+      onOutputActivity = undefined
       clearTimeout(firstTextTimer)
       input.signal?.removeEventListener('abort', forwardAbort)
       active.controller.signal.removeEventListener('abort', onAbort)

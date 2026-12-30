@@ -10264,7 +10264,7 @@
     "Adjust prompt": "Modifier le prompt",
     "Describe changes": "Décrivez les modifications",
     "Generation failed": "Échec de la génération",
-    "Generation timed out. Check your connection and try again.": "Le délai a expiré. Vérifiez votre connexion et réessayez.",
+    "No output from the agent for 10 minutes. Try again.": "L’agent n’a rien produit depuis 10 minutes. Réessayez.",
     "Some links are still missing after two repairs. Specify another resource or remove the link.": "Des liens restent invalides après deux tentatives. Indiquez une autre ressource ou supprimez le lien.",
     "The generated page could not be previewed.": "Impossible de prévisualiser la page générée.",
     "Could not load the template.": "Impossible de charger le modèle.",

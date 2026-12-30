@@ -14,6 +14,9 @@ import {
 } from '../acp/restricted-inference-contract'
 import { createTemplateCatalog } from './template-catalog'
 
+const generationIdleMs = 10 * 60_000
+const assetTimeoutMs = 15_000
+
 type Dependencies = {
   snapshot: () => PackageOperationSnapshot | null
   loadSession: (
@@ -79,13 +82,28 @@ export function createTemplateGeneration({
       if (current?.id === request.id) current.controller.abort()
       return { kind: 'error', reason: 'cancelled' }
     }
-    const deadline = AbortSignal.timeout(request.action === 'generate' ? 300_000 : 15_000)
     const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, lease.signal, deadline])
+    const signal = AbortSignal.any([controller.signal, lease.signal])
+    const timeout = new DOMException('Template request timed out', 'TimeoutError')
+    const timer = setTimeout(
+      () => controller.abort(timeout),
+      request.action === 'generate' ? generationIdleMs : assetTimeoutMs
+    )
+    // Session lookup and provider shutdown may outlive the request. Stop waiting
+    // immediately and never advance a cancelled round to its next stage.
+    const interrupted = Promise.withResolvers<never>()
+    const onAbort = (): void => interrupted.reject(signal.reason)
+    signal.addEventListener('abort', onAbort, { once: true })
+    async function wait<T>(work: Promise<T>): Promise<T> {
+      const value = await Promise.race([work, interrupted.promise])
+      signal.throwIfAborted()
+      return value
+    }
     let reason: Extract<TemplateResult, { kind: 'error' }>['reason'] = 'catalog'
     try {
+      signal.throwIfAborted()
       if (request.action === 'list') {
-        listed = await catalog(signal)
+        listed = await wait(catalog(signal))
         return { kind: 'catalog', templates: listed.map((item) => item.template) }
       }
       if (request.action !== 'generate') {
@@ -94,12 +112,10 @@ export function createTemplateGeneration({
         )
         if (!item) return { kind: 'error', reason: 'catalog' }
         if (request.action === 'preview') {
-          const html = await item.preview(signal)
-          signal.throwIfAborted()
-          return { kind: 'preview', html }
+          return { kind: 'preview', html: await wait(item.preview(signal)) }
         }
         if (!item.cover) return { kind: 'error', reason: 'catalog' }
-        return { kind: 'cover', dataUrl: await item.cover(signal) }
+        return { kind: 'cover', dataUrl: await wait(item.cover(signal)) }
       }
       const operation = snapshot()
       if (
@@ -113,17 +129,17 @@ export function createTemplateGeneration({
         return { kind: 'error', reason: 'cancelled' }
       current?.controller.abort()
       active.set(key, { id: request.id, controller })
-      const selected = (await catalog(signal)).find(
+      const selected = (await wait(catalog(signal))).find(
         ({ template }) => template.id === request.template && template.version === request.version
       )
       if (!selected) return { kind: 'error', reason }
-      const style = await selected.instructions(signal)
+      const style = await wait(selected.instructions(signal))
       reason = 'model'
       const { projectId, sessionId } = operation.session
-      const session = await loadSession(projectId, sessionId)
+      const session = await wait(loadSession(projectId, sessionId))
       if (!session || session.id !== sessionId || session.projectId !== projectId)
         return { kind: 'error', reason }
-      const target = await resolveTarget(session)
+      const target = await wait(resolveTarget(session))
       if (!target) return { kind: 'error', reason }
       const valid = (): boolean => {
         const latest = snapshot()
@@ -132,29 +148,32 @@ export function createTemplateGeneration({
         )
       }
       if (!valid()) return { kind: 'error', reason: 'cancelled' }
-      const result = await runner.run({
-        target: {
-          ...target,
-          model: target.model
-            ? { kind: 'required', id: target.model }
-            : { kind: 'provider-default' }
-        },
-        systemPrompt,
-        agentName: 'Introduction designer',
-        description: 'Design a package introduction without tools.',
-        signal,
-        firstTextTimeoutMs: 120_000,
-        outputLimitBytes: 128 * 1024,
-        prompt: JSON.stringify({
-          title: session.title.slice(0, 500),
-          description: session.description?.slice(0, 2000),
-          style,
-          resources: request.resources,
-          source: request.source,
-          instruction: request.instruction
+      const result = await wait(
+        runner.run({
+          target: {
+            ...target,
+            model: target.model
+              ? { kind: 'required', id: target.model }
+              : { kind: 'provider-default' }
+          },
+          systemPrompt,
+          agentName: 'Introduction designer',
+          description: 'Design a package introduction without tools.',
+          signal,
+          onOutputActivity: () => {
+            if (!signal.aborted && active.get(key)?.controller === controller) timer.refresh()
+          },
+          outputLimitBytes: 128 * 1024,
+          prompt: JSON.stringify({
+            title: session.title.slice(0, 500),
+            description: session.description?.slice(0, 2000),
+            style,
+            resources: request.resources,
+            source: request.source,
+            instruction: request.instruction
+          })
         })
-      })
-      signal.throwIfAborted()
+      )
       if (!valid()) return { kind: 'error', reason: 'cancelled' }
       const html = result.text
         .trim()
@@ -164,16 +183,13 @@ export function createTemplateGeneration({
         return { kind: 'error', reason: 'invalid' }
       return { kind: 'generated', html }
     } catch (error) {
-      if (
-        deadline.aborted ||
-        (error instanceof RestrictedInferenceError && error.code === 'first-text-timeout')
-      )
-        reason = 'timeout'
-      else if (signal.aborted) reason = 'cancelled'
+      if (signal.aborted) reason = signal.reason === timeout ? 'timeout' : 'cancelled'
       else if (error instanceof RestrictedInferenceError && error.code === 'output-limit')
         reason = 'invalid'
       return { kind: 'error', reason }
     } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
       if (active.get(key)?.controller === controller) active.delete(key)
     }
   }

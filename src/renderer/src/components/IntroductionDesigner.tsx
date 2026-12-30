@@ -332,7 +332,7 @@ export function IntroductionDesigner({
   const content = (versions[index] ?? versions.at(-1))?.html ?? source
   const failed = latest && failure
   const messages: Record<Failure, string> = {
-    timeout: t('Generation timed out. Check your connection and try again.'),
+    timeout: t('No output from the agent for 10 minutes. Try again.'),
     links: t(
       'Some links are still missing after two repairs. Specify another resource or remove the link.'
     ),
