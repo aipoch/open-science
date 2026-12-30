@@ -62,7 +62,7 @@ export const ActionMenuItems = <ActionId extends string>({
               <div
                 key={entry.action}
                 role="group"
-                className="my-0.5 flex items-center gap-0.5 rounded-md bg-muted"
+                className="my-0.5 flex items-center gap-0.5 rounded-md bg-muted/50"
               >
                 {children.map((child) => {
                   const Icon = child.icon
@@ -72,7 +72,7 @@ export const ActionMenuItems = <ActionId extends string>({
                       key={child.action}
                       data-action-id={child.action}
                       className={cn(
-                        'min-h-0 flex-1 justify-center gap-1 rounded-md px-1 py-0 tabular-nums hover:bg-accent data-[highlighted]:bg-accent',
+                        'min-h-0 flex-1 justify-center gap-1 rounded-md px-1 py-0 tabular-nums',
                         compact ? 'h-6 text-xs' : 'h-7 text-[13px]'
                       )}
                       aria-label={label}
