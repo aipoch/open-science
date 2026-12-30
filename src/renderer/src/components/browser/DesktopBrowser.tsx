@@ -226,7 +226,7 @@ export const DesktopBrowser = ({
           id={anchor}
           ref={hostRef}
           hidden={concealed}
-          className="fixed z-1 overflow-hidden pointer-events-(--browser-pointer-events)"
+          className="fixed z-1 overflow-hidden [pointer-events:var(--browser-pointer-events,inherit)]"
           style={{
             positionAnchor: anchor,
             top: 'anchor(top)',
