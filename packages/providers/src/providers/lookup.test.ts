@@ -617,6 +617,11 @@ describe('provider registry', () => {
     }
   )
 
+  it('offers MiniMax deepseek-flash with its 1M context', () => {
+    expect(getVendorModelIds('minimax', 'global')).toContain('deepseek-flash')
+    expect(getVendorModelContextWindow('minimax', 'deepseek-flash')).toBe(1_000_000)
+  })
+
   it('routes GLM to Z.AI overseas and BigModel in China, on both endpoints', () => {
     expect(vendorHasRegions('zhipu')).toBe(true)
     expect(resolveVendorBaseUrl('zhipu', 'global')).toBe('https://api.z.ai/api/anthropic')
