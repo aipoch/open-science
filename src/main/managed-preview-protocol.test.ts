@@ -14,7 +14,11 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
+import {
+  scenePlayerPolicy,
+  scenePreviewHeader,
+  serveBrowserApplication
+} from './managed-preview-policy'
 import type { LocalPreviewFile, ManagedPreviewResources } from './managed-preview-resources'
 import {
   createManagedPreviewProtocolBridge,
@@ -99,6 +103,28 @@ describe('managed preview protocol', () => {
     expect(response.headers.get('content-security-policy')).toContain("frame-src 'none'")
     expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
     expect(await response.text()).toContain('<p>Intro</p>')
+    for (const [resource, origin] of [
+      [frame, 'https://app.example.test'],
+      [draft, 'open-science-preview://app-' + draft.application!.id]
+    ] as const) {
+      const result = await serveBrowserApplication(
+        new Request(origin + '/introduction.html'),
+        {
+          origin,
+          applicationId: resource.application!.id,
+          resourceId: resource.id,
+          introduction: Boolean(resource.application?.introduction)
+        },
+        (request) => handle(request, resource === frame)
+      )
+      expect(result.status).toBe(200)
+      expect(result.headers.get('content-security-policy')).toBe(
+        response.headers.get('content-security-policy')
+      )
+      expect(result.headers.get('connection-allowlist')).toBe('()')
+      expect(result.headers.get('x-dns-prefetch-control')).toBe('off')
+      expect(await result.text()).toContain(resource === frame ? '<p>Intro</p>' : '<p>Draft</p>')
+    }
     resources.releaseOwner(3)
     expect((await handle(new Request(frame.url), true)).status).toBe(404)
   })
@@ -1156,7 +1182,6 @@ describe('HTML application resource boundaries', () => {
 })
 
 it('opens interactive responses only for the verified application in a dedicated guest', async () => {
-  const { serveBrowserApplication } = await import('./managed-preview-policy')
   const id = 'a'.repeat(64)
   const origin = 'open-science-preview://app-' + id
   const read = vi.fn(
@@ -1172,7 +1197,11 @@ it('opens interactive responses only for the verified application in a dedicated
   )
   const req = new Request(origin + '/index.html?key=2')
   const serve = (request: Request, applicationId = id): Promise<Response> =>
-    serveBrowserApplication(request, { origin, applicationId, resourceId: 'resource-id' }, read)
+    serveBrowserApplication(
+      request,
+      { origin, applicationId, resourceId: 'resource-id', introduction: false },
+      read
+    )
   const result = await serve(req)
   expect(result.status).toBe(200)
   expect(await result.text()).toBe('page')
@@ -1190,6 +1219,12 @@ it('opens interactive responses only for the verified application in a dedicated
   expect((await serve(new Request(req, { method: 'POST' }))).status).toBe(404)
   expect(read).toHaveBeenCalledTimes(1)
   expect((await serve(req, 'b'.repeat(64))).status).toBe(404)
+  const missingPolicy = await serveBrowserApplication(
+    req,
+    { origin, applicationId: id, resourceId: 'resource-id', introduction: true },
+    async () => new Response('page', { headers: { 'x-open-science-application': id } })
+  )
+  expect(missingPolicy.status).toBe(404)
 })
 
 it('keeps local app storage across rename and atomic saves without merging copies or projects', async () => {

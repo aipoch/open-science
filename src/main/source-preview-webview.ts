@@ -277,7 +277,12 @@ export function retainBrowserApplication(
       if (!binding || binding.owner.isDestroyed()) return new Response(null, { status: 404 })
       return serveBrowserApplication(
         request,
-        { origin, applicationId, resourceId: binding.resourceId },
+        {
+          origin,
+          applicationId,
+          resourceId: binding.resourceId,
+          introduction: Boolean(binding.introduction)
+        },
         binding.fetchPreview
       )
     })

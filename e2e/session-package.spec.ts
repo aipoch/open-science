@@ -6468,6 +6468,7 @@ browserJourney(
         'a{color:#12665e}'
       ].join('\n'),
       'scripts/main.js':
+        'if (self.origin !== "null") throw new Error("Expected a sandboxed introduction");' +
         'introduction.getAssetText("./data/sample.json").then(value => {document.querySelector("output").textContent = JSON.parse(value).summary; if (JSON.parse(value).summary === "7 measurements") document.body.style.borderTop="8px solid #12665e"})',
       'data/sample.json': '{"summary":"7 measurements"}'
     }
@@ -6571,6 +6572,8 @@ browserJourney(
     await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
     const panel = page.locator('#main-content')
     const importedGuide = await checkGuide()
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+      await page.screenshot({ path: testInfo.outputPath('desktop-introduction.png') })
     await clickIntroductionLink(page, importedGuide.getByRole('link', { name: 'Open chart' }))
     await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
       'naturalWidth',
@@ -6581,7 +6584,7 @@ browserJourney(
       await web.goto(await app.authenticatedWebUrl())
       await expect(web.getByRole('region', { name: 'Projects', exact: true })).toBeVisible()
       await importWebArchive(web, archive, 'Web growth')
-      // The border is painted only by the folder script after its JSON lookup.
+      // The folder script paints the border only after verifying its opaque origin and reading JSON.
       const canvas = web.locator('[data-hosted-browser][data-ready=true]:visible')
       await expect
         .poll(
@@ -6593,6 +6596,8 @@ browserJourney(
           { timeout: 20000 }
         )
         .toBeLessThan(25)
+      if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+        await web.screenshot({ path: testInfo.outputPath('web-introduction.png') })
     } finally {
       await web.close()
     }

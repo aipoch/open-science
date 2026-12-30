@@ -105,7 +105,7 @@ const restoreImageLayout = `        const restore = placeholders.get(image);
 // remains sandboxed, including direct visits from an authenticated Web client.
 export async function serveBrowserApplication(
   request: Request,
-  binding: { origin: string; applicationId: string; resourceId: string },
+  binding: { origin: string; applicationId: string; resourceId: string; introduction: boolean },
   fetchPreview: (request: Request) => Promise<Response>
 ): Promise<Response> {
   const missing = (): Response => new Response(null, { status: 404 })
@@ -137,6 +137,21 @@ export async function serveBrowserApplication(
     'referrer-policy': 'no-referrer',
     'cross-origin-resource-policy': 'same-origin'
   })
+  // Package introductions and drafts stay sandboxed even on a dedicated origin.
+  if (binding.introduction) {
+    for (const name of [
+      'content-security-policy',
+      'connection-allowlist',
+      'x-dns-prefetch-control'
+    ]) {
+      const value = response.headers.get(name)
+      if (!value) {
+        await response.body?.cancel()
+        return missing()
+      }
+      outgoing.set(name, value)
+    }
+  }
   for (const name of [
     'content-type',
     'content-length',
@@ -260,6 +275,10 @@ export function observeApplication(prefix: string, introduction: boolean): strin
   return String.raw`(() => {
    if(window!==top)return
    const send=value=>console.info(${JSON.stringify(prefix)}+value)
+   function appendChunk(parts,data){
+     if(typeof data!=='string'||data.length>1048576)return false
+     try{parts.push(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));return true}catch{return false}
+   }
    function install(){
    window.navigation?.addEventListener('currententrychange',event=>{
      if(event.navigationType==='push')send('branch')
@@ -292,10 +311,6 @@ export function observeApplication(prefix: string, introduction: boolean): strin
      event.preventDefault()
      if(phase==='dragenter')send('file-drag')
    },true)
-   function appendChunk(parts,data){
-     if(typeof data!=='string'||data.length>1048576)return false
-     try{parts.push(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));return true}catch{return false}
-   }
    const imageById = new Map(), urls = new Map(), requested = new Map(), chunks = new Map()
    let nextRequestId = crypto.getRandomValues(new Uint32Array(1))[0]
    function installImages(send) {

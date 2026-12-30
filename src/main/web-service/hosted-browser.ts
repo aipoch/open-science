@@ -573,7 +573,12 @@ export class HostedBrowsers {
           try {
             const result = await serveBrowserApplication(
               new Request(target, { method: request.method(), headers: request.headers() }),
-              { origin, resourceId: document.id, applicationId: id },
+              {
+                origin,
+                resourceId: document.id,
+                applicationId: id,
+                introduction: Boolean(document.application.introduction)
+              },
               (request) => this.preview!(request, tab.principal !== 'local')
             )
             if (result.status === 404)
@@ -624,10 +629,13 @@ export class HostedBrowsers {
           tab.origin &&
           page.url().startsWith(tab.origin + '/')
         )
-          await page.evaluate(({ origin, chunk }) => window.postMessage(chunk, origin), {
-            origin: tab.origin,
-            chunk: input
-          })
+          await page.evaluate(
+            ({ origin, chunk }) => {
+              // Recheck after navigation. '/' targets the sandbox's own opaque origin.
+              if (location.href.startsWith(origin + '/')) window.postMessage(chunk, '/')
+            },
+            { origin: tab.origin, chunk: input }
+          )
         break
       }
       case 'pointer': {
