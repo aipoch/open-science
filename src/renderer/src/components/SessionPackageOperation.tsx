@@ -154,7 +154,6 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
       )
     }
     const open = (): void => {
-      if (!isCurrent()) return
       const source = initial.conversation
       const guide = previewTab(packageGuideId(projectId, sessionId))
       const onActivated = (): void => {

@@ -3053,6 +3053,10 @@ it.each([
         )
       )
     if (['empty', 'left', 'switched', 'preview', 'collapsed while loading'].includes(state)) {
+      expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
+      expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
+        state === 'empty' ? 'collapse-sidebar' : undefined
+      )
       expect(usePreviewWorkbenchStore.getState().items).toEqual([])
       expect(tabs().conversation.active).toBe(
         state === 'switched' ? previewTab('another') : sessionTab('imported')

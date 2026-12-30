@@ -35,8 +35,11 @@ export function ImportedSessionControls({ session }: { session: ChatSession }): 
     )
       return
     if (usePackageOperationStore.getState().pendingGuide !== guide) return
+    const current = guide.isCurrent()
+    if (!current && guide.collapseRequest)
+      useWorkspaceTabs.getState().clearPanelRequest(guide.collapseRequest)
     usePackageOperationStore.setState({ pendingGuide: undefined })
-    if (group) guide.open()
+    if (current && group) guide.open()
   }, [guide, group, loading, error, session.projectId, session.id])
   const guideOwner = useRef({ version: 0 })
   useEffect(() => {
