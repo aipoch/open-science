@@ -1,3 +1,4 @@
+import { SourceSearchQuery } from '../source-editor/source-document'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { searchContentRanges } from './search-content-ranges'
 
@@ -57,7 +58,13 @@ export const SearchContentHighlight = ({
       ranges.forEach((range) => highlight?.delete(range))
       ranges = query.trim() ? searchContentRanges(root, query) : []
       ranges.forEach((range) => highlight?.add(range))
-      root.dataset.searchMatchCount = String(ranges.length)
+      let sourceMatchCount = 0
+      for (const element of root.querySelectorAll<HTMLElement>('[data-source-matches]')) {
+        if (!element.closest('[hidden]')) {
+          sourceMatchCount += Number(element.dataset.sourceMatches ?? 0)
+        }
+      }
+      root.dataset.searchMatchCount = String(ranges.length + sourceMatchCount)
       if (!positioned && ranges[0]) {
         const animations = root.closest('.global-search-body')?.getAnimations?.() ?? []
         if (animations.length)
@@ -69,14 +76,28 @@ export const SearchContentHighlight = ({
     }
     update()
     // File reads and optional Markdown renderers finish after the initial mount.
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((records) => {
+      if (
+        records.every((r) => {
+          if (r.type === 'attributes') return false
+          const element = r.target instanceof Element ? r.target : r.target.parentElement
+          return Boolean(element?.closest('[data-source-matches], .cm-editor'))
+        })
+      )
+        return
       if (frame !== undefined) return
       frame = requestAnimationFrame(() => {
         frame = undefined
         update()
       })
     })
-    observer.observe(root, { subtree: true, childList: true, characterData: true })
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ['data-source-matches', 'hidden'],
+      subtree: true,
+      childList: true,
+      characterData: true
+    })
     return () => {
       canceled = true
       observer.disconnect()
@@ -87,7 +108,7 @@ export const SearchContentHighlight = ({
   }, [query])
   return (
     <div ref={ref} className={className}>
-      {children}
+      <SourceSearchQuery.Provider value={query}>{children}</SourceSearchQuery.Provider>
     </div>
   )
 }

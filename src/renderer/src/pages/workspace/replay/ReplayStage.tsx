@@ -1,3 +1,5 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import { NotebookTextOutput } from '../NotebookRunOutputs'
 import { GeneratedFileCard, artifactGalleryClassName } from '../GeneratedFileCard'
 import { cn, formatByteSize } from '@/lib/utils'
@@ -161,10 +163,12 @@ export const ReplayMarkdown = memo(function ReplayMarkdown({
 
 const ReplayCode = memo(function ReplayCode({
   code,
-  language
+  language,
+  truncated = false
 }: {
   code: string
   language?: string
+  truncated?: boolean
 }): React.JSX.Element {
   const { t } = useReplayTranslation()
   const excerpt = replayExcerpt(code)
@@ -181,7 +185,7 @@ const ReplayCode = memo(function ReplayCode({
           />
         </code>
       </pre>
-      {excerpt.length < code.length ? (
+      {truncated || excerpt.length < code.length ? (
         <p className="text-xs text-text-300">
           {t('Preview is truncated. Open the evidence for the complete file.')}
         </p>
@@ -1341,6 +1345,16 @@ const ReplayStageContent = ({
           </div>
           {selectedResources.map((resource) => {
             const prepared = resources[resource.id]
+            const excerpt =
+              prepared?.status === 'ready' && prepared.kind === 'text' && fitContainer
+                ? replayExcerpt(prepared.content)
+                : undefined
+            const excerptTruncated =
+              prepared?.status === 'ready' &&
+              excerpt !== undefined &&
+              excerpt.length < prepared.content.length
+            const truncated =
+              prepared?.status === 'ready' && (prepared.truncated || excerptTruncated)
             return (
               <article
                 key={resource.id}
@@ -1459,12 +1473,28 @@ const ReplayStageContent = ({
                           content={prepared.content}
                           delimiter={resource.name.endsWith('.tsv') ? '\t' : undefined}
                         />
+                      ) : excerpt !== undefined ? (
+                        <SourceReader
+                          documentId={JSON.stringify([
+                            replayDocument.source.projectId,
+                            replayDocument.source.sessionId,
+                            resource.id,
+                            resource.versionId
+                          ])}
+                          language={truncated ? 'text' : sourceLanguage(resource.name)}
+                          contentAttributes={{ 'aria-label': resource.name }}
+                          value={excerpt}
+                          className="h-72"
+                          navigation={truncated ? 'page' : 'document'}
+                        />
                       ) : (
-                        <ReplayCode code={prepared.content} />
+                        <ReplayCode code={prepared.content} truncated={prepared.truncated} />
                       )}
-                      {prepared.truncated ? (
+                      {truncated && (prepared.kind !== 'text' || fitContainer) ? (
                         <p className="text-xs text-text-300">
-                          {t('Preview is truncated. Open the evidence for the complete file.')}
+                          {prepared.truncated
+                            ? t('Preview is truncated. Open the evidence for the complete file.')
+                            : t('Preview is truncated. Open the evidence for the complete record.')}
                         </p>
                       ) : null}
                     </>

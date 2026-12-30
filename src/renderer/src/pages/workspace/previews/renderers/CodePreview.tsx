@@ -27,6 +27,8 @@ export const CodePreviewRenderer = (props: PreviewFileRendererProps): React.JSX.
   return (
     <PreviewTextAnnotationSurface {...props}>
       <SourcePreviewContent
+        item={item}
+        presentation={props.presentation}
         content={state.preview.content}
         pagination={state.pagination}
         language={PREVIEW_CODE_LANGUAGES[getFileExtension(item.name)]}

@@ -79,6 +79,13 @@ const textTargetSchema = z
         position: z
           .object({ start: z.number().int().nonnegative(), end: z.number().int().nonnegative() })
           .strict(),
+        sourcePage: z
+          .object({
+            firstLine: z.number().int().positive(),
+            byteStart: z.number().int().nonnegative()
+          })
+          .strict()
+          .optional(),
         prefix: z.string().min(1).max(256).optional(),
         suffix: z.string().min(1).max(256).optional()
       })

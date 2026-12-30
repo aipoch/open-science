@@ -407,6 +407,21 @@ const sanitizeTextSource = (value: unknown): TextAnnotationSource | undefined =>
 const sanitizeTextAnchor = (value: unknown, quote: string): TextAnnotationAnchor | undefined => {
   if (!isRecord(value) || !isRecord(value.position)) return undefined
   const { start, end } = value.position
+  let sourcePage: TextAnnotationAnchor['sourcePage']
+  if (value.sourcePage !== undefined) {
+    if (!isRecord(value.sourcePage)) return
+    const { firstLine, byteStart } = value.sourcePage
+    if (
+      typeof firstLine !== 'number' ||
+      !Number.isSafeInteger(firstLine) ||
+      firstLine < 1 ||
+      typeof byteStart !== 'number' ||
+      !Number.isSafeInteger(byteStart) ||
+      byteStart < 0
+    )
+      return
+    sourcePage = { firstLine, byteStart }
+  }
   if (
     typeof start !== 'number' ||
     !Number.isSafeInteger(start) ||
@@ -420,6 +435,7 @@ const sanitizeTextAnchor = (value: unknown, quote: string): TextAnnotationAnchor
     return undefined
   return {
     position: { start, end },
+    ...(sourcePage ? { sourcePage } : {}),
     ...(typeof value.prefix === 'string' ? { prefix: value.prefix } : {}),
     ...(typeof value.suffix === 'string' ? { suffix: value.suffix } : {})
   }

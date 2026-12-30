@@ -170,3 +170,12 @@ describe('private bookmark command contract', () => {
     expect(() => bookmarkApplicationCommandContracts.list.result.parse(page(101))).toThrow()
   })
 })
+
+it('preserves source page coordinates and rejects negative byte positions', () => {
+  const input = request()
+  const sourcePage = { firstLine: 2001, byteStart: 100 }
+  const target = { ...input.target, anchor: { ...input.target.anchor!, sourcePage } }
+  expect(createBookmarkRequestSchema.parse({ ...input, target }).target).toEqual(target)
+  sourcePage.byteStart = -1
+  expect(createBookmarkRequestSchema.safeParse({ ...input, target }).success).toBe(false)
+})

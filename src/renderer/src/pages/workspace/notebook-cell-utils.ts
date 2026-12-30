@@ -119,11 +119,23 @@ const resolveRunErrorLine = (run: NotebookRunRecord): number | undefined => {
   return deriveErrorLine(run.text.traceback)
 }
 
+// Maps a notebook kernel kind (and optional shell runtime) to its syntax language identifier.
+const kernelCodeLanguage = (
+  kind: NotebookKernelKind | 'shell',
+  shellRuntimeKind?: string
+): string => {
+  if (kind === 'repl') return 'javascript'
+  if (kind === 'shell') return 'shell'
+  if (kind === 'bash' && shellRuntimeKind === 'powershell') return 'powershell'
+  return kind
+}
+
 export {
   deriveErrorLine,
   detectCellLanguage,
   environmentLabel,
   isProblemRunStatus,
+  kernelCodeLanguage,
   notebookRunStatusLabel,
   kernelKindLabel,
   kernelOriginLabel,

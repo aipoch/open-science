@@ -7,20 +7,24 @@ import { createManagedPreviewTestTransport } from '@/pages/workspace/previews/ma
 import type { ManagedFileVersionSaveTextEditRequest } from '../../../src/shared/managed-file-versions'
 
 initI18n('en')
+const json = new URLSearchParams(location.search).has('json')
+const name = json ? 'example.json' : 'README.md'
 const text = new URLSearchParams(location.search).has('footnotes')
   ? '# Scroll preview\n\n' +
     'A paragraph before the end.\n\n'.repeat(100) +
     'Document end[^1]\n\n[^1]: Final footnote.\n'
-  : '# Current\n'
+  : json
+    ? '{"sample":true}'
+    : '# Current\n'
 const version = {
   id: 'v1',
   source: 'upload' as const,
   fileId: 'file',
   versionNumber: 1,
-  displayName: 'README.md',
+  displayName: name,
   originKind: 'user_upload' as const,
   basedOnVersionId: null,
-  contentType: 'text/markdown',
+  contentType: json ? 'application/json' : 'text/markdown',
   sizeBytes: text.length,
   checksum: '1',
   createdAt: '2026-09-10T00:00:00.000Z'
@@ -30,7 +34,7 @@ const inspect = {
   projectId: 'project',
   fileId: 'file',
   sessionId: 'standalone-uploads',
-  displayName: 'README.md',
+  displayName: name,
   headVersionId: 'v1',
   selectedVersionId: 'v1',
   versions: [version],
@@ -73,10 +77,10 @@ createRoot(document.getElementById('root')!).render(
         projectId: 'project',
         sessionId: 'standalone-uploads',
         type: 'file',
-        title: 'README.md',
-        name: 'README.md',
+        title: name,
+        name: name,
         path: 'upload-version:project/standalone-uploads/v1',
-        format: 'markdown',
+        format: json ? 'json' : 'markdown',
         source: 'upload'
       }}
       onClose={() => {}}

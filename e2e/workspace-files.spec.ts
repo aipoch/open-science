@@ -1,3 +1,4 @@
+import { visibleSource, fillSource } from './fixtures/source-editor'
 import { readFile, realpath, writeFile } from 'node:fs/promises'
 import { expect } from '@playwright/test'
 import type { Locator, Page } from 'playwright'
@@ -58,14 +59,15 @@ const saveTextVersion = async (
 ): Promise<void> => {
   await preview.getByRole('button', { name: `Edit ${fileName}` }).click()
   const editor = preview.getByRole('textbox', { name: `Edit ${fileName} source` })
-  await expect(editor).toHaveValue(baseline)
+  await expect.poll(() => visibleSource(editor)).toBe(baseline)
   const saveButton = preview.getByRole('button', { name: 'Save changes' })
   await expect(preview.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
   await expect(saveButton).toHaveText('Save')
   await expect(saveButton.locator('svg')).toHaveCount(0)
   await expect(preview.getByRole('button', { name: `Download ${fileName}` })).toHaveCount(0)
   await expect(preview.getByRole('button', { name: `Close preview of ${fileName}` })).toHaveCount(0)
-  await editor.fill(nextContent)
+  await fillSource(editor, nextContent)
+  await editor.page().screenshot({ path: test.info().outputPath('edit-' + fileName + '.png') })
   await saveButton.click()
   await expect(editor).toBeHidden()
   await expect(preview.getByRole('button', { name: `Download ${fileName}` })).toBeVisible()
@@ -137,6 +139,13 @@ test('edits uploaded Markdown versions and keeps diff navigation coherent @pr-ma
     .getByRole('button', { name: `Compare ${FILE_NAME} with its source version` })
     .click()
   const differences = preview.getByRole('region', { name: 'File version differences' })
+  await differences.getByRole('button', { name: 'Source', exact: true }).click()
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source).toContainText('## Fixture findings')
+  await expect(source).toContainText('Second edited version.')
+  await page.screenshot({ path: test.info().outputPath('markdown-diff.png') })
+  await differences.getByRole('button', { name: 'Preview', exact: true }).click()
   await expect(differences.getByRole('heading', { name: 'Fixture findings' })).toHaveCount(0)
   const rawHeading = differences.locator('[data-diff-kind="mixed"] pre').filter({
     hasText: 'Fixture findings'
@@ -311,6 +320,48 @@ test('links a multi-page PDF upload as Reading context in a new project', async 
   }
 })
 
+test('finds an offscreen change in a long source comparison through the native window', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: SCRIPT_NAME,
+    mimeType: 'text/x-shellscript',
+    buffer: Buffer.from(SCRIPT_CONTENT)
+  })
+  await sendPrompt(page, 'Use the attached script.', 'Deterministic reply:')
+
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: `Preview uploaded file ${SCRIPT_NAME}` }).click()
+  const preview = page.getByRole('dialog', { name: `Preview ${SCRIPT_NAME}` })
+  const added = Array.from({ length: 1000 }, (_, i) => 'echo sample' + i).join('\n')
+  await saveTextVersion(preview, SCRIPT_CONTENT, SCRIPT_CONTENT + added, SCRIPT_NAME)
+
+  await preview
+    .getByRole('button', { name: `Compare ${SCRIPT_NAME} with its source version` })
+    .click()
+  const differences = preview.getByRole('region', { name: 'File version differences' })
+  await expect(differences.getByRole('button', { name: 'Source', exact: true })).toHaveCount(0)
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source).not.toContainText('sample999')
+  await app.pressMainWindowShortcut('F', [process.platform === 'darwin' ? 'meta' : 'control'])
+  await expect.poll(() => app.findOverlayIsVisible()).toBe(true)
+  const overlay = page
+    .context()
+    .pages()
+    .find((p) => p.url().includes('/find-overlay/'))!
+  await overlay.getByRole('textbox').fill('sample999')
+  await expect(overlay.locator('#find-overlay-count')).toHaveText('1 / 1', { timeout: 10000 })
+  await page.screenshot({ path: test.info().outputPath('native-find-diff.png') })
+  await overlay.getByRole('button', { name: 'Close find' }).click()
+  await expect(source).toBeVisible()
+  await expect(source).not.toContainText('sample999')
+})
+
 test('shows structured text replacements with character-level highlights', async ({ app }) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
@@ -332,21 +383,14 @@ test('shows structured text replacements with character-level highlights', async
     .getByRole('button', { name: `Compare ${SCRIPT_NAME} with its source version` })
     .click()
   const differences = preview.getByRole('region', { name: 'File version differences' })
-  const mixedLine = differences.locator('[data-diff-kind="mixed"]')
-  const removedText = mixedLine.locator('del[data-diff-segment="removed"]')
-  const addedText = mixedLine.locator('ins[data-diff-segment="added"]')
-  await expect(removedText.locator('[data-managed-diff-content]')).toHaveText('old')
-  await expect(addedText.locator('[data-managed-diff-content]')).toHaveText('new')
-  await expect(removedText.locator('.sr-only')).toHaveText('Removed:')
-  await expect(addedText.locator('.sr-only')).toHaveText('Added:')
-  await expect(mixedLine.locator('pre > span')).toHaveText(['echo "', '"'])
-  await expect(mixedLine).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(differences.locator('[data-diff-kind="removed"]')).toHaveCount(0)
-  await expect(differences.locator('[data-diff-kind="added"]')).toHaveCount(0)
-  await expect(differences.getByTestId('source-line-number')).toHaveCount(0)
-  await expect(
-    differences.locator('[aria-label="Added line"], [aria-label="Removed line"]')
-  ).toHaveCount(0)
+  await expect(differences.getByRole('button', { name: 'Source', exact: true })).toHaveCount(0)
+  const source = differences.getByRole('textbox', { name: 'File version differences' })
+  await expect(source).toHaveAttribute('aria-readonly', 'true')
+  await expect(source.locator('[data-diff-segment="removed"]')).toHaveText('old')
+  await expect(source.locator('[data-diff-segment="added"]')).toHaveText('new')
+  await expect(source.locator('.cm-source-token').first()).toBeVisible()
+  await expect(differences.locator('.cm-lineNumbers')).toBeVisible()
+  await expect(differences.getByRole('button', { name: 'Preview', exact: true })).toHaveCount(0)
 })
 
 test('loads managed image previews from Project files', async ({ app }) => {
@@ -1040,4 +1084,30 @@ test('edits, restores and compares PowerPoint versions', async ({ app }) => {
   await expect(restore).toHaveText('Restore as new version')
   await restore.click()
   await expect(history).toContainText('You · Restored an earlier version', { timeout: 30_000 })
+})
+
+test('edits and saves an uploaded JSON file through the Electron preview surface', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: 'fixture.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"input": "data"}')
+  })
+  await sendPrompt(page, 'Use the attached JSON.', 'Deterministic reply:')
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: 'Preview uploaded file fixture.json' }).click()
+  const preview = page.getByRole('dialog', { name: 'Preview fixture.json' })
+  const reader = preview.getByRole('textbox', { name: 'fixture.json', exact: true })
+  await expect(reader).toHaveAttribute('aria-readonly', 'true')
+  await preview.getByRole('button', { name: 'Edit fixture.json', exact: true }).click()
+  const editor = preview.getByRole('textbox', { name: 'Edit fixture.json source' })
+  await fillSource(editor, '{"input": 42}')
+  await expect.poll(() => visibleSource(editor)).toBe('{"input": 42}')
+  await preview.getByRole('button', { name: 'Save changes' }).click()
+  await expect(reader).toHaveAttribute('aria-readonly', 'true')
+  await expect.poll(() => visibleSource(reader)).toBe('{"input": 42}')
 })

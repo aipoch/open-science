@@ -1,15 +1,19 @@
+// @vitest-environment jsdom
 import { openResourceMainSwitch } from './test-utils'
 import {
   marketplaceCatalog,
   marketplaceDetail
 } from '../../../../shared/__fixtures__/skill-marketplace'
-// @vitest-environment jsdom
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { undo, redo } from '@codemirror/commands'
+import { changeNote, noteText, noteView } from '@/components/source-editor/test-helpers'
+
 import { act } from 'react'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SkillImportPreviewContent } from '../../../../shared/settings'
 import type { AgentHomeSkillRef, AgentHomeSkillView } from '@aipoch/skills/document'
@@ -21,6 +25,10 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { createInitialProjectState, useProjectStore } from '@/stores/project-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { clickRadixMenuItem, openRadixMenu } from './test-utils'
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 let container: HTMLDivElement
 let root: Root
@@ -210,6 +218,10 @@ const setValue = (label: string, value: string): void => {
   const field = document.body.querySelector<HTMLInputElement | HTMLTextAreaElement>(
     `[aria-label="${label}"]`
   )
+  if (field?.classList.contains('cm-content')) {
+    act(() => changeNote(field, value))
+    return
+  }
   const proto =
     field instanceof HTMLTextAreaElement
       ? window.HTMLTextAreaElement.prototype
@@ -223,7 +235,8 @@ const setValue = (label: string, value: string): void => {
 
 const pasteValue = (label: string, value: string): void => {
   const field = document.body.querySelector<HTMLTextAreaElement>(`[aria-label="${label}"]`)
-  field?.setSelectionRange(0, field.value.length)
+  const view = noteView(field!)
+  act(() => view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }))
   const event = new Event('paste', { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'clipboardData', {
     value: { getData: (type: string) => (type === 'text/plain' ? value : '') }
@@ -1518,6 +1531,60 @@ describe('SkillsPanel (sub-views)', () => {
       act(() => button.click())
     }
 
+    it('keeps import history across Upload and Write', () => {
+      mountCreate()
+      pasteValue('Skill body', imported)
+      const radios = document.querySelectorAll<HTMLButtonElement>(
+        '[role="radiogroup"][aria-label="Content mode"] [role="radio"]'
+      )
+      act(() => radios[1].click())
+      expect(document.body.textContent).toContain('Upload a SKILL.md or text file')
+      act(() => radios[0].click())
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]'))
+      expect(view.state.doc.toString()).toBe(imported)
+      act(() => {
+        undo(view)
+      })
+      expect(view.state.doc.toString()).toBe('')
+      act(() => {
+        redo(view)
+      })
+      expect(view.state.doc.toString()).toBe(imported)
+    })
+
+    it('preserves manual fields when undoing and redoing an import', () => {
+      mountCreate()
+      pasteValue('Skill body', imported)
+      overrideIdentity()
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]')!)
+      act(() => {
+        undo(view)
+      })
+      expectIdentity('top-level-name', 'Top-level description')
+      act(() => {
+        redo(view)
+      })
+      expectIdentity('top-level-name', 'Top-level description')
+    })
+    it('restores metadata and identity baseline when undoing a removed delimiter', () => {
+      mountCreate()
+      const source = imported.replace('author: Ada', 'license: MIT')
+      pasteValue('Skill body', source)
+      overrideIdentity()
+      const view = noteView(document.querySelector<HTMLElement>('[aria-label="Skill body"]')!)
+      act(() =>
+        view.dispatch({ changes: { from: 0, to: 3, insert: '' }, userEvent: 'input.replace' })
+      )
+      act(() => {
+        undo(view)
+      })
+      setValue('Skill body', source.replace('name: original', 'name: changed'))
+      expectIdentity('changed', 'Top-level description')
+      publish()
+      expect(useSettingsStore.getState().createSkill).toHaveBeenCalledWith(
+        expect.objectContaining({ body: '# Body', metadata: { license: 'MIT' } })
+      )
+    })
     it.each(['none', 'name', 'description', 'both'] as const)(
       'retains the last valid baseline and syncs only %s changed during invalid YAML',
       (change) => {
@@ -1731,8 +1798,8 @@ describe('SkillsPanel (sub-views)', () => {
       document.body.querySelector('[aria-label="Skill description"]')?.getAttribute('data-slot')
     ).toBe('textarea')
     expect(
-      document.body.querySelector('[aria-label="Skill body"]')?.getAttribute('data-slot')
-    ).toBe('textarea')
+      document.body.querySelector('[aria-label="Skill body"]')?.getAttribute('contenteditable')
+    ).toBe('true')
     expect(document.body.querySelector('[aria-label="Skill ID"]')).toBeNull()
     expect(document.body.querySelectorAll('[data-slot="settings-row"]')).toHaveLength(0)
     for (const label of ['Skill name', 'Skill description', 'Skill body']) {
@@ -2001,9 +2068,20 @@ describe('SkillsPanel (sub-views)', () => {
       '# Body'
     ].join('\n')
     pasteValue('Skill body', pasted)
-    expect(
-      document.body.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')?.value
-    ).toBe(pasted)
+    const input = document.body.querySelector<HTMLElement>('[aria-label="Skill body"]')!
+    const name = document.body.querySelector<HTMLInputElement>('[aria-label="Skill name"]')!
+    act(() => {
+      undo(noteView(input))
+    })
+    expect(noteText(input)).toBe('')
+    expect(name.value).toBe('')
+    act(() => {
+      redo(noteView(input))
+    })
+    expect(name.value).toBe('pasted-skill')
+    expect(noteText(document.body.querySelector<HTMLElement>('[aria-label="Skill body"]')!)).toBe(
+      pasted
+    )
     const publish = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
       (button) => button.textContent?.trim() === 'Create skill'
     )

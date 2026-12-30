@@ -22,7 +22,7 @@ const prepareHome = async (
   )
   expect(
     [...requestedResources].filter((resource) =>
-      /^(?:AgentMarkdown|GlobalSearchDialog|SkillImportApprovalDialog|UpdateDialog|table-data-runtime)-.*\.js$/u.test(
+      /^(?:SourceEditor|diagnostics|AgentMarkdown|GlobalSearchDialog|SkillImportApprovalDialog|UpdateDialog|table-data-runtime)-.*\.js$/u.test(
         resource
       )
     )

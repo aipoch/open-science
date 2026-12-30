@@ -90,9 +90,18 @@ test('frames the mermaid source view without corner bleed and restores the diagr
 
   const sourceView = block.locator('[data-mermaid-source-view]')
   await expect(sourceView).toBeVisible()
-  // Line-number gutter: one gutter span per source line, same class as fenced code blocks.
-  await expect(sourceView.locator('code > span').first()).toHaveClass(/counter\(line\)/)
+  await expect(sourceView.locator('.cm-content')).toHaveAttribute('aria-readonly', 'true')
+  await expect(sourceView.locator('.cm-lineNumbers')).toBeVisible()
   await expect(sourceView).toContainText('graph LR')
+  await expect(sourceView.locator('.cm-source-token').first()).toHaveAttribute(
+    'style',
+    /--shiki-dark/
+  )
+  const actions = block.locator('[data-streamdown="mermaid-block-actions"]')
+  await expect(actions).toBeVisible()
+  const toolbar = await actions.boundingBox()
+  const viewport = await sourceView.locator('.cm-scroller').boundingBox()
+  expect(viewport!.y).toBeGreaterThanOrEqual(toolbar!.y + toolbar!.height)
 
   // Hit-test each rounded-corner cutout: paint there must belong behind the block, never to
   // the square-cornered source panel.

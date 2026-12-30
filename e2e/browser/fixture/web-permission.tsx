@@ -23,7 +23,13 @@ document.documentElement.classList.toggle(
   'dark',
   !new URLSearchParams(location.search).has('light')
 )
-window.api = { platform: 'win32' } as typeof window.api
+window.api = {
+  platform: 'win32',
+  window: {
+    onShowWindowFind: (cb: () => void) => window.addEventListener('test-show', cb),
+    onHideWindowFind: (cb: () => void) => window.addEventListener('test-hide', cb)
+  }
+} as unknown as typeof window.api
 
 const search = new URLSearchParams(location.search).has('search')
 const request: AcpPermissionRequest = {

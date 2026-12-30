@@ -1,3 +1,4 @@
+import { pageSource, selectedSource, visibleSource, fillSource } from './fixtures/source-editor'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -33,31 +34,6 @@ test.beforeEach(async ({ app }) => {
   await app.page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
   await expect(app.page.locator('html')).toHaveAttribute('lang', 'en')
 })
-
-// CodeMirror only renders the viewport. Copy through a private DataTransfer so tests
-// can assert the entire page without reading or changing the system clipboard.
-async function selectedSource(editor: Locator): Promise<string> {
-  return editor.evaluate((element) => {
-    const clipboardData = new DataTransfer()
-    element.dispatchEvent(
-      new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true })
-    )
-    return clipboardData.getData('text/plain').replace(/\r\n/g, '\n')
-  })
-}
-async function pageSource(editor: Locator): Promise<string> {
-  await editor.press('ControlOrMeta+a')
-  return selectedSource(editor)
-}
-function visibleSource(editor: Locator): Promise<string> {
-  return editor
-    .locator('.cm-line')
-    .evaluateAll((lines) => lines.map((line) => line.textContent).join('\n'))
-}
-async function fillSource(editor: Locator, text: string): Promise<void> {
-  await editor.press('ControlOrMeta+a')
-  await editor.page().keyboard.insertText(text)
-}
 
 async function startFixtureExport(page: Page, projectId: string, sessionId: string): Promise<void> {
   await page.evaluate(

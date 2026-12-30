@@ -234,6 +234,8 @@ roles remain explicit in the tables above.
 - Large viewer panel: `bg-card rounded-lg shadow-sm`; a single ring shadow may replace an explicit border.
 - Shared control hover / open: `bg-muted text-foreground`; content-level active surfaces may use `bg-accent text-accent-foreground` where specified.
 - Weak container: `bg-muted/50`.
+- Source views wrap and show line numbers by default. Use `fixedColumns` for aligned records and code review. Keep one scroller per axis and avoid extra tab stops in passive lists.
+- Git and tool diffs use sticky gutters, explicit +/− signs and solid or striped rails. Keep inline changes visible. Limit height to 55vh for Git and 320px for tools. Pass wheel scrolling to the parent at either edge.
 - Inline code / resource reference: `bg-accent/50 text-primary rounded-md px-1.5 py-0.5 font-mono text-sm`.
 - Workspace shell surfaces use `bg-bg-10`; white workspace surfaces use `bg-bg-000`.
 - Sidebar row hover/active states use `hover:bg-bg-300` and active `bg-bg-300`.

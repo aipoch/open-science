@@ -2,6 +2,7 @@ import { ResourceDetailActionsProvider } from '../marketplace/ResourceDetailLayo
 // @vitest-environment jsdom
 import { act } from 'react'
 import { fireEvent } from '@testing-library/react'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
 import { createTwoFilesPatch } from 'diff'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1332,10 +1333,16 @@ describe('Skill Marketplace', () => {
     expect(install).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('Research Specialist')
     expect(document.body.textContent).toContain('Local changes cannot be determined.')
-    expect(document.querySelector('[data-diff-kind=added] code')?.textContent).toContain(
+    await preloadSourceEditor()
+    const diff = document.querySelector('details.group\\/diff')!
+    await act(async () => {
+      diff.setAttribute('open', '')
+      fireEvent(diff, new Event('toggle'))
+    })
+    expect(document.querySelector('[data-diff-kind=added]')?.textContent).toContain(
       'new instructions'
     )
-    expect(document.querySelector('[data-diff-kind=removed] code')?.textContent).toContain(
+    expect(document.querySelector('[data-diff-kind=removed]')?.textContent).toContain(
       'old instructions'
     )
     await click('Cancel', document)

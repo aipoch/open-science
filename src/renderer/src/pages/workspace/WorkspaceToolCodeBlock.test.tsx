@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
+import { noteText } from '@/components/source-editor/test-helpers'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const highlightMock = vi.hoisted(() => vi.fn())
 
 // Mimic dual-theme Shiki output: colors live in htmlStyle, not token.color.
 vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
@@ -9,19 +13,13 @@ vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
     supportsLanguage: () => true,
     getThemes: () => ['github-light', 'github-dark'],
     highlight: (
-      _options: unknown,
+      options: { code: string; language: string },
       callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
-    ) => {
-      callback?.({
-        tokens: [
-          [{ content: 'import', htmlStyle: { color: '#D73A49', '--shiki-dark': '#F97583' } }]
-        ]
-      })
-      return null
-    }
+    ) => highlightMock(options, callback)
   }
 }))
 
+await preloadSourceEditor()
 const { WorkspaceToolCodeBlock } = await import('./WorkspaceToolCodeBlock')
 
 describe('WorkspaceToolCodeBlock', () => {
@@ -32,6 +30,21 @@ describe('WorkspaceToolCodeBlock', () => {
   beforeEach(() => {
     container = document.createElement('div')
     document.body.appendChild(container)
+    highlightMock
+      .mockReset()
+      .mockImplementation(
+        (
+          _options: { code: string },
+          callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
+        ) => {
+          callback?.({
+            tokens: [
+              [{ content: 'import', htmlStyle: { color: '#D73A49', '--shiki-dark': '#F97583' } }]
+            ]
+          })
+          return null
+        }
+      )
     writeText.mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -47,31 +60,88 @@ describe('WorkspaceToolCodeBlock', () => {
     vi.useRealTimers()
   })
 
-  it('applies the Shiki htmlStyle color to highlighted tokens', async () => {
+  it('applies local-scheme light-dark Shiki colors to highlighted tokens', async () => {
     root = createRoot(container)
     await act(async () => {
       root.render(<WorkspaceToolCodeBlock code="import" language="python" />)
     })
 
-    const token = container.querySelector('span[style]')
+    const token = container.querySelector<HTMLElement>('span[style]')
 
     expect(token?.textContent).toBe('import')
-    // The htmlStyle color must reach the DOM; jsdom normalizes the hex to rgb.
-    expect((token as HTMLElement | null)?.style.color).toBe('rgb(215, 58, 73)')
-    expect((token as HTMLElement | null)?.style.getPropertyValue('--shiki-dark')).toBe('#F97583')
+    expect(token?.style.color).toBe('light-dark(#D73A49, var(--shiki-dark, #D73A49))')
+    expect(token?.style.getPropertyValue('--shiki-dark')).toBe('#F97583')
+    expect(token?.className).not.toContain('dark:[color:var(--shiki-dark)]!')
   })
 
-  it('uses the Shiki dark token color when the app is in dark mode', async () => {
-    document.documentElement.classList.add('dark')
+  it('rejects collided Shiki cache tokens and renders the exact plain source instead', async () => {
+    const head = 'x'.repeat(110)
+    const tail = 'y'.repeat(110)
+    const currentScript = `${head}SAFE_ACTION${tail}`
+    const collidedScript = `${head}DANGEROUS_!${tail}`
+    highlightMock.mockImplementationOnce(
+      (
+        _options: { code: string },
+        callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
+      ) => {
+        callback?.({
+          tokens: [[{ content: collidedScript, htmlStyle: { color: '#D73A49' } }]]
+        })
+        return null
+      }
+    )
+
     root = createRoot(container)
     await act(async () => {
-      root.render(<WorkspaceToolCodeBlock code="import" language="python" />)
+      root.render(<WorkspaceToolCodeBlock code={currentScript} language="python" />)
     })
 
-    const token = container.querySelector('span[style]')
+    const codeBlock = container.querySelector('[data-testid="tool-code-block"]')
+    expect(codeBlock?.textContent).toBe(currentScript)
+    expect(codeBlock?.textContent).not.toContain('DANGEROUS_!')
+    expect(codeBlock?.querySelector('span[style]')).toBeNull()
+  })
 
-    // Shiki leaves the light color inline, so the dark utility must override it with !important.
-    expect(token?.className).toContain('dark:[color:var(--shiki-dark)]!')
+  it('does not steal focus when window find mounts ReviewFallback for a revealed risk line', async () => {
+    let onShow: (() => void) | undefined
+    let onHide: (() => void) | undefined
+    const originalApi = window.api
+    window.api = {
+      window: {
+        onShowWindowFind: (cb: () => void) => {
+          onShow = cb
+          return () => {}
+        },
+        onHideWindowFind: (cb: () => void) => {
+          onHide = cb
+          return () => {}
+        }
+      }
+    } as unknown as Window['api']
+    const findInput = document.createElement('input')
+    document.body.appendChild(findInput)
+    try {
+      root = createRoot(container)
+      await act(async () => {
+        root.render(
+          <WorkspaceToolCodeBlock
+            code={'line 1\nline 2\nline 3'}
+            language="python"
+            highlightedLines={[2]}
+            revealLine={{ line: 2 }}
+          />
+        )
+      })
+      findInput.focus()
+      expect(document.activeElement).toBe(findInput)
+      act(() => onShow?.())
+      expect(container.querySelector('pre [data-code-line="2"]')).not.toBeNull()
+      expect(document.activeElement).toBe(findInput)
+      act(() => onHide?.())
+    } finally {
+      findInput.remove()
+      window.api = originalApi
+    }
   })
 
   it('does not report a successful copy when the Clipboard API rejects the request', async () => {
@@ -182,12 +252,11 @@ describe('WorkspaceToolCodeBlock', () => {
       )
     })
     const block = container.querySelector('[data-testid="tool-code-block"]')!
-    expect(block.textContent).toBe(source)
-    expect(block.querySelectorAll('[data-code-line]')).toHaveLength(4)
+    expect(noteText(block.querySelector<HTMLElement>('.cm-content')!)).toBe(source)
+    expect(block.querySelectorAll('.cm-line')).toHaveLength(4)
     expect(block.querySelectorAll('[data-highlighted="true"]')).toHaveLength(1)
-    expect(block.querySelector('[data-code-line="3"]')?.textContent).toBe('  os.unlink(a_path)\n')
-    expect(block.querySelector('[data-line="3"]')?.getAttribute('aria-hidden')).toBe('true')
-    expect(block.querySelector('span[style]')?.textContent).toBe('import')
+    expect(block.querySelector('[data-code-line="3"]')?.textContent).toBe('  os.unlink(a_path)')
+    expect(block.querySelector('.cm-gutters')?.getAttribute('aria-hidden')).toBe('true')
     await act(async () => {
       root.render(
         <WorkspaceToolCodeBlock
@@ -211,7 +280,7 @@ describe('WorkspaceToolCodeBlock', () => {
     )
   })
 
-  it('windows long numbered source, reveals distant risks and copies all source', async () => {
+  it('windows long numbered source, replaces the model and copies all source', async () => {
     const source = Array.from({ length: 1500 }, (_, index) => `print(${index + 1})`).join('\n')
     root = createRoot(container)
     await act(async () =>
@@ -225,37 +294,16 @@ describe('WorkspaceToolCodeBlock', () => {
         />
       )
     )
-    expect(container.querySelectorAll('[data-code-line]')).toHaveLength(60)
-    expect(container.querySelector('[data-code-line="1450"]')).toBeNull()
-    await act(async () =>
-      root.render(
-        <WorkspaceToolCodeBlock
-          code={source}
-          language="python"
-          copyable
-          showLineNumbers
-          highlightedLines={[1450]}
-          revealLine={{ line: 1450 }}
-        />
-      )
-    )
-    const target = container.querySelector('[data-code-line="1450"]')
-    expect(target?.textContent).toBe('print(1450)\n')
-    expect(target?.getAttribute('data-highlighted')).toBe('true')
-    expect(document.activeElement).toBe(target)
-    expect(container.querySelectorAll('[data-code-line]')).toHaveLength(60)
+    const input = container.querySelector<HTMLElement>('.cm-content')!
+    expect(noteText(input)).toBe(source)
+    expect(container.querySelectorAll('.cm-line').length).toBeLessThan(1500)
     await act(async () => container.querySelector<HTMLButtonElement>('button')!.click())
     expect(writeText).toHaveBeenCalledWith(source)
-    const block = container.querySelector<HTMLPreElement>('pre')!
-    await act(async () => {
-      block.scrollTop = 0
-      block.dispatchEvent(new Event('scroll', { bubbles: true }))
-    })
-    expect(container.querySelector('[data-code-line="1"]')).not.toBeNull()
+    // The actual viewport and off-screen focus are exercised in web-permission.spec.ts.
     await act(async () =>
       root.render(<WorkspaceToolCodeBlock code={'new\n'.repeat(400)} showLineNumbers />)
     )
-    expect(container.querySelector('[data-code-line="1"]')?.textContent).toBe('new\n')
+    expect(noteText(container.querySelector<HTMLElement>('.cm-content')!)).toBe('new\n'.repeat(400))
   })
 
   it('pins the copy button outside the scrollable code area', async () => {

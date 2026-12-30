@@ -63,6 +63,7 @@ import {
   resolveRunErrorLine,
   environmentLabel,
   isProblemRunStatus,
+  kernelCodeLanguage,
   kernelKindLabel,
   kernelOriginLabel,
   notebookRunStatusLabel,
@@ -303,9 +304,8 @@ const NotebookRunCell = memo(function NotebookRunCell({
       />
       <NotebookCodeBlock
         code={run.script}
-        language={kind === 'repl' ? 'javascript' : kind}
+        language={kernelCodeLanguage(kind, run.shellRuntime?.kind)}
         highlightLine={errorLine}
-        deferHighlight
       />
       <NotebookRunOutputs run={run} disclosure={disclosure} allowFolderAccess={allowFolderAccess} />
       <NotebookRunEvidence run={run} disclosure={disclosure} loadRun={loadRun} />

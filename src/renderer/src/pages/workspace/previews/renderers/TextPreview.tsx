@@ -50,7 +50,12 @@ export const PreviewTextContent = ({
   }
 
   const content = (
-    <SourcePreviewContent content={state.preview.content} pagination={state.pagination} />
+    <SourcePreviewContent
+      item={annotationProps?.item}
+      presentation={annotationProps?.presentation}
+      content={state.preview.content}
+      pagination={state.pagination}
+    />
   )
   return annotationProps ? (
     <PreviewTextAnnotationSurface {...annotationProps}>{content}</PreviewTextAnnotationSurface>

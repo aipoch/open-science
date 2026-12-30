@@ -1,3 +1,4 @@
+import { visibleSource, fillSource } from './fixtures/source-editor'
 import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi } from './fixtures/project'
@@ -835,11 +836,11 @@ test('protects a dirty file in the other pane during a preview revision conflict
   await left.getByRole('button', { name: `Edit ${evidenceFile}`, exact: true }).click()
   const text = left.getByRole('textbox', { name: `Edit ${evidenceFile} source` })
   const draft = '# Unpublished findings\n\nKeep these edits.'
-  await text.fill(draft)
+  await fillSource(text, draft)
   await app.pressMainWindowShortcut('W', [closeModifier])
   const confirm = page.getByTestId('discard-preview-changes-confirmation')
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(text).toHaveValue(draft)
+  await expect.poll(() => visibleSource(text)).toBe(draft)
   await right.getByRole('tab', { name: peer }).click()
   const projectId = await page.evaluate(
     async () => (await window.api.sessions.loadAll()).sessions[0].projectId
@@ -883,7 +884,7 @@ test('protects a dirty file in the other pane during a preview revision conflict
   await expect(confirm).toBeVisible()
   await capture(page, info, '01-dirty-preview')
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(text).toHaveValue(draft)
+  await expect.poll(() => visibleSource(text)).toBe(draft)
   await left.getByRole('button', { name: 'Cancel', exact: true }).click()
   await confirm.getByRole('button', { name: 'Discard changes', exact: true }).click()
 })

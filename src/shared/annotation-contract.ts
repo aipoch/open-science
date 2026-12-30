@@ -33,7 +33,10 @@ export type TextAnnotationSource =
       sectionId?: string
     }>
 
-export type TextAnnotationAnchor = Pick<PdfTextSelector, 'position' | 'prefix' | 'suffix'>
+export type TextAnnotationAnchor = Pick<PdfTextSelector, 'position' | 'prefix' | 'suffix'> & {
+  /** Positions are local to a display slice within a byte page. Absent on older anchors. */
+  sourcePage?: { firstLine: number; byteStart: number }
+}
 
 export type TextAnnotation = Readonly<{
   id: string

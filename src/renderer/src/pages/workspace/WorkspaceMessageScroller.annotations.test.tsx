@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { installRangeGeometryPolyfill } from '@/components/source-editor/test-helpers'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
@@ -11,6 +13,7 @@ import type { SendEditedMessage } from './workspace-edited-message'
 import { requestAnnotationReveal } from './annotations/annotation-reveal'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+installRangeGeometryPolyfill()
 
 // pdfjs-dist references DOMMatrix at module load, which jsdom does not provide. This suite
 // exercises annotation prop flow, not PDF rendering, so stub the library to keep the import
@@ -282,6 +285,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
   })
 
   it('annotates and restores independent Tool and Notebook transcript sections', async () => {
+    await preloadSourceEditor()
     const shellActivity = createActivity({
       id: 'shell-run-1',
       title: 'Run analysis command',
@@ -350,7 +354,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
     for (const toolRow of toolRows) await act(async () => toolRow.click())
 
     const codeBlocks = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-testid="tool-code-block"] code')
+      container.querySelectorAll<HTMLElement>('[data-testid="tool-code-block"] :is(code,.cm-line)')
     )
     const codeBlock = (text: string): HTMLElement => {
       const block = codeBlocks.find((candidate) => candidate.textContent === text)
@@ -917,6 +921,7 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
   })
 
   it('annotates diff body text without including the file label or gutter', async () => {
+    await preloadSourceEditor()
     const activity = createActivity({
       id: 'edit-report-1',
       title: 'Edit report',
@@ -952,15 +957,12 @@ describe('WorkspaceMessageScroller annotation prop sync', () => {
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="tool-chip"]')?.click()
     )
-    const diffLines = Array.from(
-      container.querySelectorAll<HTMLElement>('[data-testid="tool-diff-block"] code > span')
-    )
-    const addedLine = diffLines.find((line) => line.textContent === '+new evidence')!
-    const addedText = Array.from(addedLine.childNodes).find(
-      (node): node is Text =>
-        node.nodeType === Node.TEXT_NODE && node.textContent === 'new evidence'
+    const addedLine = container.querySelector<HTMLElement>(
+      '[data-testid="tool-diff-block"] .cm-content [data-diff-kind="added"]'
     )!
-    await selectAndAnnotate(addedLine, addedText)
+    expect(addedLine.textContent).toBe('new evidence')
+    await selectAndAnnotate(addedLine)
+    expect(addedAnnotations[0]?.anchor?.position).toEqual({ start: 13, end: 25 })
 
     expect(addedAnnotations.map(({ quote, source }) => ({ quote, source }))).toEqual([
       {

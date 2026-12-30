@@ -1,9 +1,11 @@
+import { sourceDocument } from '@/components/source-editor/source-document'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BookmarkMarker } from '../bookmarks/BookmarkMarker'
 
 import type {
   TextAnnotation,
+  TextAnnotationAnchor,
   TextAnnotationSource
 } from '../../../../../shared/annotation-contract'
 import type {
@@ -24,6 +26,7 @@ import {
 import { isBackwardSelection } from './annotation-trigger-anchor'
 import {
   quoteOccurrenceForRange,
+  revealSourceTarget,
   reconcileTextAnnotationRanges,
   retargetTextAnnotationRange,
   textAnnotationAnchorForRange
@@ -35,7 +38,13 @@ import {
   type BookmarkSaveInput
 } from './TextAnnotationEditors'
 
-type SelectionDraft = { quote: string; backward: boolean; range: Range; occurrence: number }
+type SelectionDraft = {
+  quote: string
+  backward: boolean
+  range: Range
+  occurrence: number
+  anchor?: TextAnnotationAnchor
+}
 
 const DRAFT_HIGHLIGHT_NAME = 'agent-annotation-draft'
 const BOOKMARK_HIGHLIGHT_NAME = 'personal-bookmark'
@@ -140,6 +149,7 @@ const TextAnnotationSurface = ({
   const [selection, setSelection] = useState<SelectionDraft>()
   const selectionRef = useRef(selection)
   const [open, setOpen] = useState(false)
+  const openRef = useRef(open)
   const [note, setNote] = useState('')
   const [revealUnavailable, setRevealUnavailable] = useState(false)
   const [annotationControls, setAnnotationControls] = useState<readonly AnnotationControl[]>([])
@@ -285,7 +295,11 @@ const TextAnnotationSurface = ({
       // Range.toString() follows the text nodes used by the anchor and reveal logic.
       // Mixing the two makes a multi-block quote longer than its anchor span and the
       // otherwise valid annotation is rejected as `invalid`.
-      const quote = range.toString().trim()
+      const model = sourceDocument(surface)
+      const offsets = model?.offsets(range)
+      const quote = (
+        model ? (offsets ? model.text.slice(offsets.from, offsets.to) : '') : range.toString()
+      ).trim()
       if (!quote) {
         suppressFollowingClickRef.current = false
         clearDraft()
@@ -299,7 +313,8 @@ const TextAnnotationSurface = ({
         quote,
         backward: isBackwardSelection(selected),
         range: cloned,
-        occurrence: content ? quoteOccurrenceForRange(content, quote, cloned) : 0
+        occurrence: content ? quoteOccurrenceForRange(content, quote, cloned) : 0,
+        anchor: content ? textAnnotationAnchorForRange(content, cloned) : undefined
       })
     },
     [clearDraft, open]
@@ -386,6 +401,10 @@ const TextAnnotationSurface = ({
         (prepared?.id === id ? prepared : undefined)
       const content = contentRef.current
       if (!annotation || !content) return false
+      if (revealSourceTarget(content, annotation)) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(
         content,
         [annotation],
@@ -413,6 +432,10 @@ const TextAnnotationSurface = ({
         (preparedBookmark?.id === target.id ? preparedBookmark : undefined)
       const content = contentRef.current
       if (!bookmark || !content) return
+      if (revealSourceTarget(content, { id: target.id, ...bookmark })) {
+        setRevealUnavailable(false)
+        return true
+      }
       const range = reconcileTextAnnotationRanges(
         content,
         [{ id: target.id, ...bookmark }],
@@ -477,6 +500,10 @@ const TextAnnotationSurface = ({
     selectionRef.current = selection
   }, [selection])
 
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+
   const retargetDraftSelection = useCallback((): void => {
     const content = contentRef.current
     const draft = selectionRef.current
@@ -485,7 +512,8 @@ const TextAnnotationSurface = ({
       content,
       draft.quote,
       draft.range,
-      draft.occurrence
+      draft.occurrence,
+      openRef.current
     )
     if (nextRange === draft.range) return
     if (nextRange) {
@@ -574,7 +602,8 @@ const TextAnnotationSurface = ({
       kind: 'text',
       target: 'agent',
       quote: selection.quote,
-      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range),
+      anchor:
+        textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor,
       ...(note.trim() ? { note: note.trim() } : {}),
       source
     }
@@ -598,7 +627,7 @@ const TextAnnotationSurface = ({
       kind: 'text',
       source,
       quote: selection.quote,
-      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range)
+      anchor: textAnnotationAnchorForRange(contentRef.current!, selection.range) ?? selection.anchor
     }
     await bookmarkPort.create(id, target, input.note)
     clearDraft()

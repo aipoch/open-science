@@ -261,6 +261,12 @@
     "Wait for the application handoff to finish before transferring research.": "請等待應用程式交接完成後再傳輸研究內容。"
   },
   "renderer": {
+    "Syntax error": "語法錯誤",
+    "Find on this page": "在此頁面尋找",
+    "Find in document": "在文件中尋找",
+    "Go to line": "跳至指定行",
+    "Replace": "取代",
+    "No matches found": "找不到相符項目",
     "Installer failed": "安裝程式執行失敗",
     "Removal unconfirmed": "無法確認解除安裝的結果",
     "Installation has not started": "尚未開始安裝",

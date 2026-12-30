@@ -1,3 +1,4 @@
+import { noteView } from '@/components/source-editor/test-helpers'
 import { createLinearConversationGraph } from '../../../../../shared/conversation-graph'
 import { buildReplayDocument } from '@/lib/replay/timeline'
 // @vitest-environment jsdom
@@ -1926,3 +1927,61 @@ it('quotes only the selected Notebook run through its icon action', async () => 
     })
   )
 })
+
+it('keeps resource search, selection and viewport when unrelated run details arrive', async () => {
+  const document = makeDocument()
+  const props = {
+    document,
+    scene: projectReplayScene(document, 'main', 2600),
+    fitContainer: true,
+    materialsOpen: true,
+    presentation: createReplayPresentation(),
+    resources: { v2: prepared },
+    selectedResource: document.resources[1]
+  }
+  const ui = render(<ReplayStage {...props} runDetails={{}} />)
+  const editor = await screen.findByRole('textbox', { name: 'v2.txt' })
+  const reader = noteView(editor)
+  fireEvent.click(screen.getByRole('button', { name: 'Find in document' }))
+  const input = screen.getByRole('textbox', { name: 'Find in document' })
+  fireEvent.change(input, { target: { value: 'material' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  reader.scrollDOM.scrollTop = 80
+  const before = reader.state.selection.main
+  expect(before.from).toBe(11)
+  ui.rerender(<ReplayStage {...props} runDetails={{ run1: await callbacks().readNotebookRun() }} />)
+  expect(screen.getByRole('textbox', { name: 'v2.txt' })).toBe(editor)
+  expect(screen.getByRole('textbox', { name: 'Find in document' })).toBe(input)
+  expect(reader.state.selection.main.eq(before)).toBe(true)
+  expect(reader.scrollDOM.scrollTop).toBe(80)
+})
+
+it.each([false, true])(
+  'uses page navigation and one notice for clipped replay text (upstream truncation=%s)',
+  async (truncated) => {
+    const document = makeDocument()
+    const text: ReplayPreparedResource = {
+      status: 'ready',
+      kind: 'text',
+      content: 'line\n'.repeat(201),
+      mimeType: 'text/plain',
+      truncated
+    }
+    render(
+      <ReplayStage
+        document={document}
+        scene={projectReplayScene(document, 'main', 2600)}
+        fitContainer
+        materialsOpen
+        presentation={createReplayPresentation()}
+        resources={{ v2: text }}
+        selectedResource={document.resources[1]}
+        runDetails={{}}
+      />
+    )
+    const editor = await screen.findByRole('textbox', { name: 'v2.txt' })
+    expect(noteView(editor).state.doc.lines).toBe(200)
+    expect(screen.getByRole('button', { name: 'Find on this page' })).toBeTruthy()
+    expect(screen.getAllByText(/Preview is truncated/)).toHaveLength(1)
+  }
+)

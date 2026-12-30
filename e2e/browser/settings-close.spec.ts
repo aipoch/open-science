@@ -1,3 +1,4 @@
+import { visibleSource, fillSource } from '../fixtures/source-editor'
 import { expect, test, type Locator } from '@playwright/test'
 
 const observeExit = async (surface: Locator): Promise<void> => {
@@ -106,7 +107,8 @@ for (const mobile of [false, true]) {
     await page.getByRole('menuitem', { name: /Write from scratch/ }).click()
     await center.getByRole('textbox', { name: 'Skill name', exact: true }).fill('research-draft')
     const body = center.getByRole('textbox', { name: 'Skill body', exact: true })
-    await body.fill('Preserve these research instructions.')
+    await fillSource(body, 'Preserve these research instructions.')
+    await page.screenshot({ path: test.info().outputPath('skill.png') })
     const back = center.getByRole('button', { name: 'Back', exact: true })
     await back.click()
     const confirmation = page.getByRole('alertdialog', { name: 'Discard unsaved changes?' })
@@ -115,14 +117,14 @@ for (const mobile of [false, true]) {
     await page.keyboard.press('Escape')
     await expect(confirmation).toBeHidden()
     await expect(back).toBeFocused()
-    await expect(body).toHaveValue('Preserve these research instructions.')
+    await expect.poll(() => visibleSource(body)).toBe('Preserve these research instructions.')
     const useCases = page
       .getByRole('navigation', { name: 'Resource center' })
       .getByRole('button', { name: 'Use Cases' })
     await useCases.click()
     await expect(confirmation).toBeVisible()
     await confirmation.getByRole('button', { name: 'Keep editing' }).click()
-    await expect(body).toHaveValue('Preserve these research instructions.')
+    await expect.poll(() => visibleSource(body)).toBe('Preserve these research instructions.')
     await useCases.click()
     await confirmation.getByRole('button', { name: 'Discard changes' }).click()
     await expect(body).toBeHidden()
@@ -150,8 +152,6 @@ test('resource shortcuts return to the originating Settings page', async ({ page
     await expect(
       page.getByRole('searchbox', { name: 'Search ' + name.toLowerCase(), exact: true })
     ).toBeVisible()
-    if (name === 'Specialists')
-      await page.screenshot({ path: testInfo.outputPath('specialists-return.png') })
     await back.click()
     await expect(appearance).toHaveAttribute('aria-current', 'page')
   }

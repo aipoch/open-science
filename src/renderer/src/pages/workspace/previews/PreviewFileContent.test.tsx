@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { noteText, noteView } from '@/components/source-editor/test-helpers'
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { language as activeLanguage } from '@codemirror/language'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getByRole, queryByRole } from '@testing-library/dom'
 
 import { usePreviewWorkbenchStore, type PreviewFileItem } from '@/stores/preview-workbench-store'
@@ -21,7 +24,6 @@ import {
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import type { PreviewDownloadVersionContext } from './preview-runtime-context'
 
-const highlightSpy = vi.hoisted(() => vi.fn())
 const registerPreviewFrameSpy = vi.hoisted(() => vi.fn())
 
 vi.mock('../preview-actions/preview-action-hooks', () => ({
@@ -54,41 +56,6 @@ vi.mock('3dmol', async (importOriginal) => {
   }))
   return { createViewer, SurfaceType: { VDW: 'VDW' } }
 })
-
-vi.mock('@/components/streamdown/code-highlighter-runtime', () => ({
-  code: {
-    supportsLanguage: (language: string) =>
-      ['bash', 'css', 'javascript', 'jsx', 'python', 'r', 'typescript', 'tsx'].includes(language),
-    getThemes: () => ['github-light', 'github-dark'],
-    highlight: (
-      options: { code: string; language: string },
-      callback?: (result: { tokens: Array<Array<Record<string, unknown>>> }) => void
-    ) => {
-      highlightSpy(options)
-      if (options.code === 'print("fresh")') {
-        const staleResult = {
-          tokens: [[{ content: 'print("stale")', color: '#24292f' }]]
-        }
-        callback?.(staleResult)
-        return null
-      }
-      const firstToken = options.language === 'r' ? 'library' : 'import'
-      const result = {
-        tokens: [
-          [
-            {
-              content: firstToken,
-              htmlStyle: { color: '#0969da', '--shiki-dark': '#79c0ff' }
-            },
-            { content: options.code.slice(firstToken.length), color: '#24292f' }
-          ]
-        ]
-      }
-      callback?.(result)
-      return null
-    }
-  }
-}))
 
 let previewElementWidth = 640
 let previewElementHeight = 480
@@ -174,6 +141,13 @@ async function chooseVideoResolution(button: HTMLButtonElement, label = '720p'):
 describe('PreviewFileContent', () => {
   let container: HTMLDivElement
   let root: Root
+  beforeAll(async () => {
+    await preloadSourceEditor()
+  })
+  const editor = (): HTMLElement => container.querySelector<HTMLElement>('.cm-content')!
+  const model = (): string => noteText(editor())
+  const gutter = (): Element | null =>
+    container.querySelector('.cm-lineNumbers .cm-gutterElement:not([style*="visibility: hidden"])')
 
   beforeEach(() => {
     container = document.createElement('div')
@@ -217,7 +191,6 @@ describe('PreviewFileContent', () => {
     }
     vi.stubGlobal('fetch', vi.fn(transport.fetch))
     vi.clearAllMocks()
-    highlightSpy.mockClear()
     registerPreviewFrameSpy.mockClear()
   })
 
@@ -1434,8 +1407,8 @@ describe('PreviewFileContent', () => {
       projectId: 'project-1',
       fileId: 'file-1'
     })
-    expect(container.querySelector('pre')?.textContent).toContain('"name":"sample"')
-    expect(container.querySelector('pre')?.textContent).toContain('"values":[')
+    expect(model()).toContain('"name":"sample"')
+    expect(model()).toContain('"values":[')
   })
 
   it('renders line numbers next to text previews', async () => {
@@ -1448,7 +1421,7 @@ describe('PreviewFileContent', () => {
 
     await renderFile(createFileItem({ format: 'text', name: 'notes.txt' }))
 
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
+    expect(gutter()?.textContent).toBe('1')
     expect(container.textContent).toContain('alpha')
     expect(container.textContent).toContain('beta')
   })
@@ -1475,10 +1448,9 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'text', name: 'notes.txt' }))
 
     expect(textEncoderSpy).not.toHaveBeenCalled()
-    expect(highlightSpy).not.toHaveBeenCalled()
   })
 
-  it('keeps source preview line numbers inside the grid column and inherited typography', async () => {
+  it('keeps source preview line numbers separate from selectable text with inherited typography', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join('\n'),
       encoding: 'utf8',
@@ -1488,14 +1460,13 @@ describe('PreviewFileContent', () => {
 
     await renderFile(createFileItem({ format: 'text', name: 'notes.txt' }))
 
-    const lineNumber = container.querySelector<HTMLElement>('[data-testid="source-line-number"]')
-    const row = lineNumber?.parentElement as HTMLElement | null
-    expect(row?.style.gridTemplateColumns).toBe('3ch minmax(0, 1fr)')
-    expect(lineNumber?.style.minWidth).toBe('')
-    expect(row?.parentElement?.className).not.toContain('text-[13px]')
+    expect(gutter()?.closest('.cm-gutters')).not.toBeNull()
+    expect(editor().querySelector('.cm-gutterElement')).toBeNull()
+    expect(model().split('\n')).toHaveLength(12)
+    expect(editor().closest('.source-editor')?.classList.contains('text-xs')).toBe(true)
   })
 
-  it('renders Python file previews with GitHub-style syntax tokens', async () => {
+  it('renders Python file previews with Python syntax tokens', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: 'import pandas as pd',
       encoding: 'utf8',
@@ -1506,28 +1477,16 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'code', name: 'analysis.py' }))
 
     await vi.waitFor(() =>
-      expect(highlightSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          code: 'import pandas as pd',
-          language: 'python'
-        })
-      )
+      expect(noteView(editor()).state.facet(activeLanguage)?.name).toBe('python')
     )
-    const token = container.querySelector('[data-testid="source-code-token"]') as HTMLElement
-    expect(token?.textContent).toBe('import')
-    // jsdom retains the declaration; Electron coverage verifies the resolved local-scheme colors.
-    expect(token?.style.color).toBe('light-dark(#0969da, var(--shiki-dark, #0969da))')
-    expect(token?.style.getPropertyValue('--shiki-dark')).toBe('#79c0ff')
-    const plainToken = container.querySelectorAll<HTMLElement>(
-      '[data-testid="source-code-token"]'
-    )[1]
-    expect(plainToken?.style.color).toBe('light-dark(#24292f, var(--shiki-dark, #24292f))')
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
+    expect(editor().querySelector('.cm-line span')?.textContent).toBe('import')
+    expect(model()).toBe('import pandas as pd')
+    expect(gutter()?.textContent).toBe('1')
   })
 
   it('renders R file previews with R syntax tokens', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
-      content: 'library(ggplot2)',
+      content: 'library("ggplot2")',
       encoding: 'utf8',
       size: 16,
       truncated: false
@@ -1535,30 +1494,9 @@ describe('PreviewFileContent', () => {
 
     await renderFile(createFileItem({ format: 'code', name: 'plot.r' }))
 
-    await vi.waitFor(() =>
-      expect(highlightSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          code: 'library(ggplot2)',
-          language: 'r'
-        })
-      )
-    )
-  })
-
-  it('falls back to the current source when cached highlight tokens belong to another file', async () => {
-    vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
-      content: 'print("fresh")',
-      encoding: 'utf8',
-      size: 14,
-      truncated: false
-    })
-
-    await renderFile(createFileItem({ format: 'code', name: 'analysis.py' }))
-
-    await vi.waitFor(() => expect(highlightSpy).toHaveBeenCalled())
-    expect(container.textContent).toContain('print("fresh")')
-    expect(container.textContent).not.toContain('print("stale")')
-    expect(container.querySelector('[data-testid="source-code-token"]')).toBeNull()
+    await vi.waitFor(() => expect(noteView(editor()).state.facet(activeLanguage)).toBeTruthy())
+    expect(model()).toBe('library("ggplot2")')
+    expect(editor().querySelector('.cm-line span')).not.toBeNull()
   })
 
   it('renders large code previews as plain source without running syntax highlighting', async () => {
@@ -1575,15 +1513,14 @@ describe('PreviewFileContent', () => {
 
     await renderFile(createFileItem({ format: 'code', name: 'large.py' }))
 
-    expect(container.querySelectorAll('[data-testid="source-line-number"]')).toHaveLength(2000)
+    expect(noteView(editor()).state.doc.lines).toBe(2000)
     for (let page = 0; page < 6; page += 1) {
       await act(async () => {
         container.querySelector<HTMLButtonElement>('[aria-label="Next preview page"]')?.click()
       })
     }
-    expect(container.textContent).toContain('import pandas as pd # 13999')
-    expect(highlightSpy).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-testid="source-code-token"]')).toBeNull()
+    expect(model()).toContain('import pandas as pd # 13999')
+    expect(noteView(editor()).state.facet(activeLanguage)).toBeNull()
   })
 
   it('renders a truncated TSV table with bounded rows and columns', async () => {
@@ -1735,7 +1672,7 @@ describe('PreviewFileContent', () => {
 
     await renderFile(createFileItem({ format: 'json', name: 'data.json' }))
 
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
+    expect(gutter()?.textContent).toBe('1')
     expect(container.textContent).toContain('"name":"sample"')
   })
 
@@ -1752,7 +1689,7 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'json', name: 'large.json' }))
 
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
+    expect(gutter()).not.toBeNull()
     expect(container.textContent).not.toContain('Invalid JSON')
   })
 
@@ -1769,7 +1706,7 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'markdown', name: 'large.md' }))
 
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
+    expect(gutter()).not.toBeNull()
   })
 
   it('uses paged source instead of parsing a truncated molecule record', async () => {
@@ -1785,7 +1722,7 @@ describe('PreviewFileContent', () => {
     await renderFile(createFileItem({ format: 'molecule', name: 'large.mol' }))
 
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
+    expect(gutter()).not.toBeNull()
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
   })
 
@@ -1919,7 +1856,7 @@ describe('PreviewFileContent', () => {
       container.querySelector<HTMLButtonElement>('[aria-label="Show HTML source"]')?.click()
     })
 
-    expect(container.querySelector('[data-testid="source-line-number"]')?.textContent).toBe('1')
+    expect(gutter()?.textContent).toBe('1')
     expect(container.textContent).toContain('<h1>Report</h1>')
     expect(window.api.artifacts.readPreview).toHaveBeenCalledTimes(1)
     expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
@@ -1965,7 +1902,7 @@ describe('PreviewFileContent', () => {
 
       expect(createViewer).not.toHaveBeenCalled()
       expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
-      expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
+      expect(gutter()).not.toBeNull()
     })
 
     it('renders PDB previews with 3Dmol style controls and model metadata', async () => {

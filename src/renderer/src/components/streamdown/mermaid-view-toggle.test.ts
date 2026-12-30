@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { noteText, noteView } from '@/components/source-editor/test-helpers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { initI18n, i18next } from '@/i18n'
@@ -9,7 +10,7 @@ vi.mock('./mermaid-source-highlight', async (importOriginal) => {
 })
 
 import { highlightMermaidSource } from './mermaid-source-highlight'
-import { rememberMermaidSource } from './mermaid-source-registry'
+import { registerAgentMarkdownRoot, rememberMermaidSource } from './mermaid-source-registry'
 import { installMermaidViewToggle } from './mermaid-view-toggle'
 
 const mockHighlight = vi.mocked(highlightMermaidSource)
@@ -101,7 +102,12 @@ describe('installMermaidViewToggle', () => {
     toggle?.click()
 
     const sourceView = body.querySelector('[data-mermaid-source-view]')
-    expect(sourceView?.textContent).toBe(SOURCE)
+    await vi.waitFor(() => expect(sourceView?.querySelector('.cm-content')).toBeTruthy(), {
+      timeout: 4000
+    })
+    expect(noteText(sourceView!.querySelector<HTMLElement>('.cm-content')!)).toBe(SOURCE)
+    expect(sourceView?.hasAttribute('data-streamdown')).toBe(false)
+    expect(sourceView?.getAttribute('data-language')).toBe('mermaid')
     expect(diagram?.style.display).toBe('none')
     expect(toggle?.title).toBe('View diagram')
     expect(toggle?.getAttribute('aria-pressed')).toBe('true')
@@ -113,21 +119,30 @@ describe('installMermaidViewToggle', () => {
     expect(toggle?.title).toBe('View source')
   })
 
-  it('upgrades the source view with highlighted markup when the highlighter resolves', async () => {
+  it('upgrades the CodeMirror source view with Shiki tokens when the highlighter resolves', async () => {
     rememberMermaidSource('r-3b', SOURCE)
     const { actions, body } = createMermaidBlock('r-3b')
     await flushMutations()
 
     mockHighlight.mockImplementation((source, apply) => {
-      apply({ html: `<span class="line">${source}</span>`, bg: '#ffffff', fg: '#1f2328' })
+      apply({
+        tokens: [
+          [
+            {
+              content: source,
+              offset: 0,
+              htmlStyle: { color: '#112233', '--shiki-dark': '#abcdef' }
+            }
+          ]
+        ]
+      })
     })
     findToggle(actions)?.click()
 
-    const code = body.querySelector('[data-mermaid-source-view] code')
-    const pre = body.querySelector<HTMLElement>('[data-mermaid-source-view] pre')
-    expect(code?.innerHTML).toBe('<span class="line">graph TD; A--&gt;B</span>')
-    expect(pre?.style.getPropertyValue('--sdm-bg')).toBe('#ffffff')
-    expect(pre?.style.getPropertyValue('--sdm-fg')).toBe('#1f2328')
+    await vi.waitFor(() =>
+      expect(body.querySelector('.cm-source-token')?.getAttribute('style')).toContain('#abcdef')
+    )
+    expect(body.querySelector('.cm-source-token')?.textContent).toBe(SOURCE)
     expect(mockHighlight).toHaveBeenCalledWith(SOURCE, expect.any(Function))
   })
 
@@ -136,39 +151,38 @@ describe('installMermaidViewToggle', () => {
     const { actions, body } = createMermaidBlock('r-3c')
     await flushMutations()
 
-    let deliver: ((highlight: { html: string }) => void) | undefined
+    let deliver: Parameters<typeof highlightMermaidSource>[1] | undefined
     mockHighlight.mockImplementation((_source, apply) => {
       deliver = apply
     })
     const toggle = findToggle(actions)
     toggle?.click()
     const container = body.querySelector('[data-mermaid-source-view]')
-    expect(container).not.toBeNull()
+    await vi.waitFor(() => expect(container?.querySelector('.cm-content')).toBeTruthy())
 
     toggle?.click()
-    deliver?.({ html: '<span class="line">stale</span>' })
+    deliver?.({
+      tokens: [[{ content: 'stale', offset: 0, color: '#ff0000' }]]
+    })
 
-    expect(container?.querySelector('code')?.textContent).toBe(SOURCE)
     expect(container?.isConnected).toBe(false)
+    expect(body.querySelector('.cm-source-token')).toBeNull()
   })
 
-  it('renders the source with the code-block gutter and one line span per line', async () => {
+  it('renders multiline source in CodeMirror with line numbers and no outer code-block-body wrapper', async () => {
     rememberMermaidSource('r-3d', 'graph TD\n  A-->B')
     const { actions, body } = createMermaidBlock('r-3d')
     await flushMutations()
     findToggle(actions)?.click()
 
     const container = body.querySelector('[data-mermaid-source-view]')
-    expect(container?.getAttribute('data-streamdown')).toBe('code-block-body')
+    expect(container?.getAttribute('data-streamdown')).toBeNull()
     expect(container?.getAttribute('data-language')).toBe('mermaid')
-
-    const code = container?.querySelector('code')
-    expect(code?.className).toContain('[counter-reset:line]')
-    const lines = code?.querySelectorAll(':scope > span') ?? []
-    expect(lines).toHaveLength(2)
-    expect(lines[0]?.className).toContain('counter(line)')
-    expect(lines[0]?.textContent).toBe('graph TD')
-    expect(lines[1]?.textContent).toBe('  A-->B')
+    await vi.waitFor(() => expect(container?.querySelector('.cm-content')).toBeTruthy())
+    expect(noteText(container!.querySelector<HTMLElement>('.cm-content')!)).toBe(
+      'graph TD\n  A-->B'
+    )
+    expect(container?.querySelectorAll('.cm-line')).toHaveLength(2)
   })
 
   it('refreshes a visible source view when the diagram re-renders', async () => {
@@ -176,13 +190,19 @@ describe('installMermaidViewToggle', () => {
     const { actions, body } = createMermaidBlock('r-4')
     await flushMutations()
     findToggle(actions)?.click()
-    expect(body.querySelector('[data-mermaid-source-view]')?.textContent).toBe(SOURCE)
+    await vi.waitFor(() =>
+      expect(noteText(body.querySelector<HTMLElement>('.cm-content'))).toBe(SOURCE)
+    )
 
     rememberMermaidSource('r-5', 'graph TD; C-->D')
-    body.querySelector('svg')?.setAttribute('data-mermaid-render-id', 'r-5')
+    const nextSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    nextSvg.setAttribute('data-mermaid-render-id', 'r-5')
+    body.querySelector('svg')?.replaceWith(nextSvg)
     await flushMutations()
 
-    expect(body.querySelector('[data-mermaid-source-view]')?.textContent).toBe('graph TD; C-->D')
+    await vi.waitFor(() =>
+      expect(noteText(body.querySelector<HTMLElement>('.cm-content'))).toBe('graph TD; C-->D')
+    )
   })
 
   it('disables the toggle when the diagram is replaced by an error panel', async () => {
@@ -283,5 +303,39 @@ describe('installMermaidViewToggle', () => {
     expect(findToggle(actions)).toBeNull()
     expect(body.querySelector('[data-mermaid-source-view]')).toBeNull()
     expect(diagram?.style.display).toBe('')
+  })
+
+  it('mounts the source reader for the current diagram only and disposes it on detach', async () => {
+    rememberMermaidSource('current', SOURCE)
+    const { block, actions, body } = createMermaidBlock('current')
+    await flushMutations()
+    const button = findToggle(actions)!
+    button.click()
+    await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy(), {
+      timeout: 4000
+    })
+    expect(noteText(body.querySelector<HTMLElement>('.cm-content')!)).toBe(SOURCE)
+    button.click()
+    expect(body.querySelector('.cm-content')).toBeNull()
+    button.click()
+    await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy())
+    block.remove()
+    await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeNull())
+  })
+
+  it('destroys the reader when its whole registered markdown root leaves', async () => {
+    rememberMermaidSource('root', SOURCE)
+    const { actions, body, block } = createMermaidBlock('root')
+    const root = block.parentElement!
+    const unregister = registerAgentMarkdownRoot(root)
+    await flushMutations()
+    findToggle(actions)!.click()
+    await vi.waitFor(() => expect(body.querySelector('.cm-content')).toBeTruthy(), {
+      timeout: 4000
+    })
+    const destroy = vi.spyOn(noteView(body.querySelector<HTMLElement>('.cm-content')!), 'destroy')
+    unregister()
+    root.remove()
+    await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce())
   })
 })

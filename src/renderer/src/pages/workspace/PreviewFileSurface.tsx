@@ -1,3 +1,7 @@
+import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
+import { MarkdownDraft } from '@/components/source-editor/MarkdownDraft'
+import { SourceSurface } from '@/components/source-editor/SourceSurface'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
@@ -1668,9 +1672,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const beginEdit = (): void => {
       if (!managedInspect?.canEdit || managedInspect.text === undefined) return
       pendingSaveRef.current = undefined
-      setDraft(managedInspect.text)
+      // Inspection preserves physical line endings. The editor and dirty check both use LF.
+      const text = managedInspect.text.replace(/\r\n?/g, '\n')
+      setDraft(text)
       setEditBaseline({
-        text: managedInspect.text,
+        text,
         expectedHeadVersionId: managedInspect.headVersionId,
         basedOnVersionId: managedInspect.selectedVersionId,
         item: contentItem
@@ -2368,16 +2374,43 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                           />
                         </div>
                       ) : (
-                        <textarea
-                          autoFocus
-                          aria-label={t('Edit {{name}} source', {
-                            name: resolvedPreviewItem.name
-                          })}
-                          className="min-h-0 flex-1 resize-none bg-bg-000 p-4 font-mono text-sm leading-6 text-text-000 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                          readOnly={saving}
-                          value={draft}
-                          onChange={(event) => setDraft(event.target.value)}
-                        />
+                        (() => {
+                          const editingItem = editBaseline?.item ?? resolvedPreviewItem
+                          const editLanguage = sourceLanguage(editingItem.name)
+                          const editProps = {
+                            autoFocus: true,
+                            diagnostics: true,
+                            documentId: JSON.stringify([
+                              managedIdentity?.projectId,
+                              managedIdentity?.fileId,
+                              editBaseline?.basedOnVersionId
+                            ]),
+                            language: editLanguage,
+                            contentAttributes: {
+                              'aria-label': t('Edit {{name}} source', {
+                                name: editingItem.name
+                              })
+                            },
+                            readOnly: saving,
+                            value: draft,
+                            onChange: setDraft
+                          } as const
+                          return editLanguage === 'markdown' || editLanguage === 'skill' ? (
+                            <MarkdownDraft
+                              {...editProps}
+                              previewBody={
+                                <AgentMarkdown
+                                  content={draft}
+                                  allowMedia={!editingItem.attachmentMember}
+                                />
+                              }
+                            />
+                          ) : (
+                            <div className="min-h-0 flex-1">
+                              <SourceSurface {...editProps} navigation="document" />
+                            </div>
+                          )
+                        })()
                       )}
                       {pptxNewerHead && canRebasePptx && !editError ? (
                         <div

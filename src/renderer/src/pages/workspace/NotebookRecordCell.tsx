@@ -7,6 +7,7 @@ import { NotebookRunOutputs } from './NotebookRunOutputs'
 import { NotebookInputDataStrip } from './NotebookInputDataStrip'
 import {
   isProblemRunStatus,
+  kernelCodeLanguage,
   kernelOriginLabel,
   notebookRunStatusLabel,
   resolveRunErrorLine,
@@ -79,7 +80,7 @@ export const NotebookRecordCell = ({
       ) : null}
       <NotebookCodeBlock
         code={code}
-        language={kind === 'repl' ? 'javascript' : kind}
+        language={kernelCodeLanguage(kind, run.shellRuntime?.kind)}
         highlightLine={errorLine}
       />
       {showResult ? (

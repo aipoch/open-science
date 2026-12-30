@@ -138,6 +138,7 @@ describe('annotations', () => {
       quote: 'repeat',
       anchor: {
         position: { start: 12, end: 18 },
+        sourcePage: { firstLine: 2001, byteStart: 12 },
         prefix: 'repeat then '
       }
     })

@@ -1,3 +1,11 @@
+import type { SourceImport } from '@/components/source-editor/SourceEditor'
+import {
+  MarkdownDraft,
+  MarkdownSwitch,
+  PreviewBoundary
+} from '@/components/source-editor/MarkdownDraft'
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { fieldErrorClassName } from '@/components/ui/notice-chrome'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -185,6 +193,8 @@ const SkillEditor = ({
   )
   const [name, setName] = useState(initial.name)
   const [description, setDescription] = useState(initial.description)
+  // Body history owns auto-filled fields only until the user edits them independently.
+  const manualEdits = useRef({ name: 0, description: 0 })
   const [body, setBody] = useState(initial.body)
   const [metadata, setMetadata] = useState(initial.metadata)
   const [frontmatterImportMode, setFrontmatterImportMode] = useState(false)
@@ -258,6 +268,9 @@ const SkillEditor = ({
   const importedContent = frontmatterImportMode ? parseSkillDocument(body) : undefined
   const persistedBody = importedContent?.hasFrontmatter ? importedContent.body : body
   const persistedMetadata = importedContent?.hasFrontmatter ? importedContent.metadata : metadata
+  const frontmatterEnd = importedContent?.hasFrontmatter
+    ? body.length - importedContent.body.length
+    : 0
   const metadataEntries = Object.entries(persistedMetadata ?? {})
   const documentBytes = useMemo(
     () =>
@@ -295,7 +308,7 @@ const SkillEditor = ({
     !saving &&
     !addingReferences
 
-  // Plain textarea edits are always literal body content and keep the separately displayed metadata.
+  // Plain source edits are always literal body content and keep the separately displayed metadata.
   // In import mode changed frontmatter fields sync identity; removing it clears derived metadata.
   const handleBodyChange = (value: string): void => {
     if (frontmatterImportMode) {
@@ -333,16 +346,22 @@ const SkillEditor = ({
   }
 
   // Explicit paste/upload/drop imports opt into frontmatter semantics. The raw block remains visible
-  // in the textarea so users can edit or remove it; it is stripped only from the persisted body.
-  const importContent = (value: string): void => {
+  // in the editor so users can edit or remove it; it is stripped only from the persisted body.
+  const importContent = (value: string, revision = manualEdits.current): void => {
     const parsed = parseSkillDocumentWithStatus(value)
     lastValidImportedIdentity.current =
       parsed.hasFrontmatter && parsed.frontmatterValid
         ? { name: parsed.name, description: parsed.description }
         : undefined
     if (parsed.hasFrontmatter) {
-      if (isCreate && parsed.name && !name.trim()) setName(parsed.name)
-      if (parsed.description && !description.trim()) setDescription(parsed.description)
+      if (revision.name === manualEdits.current.name && isCreate && parsed.name && !name.trim())
+        setName(parsed.name)
+      if (
+        revision.description === manualEdits.current.description &&
+        parsed.description &&
+        !description.trim()
+      )
+        setDescription(parsed.description)
       setMetadata(parsed.metadata)
       setFrontmatterImportMode(true)
     } else {
@@ -352,15 +371,34 @@ const SkillEditor = ({
     setBody(value)
   }
 
-  const handleBodyPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>): void => {
-    const pasted = event.clipboardData.getData('text/plain')
-    const replacesAll =
-      body.length === 0 ||
-      (event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === body.length)
-    if (!replacesAll || !parseSkillDocument(pasted).hasFrontmatter) return
+  // Keep history StateEffect callbacks reading current React state instead of
+  // stale closures captured when the paste or frontmatter removal occurred.
+  const importHandlersRef = useRef({ handleBodyChange, importContent })
+  useLayoutEffect(() => {
+    importHandlersRef.current = { handleBodyChange, importContent }
+  })
 
-    event.preventDefault()
-    importContent(pasted)
+  const importTransition = (paste: boolean): SourceImport => {
+    const previous = lastValidImportedIdentity.current
+    const previousName = name
+    const previousDescription = description
+    const previousMetadata = metadata
+    const previousImportMode = frontmatterImportMode
+    const revision = { ...manualEdits.current }
+    return {
+      apply: paste
+        ? (text) => importHandlersRef.current.importContent(text, revision)
+        : (text) => importHandlersRef.current.handleBodyChange(text),
+      revert: (text) => {
+        if (paste && revision.name === manualEdits.current.name) setName(previousName)
+        if (paste && revision.description === manualEdits.current.description)
+          setDescription(previousDescription)
+        setMetadata(previousMetadata)
+        setFrontmatterImportMode(previousImportMode)
+        lastValidImportedIdentity.current = previous
+        setBody(text)
+      }
+    }
   }
 
   // Uploads a text/markdown file into the content body, then flips back to the Write editor.
@@ -508,7 +546,14 @@ const SkillEditor = ({
               <Input
                 aria-label={t('Skill name')}
                 value={name}
-                onChange={isCreate ? (event) => setName(event.target.value) : undefined}
+                onChange={
+                  isCreate
+                    ? (event) => {
+                        manualEdits.current.name++
+                        setName(event.target.value)
+                      }
+                    : undefined
+                }
                 disabled={!isCreate}
                 aria-invalid={nameError ? true : undefined}
                 placeholder={t('e.g. changelog-style')}
@@ -520,7 +565,10 @@ const SkillEditor = ({
               <Textarea
                 aria-label={t('Skill description')}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => {
+                  manualEdits.current.description++
+                  setDescription(event.target.value)
+                }}
                 rows={2}
                 placeholder={t(
                   'One sentence — what does this skill teach the agent, and when does it apply?'
@@ -569,51 +617,77 @@ const SkillEditor = ({
                 </RadioGroup.Root>
               </div>
 
-              {contentMode === 'write' ? (
-                <>
-                  <Textarea
-                    aria-label={t('Skill body')}
-                    value={body}
-                    onChange={(event) => handleBodyChange(event.target.value)}
-                    onPaste={handleBodyPaste}
-                    rows={16}
-                    placeholder={'# Instructions\n\nStep-by-step guidance for the agent…'}
-                    className="min-h-64 resize-y font-mono text-[13px]"
-                  />
-                  <p className="mt-1.5 text-xs text-muted-foreground">
-                    <Trans
-                      i18nKey="Paste a full SKILL.md — if it has a <code>---</code> metadata block at the top, the fields above auto-fill."
-                      components={{ code: <code className="font-mono" /> }}
-                    />
-                  </p>
-                  {!frontmatterImportMode && metadataEntries.length > 0 ? (
-                    <div
-                      aria-label={t('Skill metadata')}
-                      className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-foreground">{t('Saved metadata')}</p>
-                        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                          {metadataEntries.map(([key, value]) => (
-                            <span key={key} className="break-all">
-                              {key}: {value}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={t('Clear skill metadata')}
-                        onClick={() => setMetadata(undefined)}
+              {/* Keep MarkdownDraft mounted across Write/Upload switches so undo history and preview state survive. */}
+              <div hidden={contentMode !== 'write'}>
+                <MarkdownDraft
+                  documentId={initial.id ?? 'new-skill'}
+                  language={frontmatterImportMode ? 'skill' : 'markdown'}
+                  hidden={contentMode !== 'write'}
+                  contentAttributes={{ 'aria-label': t('Skill body') }}
+                  value={body}
+                  disabled={busy}
+                  previewBody={<AgentMarkdown content={persistedBody} allowMedia={false} />}
+                  metadata={
+                    frontmatterImportMode && metadataEntries.length > 0 ? (
+                      <pre
+                        aria-label={t('Skill metadata')}
+                        className="mb-3 whitespace-pre-wrap break-words text-xs text-muted-foreground"
                       >
-                        {t('Clear')}
-                      </Button>
+                        {JSON.stringify(persistedMetadata, null, 2)}
+                      </pre>
+                    ) : undefined
+                  }
+                  onChange={handleBodyChange}
+                  onPasteText={(text) =>
+                    parseSkillDocument(text).hasFrontmatter ? importTransition(true) : undefined
+                  }
+                  onImportChange={
+                    frontmatterImportMode
+                      ? (getText, changedFrom) =>
+                          changedFrom <= frontmatterEnd &&
+                          !parseSkillDocument(getText()).hasFrontmatter
+                            ? importTransition(false)
+                            : undefined
+                      : undefined
+                  }
+                  onFileDrop={(file) => void importContentFile(file)}
+                  placeholder={'# Instructions\n\nStep-by-step guidance for the agent…'}
+                  className="h-80 min-h-64 flex-none resize-y overflow-hidden rounded-lg border border-input"
+                />
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  <Trans
+                    i18nKey="Paste a full SKILL.md — if it has a <code>---</code> metadata block at the top, the fields above auto-fill."
+                    components={{ code: <code className="font-mono" /> }}
+                  />
+                </p>
+                {!frontmatterImportMode && metadataEntries.length > 0 ? (
+                  <div
+                    aria-label={t('Skill metadata')}
+                    className="mt-3 flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-foreground">{t('Saved metadata')}</p>
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        {metadataEntries.map(([key, value]) => (
+                          <span key={key} className="break-all">
+                            {key}: {value}
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  ) : null}
-                </>
-              ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t('Clear skill metadata')}
+                      onClick={() => setMetadata(undefined)}
+                    >
+                      {t('Clear')}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+              {contentMode === 'upload' ? (
                 <button
                   type="button"
                   onClick={uploadContent}
@@ -631,7 +705,7 @@ const SkillEditor = ({
                     {t('Its contents fill the editor; switch back to Write to tweak.')}
                   </span>
                 </button>
-              )}
+              ) : null}
               {contentImportError ? <SkillEditorAlert message={contentImportError} /> : null}
             </div>
 
@@ -816,6 +890,7 @@ const SkillEditLoader = ({
   const updateSkill = useSettingsStore((state) => state.updateSkill)
   const [draft, setDraft] = useState<SkillDraft | null>(null)
   const [conflict, setConflict] = useState<{ draft: SkillDraft; latest: SkillDraft } | null>(null)
+  const [previewConflict, setPreviewConflict] = useState(false)
   const dialogConflict = useRetainedDialogValue(conflict)
   const [resolving, setResolving] = useState(false)
   const [conflictError, setConflictError] = useState<string | null>(null)
@@ -899,6 +974,7 @@ const SkillEditLoader = ({
       if (!(error instanceof Error) || !error.message.includes('This Skill changed.')) throw error
       const detail = await window.api.settings.getSkillDetail(skillId)
       if (!detail.etag) throw new Error(t('Open-Science could not load this Skill.'))
+      setPreviewConflict(false)
       setConflict({ draft: next, latest: toSkillDraft(detail) })
       setConflictError(null)
       return
@@ -960,20 +1036,38 @@ const SkillEditLoader = ({
             </div>
             {dialogConflict ? (
               <div className={`${dialogBodyClassName} min-h-0 overflow-y-auto`}>
-                <div className="grid gap-4 md:grid-cols-2">
+                <MarkdownSwitch preview={previewConflict} onChange={setPreviewConflict} />
+                <div className="mt-2 grid gap-4 md:grid-cols-2">
                   {[
-                    { label: t('Your draft'), value: dialogConflict.draft },
-                    { label: t('Latest version'), value: dialogConflict.latest }
-                  ].map(({ label, value }) => (
+                    { id: 'draft', label: t('Your draft'), value: dialogConflict.draft },
+                    { id: 'latest', label: t('Latest version'), value: dialogConflict.latest }
+                  ].map(({ id, label, value }) => (
                     <section
-                      key={label}
+                      key={id}
                       aria-label={label}
                       className="min-w-0 rounded-lg border border-border p-3"
                     >
                       <h3 className="mb-3 text-sm font-medium">{label}</h3>
-                      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">
-                        {serializePersonalSkillDocument(value)}
-                      </pre>
+                      <div hidden={previewConflict}>
+                        <SourceReader
+                          documentId={JSON.stringify([skillId, id, value.etag])}
+                          language="skill"
+                          className="h-64 text-xs"
+                          value={serializePersonalSkillDocument(value)}
+                          contentAttributes={{ 'aria-label': label }}
+                          navigation="document"
+                        />
+                      </div>
+                      {previewConflict && (
+                        <PreviewBoundary onFailure={() => setPreviewConflict(false)}>
+                          <div className="max-h-64 overflow-auto">
+                            <pre className="mb-2 whitespace-pre-wrap break-words text-xs">
+                              {serializePersonalSkillDocument({ ...value, body: '' })}
+                            </pre>
+                            <AgentMarkdown content={value.body} allowMedia={false} />
+                          </div>
+                        </PreviewBoundary>
+                      )}
                       <h4 className="mb-1 mt-4 text-sm font-medium">{t('References')}</h4>
                       {value.references?.length ? (
                         <ul className="space-y-1 break-all font-mono text-xs">

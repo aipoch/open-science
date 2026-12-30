@@ -261,6 +261,12 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Syntax error": "구문 오류",
+    "Find on this page": "이 페이지에서 찾기",
+    "Find in document": "문서에서 찾기",
+    "Go to line": "줄로 이동",
+    "Replace": "바꾸기",
+    "No matches found": "일치하는 항목 없음",
     "Installer failed": "설치 프로그램 실패",
     "Removal unconfirmed": "제거 여부를 확인할 수 없습니다",
     "Installation has not started": "설치가 시작되지 않았습니다",

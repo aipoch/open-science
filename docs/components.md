@@ -10,9 +10,12 @@ Persistent panels such as the image-edit composer can share `popoverPanelSurface
 
 ## SourceEditor
 
-Use [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) for multiline source documents that need line numbers, history, range navigation or syntax highlighting. Lazy-load the consuming editor. Pass a stable `documentId` per editing session, echo accepted edits in `value`, and return `false` from `onChange` to reject an edit. A new document or external text replacement resets history. Ranges use zero-based UTF-16 offsets in LF-normalized text. Line numbers start at `firstLine` (default 1). Wrapping and line numbers are always on. Keep the view mounted across temporary preview switches to preserve selection, scroll and keyboard undo/redo. Use `selectRange` for navigation.
+Use [SourceSurface and SourceReader](../src/renderer/src/components/source-editor/SourceSurface.tsx) for lazy editing and read-only source respectively. Use `Textarea` for ordinary fields.
 
-Supply an accessible name through `contentAttributes`. Keep persistence, validation, completion UI and file access in the caller. Continue using `Textarea` for ordinary form fields.
+- **Editing** Keep `documentId` stable and the editor mounted across previews. Echo accepted edits in `value` or return `false` from `onChange`. Changing documents or replacing text externally resets history. Enable diagnostics only for complete editable drafts.
+- **Navigation** Set `navigation` to `page` or `document` and `firstLine` to the starting line (default 1). [SourceEditor](../src/renderer/src/components/source-editor/SourceEditor.tsx) uses zero-based UTF-16 offsets in LF text. Use `selectRange` to select and scroll.
+- **Host** Set an accessible name via `contentAttributes`. Keep validation, completion, saving and file access in the caller.
+- **Comparisons** Pass [SourceDiffViewer](../src/renderer/src/components/source-editor/SourceDiffViewer.tsx) the shared `loadCodeHighlighter` loader and one row per physical line with its terminator separate. Mark Git hunk starts, translate notices at row boundaries and omit file coordinates for tool edits.
 
 ## SplitButton
 

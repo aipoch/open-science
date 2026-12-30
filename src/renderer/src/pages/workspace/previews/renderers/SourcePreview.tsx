@@ -1,4 +1,10 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { findSearchMatches } from '../../../../../../shared/search-text'
+import { SourceSearchQuery } from '@/components/source-editor/source-document'
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { readerLanguage } from '@/components/source-editor/source-language'
+import { createPreviewResourceKey } from '../preview-resource-key'
+import type { PreviewFileRendererProps } from '../preview-types'
+import { useContext, useMemo, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -7,11 +13,13 @@ import type { PreviewPagination } from '../usePreviewFileContent'
 import { HighlightedCodeLines } from '../../HighlightedCodeLines'
 
 type SourcePreviewContentProps = {
+  item?: PreviewFileRendererProps['item']
+  presentation?: PreviewFileRendererProps['presentation']
+  fixedColumns?: boolean
   content: string
   pagination?: PreviewPagination
   topContent?: ReactNode
   renderPage?: (content: string, preceding: string, endsMidLine: boolean) => ReactNode
-  lineClassName?: string
   language?: string
 }
 
@@ -19,11 +27,13 @@ const PREVIEW_SOURCE_MAX_LINES = 2000
 
 // Shared source renderer for text-like previews so line numbers stay aligned across formats.
 export const SourcePreviewContent = ({
+  item,
+  presentation,
+  fixedColumns,
   content,
   pagination,
   topContent,
   renderPage,
-  lineClassName,
   language
 }: SourcePreviewContentProps): React.JSX.Element => {
   const { t } = useTranslation()
@@ -39,9 +49,9 @@ export const SourcePreviewContent = ({
   if (active !== position) setPosition(active)
   const slice = Math.min(active.slice, lastSlice)
   const firstIndex = slice * PREVIEW_SOURCE_MAX_LINES
-  const visibleLines = lines.slice(firstIndex, firstIndex + PREVIEW_SOURCE_MAX_LINES)
   const startingLineNumber = (pagination?.startingLineNumber ?? 1) + firstIndex
-  const endingLineNumber = startingLineNumber + visibleLines.length - 1
+  const endingLineNumber =
+    startingLineNumber + Math.min(lines.length - firstIndex, PREVIEW_SOURCE_MAX_LINES) - 1
   const lineNumberWidth = `${Math.max(String(endingLineNumber).length, 2) + 1}ch`
   const hasPrevious = slice > 0 || Boolean(pagination?.hasPrevious)
   const hasNext = slice < lastSlice || Boolean(pagination?.hasNext)
@@ -55,8 +65,67 @@ export const SourcePreviewContent = ({
     else pagination?.nextPage()
   }
 
+  const value = useMemo(
+    () => lines.slice(firstIndex, firstIndex + PREVIEW_SOURCE_MAX_LINES).join('\n'),
+    [lines, firstIndex]
+  )
+  const query = useContext(SourceSearchQuery)
+  const matches = useMemo(
+    () =>
+      presentation === 'search' && !renderPage
+        ? findSearchMatches(value, query).map(({ start, end }) => ({ from: start, to: end }))
+        : undefined,
+    [value, query, presentation, renderPage]
+  )
+  const resolvedLanguage = item ? readerLanguage(item.name, value) : 'text'
+  const highlightAvailable = Boolean(language) || resolvedLanguage !== 'text'
+  const fallback = (
+    <pre
+      key={`${pageKey}-${slice}`}
+      className="m-0 min-h-0 flex-1 overflow-auto bg-bg-000 p-0 font-mono text-[12px] leading-5 text-text-000"
+    >
+      <code className="block min-w-full py-3">
+        <HighlightedCodeLines
+          code={value}
+          startingLineNumber={startingLineNumber}
+          language={partialContext ? undefined : language}
+          rowClassName="grid min-w-full gap-3 px-3 hover:bg-bg-200/70"
+          rowStyle={{ gridTemplateColumns: `${lineNumberWidth} minmax(0, 1fr)` }}
+          contentClassName="text-[12px] leading-5"
+        />
+      </code>
+    </pre>
+  )
+  // BibTeX is a Shiki-only preview language. Keep its highlighted fallback because
+  // the lazy CodeMirror reader intentionally supports the managed source languages only.
+  const reader =
+    item && language !== 'bibtex' ? (
+      <div className="min-h-0 flex-1">
+        <SourceReader
+          sourceDocument
+          sourcePageByteStart={partialContext ? (pagination?.byteStart ?? 0) : undefined}
+          matches={matches}
+          documentId={JSON.stringify([createPreviewResourceKey(item), pageKey, slice])}
+          value={value}
+          firstLine={startingLineNumber}
+          navigation={presentation === 'search' ? undefined : partialContext ? 'page' : 'document'}
+          language={partialContext ? 'text' : resolvedLanguage}
+          fixedColumns={fixedColumns}
+          contentAttributes={{ 'aria-label': item.name }}
+          className="rounded-none bg-bg-000 text-xs"
+          fallback={fallback}
+        />
+      </div>
+    ) : (
+      fallback
+    )
   return (
-    <div className="flex size-full flex-col overflow-hidden bg-bg-10">
+    <div
+      className={cn(
+        'flex size-full flex-col overflow-hidden bg-bg-10',
+        presentation === 'search' && 'h-[min(60vh,32rem)]'
+      )}
+    >
       {topContent}
       {hasPrevious || hasNext ? (
         <div className="flex shrink-0 items-center justify-between border-b border-border-300 bg-bg-000 px-3 py-1.5 text-[12px] text-text-300">
@@ -102,7 +171,7 @@ export const SourcePreviewContent = ({
           {t('First line is continued from the previous page')}
         </div>
       ) : null}
-      {partialContext && language ? (
+      {partialContext && highlightAvailable ? (
         <div className="shrink-0 px-3 py-1 text-[12px] text-text-300">
           {t('Partial source context; syntax highlighting is unavailable')}
         </div>
@@ -110,27 +179,13 @@ export const SourcePreviewContent = ({
       {renderPage ? (
         <div key={pageKey + '-' + slice} className="min-h-0 flex-1 overflow-auto p-4">
           {renderPage(
-            visibleLines.join('\n'),
+            value,
             firstIndex === 0 ? '' : lines.slice(0, firstIndex).join('\n') + '\n',
             slice === lastSlice && Boolean(pagination?.endsMidLine)
           )}
         </div>
       ) : (
-        <pre
-          key={`${pageKey}-${slice}`}
-          className="m-0 min-h-0 flex-1 overflow-auto bg-bg-000 p-0 font-mono text-[12px] leading-5 text-text-000"
-        >
-          <code className="block min-w-full py-3">
-            <HighlightedCodeLines
-              code={visibleLines.join('\n')}
-              startingLineNumber={startingLineNumber}
-              language={partialContext ? undefined : language}
-              rowClassName="grid min-w-full gap-3 px-3 hover:bg-bg-200/70"
-              rowStyle={{ gridTemplateColumns: `${lineNumberWidth} minmax(0, 1fr)` }}
-              contentClassName={cn('text-[12px] leading-5', lineClassName)}
-            />
-          </code>
-        </pre>
+        reader
       )}
       {slice === lastSlice && pagination?.endsMidLine ? (
         <div className="shrink-0 border-t border-border-300 px-3 py-1 text-[12px] text-text-300">

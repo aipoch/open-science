@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import { MarkdownSwitch } from '@/components/source-editor/MarkdownDraft'
+import { createPreviewResourceKey } from '../preview-resource-key'
 import { parseSkillDocumentWithStatus } from '@aipoch/skills/document'
 import { ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -101,7 +104,13 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
   if (introduction === 'loading') return <PreviewLoadingContent />
   if (introduction === 'unavailable')
     return <Alert variant="inline" level="warning" description={t('Preview unavailable.')} />
-  return <MarkdownFile {...props} introduction={introduction} />
+  return (
+    <MarkdownFile
+      key={createPreviewResourceKey(props.item)}
+      {...props}
+      introduction={introduction}
+    />
+  )
 }
 
 const MarkdownFile = ({
@@ -110,6 +119,8 @@ const MarkdownFile = ({
 }: PreviewFileRendererProps & { introduction?: PackageIntroductionReader }): React.JSX.Element => {
   const { item } = props
   const { t } = useTranslation()
+  const [viewState, setViewState] = useState<{ key: string; mode: 'preview' | 'source' }>()
+  const resourceKey = createPreviewResourceKey(item)
   const isPackageNote = Boolean(introduction)
   const state = usePreviewFileContent({ ...item, isPackageNote, getPackageNoteCodeAfter })
 
@@ -135,6 +146,8 @@ const MarkdownFile = ({
     return (
       <PreviewTextAnnotationSurface {...props}>
         <SourcePreviewContent
+          item={item}
+          presentation={props.presentation}
           content={
             isPackageNote ? normalizePackageNotePage(state.preview.content) : state.preview.content
           }
@@ -175,38 +188,67 @@ const MarkdownFile = ({
       ? normalized.slice(0, normalized.length - skill.body.length).trimEnd()
       : undefined
 
+  const rendered = (
+    <div
+      className={
+        props.presentation === 'search'
+          ? 'relative w-full'
+          : 'relative size-full overflow-auto bg-bg-10 p-4'
+      }
+    >
+      {introduction ? (
+        <PackageNoteMarkdown {...introduction} content={state.preview.content} />
+      ) : (
+        <>
+          {metadata && (
+            <details className="group/metadata mb-3 text-xs text-muted-foreground">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md hover:text-foreground focus-visible:keyboard-focus [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                  className="size-3.5 motion-safe:transition-transform group-open/metadata:rotate-90"
+                  aria-hidden="true"
+                />
+                {t('Metadata')}
+              </summary>
+              <pre className="mt-2 overflow-auto rounded-md bg-muted p-2">{metadata}</pre>
+            </details>
+          )}
+          <AgentMarkdown
+            content={metadata && skill ? skill.body : source}
+            allowMedia={!item.attachmentMember}
+          />
+        </>
+      )}
+    </div>
+  )
+  if (introduction || item.attachmentMember || props.presentation === 'search')
+    return <PreviewTextAnnotationSurface {...props}>{rendered}</PreviewTextAnnotationSurface>
+  const showSource = viewState?.key === resourceKey && viewState.mode === 'source'
   return (
-    <PreviewTextAnnotationSurface {...props}>
-      <div
-        className={
-          props.presentation === 'search'
-            ? 'relative w-full'
-            : 'relative size-full overflow-auto bg-bg-10 p-4'
-        }
-      >
-        {introduction ? (
-          <PackageNoteMarkdown {...introduction} content={state.preview.content} />
-        ) : (
-          <>
-            {metadata && (
-              <details className="group/metadata mb-3 text-xs text-muted-foreground">
-                <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-md hover:text-foreground focus-visible:keyboard-focus [&::-webkit-details-marker]:hidden">
-                  <ChevronRight
-                    className="size-3.5 motion-safe:transition-transform group-open/metadata:rotate-90"
-                    aria-hidden="true"
-                  />
-                  {t('Metadata')}
-                </summary>
-                <pre className="mt-2 overflow-auto rounded-md bg-muted p-2">{metadata}</pre>
-              </details>
-            )}
-            <AgentMarkdown
-              content={metadata && skill ? skill.body : source}
-              allowMedia={!item.attachmentMember}
-            />
-          </>
-        )}
+    <div className="flex size-full min-h-0 flex-col">
+      <div className="flex shrink-0 justify-end border-b border-border p-1">
+        <MarkdownSwitch
+          preview={!showSource}
+          onChange={(preview) =>
+            setViewState({ key: resourceKey, mode: preview ? 'preview' : 'source' })
+          }
+        />
       </div>
-    </PreviewTextAnnotationSurface>
+      <div className="min-h-0 flex-1" hidden={showSource}>
+        <PreviewTextAnnotationSurface {...props} active={!showSource}>
+          {rendered}
+        </PreviewTextAnnotationSurface>
+      </div>
+      {viewState?.key === resourceKey && (
+        <div className="min-h-0 flex-1" hidden={!showSource}>
+          <PreviewTextAnnotationSurface {...props} active={showSource}>
+            <SourcePreviewContent
+              item={item}
+              content={state.preview.content}
+              pagination={state.pagination}
+            />
+          </PreviewTextAnnotationSurface>
+        </div>
+      )}
+    </div>
   )
 }

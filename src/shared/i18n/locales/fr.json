@@ -263,6 +263,12 @@
     "Wait for the application handoff to finish before transferring research.": "Attendez la fin du transfert de l’application avant de transférer des travaux de recherche."
   },
   "renderer": {
+    "Syntax error": "Erreur de syntaxe",
+    "Find on this page": "Rechercher sur cette page",
+    "Find in document": "Rechercher dans le document",
+    "Go to line": "Aller à la ligne",
+    "Replace": "Remplacer",
+    "No matches found": "Aucune correspondance trouvée",
     "Installer failed": "Échec du programme d’installation",
     "Removal unconfirmed": "Désinstallation non confirmée",
     "Installation has not started": "L’installation n’a pas commencé",

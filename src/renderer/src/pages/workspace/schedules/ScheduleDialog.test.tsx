@@ -1,6 +1,9 @@
-import { ApplicationCommandError } from '../../../../../shared/application-command-contract'
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { ApplicationCommandError } from '../../../../../shared/application-command-contract'
+import { undo } from '@codemirror/commands'
+import * as sourceLoader from '@/components/source-editor/source-loader'
+import { changeNote, noteText, noteView } from '@/components/source-editor/test-helpers'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { formatScheduleLocalDateTime } from '../../../../../shared/schedule-time'
 import type { ScheduleEditRequest, ScheduleView } from '../../../../../shared/session-schedules'
@@ -727,4 +730,88 @@ it('preserves valid persisted epoch-0 negative-offset anchors and far-future end
     (item) => item.textContent === '00'
   )!
   expect(hour00.hasAttribute('disabled')).toBe(true)
+})
+
+it.each([false, true])('preserves scheduled source with finished=%s', async (finished) => {
+  const task: ScheduleView = {
+    id: 'job',
+    revision: 1,
+    target: { projectId: 'p', sessionId: 's', agentFrameId: 'f', messageBranchId: 'b' },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: finished ? Date.now() : null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Task',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'run_script', language: 'python', code: 'print(42)\n' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={task} onSaved={vi.fn()} onClose={vi.fn()} />)
+  if (finished) fireEvent.click(screen.getByText('Script'))
+  const script = await screen.findByRole('textbox', { name: 'Script' })
+  expect(script.getAttribute('aria-readonly')).toBe(String(finished))
+  expect(noteText(script)).toBe('print(42)\n')
+})
+
+const scriptTask = (): ScheduleView => ({
+  id: 'crlf-job',
+  revision: 1,
+  target: { projectId: 'p', sessionId: 's', agentFrameId: 'f', messageBranchId: 'b' },
+  originPromptId: null,
+  pausedAt: null,
+  finishedAt: null,
+  pauseReason: null,
+  nextDueAt: Date.now() + 86400000,
+  draft: {
+    name: 'CRLF Task',
+    rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+    action: { kind: 'run_script', language: 'python', code: 'x = 1\r\ny = 2\r\n' }
+  }
+})
+
+it('validates a blank script on blur even when the editor cannot load', async () => {
+  const loaded = vi.spyOn(sourceLoader, 'loaded', 'get').mockReturnValue(undefined)
+  const preload = vi
+    .spyOn(sourceLoader, 'preloadSourceEditor')
+    .mockRejectedValue(new Error('offline'))
+  try {
+    render(<ScheduleDialog projectId="p" task={scriptTask()} onSaved={vi.fn()} onClose={vi.fn()} />)
+    await screen.findByRole('button', { name: 'Retry' })
+    const script = screen.getByRole('textbox', { name: 'Script' })
+    fireEvent.change(script, { target: { value: '' } })
+    fireEvent.blur(script)
+    expect(script.getAttribute('aria-invalid')).toBe('true')
+    expect(
+      document.getElementById(script.getAttribute('aria-describedby')!)?.textContent
+    ).toBeTruthy()
+    fireEvent.change(script, { target: { value: 'print(42)' } })
+    expect(script.getAttribute('aria-invalid')).toBe('false')
+  } finally {
+    loaded.mockRestore()
+    preload.mockRestore()
+  }
+})
+
+it('normalizes CRLF scripts so undo clears dirty state after an invalid edit', async () => {
+  const onClose = vi.fn()
+  render(<ScheduleDialog projectId="p" task={scriptTask()} onSaved={vi.fn()} onClose={onClose} />)
+  const script = await screen.findByRole('textbox', { name: 'Script' })
+  expect(noteText(script)).toBe('x = 1\ny = 2\n')
+
+  // Clear script and blur to trigger validation -> destructive border on SourceSurface wrapper.
+  act(() => changeNote(script, ''))
+  fireEvent.blur(script)
+  await waitFor(() =>
+    expect(script.closest('.source-editor')?.className).toContain('border-destructive')
+  )
+
+  // Restoring LF-normalized content resets dirty state so Cancel closes immediately.
+  act(() => {
+    undo(noteView(script))
+  })
+  expect(noteText(script)).toBe('x = 1\ny = 2\n')
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(onClose).toHaveBeenCalledTimes(1)
 })

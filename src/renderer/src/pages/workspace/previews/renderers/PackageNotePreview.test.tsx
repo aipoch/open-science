@@ -470,4 +470,90 @@ describe('Package note preview', () => {
       expect(open.mock.calls).toEqual([['plot.png'], ['data.csv']])
     }
   )
+
+  it('resets Markdown source mode across file switches and routes reveals only to the active view', async () => {
+    const { preloadSourceEditor } = await import('@/components/source-editor/source-loader')
+    const { noteView } = await import('@/components/source-editor/test-helpers')
+    const { requestAnnotationReveal } = await import('../../annotations/annotation-reveal')
+    await preloadSourceEditor()
+    const encoder = new TextEncoder()
+    const files: Record<string, Uint8Array> = {
+      '/project/first.md': encoder.encode('# First heading\n\n**raw token**'),
+      '/project/second.md': encoder.encode('# Second file')
+    }
+    vi.stubGlobal('api', {
+      previewResources: {
+        acquire: vi.fn(async ({ path }: { path: string }) => ({
+          id: path,
+          url: `https://preview.test${path}`,
+          size: files[path].length,
+          mimeType: 'text/markdown',
+          version: 1
+        })),
+        release: vi.fn().mockResolvedValue(undefined)
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const path = new URL(input).pathname
+        const bytes = files[path]
+        return new Response(new Uint8Array(bytes), {
+          status: 206,
+          headers: { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }
+        })
+      })
+    )
+    const first: PreviewFileItem = {
+      id: 'md-1',
+      type: 'file',
+      title: 'first.md',
+      name: 'first.md',
+      path: '/project/first.md',
+      format: 'markdown',
+      source: 'local',
+      projectId: 'project-1',
+      sessionId: 'session-1'
+    }
+    const second: PreviewFileItem = {
+      ...first,
+      id: 'md-2',
+      title: 'second.md',
+      name: 'second.md',
+      path: '/project/second.md'
+    }
+    const annotation = {
+      id: 'ann-source',
+      kind: 'text' as const,
+      target: 'agent' as const,
+      quote: '**raw token**',
+      source: {
+        kind: 'project-file' as const,
+        projectId: 'project-1',
+        path: '/project/first.md',
+        name: 'first.md'
+      }
+    }
+    const ui = render(<MarkdownPreviewRenderer item={first} activeAnnotations={[annotation]} />)
+    await screen.findByRole('heading', { name: 'First heading' })
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }))
+    const sourceBox = await screen.findByRole('textbox', { name: 'first.md' })
+    expect(sourceBox).toBeTruthy()
+    // Source view is active and owns reveal; the hidden Preview surface must not intercept it.
+    const dispatch = vi.spyOn(noteView(sourceBox), 'dispatch')
+    await act(async () => requestAnnotationReveal(annotation))
+    await waitFor(() => expect(dispatch).toHaveBeenCalled())
+    expect(screen.queryByText('The exact annotation location could not be found.')).toBeNull()
+
+    // Switching to another file resets back to Preview mode (no stale Source view).
+    ui.rerender(<MarkdownPreviewRenderer item={second} />)
+    await screen.findByRole('heading', { name: 'Second file' })
+    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
+      'true'
+    )
+    expect(screen.queryByRole('textbox', { name: 'second.md' })).toBeNull()
+    ui.rerender(<MarkdownPreviewRenderer item={first} />)
+    await screen.findByRole('heading', { name: 'First heading' })
+    expect(screen.queryByRole('textbox', { name: 'first.md' })).toBeNull()
+  })
 })

@@ -1,7 +1,10 @@
+import { tokensMatchSource } from '@/components/source-editor/source-tokens'
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { sourceLanguage } from '@/components/source-editor/source-language'
 import type { HighlightResult } from '@streamdown/code'
 import { cn } from '@/lib/utils'
 import { Check, CircleAlert, Copy } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundledLanguage } from 'shiki'
 
@@ -41,7 +44,60 @@ const fontStyleToCss = (fontStyle: number | undefined): React.CSSProperties => {
 
 // Keys a highlight request to its exact input so stale tokens never paint newer code.
 const createHighlightKey = (code: string, language: string | undefined): string =>
-  language ? `${language}${code}` : ''
+  language ? `${language}\0${code}` : ''
+
+function ReviewFallback({
+  code,
+  highlightedLines,
+  revealLine,
+  focusOnMount = true
+}: WorkspaceToolCodeBlockProps & { focusOnMount?: boolean }): React.JSX.Element {
+  const { t } = useTranslation()
+  const viewport = useRef<HTMLPreElement>(null)
+  // Window find mounts with the last reveal request. Only a new risk link should move focus.
+  const [initialReveal] = useState(revealLine)
+  const warnings = new Set(highlightedLines)
+  useLayoutEffect(() => {
+    const root = viewport.current
+    if (!root || !revealLine) return
+    const target = root.querySelector<HTMLElement>('[data-code-line="' + revealLine.line + '"]')
+    if (!target) return
+    root.scrollTop = target.offsetTop - (root.clientHeight - target.offsetHeight) / 2
+    if (focusOnMount || revealLine !== initialReveal) target.focus({ preventScroll: true })
+  }, [focusOnMount, initialReveal, code, revealLine])
+  return (
+    <pre
+      aria-label={t('Code')}
+      ref={viewport}
+      className="relative m-0 min-h-0 flex-1 overflow-auto py-2 font-mono text-xs leading-relaxed"
+    >
+      {code.split(/\r\n?|\n/).map((text, i) => {
+        const line = i + 1
+        const marked = warnings.has(line)
+        return (
+          <span
+            key={i}
+            tabIndex={-1}
+            data-code-line={line}
+            data-highlighted={marked}
+            className={cn(
+              'block w-max min-w-full pe-10 focus-visible:keyboard-focus',
+              marked && 'bg-status-warning-foreground/15'
+            )}
+          >
+            <span
+              aria-hidden
+              className="inline-block min-w-12 select-none pe-2 text-right text-muted-foreground"
+            >
+              {line}
+            </span>
+            {text}
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
 
 // Renders code with lazy Shiki highlighting, falling back to plain text before tokens resolve.
 const WorkspaceToolCodeBlock = ({
@@ -55,26 +111,17 @@ const WorkspaceToolCodeBlock = ({
 }: WorkspaceToolCodeBlockProps): React.JSX.Element => {
   const { t } = useTranslation()
   const numbered = showLineNumbers || highlightedLines !== undefined
-  const sourceLines = useMemo(() => (numbered ? source.split('\n') : undefined), [source, numbered])
-  const virtual = !!sourceLines && sourceLines.length > 300
-  const [window, setWindow] = useState({ source, firstLine: 0 })
-  const firstLine = window.source === source ? window.firstLine : 0
-  const setFirstLine = useCallback(
-    (firstLine: number): void => setWindow({ source, firstLine }),
-    [source]
+  const lineCount = useMemo(
+    () => (numbered ? source.split(/\r\n?|\n/).length : 0),
+    [numbered, source]
   )
-  const pendingFocus = useRef<typeof revealLine>(undefined)
-  const startLine = virtual ? Math.min(firstLine, Math.max(0, sourceLines.length - 60)) : 0
-  const visibleLines = virtual ? sourceLines.slice(startLine, startLine + 60) : sourceLines
-  const markedLines = useMemo(() => new Set(highlightedLines), [highlightedLines])
-  const highlightEnabled = Boolean(language) && source.length <= 20_000 && !virtual
+  const highlightEnabled = !numbered && Boolean(language) && source.length <= 20_000
   const [highlighted, setHighlighted] = useState<HighlightState | null>(null)
   const copyIdentity = useMemo(() => ({ source }), [source])
   const [copyResult, setCopyResult] = useState<{
     identity: typeof copyIdentity
     success: boolean
   }>()
-  const codeViewport = useRef<HTMLPreElement>(null)
   const copyRequest = useRef(0)
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const copied = copyResult?.identity === copyIdentity && copyResult.success
@@ -84,7 +131,8 @@ const WorkspaceToolCodeBlock = ({
     : copyFailed
       ? t('Could not copy code. Try again.')
       : t('Copy code')
-  const highlightKey = createHighlightKey(source, language)
+  const normalizedSource = useMemo(() => source.replace(/\r\n?/g, '\n'), [source])
+  const highlightKey = createHighlightKey(normalizedSource, language)
   const highlighter = useCodeHighlighter(highlightEnabled)
 
   useEffect(() => {
@@ -123,7 +171,11 @@ const WorkspaceToolCodeBlock = ({
     }
     // The highlighter loads languages/themes asynchronously; cached hits return immediately instead.
     const immediate = highlighter.highlight(
-      { code: source, language: language as BundledLanguage, themes: highlighter.getThemes() },
+      {
+        code: normalizedSource,
+        language: language as BundledLanguage,
+        themes: highlighter.getThemes()
+      },
       apply
     )
 
@@ -132,60 +184,34 @@ const WorkspaceToolCodeBlock = ({
     return () => {
       active = false
     }
-  }, [source, language, highlightKey, highlighter, highlightEnabled])
+  }, [normalizedSource, language, highlightKey, highlighter, highlightEnabled])
 
-  // Only paint tokens that were produced for the currently rendered code and language.
+  // Only paint tokens that match the exact rendered code and language.
   const tokens =
-    highlightEnabled && highlighted?.key === highlightKey ? highlighted.result.tokens : undefined
-
-  useEffect(() => {
-    const viewport = codeViewport.current
-    if (!viewport || !revealLine || !Number.isInteger(revealLine.line)) return
-    if (virtual && sourceLines) {
-      const line = Math.min(sourceLines.length, Math.max(1, revealLine.line))
-      viewport.scrollTop = Math.max(0, (line - 1) * 19.5 - viewport.clientHeight / 2)
-      viewport.scrollLeft = 0
-      pendingFocus.current = revealLine
-      setFirstLine(Math.max(0, Math.floor(viewport.scrollTop / 19.5) - 8))
-      return
-    }
-    const target = viewport.querySelector<HTMLElement>(`[data-code-line="${revealLine.line}"]`)
-    if (!target) return
-    // Scroll only this code viewport, preserving the surrounding conversation position.
-    viewport.scrollTop +=
-      target.getBoundingClientRect().top -
-      viewport.getBoundingClientRect().top -
-      (viewport.clientHeight - target.clientHeight) / 2
-    viewport.scrollLeft = 0
-    target.focus({ preventScroll: true })
-  }, [revealLine, source, virtual, sourceLines, setFirstLine])
-  useEffect(() => {
-    if (virtual && revealLine && pendingFocus.current === revealLine) {
-      const target = codeViewport.current?.querySelector<HTMLElement>(
-        `[data-code-line="${revealLine.line}"]`
-      )
-      if (target) {
-        target.focus({ preventScroll: true })
-        pendingFocus.current = undefined
-      }
-    }
-  }, [virtual, firstLine, revealLine])
+    highlightEnabled &&
+    highlighted?.key === highlightKey &&
+    tokensMatchSource(highlighted.result.tokens, normalizedSource)
+      ? highlighted.result.tokens
+      : undefined
 
   const renderTokens = (line: HighlightResult['tokens'][number]): React.ReactNode =>
-    line.map((token, tokenIndex) => (
-      <span
-        key={tokenIndex}
-        className="dark:[color:var(--shiki-dark)]!"
-        // Dual-theme Shiki colors use htmlStyle; the dark utility overrides inline light color.
-        style={{
-          color: token.color,
-          ...(token.htmlStyle as React.CSSProperties | undefined),
-          ...fontStyleToCss(token.fontStyle)
-        }}
-      >
-        {token.content}
-      </span>
-    ))
+    line.map((token, tokenIndex) => {
+      const tokenStyle = token.htmlStyle as React.CSSProperties | undefined
+      const lightColor = token.color ?? tokenStyle?.color ?? 'currentColor'
+      return (
+        <span
+          key={tokenIndex}
+          // Follow the local color-scheme so fixed-light Session Replay stays readable in dark mode.
+          style={{
+            ...tokenStyle,
+            color: `light-dark(${lightColor}, var(--shiki-dark, ${lightColor}))`,
+            ...fontStyleToCss(token.fontStyle)
+          }}
+        >
+          {token.content}
+        </span>
+      )
+    })
 
   return (
     <div
@@ -228,68 +254,55 @@ const WorkspaceToolCodeBlock = ({
           {copied || copyFailed ? copyLabel : ''}
         </span>
       )}
-      <pre
-        ref={codeViewport}
-        onScroll={
-          virtual
-            ? (event) =>
-                setFirstLine(Math.max(0, Math.floor(event.currentTarget.scrollTop / 19.5) - 8))
-            : undefined
-        }
-        data-testid="tool-code-block"
-        data-language={language}
-        // Use the shared WebKit thumb so macOS overlay scrollbars cannot hide it on hover.
-        className={cn(
-          'scrollbar-auto-hide m-0 max-h-[320px] overflow-auto py-2.5 [scrollbar-color:auto]! [scrollbar-width:auto]',
-          numbered ? 'px-0' : 'px-3'
-        )}
-      >
-        <code
-          className={cn(
-            'block whitespace-pre font-mono text-[12px] leading-relaxed text-text-000',
-            numbered && 'w-max min-w-full'
-          )}
+      {numbered ? (
+        <div
+          data-testid="tool-code-block"
+          data-language={language}
+          style={{ height: Math.min(318, Math.ceil(lineCount * 19.5) + 32) }}
         >
-          {virtual && (
-            <span aria-hidden="true" className="block" style={{ height: startLine * 19.5 }} />
-          )}
-          {visibleLines
-            ? visibleLines.map((line, offset) => {
-                const index = startLine + offset
-                const marked = markedLines.has(index + 1)
-                const lineTokens = tokens?.[index]
-                return (
-                  <span
-                    key={index}
-                    style={virtual ? { height: 19.5, lineHeight: '19.5px' } : undefined}
-                    data-code-line={index + 1}
-                    data-highlighted={marked || undefined}
-                    tabIndex={-1}
-                    className={cn(
-                      'flex min-h-[1.625em] border-l-2 border-transparent pr-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
-                      marked &&
-                        'border-status-warning-foreground bg-status-warning-surface/60 dark:border-status-warning-dark-foreground dark:bg-status-warning-dark-surface/60'
-                    )}
-                  >
-                    <span
-                      aria-hidden="true"
-                      data-line={index + 1}
-                      className={cn(
-                        'sticky left-0 mr-3 w-10 shrink-0 select-none bg-bg-000 pr-2 text-right text-muted-foreground before:content-[attr(data-line)]',
-                        marked &&
-                          'font-semibold text-status-warning-foreground dark:text-status-warning-dark-foreground'
-                      )}
-                    />
-                    <span>
-                      {lineTokens?.map((token) => token.content).join('') === line
-                        ? renderTokens(lineTokens)
-                        : line}
-                      {index < (sourceLines?.length ?? 0) - 1 ? '\n' : null}
-                    </span>
-                  </span>
-                )
-              })
-            : tokens
+          <SourceReader
+            sourceDocument
+            documentId="review"
+            value={source}
+            fixedColumns
+            language={source.length <= 20000 ? sourceLanguage(language ?? '') : 'text'}
+            warningLines={highlightedLines}
+            focusLine={revealLine}
+            loadingFallback={
+              <pre
+                aria-label={t('Code')}
+                className="size-full overflow-auto whitespace-pre-wrap break-words p-2 pe-10 font-mono text-xs"
+              >
+                {source}
+              </pre>
+            }
+            findContent={
+              <ReviewFallback
+                code={source}
+                highlightedLines={highlightedLines}
+                revealLine={revealLine}
+                focusOnMount={false}
+              />
+            }
+            fallback={
+              <ReviewFallback
+                code={source}
+                highlightedLines={highlightedLines}
+                revealLine={revealLine}
+              />
+            }
+            contentAttributes={{ 'aria-label': t('Code') }}
+            className="rounded-none bg-transparent text-xs [&_.cm-scroller]:leading-[1.625]! [&_.cm-line]:pe-10!"
+          />
+        </div>
+      ) : (
+        <pre
+          data-testid="tool-code-block"
+          data-language={language}
+          className="scrollbar-auto-hide m-0 max-h-[320px] overflow-auto px-3 py-2.5 [scrollbar-color:auto]! [scrollbar-width:auto]"
+        >
+          <code className="block whitespace-pre font-mono text-[12px] leading-relaxed text-text-000">
+            {tokens
               ? tokens.map((line, index) => (
                   <Fragment key={index}>
                     {renderTokens(line)}
@@ -297,15 +310,9 @@ const WorkspaceToolCodeBlock = ({
                   </Fragment>
                 ))
               : source}
-          {virtual && sourceLines && (
-            <span
-              aria-hidden="true"
-              className="block"
-              style={{ height: Math.max(0, sourceLines.length - startLine - 60) * 19.5 }}
-            />
-          )}
-        </code>
-      </pre>
+          </code>
+        </pre>
+      )}
     </div>
   )
 }

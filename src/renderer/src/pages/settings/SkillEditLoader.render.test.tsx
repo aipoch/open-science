@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
+import { preloadSourceEditor } from '@/components/source-editor/source-loader'
+import { changeNote, noteText } from '@/components/source-editor/test-helpers'
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
 import { SkillEditLoader } from './SkillEditor'
+
+beforeAll(async () => {
+  await preloadSourceEditor()
+})
 
 let container: HTMLDivElement
 let root: Root
@@ -123,13 +130,9 @@ it('submits the loaded etag and retains the draft on a stale-save rejection', as
     )
   })
   expect(onLeaveStateChange).toHaveBeenLastCalledWith({ dirty: false, busy: false })
-  const body = container.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')!
+  const body = container.querySelector<HTMLElement>('[aria-label="Skill body"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
-      body,
-      'My unsaved draft'
-    )
-    body.dispatchEvent(new Event('input', { bubbles: true }))
+    changeNote(body, 'My unsaved draft')
   })
   const save = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
     (button) => button.textContent?.trim() === 'Save changes'
@@ -143,7 +146,7 @@ it('submits the loaded etag and retains the draft on a stale-save rejection', as
     .toHaveBeenCalledWith(
       expect.objectContaining({ etag: 'loaded-version', body: 'My unsaved draft' })
     )
-  expect(body.value).toBe('My unsaved draft')
+  expect(noteText(body)).toBe('My unsaved draft')
   expect(document.querySelector('[role=dialog]')?.textContent).toContain('Review Skill changes')
   expect(onDone).not.toHaveBeenCalled()
   expect(save.disabled).toBe(false)
@@ -161,10 +164,9 @@ const clickButton = async (label: string): Promise<void> => {
 }
 
 const editBody = async (value: string): Promise<void> => {
-  const input = container.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')!
+  const input = container.querySelector<HTMLElement>('[aria-label="Skill body"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    changeNote(input, value)
   })
 }
 
@@ -203,7 +205,7 @@ it('shows both versions and reference names without replacing the draft on confl
   expect(dialog?.textContent).toContain('new.csv')
   await clickButton('Keep editing')
   expect(document.querySelector('[role=dialog]')).toBeNull()
-  expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')!.value).toBe(
+  expect(noteText(container.querySelector<HTMLElement>('[aria-label="Skill body"]')!)).toBe(
     'My draft'
   )
   expect(updateSkill).toHaveBeenCalledOnce()
@@ -222,7 +224,7 @@ it('overwrites only after explicit review using the latest etag', async () => {
 it('loads the reviewed latest version only on explicit choice', async () => {
   const { updateSkill } = await mountConflict()
   await clickButton('Load latest version')
-  expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')!.value).toBe(
+  expect(noteText(container.querySelector<HTMLElement>('[aria-label="Skill body"]')!)).toBe(
     'Newer body'
   )
   expect(container.textContent).toContain('new.csv')
@@ -263,7 +265,7 @@ it('retains the draft when loading the latest version fails and permits another 
   })
   await editBody('My draft')
   await clickButton('Save changes')
-  expect(container.querySelector<HTMLTextAreaElement>('[aria-label="Skill body"]')!.value).toBe(
+  expect(noteText(container.querySelector<HTMLElement>('[aria-label="Skill body"]')!)).toBe(
     'My draft'
   )
   expect(container.querySelector('[role=alert]')?.textContent).toContain('read failed')

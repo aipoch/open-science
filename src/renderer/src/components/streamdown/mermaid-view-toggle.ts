@@ -1,6 +1,14 @@
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { loaded, preloadSourceEditor } from '../source-editor/source-loader'
+import { sourceTokenRanges } from '../source-editor/source-tokens'
+import type {
+  SourceEditor as SourceEditorComponent,
+  SourceToken
+} from '../source-editor/SourceEditor'
 import { i18next } from '@/i18n'
 
-import { highlightMermaidSource, LINE_CLASS } from './mermaid-source-highlight'
+import { highlightMermaidSource } from './mermaid-source-highlight'
 import {
   getMermaidSource,
   MERMAID_RENDER_ID_ATTRIBUTE,
@@ -20,6 +28,24 @@ const BUTTON_CLASS =
 // Bidirectional arrows: the button switches between the rendered diagram and its source.
 const TOGGLE_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>'
+
+const readers = new Map<HTMLElement, Root>()
+const documentIds = new WeakMap<HTMLElement, string>()
+let nextMermaidDocumentId = 1
+
+const documentIdFor = (container: HTMLElement): string => {
+  const existing = documentIds.get(container)
+  if (existing) return existing
+  const created = `mermaid-${nextMermaidDocumentId++}`
+  documentIds.set(container, created)
+  return created
+}
+
+const release = (container: HTMLElement): void => {
+  readers.get(container)?.unmount()
+  readers.delete(container)
+  sourceByContainer.delete(container)
+}
 
 const sourceByContainer = new WeakMap<HTMLElement, string>()
 
@@ -53,32 +79,63 @@ const syncButton = (button: HTMLButtonElement, block: HTMLElement): void => {
   button.disabled = disabled
 }
 
-// Renders the fence source exactly like a line-numbered fenced code block: the container takes
-// the code-block-body data attribute so the shared stylesheet applies, each line is a gutter
-// span, and the pre picks up the Shiki background once highlighting resolves. Plain text shows
-// first and is upgraded to token markup; stale deliveries (toggled back, re-rendered chart)
-// are dropped.
+const renderPlainFallback = (container: HTMLElement, source: string): void => {
+  if (readers.has(container)) return
+  let pre = container.querySelector<HTMLPreElement>(':scope > pre')
+  if (!pre) {
+    pre = document.createElement('pre')
+    pre.className =
+      'm-0 max-h-64 overflow-auto whitespace-pre-wrap break-words bg-transparent p-2.5 font-mono text-xs text-sd-ink'
+    container.replaceChildren(pre)
+  }
+  pre.textContent = source
+}
+
+// Render Mermaid source through the shared CodeMirror reader, falling back to a plain
+// <pre> only while the editor chunk is loading or if it fails to load.
 const setSourceViewContent = (container: HTMLElement, source: string): void => {
   sourceByContainer.set(container, source)
-  const pre = container.querySelector('pre')
-  const code = container.querySelector('code')
-  if (!pre || !code) return
+  const documentId = documentIdFor(container)
+  let tokens: SourceToken[] | undefined
+  let render: (() => void) | undefined
 
-  pre.style.removeProperty('--sdm-bg')
-  pre.style.removeProperty('--sdm-fg')
-  code.replaceChildren(
-    ...source.split('\n').map((line) => {
-      const lineSpan = document.createElement('span')
-      lineSpan.className = LINE_CLASS
-      lineSpan.textContent = line
-      return lineSpan
-    })
-  )
+  const mountEditor = (Editor: typeof SourceEditorComponent): void => {
+    if (!container.isConnected || sourceByContainer.get(container) !== source) return
+    const existing = readers.get(container)
+    if (!existing) container.replaceChildren()
+    const root = existing ?? createRoot(container)
+    readers.set(container, root)
+    render = () =>
+      root.render(
+        createElement(Editor, {
+          documentId,
+          readOnly: true,
+          value: source,
+          contentAttributes: { 'aria-label': i18next.t('Source') },
+          tokens,
+          className: 'h-64 rounded-none bg-transparent text-xs'
+        })
+      )
+    render()
+  }
+
+  if (loaded) {
+    mountEditor(loaded)
+  } else {
+    renderPlainFallback(container, source)
+    void preloadSourceEditor()
+      .then(mountEditor)
+      .catch(() => {
+        if (container.isConnected && sourceByContainer.get(container) === source) {
+          renderPlainFallback(container, source)
+        }
+      })
+  }
+
   highlightMermaidSource(source, (highlight) => {
     if (!container.isConnected || sourceByContainer.get(container) !== source) return
-    code.innerHTML = highlight.html
-    if (highlight.bg) pre.style.setProperty('--sdm-bg', highlight.bg)
-    if (highlight.fg) pre.style.setProperty('--sdm-fg', highlight.fg)
+    tokens = sourceTokenRanges(source, highlight.tokens)
+    render?.()
   })
 }
 
@@ -90,14 +147,8 @@ const showSource = (block: HTMLElement): void => {
 
   const container = document.createElement('div')
   container.setAttribute(SOURCE_VIEW_ATTRIBUTE, '')
-  container.dataset.streamdown = 'code-block-body'
   container.dataset.language = 'mermaid'
-  const pre = document.createElement('pre')
-  pre.className = 'bg-[var(--sdm-bg,inherit)] dark:bg-[var(--shiki-dark-bg,var(--sdm-bg,inherit))]'
-  const code = document.createElement('code')
-  code.className = '[counter-increment:line_0] [counter-reset:line]'
-  pre.appendChild(code)
-  container.appendChild(pre)
+  container.className = 'w-full min-w-0 overflow-hidden'
   for (const child of body.children) {
     if (child instanceof HTMLElement) child.style.display = 'none'
   }
@@ -108,7 +159,11 @@ const showSource = (block: HTMLElement): void => {
 
 const showDiagram = (block: HTMLElement): void => {
   const body = getDiagramBody(block)
-  body?.querySelector(`[${SOURCE_VIEW_ATTRIBUTE}]`)?.remove()
+  const container = body?.querySelector<HTMLElement>('[data-mermaid-source-view]')
+  if (container) {
+    release(container)
+    container.remove()
+  }
   if (body) {
     for (const child of body.children) {
       if (child instanceof HTMLElement) child.style.display = ''
@@ -175,7 +230,18 @@ const installMermaidViewToggle = (): (() => void) => {
   decorate()
   const unsubscribe = subscribeStreamdownMutations({
     wantsMermaidTouches: true,
+    wantsMermaidRemovals: true,
+    onRootRemoved: (root) => {
+      for (const container of root.querySelectorAll<HTMLElement>('[data-mermaid-source-view]')) {
+        // Invalidate pending imports immediately. React may be committing the parent.
+        sourceByContainer.delete(container)
+        queueMicrotask(() => {
+          if (!sourceByContainer.has(container)) release(container)
+        })
+      }
+    },
     onBatch: ({ touchedMermaidBlocks }) => {
+      for (const container of readers.keys()) if (!container.isConnected) release(container)
       if (touchedMermaidBlocks.size > 0) decorate(touchedMermaidBlocks)
     }
   })
@@ -183,6 +249,7 @@ const installMermaidViewToggle = (): (() => void) => {
 
   return () => {
     unsubscribe()
+    for (const container of readers.keys()) release(container)
     i18next.off('languageChanged', onLanguageChanged)
     for (const block of document.querySelectorAll<HTMLElement>(
       `${MERMAID_BLOCK_SELECTOR}[${VIEW_ATTRIBUTE}="source"]`

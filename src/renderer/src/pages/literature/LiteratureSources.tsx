@@ -1,9 +1,11 @@
+import { SourceReader } from '@/components/source-editor/SourceSurface'
+import { readerLanguage } from '@/components/source-editor/source-language'
 import { literatureOpenCitationsModeSchema } from '@aipoch/literature-discovery/contracts'
 import { getExternalLiteratureUrl } from './literature-item-display'
 import { z } from 'zod'
 import { ChevronRight } from 'lucide-react'
 import { useLiteratureHost } from './renderer-host'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ExternalTextLink } from '@/components/ExternalTextLink'
@@ -41,6 +43,10 @@ const SourceRecord = ({
 }): React.JSX.Element => {
   const { i18n, t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
+  const rawMetadataJson = useMemo(
+    () => (expanded ? JSON.stringify(source.rawMetadata, null, 2) : ''),
+    [expanded, source.rawMetadata]
+  )
   const retrievedAt = z
     .number()
     .int()
@@ -118,13 +124,13 @@ const SourceRecord = ({
           {t('Stored metadata')}
         </summary>
         {expanded ? (
-          <pre
-            tabIndex={0}
-            aria-label={t('Stored metadata')}
-            className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {JSON.stringify(source.rawMetadata, null, 2)}
-          </pre>
+          <SourceReader
+            documentId={`literature-source-${source.id}`}
+            language={readerLanguage('metadata.json', rawMetadataJson)}
+            className="mt-2 h-auto max-h-64 text-xs [&_.cm-scroller]:max-h-64"
+            value={rawMetadataJson}
+            contentAttributes={{ 'aria-label': t('Stored metadata') }}
+          />
         ) : null}
       </details>
     </li>
