@@ -87,10 +87,16 @@ import {
 } from '../../../shared/session-package'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
+import { isImportedSession } from '@/stores/session-actionability'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
+import {
+  previewTab,
+  sessionTab,
+  useWorkspaceTabs,
+  type PanelRequest
+} from '@/stores/workspace-tabs-store'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -102,6 +108,13 @@ const packageErrorText = (error: string | undefined, t: TFunction): string | und
       )
     : error
 
+function shouldAdjustFirstImportLayout(sessionId: string): boolean {
+  // Imported sessions are the durable source of truth for both new and upgraded profiles.
+  return !useSessionStore
+    .getState()
+    .sessions.some((session) => session.id !== sessionId && isImportedSession(session))
+}
+
 const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
   const identity = operation.result?.imported
   if (!identity) return false
@@ -110,28 +123,55 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
     const revision = useNavigationStore.getState().explicitNavigationRevision
-    const initial = useWorkspaceTabs.getState().projects[projectId]
+    const { projects, previewResizeRevision, requestPanelAction } = useWorkspaceTabs.getState()
+    const initial = projects[projectId]
     const panel = usePreviewWorkbenchStore.getState().panelState
+    const conversation = sessionTab(sessionId)
+    const collapseRequest: PanelRequest | undefined =
+      initial?.conversation.active === conversation && shouldAdjustFirstImportLayout(sessionId)
+        ? { projectId, tab: conversation, revision, action: 'collapse-sidebar' }
+        : undefined
+    if (collapseRequest) requestPanelAction(collapseRequest)
+    const stillSelected = (): boolean => {
+      const navigation = useNavigationStore.getState()
+      return (
+        navigation.explicitNavigationRevision === revision &&
+        navigation.view === 'workspace' &&
+        navigation.activeProjectId === projectId &&
+        useSessionStore.getState().selectedSessionId === sessionId
+      )
+    }
     // The imported conversation owns the first fresh read, including any retry.
     invalidateImportedAttachments(projectId)
-    const open = (): void => {
-      const navigation = useNavigationStore.getState()
+    const isCurrent = (): boolean => {
       const current = useWorkspaceTabs.getState().projects[projectId]
-      if (
-        !initial ||
-        current?.conversation !== initial.conversation ||
-        current.preview !== initial.preview ||
-        current.conversationCollapsed !== initial.conversationCollapsed ||
-        usePreviewWorkbenchStore.getState().panelState !== panel ||
-        navigation.explicitNavigationRevision !== revision ||
-        navigation.view !== 'workspace' ||
-        navigation.activeProjectId !== projectId ||
-        useSessionStore.getState().selectedSessionId !== sessionId
+      return (
+        !!initial &&
+        current?.conversation === initial.conversation &&
+        current.preview === initial.preview &&
+        current.conversationCollapsed === initial.conversationCollapsed &&
+        usePreviewWorkbenchStore.getState().panelState === panel &&
+        stillSelected()
       )
-        return
+    }
+    const open = (): void => {
       const source = initial.conversation
+      const guide = previewTab(packageGuideId(projectId, sessionId))
+      const onActivated = (): void => {
+        // Attachment loading and dirty-preview confirmation can both outlive a divider adjustment.
+        const tabs = useWorkspaceTabs.getState()
+        const current = tabs.projects[projectId]
+        if (
+          stillSelected() &&
+          current?.conversation === source &&
+          current.conversationCollapsed === initial.conversationCollapsed &&
+          tabs.previewResizeRevision === previewResizeRevision
+        ) {
+          requestPanelAction({ projectId, tab: guide, revision, action: 'narrow-preview' })
+        }
+      }
       let consumed = false
-      openPackageGuide(projectId, sessionId, (group?: PackageAttachmentGroup) => {
+      const onReady = (group?: PackageAttachmentGroup): void => {
         if (consumed) return
         consumed = true
         if (!group) return
@@ -140,17 +180,19 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
         if (
           note &&
           layout?.conversation === source &&
-          source.active === sessionTab(sessionId) &&
-          layout.preview.active === previewTab(packageGuideId(projectId, sessionId)) &&
+          source.active === conversation &&
+          layout.preview.active === guide &&
           !layout.conversationCollapsed &&
-          useNavigationStore.getState().explicitNavigationRevision === revision &&
-          useSessionStore.getState().selectedSessionId === sessionId
+          stillSelected()
         ) {
           openPackageAttachment(group, note, 'conversation')
         }
-      })
+      }
+      openPackageGuide(projectId, sessionId, onReady, collapseRequest ? onActivated : undefined)
     }
-    usePackageOperationStore.setState({ pendingGuide: { projectId, sessionId, open } })
+    usePackageOperationStore.setState({
+      pendingGuide: { projectId, sessionId, isCurrent, open, collapseRequest }
+    })
   })
 }
 
@@ -1122,6 +1164,16 @@ export const SessionPackageOperation = ({
           layout?.conversation.active === sessionTab(imported.sessionId) &&
           !layout.conversationCollapsed
         ) {
+          // A second navigation while the workspace mounts would replace the first import's guide.
+          const pending = usePackageOperationStore.getState().pendingGuide
+          if (
+            pending?.projectId === imported.projectId &&
+            pending.sessionId === imported.sessionId &&
+            pending.isCurrent()
+          ) {
+            dismiss()
+            return
+          }
           const hasAttachments = hasImportedAttachments(imported.projectId, imported.sessionId)
           if (hasAttachments !== undefined) {
             if (hasAttachments) openPackageGuide(imported.projectId, imported.sessionId)

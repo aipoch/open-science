@@ -6858,6 +6858,50 @@ describe('session store', () => {
     expect(useSessionStore.getState().sessions[0]).toBe(session)
   })
 
+  it('refreshes a message artifact when only its native Version changes', () => {
+    useSessionStore.getState().appendUserMessage({
+      sessionId: 'transport-session-1',
+      content: 'Create a report'
+    })
+    const attached = useSessionStore.getState().attachRunArtifacts({
+      sessionId: 'transport-session-1',
+      runId: 'run-1',
+      eventId: 'artifact-event-1',
+      artifacts: [
+        createArtifactFile({
+          id: 'artifact-lineage-1',
+          artifactId: 'artifact-lineage-1',
+          versionId: 'artifact-version-1',
+          versionNumber: 1,
+          path: '/artifacts/default-project/transport-session-1/message-1/report.md',
+          fileUrl: 'file:///artifacts/default-project/transport-session-1/message-1/report.md'
+        })
+      ]
+    })
+
+    useSessionStore.getState().replaceMessageArtifacts({
+      sessionId: 'transport-session-1',
+      messageId: attached?.messageId ?? '',
+      artifacts: [
+        createArtifactFile({
+          id: 'artifact-lineage-1',
+          artifactId: 'artifact-lineage-1',
+          versionId: 'artifact-version-2',
+          versionNumber: 2,
+          path: '/artifacts/default-project/transport-session-1/message-1/report.md',
+          fileUrl: 'file:///artifacts/default-project/transport-session-1/message-1/report.md'
+        })
+      ]
+    })
+
+    expect(useSessionStore.getState().sessions[0].artifacts?.[0]).toMatchObject({
+      artifactId: 'artifact-lineage-1',
+      versionId: 'artifact-version-2',
+      versionNumber: 2
+    })
+    expect(useSessionStore.getState().sessions[0].filesRevision).toBe(1)
+  })
+
   it('replaces pending artifact metadata with an empty finalized artifact list', () => {
     useSessionStore.getState().appendUserMessage({
       sessionId: 'transport-session-1',

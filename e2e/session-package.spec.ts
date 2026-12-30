@@ -731,6 +731,10 @@ test('exports a Session package and opens the imported Session with inline actio
   await page.screenshot({ path: testInfo.outputPath('session-package-import-completed.png') })
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Session package guide' })).toHaveCount(0)
+  await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+  const previewPanel = page.locator('#right-panel-resizable')
+  await expect(previewPanel).toHaveJSProperty('clientWidth', 0)
+  const available = await page.locator('#main-content').evaluate((el) => el.clientWidth)
   await page
     .getByRole('region', { name: 'Imported research history', exact: true })
     .getByRole('button', { name: 'View replay', exact: true })
@@ -738,6 +742,7 @@ test('exports a Session package and opens the imported Session with inline actio
   await expect(
     page.getByTestId('replay-panel').getByRole('button', { name: 'Play replay', exact: true })
   ).toBeVisible()
+  await expect(previewPanel).toHaveJSProperty('clientWidth', Math.round(available * 0.4))
   const replay = page.getByTestId('replay-panel')
   const imported = page.getByRole('region', { name: 'Imported research history', exact: true })
   await expect(imported).toBeVisible()
@@ -767,6 +772,7 @@ test('exports a Session package and opens the imported Session with inline actio
       .getByText(`Deterministic reply: ${prompt}`, { exact: true })
   ).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
   const sessionRow = page
     .getByRole('navigation', { name: 'Sessions', includeHidden: true })
     .locator('[data-session-id]')
@@ -1606,16 +1612,6 @@ async function checkGuestLayout(page: Page, guest: Page): Promise<void> {
     const width = await view.evaluate((el) => el.clientWidth)
     return Math.abs(width - (await guest.evaluate(() => window.innerWidth)))
   }
-  console.log(
-    'Embedded viewport',
-    await view.boundingBox(),
-    await guest.evaluate(() => [
-      innerWidth,
-      innerHeight,
-      devicePixelRatio,
-      document.body.getBoundingClientRect().x
-    ])
-  )
   await expect.poll(dimensions, { timeout: 5000 }).toBeLessThanOrEqual(1)
 }
 
@@ -2412,28 +2408,34 @@ test('switches introduction formats and saves only the selected HTML draft', asy
 })
 
 // Use the small checked-in archive so reading a guide never depends on installing resources.
-type GuideContents = 'markdown' | 'empty' | 'resources' | 'files'
+type GuideContents = 'html' | 'markdown' | 'empty' | 'resources' | 'files'
 async function guideFixture(
   app: ElectronApp,
-  testInfo: TestInfo
+  testInfo: TestInfo,
+  options: { page?: Page; newProject?: boolean } = {}
 ): Promise<{
   page: Page
   main: Locator
   right: Locator
   importStudy: (title: string, kind: GuideContents) => Promise<Locator>
+  startImport: (title: string, kind: GuideContents) => Promise<Locator>
+  widths: () => Promise<number[]>
 }> {
-  const page = await app.completeOnboarding()
-  await createProjectViaUi(page, 'Guide study')
-  const project = (): Promise<string | undefined> =>
-    page.evaluate(
-      async () => (await window.api.projects.list()).find((p) => p.name === 'Guide study')?.id
-    )
-  await expect.poll(project).toBeTruthy()
-  const projectId = (await project())!
+  const page = options.page ?? (await app.completeOnboarding())
+  let projectId: string | undefined
+  if (!options.newProject) {
+    await createProjectViaUi(page, 'Guide study')
+    const project = (): Promise<string | undefined> =>
+      page.evaluate(
+        async () => (await window.api.projects.list()).find((p) => p.name === 'Guide study')?.id
+      )
+    await expect.poll(project).toBeTruthy()
+    projectId = await project()
+  }
   const archive = await app.configureSessionPackageDialogs()
   const main = page.locator('#main-content')
   const right = page.locator('#right-panel')
-  const importStudy = async (title: string, kind: GuideContents): Promise<Locator> => {
+  const startImport = async (title: string, kind: GuideContents): Promise<Locator> => {
     const directory = testInfo.outputPath(title)
     const manifest = await readPackageArchive(
       'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
@@ -2460,8 +2462,11 @@ async function guideFixture(
         categories: [{ id: 'cat_data', name: 'Data', createdAt: addedAt }],
         files: []
       }
+      if (kind === 'html') index.introductionFormat = 'html'
       for (const [name, content] of [
-        ['introduction.md', '[Read data](./measurements.txt)'],
+        kind === 'html'
+          ? ['introduction.html', '<h1>Study overview</h1>']
+          : ['introduction.md', '[Read data](./measurements.txt)'],
         ['measurements.txt', 'Station measurements'],
         ['plain.txt', 'Notes'],
         ['extra.txt', 'More notes']
@@ -2476,7 +2481,11 @@ async function guideFixture(
           categoryId: name === 'measurements.txt' ? 'cat_data' : null,
           size: Buffer.byteLength(content),
           sha256: createHash('sha256').update(content).digest('hex'),
-          mimeType: name.endsWith('.md') ? 'text/markdown' : 'text/plain'
+          mimeType: name.endsWith('.html')
+            ? 'text/html'
+            : name.endsWith('.md')
+              ? 'text/markdown'
+              : 'text/plain'
         })
       }
       if (kind === 'resources')
@@ -2501,11 +2510,20 @@ async function guideFixture(
     await writePackageArchive(directory, path)
     await copyFile(path, archive)
     await page.evaluate(
-      (projectId) => void window.api.sessions.importPackage({ projectId }),
+      (projectId) => void window.api.sessions.importPackage(projectId ? { projectId } : {}),
       projectId
     )
     const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+    if (options.newProject) {
+      await dialog.getByRole('button', { name: 'New project', exact: true }).click()
+      await dialog.getByLabel('Project name', { exact: true }).fill('Guide study')
+      await dialog.getByRole('button', { name: 'Continue', exact: true }).click()
+    }
     await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+    return dialog
+  }
+  const importStudy = async (title: string, kind: GuideContents): Promise<Locator> => {
+    const dialog = await startImport(title, kind)
     await dialog.getByRole('button', { name: 'Open imported Session', exact: true }).click()
     if (kind === 'empty') {
       return main
@@ -2518,7 +2536,100 @@ async function guideFixture(
     await expect(guide).toBeVisible()
     return guide
   }
-  return { page, main, right, importStudy }
+  const widths = (): Promise<number[]> =>
+    page.evaluate(() =>
+      ['left-panel', 'main-content', 'right-panel-resizable'].map(
+        (id) => document.getElementById(id)!.getBoundingClientRect().width
+      )
+    )
+  return { page, main, right, importStudy, startImport, widths }
+}
+
+async function expectFirstImportLayout(
+  widths: () => Promise<number[]>
+): Promise<{ available: number; preview: number }> {
+  const available = (await widths()).reduce((sum, width) => sum + width, 0)
+  const preview = available * 0.3 + 1
+  await expect
+    .poll(widths, { timeout: 5000 })
+    .toEqual([0, expect.closeTo(available - preview, 1), expect.closeTo(preview, 1)])
+  return { available, preview }
+}
+
+test('first package import from Home into a new project adjusts the workspace split', async ({
+  app
+}, testInfo) => {
+  const { page, main, importStudy, widths } = await guideFixture(app, testInfo, {
+    newProject: true
+  })
+  await app.setMainWindowSize(1250, 906)
+  await importStudy('Station measurements', 'html')
+  await expect(main.locator('[data-browser-surface]')).toBeVisible()
+  const frame = await introductionGuest(page)
+  await expect(frame.getByRole('heading', { name: 'Study overview' })).toBeVisible()
+  await expectFirstImportLayout(widths)
+  await checkGuestLayout(page, frame)
+  await page.screenshot({ path: testInfo.outputPath('new-project-import.png'), scale: 'css' })
+})
+
+for (const decision of ['approve', 'approve-after-resize'] as const) {
+  test(`sizes the first package guide only after accepting a deferred preview change (${decision})`, async ({
+    app
+  }, testInfo) => {
+    await app.completeOnboarding()
+    const { page, main, right, startImport, widths } = await guideFixture(app, testInfo, {
+      page: await app.configureFakeAgent()
+    })
+    await app.setMainWindowSize(1440, 900)
+    await page.locator('input[type="file"][multiple]').setInputFiles({
+      name: 'notes.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('# Research notes')
+    })
+    await expect(page.getByRole('button', { name: 'Remove attachment notes.md' })).toBeVisible()
+    await submitPromptViaUi(page, 'Review these notes.')
+    await expect(main.getByText('Deterministic reply:', { exact: false })).toBeVisible()
+    await main.getByRole('button', { name: 'Preview uploaded attachment notes.md' }).click()
+    await right.getByRole('button', { name: 'Edit notes.md', exact: true }).click()
+    await right.getByRole('textbox', { name: 'Edit notes.md source' }).fill('Unsaved findings')
+
+    const available = (await widths()).reduce((sum, width) => sum + width, 0)
+    const width = async (): Promise<number> => (await widths())[2]
+    await expect.poll(width).toBeCloseTo(available * 0.4, 0)
+    const original = await width()
+    const dialog = await startImport('Field report', 'files')
+    const confirm = page.getByTestId('discard-preview-changes-confirmation')
+    await expect(confirm).toBeVisible()
+    await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+    await expect.poll(width).toBeCloseTo(original, 0)
+    const discard = confirm.getByRole('button', { name: 'Discard changes' })
+    if (decision === 'approve') {
+      await app.setMainWindowSize(1250, 900)
+      await expect.poll(width).toBeLessThan(original - 1)
+    }
+    let userWidth = original
+    if (decision === 'approve-after-resize') {
+      await page.locator('[aria-label="Resize right panel"]').evaluate((element) => {
+        element.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true })
+        )
+      })
+      await expect.poll(width).toBeGreaterThan(original + 1)
+      userWidth = await width()
+    }
+    await page.screenshot({ path: testInfo.outputPath('before-approval.png'), scale: 'css' })
+    await discard.click()
+    await expect(confirm).toBeHidden()
+    if (await dialog.isVisible())
+      await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(right.getByRole('heading', { name: 'Field report' })).toBeVisible()
+    if (decision === 'approve') {
+      await expectFirstImportLayout(widths)
+    } else {
+      await expect.poll(width, { timeout: 5000 }).toBeCloseTo(userWidth, 0)
+    }
+    await page.screenshot({ path: testInfo.outputPath(`after-${decision}.png`), scale: 'css' })
+  })
 }
 
 test('package guide: first reading and inline actions without an attachment index', async ({
@@ -2566,10 +2677,25 @@ test('package guide: first reading and inline actions without an attachment inde
   )
 })
 
-test('package guide: source actions stay bound across two imports', async ({ app }, testInfo) => {
-  const { page, main, right, importStudy } = await guideFixture(app, testInfo)
+test('package guide: preserves the user split and source actions across two imports', async ({
+  app
+}, testInfo) => {
+  const { page, main, right, importStudy, widths } = await guideFixture(app, testInfo)
+  await app.setMainWindowSize(1440, 900)
+  await expect(page.locator('#left-panel')).toBeVisible()
   const first = await importStudy('First study', 'files')
+  const { available, preview } = await expectFirstImportLayout(widths)
+
+  await page.screenshot({ path: testInfo.outputPath('first-import.png'), scale: 'css' })
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
+  await expect.poll(async () => (await widths())[0]).toBeCloseTo(available * 0.16, 1)
+  await page.getByRole('separator', { name: 'Resize right panel' }).press('ArrowLeft')
+  await expect.poll(async () => (await widths())[2]).toBeGreaterThan(preview + 1)
+  const adjusted = await widths()
   const second = await importStudy('Second study', 'files')
+  // Preview activation rounds the remembered width to a CSS pixel.
+  await expect.poll(async () => (await widths()).map(Math.round)).toEqual(adjusted.map(Math.round))
+  await page.screenshot({ path: testInfo.outputPath('second-import.png'), scale: 'css' })
   await right.getByRole('tab', { name: /Session package guide · First study/ }).click()
   await expect(main.getByRole('tab', { name: 'Second study', exact: true })).toHaveAttribute(
     'aria-selected',
@@ -2817,22 +2943,15 @@ test('package guide: opens the imported HTML chart, reuses moved tabs and reopen
   await expect(frame.locator('svg polyline')).toHaveCount(2)
   await expect(frame.locator('svg polyline').first()).toBeVisible()
   await expect(frame.locator('#reading')).toContainText('1.8 cm')
-  // Send physical input via the workbench. Direct CDP input to a child
-  // target can bypass the host bounds and hide an off-screen control.
-  const millimeters = await frame
-    .getByRole('button', { name: 'Millimeters', exact: true })
-    .boundingBox()
-  expect(millimeters).not.toBeNull()
-  await page
-    .locator('webview:visible')
-    .click({ position: { x: millimeters!.x + 8, y: millimeters!.y + 8 } })
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('first-import-html.png'), scale: 'css' })
+  await clickIntroductionLink(page, frame.getByRole('button', { name: 'Millimeters', exact: true }))
   await expect(frame.locator('#reading')).toContainText('18 mm')
   const figure = frame.locator('img[alt="Seedling height trend"][role="link"]')
   await expect(figure).toHaveJSProperty('naturalWidth', 80)
   await figure.evaluate((image: HTMLImageElement) => image.click())
   await checkGuestLayout(page, frame)
   const heading = await frame.locator('h1').boundingBox()
-  console.log('Introduction heading', heading)
   expect(heading!.x + heading!.width).toBeLessThanOrEqual(await frame.evaluate(() => innerWidth))
   await frame.evaluate(
     () =>
@@ -4482,6 +4601,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   }, projectId)
   const sessionOpenButton = (id: string): string =>
     `[data-session-id="${id}"] [data-slot="session-open-button"]`
+  await page.getByRole('button', { name: 'Expand sidebar panel' }).click()
   await page.locator(sessionOpenButton(sessionId)).click()
   await expect(guide).toBeVisible()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toHaveCount(0)
