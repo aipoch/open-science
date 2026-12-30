@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   SESSION_MANIFEST_VERSION,
+  sessionMetadataReceipt,
   materializeSessionConversationGraph,
   setTurnOutcome,
   resolveTurnOutcome,
@@ -217,8 +218,8 @@ describe('session persistence startup', () => {
         title: session.title,
         status: session.status,
         presentedStatus: session.status,
-        pinned: false,
-        revision: 0,
+        pinned: session.pinned === true,
+        revision: session.revision ?? 0,
         activeMessageCount: session.messages.length,
         artifactCount: 0,
         filesRevision: 0,
@@ -571,6 +572,63 @@ describe('session persistence startup', () => {
       'changes saved'
     )
   })
+
+  it.each(['idle', 'running'] as const)(
+    'accepts refreshed %s summary metadata without saving it back',
+    async (status) => {
+      const selected = createPersistedSession({ id: 'selected', number: 1 })
+      const initial = createPersistedSession({ number: 2, status })
+      const refreshed = { ...initial, revision: 1, title: 'From catalog', pinned: true }
+      installHistory([selected, initial])
+      let refresh!: () => void
+      window.api.sessions.onCatalogChanged = (listener) => {
+        refresh = listener
+        return vi.fn()
+      }
+      const rename = vi.fn(async () =>
+        sessionMetadataReceipt({ ...refreshed, title: 'Local', revision: 2 })
+      )
+      const setPinned = vi.fn(async () =>
+        sessionMetadataReceipt({ ...refreshed, title: 'Local', pinned: false, revision: 3 })
+      )
+      window.api.sessions.rename = rename
+      window.api.sessions.setPinned = setPinned
+      await act(async () => root.render(<Probe />))
+      const loadOne = installHistory([selected, refreshed])
+      await act(async () => {
+        refresh()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(useSessionStore.getState().sessions[1]).toMatchObject({
+        title: refreshed.title,
+        pinned: true,
+        contentLoaded: false,
+        status
+      })
+      expect(rename).not.toHaveBeenCalled()
+      expect(setPinned).not.toHaveBeenCalled()
+      expect(saveSession).not.toHaveBeenCalled()
+      await act(async () => {
+        useSessionStore.getState().renameSession(initial.id, 'Local')
+        await flushSessionPersistence()
+        useSessionStore.getState().togglePinned(initial.id)
+        await flushSessionPersistence()
+      })
+      expect(rename).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          expectedTitle: refreshed.title,
+          title: 'Local'
+        })
+      )
+      expect(setPinned).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          expectedPinned: true,
+          pinned: false
+        })
+      )
+      expect(loadOne).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: initial.id }))
+    }
+  )
 
   it('keeps the app ready while catalog hydration is pending and refreshes on completion', async () => {
     const first = createPersistedSession({ number: 1 })
@@ -1019,6 +1077,84 @@ describe('session persistence startup', () => {
         expect(restored.messages.map((m) => m.content)).toEqual(
           expect.arrayContaining(['Question', 'Answer'])
         )
+    }
+  )
+
+  it.each(['eviction', 'catalog refresh'] as const)(
+    'uses the last full save for sidebar edits after %s',
+    async (mode) => {
+      const histories = Array.from({ length: 17 }, (_, i) =>
+        createPersistedSession({
+          id: `history-${i}`,
+          number: i + 1,
+          title: 'Original',
+          revision: 1
+        })
+      )
+      const { id } = histories[0]
+      const current = (): ChatSession =>
+        useSessionStore.getState().sessions.find((s) => s.id === id)!
+      let loadOne = installHistory(histories)
+      const rename = vi.fn(async () =>
+        sessionMetadataReceipt({ ...histories[0], title: 'V3', revision: 5 })
+      )
+      const setPinned = vi.fn(async () =>
+        sessionMetadataReceipt({ ...histories[0], title: 'V3', pinned: false, revision: 6 })
+      )
+      window.api.sessions.rename = rename
+      window.api.sessions.setPinned = setPinned
+      saveSession.mockImplementation(async (session) => {
+        histories[0] = { ...session, revision: (session.revision ?? 0) + 1 }
+        return structuredClone(histories[0])
+      })
+      let refresh!: () => void
+      window.api.sessions.onCatalogChanged = (listener) => {
+        refresh = listener
+        return vi.fn()
+      }
+      await act(async () => root.render(<Probe />))
+      if (mode === 'eviction') {
+        await act(async () => useSessionStore.getState().selectSession(id))
+        expect(current().contentLoaded).not.toBe(false)
+        await act(async () => {
+          useSessionStore.getState().renameSession(id, 'V2')
+          await flushSessionPersistence()
+          useSessionStore.getState().togglePinned(id)
+          await flushSessionPersistence()
+        })
+        expect(histories[0]).toMatchObject({ title: 'V2', pinned: true })
+        for (const other of histories.slice(1)) {
+          await act(async () => useSessionStore.getState().selectSession(other.id))
+        }
+      } else {
+        histories[0] = { ...histories[0], title: 'V2', pinned: true, revision: 3 }
+        await act(async () => {
+          useSessionStore.getState().hydrateSessions(histories.slice(0, 2), undefined, {
+            sessionId: histories[1].id
+          })
+        })
+        expect(current().contentLoaded).not.toBe(false)
+        histories[0] = { ...histories[0], revision: 4 }
+        loadOne = installHistory(histories)
+        await act(async () => refresh())
+      }
+      expect(current()).toMatchObject({ contentLoaded: false, title: 'V2', pinned: true })
+      loadOne.mockClear()
+      await act(async () => {
+        useSessionStore.getState().renameSession(id, 'V3')
+        await flushSessionPersistence()
+        useSessionStore.getState().togglePinned(id)
+        await flushSessionPersistence()
+      })
+      expect
+        .soft(rename)
+        .toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionId: id, expectedTitle: 'V2', title: 'V3' })
+        )
+      expect(setPinned).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId: id, expectedPinned: true, pinned: false })
+      )
+      expect(loadOne).not.toHaveBeenCalled()
     }
   )
 

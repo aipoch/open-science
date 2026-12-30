@@ -363,8 +363,14 @@ describe('ConversationExportDialog', () => {
     }
   })
 
-  it('keeps export available when only the current Session update time changes', async () => {
+  it('keeps export available when another Session failed to save and only the timestamp changed', async () => {
     const session = createSession()
+    vi.stubGlobal('api', {
+      sessions: { saveSession: vi.fn().mockRejectedValue(new Error('Save failed')) }
+    })
+    await expect(saveSessionInOrder(createSession({ id: 'unrelated' }))).rejects.toThrow(
+      'Save failed'
+    )
     const onExport = vi.fn().mockResolvedValue({ saved: true })
     const onClose = vi.fn()
     act(() =>

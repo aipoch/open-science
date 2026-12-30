@@ -282,6 +282,7 @@ type WorkspaceComposerController = {
     error: string | null
     attachmentNotice?: { title: string; description?: string }
     errorFailure?: ClassifiedFailure
+    errorOccurredAt?: number
     errorDetail?: string
     errorProviderValidations?: ProviderValidationSnapshot
     historyStatus: string
@@ -2068,6 +2069,7 @@ const useWorkspaceComposerController = ({
       errorFailure: visionModelMissing
         ? { category: 'configuration', reason: 'configuration/vision-model', diagnostics: {} }
         : undefined,
+      errorOccurredAt: visionModelMissing ? undefined : uploadController.view.errorOccurredAt,
       attachmentNotice: uploadController.view.attachmentNotice,
       errorDetail,
       errorProviderValidations,

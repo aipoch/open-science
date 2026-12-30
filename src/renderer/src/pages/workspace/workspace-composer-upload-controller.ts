@@ -84,6 +84,7 @@ type WorkspaceComposerUploadController = {
     transfers: ComposerUploadTransfer[]
     error: string | null
     attachmentNotice?: { title: string; description?: string }
+    errorOccurredAt?: number
     errorDetail?: string
     errorProviderValidations?: ProviderValidationSnapshot
     isUploading: boolean
@@ -180,7 +181,7 @@ export const useWorkspaceComposerUploadController = ({
     initialDraft.attachmentTransfers.map((transfer) => ({ ...transfer, canRetry: false }))
   )
   const { t } = useTranslation()
-  const [error, setErrorText] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ message: string; occurredAt: number }>()
   const [attachmentNotice, setAttachmentNotice] = useState<{
     title: string
     description?: string
@@ -194,7 +195,7 @@ export const useWorkspaceComposerUploadController = ({
     (message: string | null, detail?: string, notice?: typeof attachmentNotice): void => {
       hasPreviewError.current = false
       setAttachmentNotice(notice)
-      setErrorText(message)
+      setFailure(message === null ? undefined : { message, occurredAt: Date.now() })
       setErrorDetail(detail)
       setErrorProviderValidations(
         message === null ? undefined : captureProviderValidationSnapshot()
@@ -1541,7 +1542,8 @@ export const useWorkspaceComposerUploadController = ({
     view: {
       attachments,
       transfers,
-      error,
+      error: failure?.message ?? null,
+      errorOccurredAt: failure?.occurredAt,
       errorDetail,
       attachmentNotice,
       errorProviderValidations,

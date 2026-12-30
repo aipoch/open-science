@@ -27,7 +27,7 @@ export const forkSession = async (session: { id: string; projectId: string }): P
     ownsAttempt = true
     usePackageOperationStore.getState().setImportError(undefined)
     await drainWorkspaceRuntimeEventsForPersistence(session.id)
-    await flushSessionPersistence()
+    await flushSessionPersistence(`session:${session.id}`)
     const result = await window.api.sessions.fork({
       projectId: session.projectId,
       sessionId: session.id

@@ -68,7 +68,7 @@ it('drains runtime events and pending saves before requesting the export reserva
     updatedAt: 1
   }
   const pending = exportSessionPackage(session)
-  await vi.waitFor(() => expect(flushSessionPersistence).toHaveBeenCalled())
+  await vi.waitFor(() => expect(flushSessionPersistence).toHaveBeenCalledWith('session:session'))
   expect(drainWorkspaceRuntimeEventsForPersistence).toHaveBeenCalledWith('session')
   expect(exportPackage).not.toHaveBeenCalled()
   release()

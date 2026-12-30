@@ -81,7 +81,6 @@ import {
   hydrateSession,
   hydrateSessionSummary,
   stripTransientMessageState,
-  isExternallyHydratedSession,
   toPersistedSession,
   useSessionStore
 } from '../../stores/session-store'
@@ -98,8 +97,10 @@ import type {
 import { projectRendererFailure, sessionWriteFailureCode } from '../../renderer-diagnostics'
 import {
   acknowledgeSessionConversationCommands,
+  confirmedSessionMetadata,
   discardSessionConversationIntents,
   pendingSessionConversationCommands,
+  recordSessionMetadataProjection,
   retainActivePreparationCommands
 } from '../../stores/session-conversation-intents'
 import { loadSessionHistoryPage, sessionReadErrorMessage } from './session-history'
@@ -198,16 +199,6 @@ const loadPersistedSession = async (
   return session
 }
 
-// A metadata receipt acknowledges only the requested display fields. It never proves that a
-// loaded transcript has caught up to the receipt's revision, and never hydrates a history body.
-const metadataReceiptProjections = new WeakMap<
-  ChatSession,
-  {
-    source: ChatSession
-    receipt: SessionMetadataReceipt
-    fields: readonly ('title' | 'pinned')[]
-  }
->()
 const applySessionMetadataReceipt = (
   source: ChatSession,
   receipt: SessionMetadataReceipt,
@@ -234,7 +225,10 @@ const applySessionMetadataReceipt = (
       }
       projected.updatedAt = Math.max(current.updatedAt, receipt.updatedAt)
       if (current.contentLoaded === false) projected.revision = receipt.revision
-      metadataReceiptProjections.set(projected, { source: current, receipt, fields })
+      recordSessionMetadataProjection(current, projected, {
+        ...(fields.includes('title') ? { title: receipt.title } : {}),
+        ...(fields.includes('pinned') ? { pinned: receipt.pinned } : {})
+      })
       return projected
     })
   }))
@@ -2709,14 +2703,15 @@ const createStoreSaver = (
   let previousSessions = initial.sessions
   let previousSelection = initial.selectedSessionId
   let previousStreamingMessages = initial.streamingMessages ?? {}
+  const metadataOf = ({
+    title,
+    pinned
+  }: PersistedChatSession): { title: string; pinned: boolean } => ({
+    title,
+    pinned: pinned === true
+  })
   const acknowledgedMetadata = new Map(
-    initial.sessions.map((session) => [
-      session.id,
-      {
-        title: session.title,
-        pinned: session.pinned === true
-      }
-    ])
+    initial.sessions.map((session) => [session.id, metadataOf(session)])
   )
   const acknowledgedRevisions = new Map(
     initial.sessions
@@ -2728,6 +2723,11 @@ const createStoreSaver = (
       .filter((session) => session.contentLoaded !== false)
       .map((session) => [session.id, toPersistedSession(session)])
   )
+  // Sidebar commands compare against the last confirmed values even after the body is unloaded.
+  const acknowledgeFullSession = (durable: PersistedChatSession): void => {
+    acknowledgedSessions.set(durable.id, durable)
+    acknowledgedMetadata.set(durable.id, metadataOf(durable))
+  }
   // A reconnect can retain local edits. Its synthetic diff baseline does not prove that the
   // same body can be restored. Only a later full read or save receipt can supply that proof.
   const initialDiffBaselines = new WeakSet(acknowledgedSessions.values())
@@ -2805,34 +2805,41 @@ const createStoreSaver = (
       const target = `session:${session.id}`
       const isForced = options?.forceTargets?.has(target) === true
       const previousSession = previousById.get(session.id)
-      const metadataProjection = metadataReceiptProjections.get(session)
-      if (previousSession && metadataProjection?.source === previousSession && !isForced) {
-        const baseline = acknowledgedMetadata.get(session.id) ?? {
-          title: previousSession.title,
-          pinned: previousSession.pinned === true
-        }
-        acknowledgedMetadata.set(session.id, {
-          title: metadataProjection.fields.includes('title')
-            ? metadataProjection.receipt.title
-            : baseline.title,
-          pinned: metadataProjection.fields.includes('pinned')
-            ? metadataProjection.receipt.pinned
-            : baseline.pinned
-        })
+      const confirmed = previousSession && confirmedSessionMetadata(previousSession, session)
+      if (previousSession && confirmed && !isForced) {
+        const baseline = acknowledgedMetadata.get(session.id) ?? metadataOf(previousSession)
+        acknowledgedMetadata.set(session.id, { ...baseline, ...confirmed })
         continue
       }
+      const authority = getExternallyHydratedSessionAuthority(session)
       if (session.contentLoaded === false) {
         if (previousSession === session && !isForced) continue
-        const conflictRebaseFields = [
-          ...new Set([
-            ...(previousSession
-              ? (['title', 'pinned'] as const).filter((field) =>
-                  conflictRebaseFieldChanged(previousSession, session, field)
-                )
-              : []),
-            ...(options?.conflictRebaseFieldsByTarget?.get(target) ?? [])
-          ])
-        ].filter((field): field is 'title' | 'pinned' => field === 'title' || field === 'pinned')
+        const initialMetadata = (): { title: string; pinned: boolean } =>
+          acknowledgedMetadata.get(session.id) ?? {
+            title: previousSession?.title ?? session.title,
+            pinned: previousSession?.pinned === true
+          }
+        const retryFields = options?.conflictRebaseFieldsByTarget?.get(target)
+        const conflictRebaseFields: ('title' | 'pinned')[] = []
+        for (const field of ['title', 'pinned'] as const) {
+          const changed =
+            previousSession &&
+            !sessionPreferenceValuesEqual(field, previousSession[field], session[field])
+          // A lifecycle update can reach a summary before the command receipt. Acknowledge
+          // fields already saved by Main without sending them back as local edits.
+          if (
+            changed &&
+            authority &&
+            sessionPreferenceValuesEqual(field, session[field], authority[field])
+          ) {
+            acknowledgedMetadata.set(session.id, {
+              ...initialMetadata(),
+              [field]: field === 'title' ? authority.title : authority.pinned === true
+            })
+          } else if (changed || retryFields?.includes(field)) {
+            conflictRebaseFields.push(field)
+          }
+        }
         // Catalog hydration changes object identity without introducing a local metadata edit.
         if (!isForced && conflictRebaseFields.length === 0) continue
         if (
@@ -2841,11 +2848,6 @@ const createStoreSaver = (
           api.setPinned &&
           pendingSessionConversationCommands(session.id).length === 0
         ) {
-          const initialMetadata = (): { title: string; pinned: boolean } =>
-            acknowledgedMetadata.get(session.id) ?? {
-              title: previousSession?.title ?? session.title,
-              pinned: previousSession?.pinned === true
-            }
           const intent = (): SessionFieldWriteIntent => {
             const baseline = initialMetadata()
             return {
@@ -2958,7 +2960,7 @@ const createStoreSaver = (
                   ? await api.saveSession(candidate, coalescedOptions)
                   : await api.saveSession(candidate)
                 acknowledgedRevisions.set(session.id, sessionRevision(durable))
-                acknowledgedSessions.set(session.id, durable)
+                acknowledgeFullSession(durable)
                 useSessionStore.getState().upsertPersistedSession(durable)
                 return durable
               },
@@ -2975,9 +2977,6 @@ const createStoreSaver = (
         })
         continue
       }
-      const authority = isExternallyHydratedSession(session)
-        ? getExternallyHydratedSessionAuthority(session)
-        : undefined
       if (authority) {
         const previousAuthority = acknowledgedSessions.get(session.id)
         const authorityIsNewer =
@@ -2989,7 +2988,7 @@ const createStoreSaver = (
           session.id,
           Math.max(acknowledgedRevisions.get(session.id) ?? 0, sessionRevision(authority))
         )
-        if (authorityIsNewer) acknowledgedSessions.set(session.id, authority)
+        if (authorityIsNewer && authority !== previousAuthority) acknowledgeFullSession(authority)
       }
 
       // A reader flush must not write a received snapshot back to the authority. Real user edits
@@ -3086,7 +3085,7 @@ const createStoreSaver = (
           streamingDirtySessionIds.has(session.id)) &&
         (isForced ||
           streamingDirtySessionIds.has(session.id) ||
-          !isExternallyHydratedSession(session) ||
+          !authority ||
           hasUnsavedLocalTitle ||
           hasUnsavedContextReset) &&
         !hasStagedUploads(session) &&
@@ -3315,7 +3314,7 @@ const createStoreSaver = (
                   }
                 )
                 acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
-                acknowledgedSessions.set(session.id, durableSession)
+                acknowledgeFullSession(durableSession)
                 acknowledgeSessionConversationCommands(durableSession)
                 observePersistencePhase('session-apply-durable', () =>
                   applyDurableSession(durableSession, saveOptions, recoveredRevisionConflict)
@@ -3348,7 +3347,7 @@ const createStoreSaver = (
                       recoveredRevisionConflict = true
                     }
                     acknowledgedRevisions.set(session.id, sessionRevision(durableSession))
-                    acknowledgedSessions.set(session.id, durableSession)
+                    acknowledgeFullSession(durableSession)
                     acknowledgeSessionConversationCommands(durableSession)
                     observePersistencePhase('session-apply-durable', () =>
                       applyDurableSession(
@@ -3396,8 +3395,12 @@ const createStoreSaver = (
       }
     }
 
-    for (const id of pendingBranchSelections.keys()) {
-      if (!nextById.has(id)) pendingBranchSelections.delete(id)
+    if (previousSessions !== nextSessions) {
+      for (const id of previousById.keys()) {
+        if (nextById.has(id)) continue
+        pendingBranchSelections.delete(id)
+        acknowledgedMetadata.delete(id)
+      }
     }
     previousSessions = nextSessions
     previousSelection = state.selectedSessionId
@@ -3511,6 +3514,7 @@ const createStoreSaver = (
     if (!persistence.releaseAcknowledgedSessionBody(source.id)) return false
     checkedHistory.delete(source)
     acknowledgedSessions.delete(source.id)
+    acknowledgedMetadata.set(source.id, metadataOf(summary))
     // Change the diff baseline before publishing the summary. Unloading is not a metadata edit
     // and must not enqueue a save which loads the same body straight back into the store.
     previousSessions = current.sessions.map((session) => (session === source ? summary : session))

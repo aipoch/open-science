@@ -90,9 +90,8 @@ import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
 import { previewTab, sessionTab, useWorkspaceTabs } from '@/stores/workspace-tabs-store'
-import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
+import { requestSessionPackageExport } from '@/lib/session-package-export'
 import { forkSession } from '@/lib/session-fork'
-import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
 
 const packageErrorText = (error: string | undefined, t: TFunction): string | undefined =>
   error === 'Required Web execution evidence cannot be shared under the current data policy.'
@@ -996,11 +995,7 @@ export const SessionPackageOperation = ({
             action: 'export-with-sensitive-content',
             operationId: operation.id
           })
-        else {
-          await drainWorkspaceRuntimeEventsForPersistence(operation.session.sessionId)
-          await flushSessionPersistence()
-          await window.api.sessions.exportPackage(operation.session)
-        }
+        else await requestSessionPackageExport(operation.session)
       } else if (operation.importRequestId && !chooseAnotherPackage)
         await respond({ action: 'retry-import', operationId: operation.id })
       else if (isWeb) await importSessionPackage(operation.importTarget?.projectId)

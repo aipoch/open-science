@@ -3967,7 +3967,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
       await Promise.resolve()
     })
     expect(resolveVersionDescriptors).toHaveBeenCalledTimes(1)
-    expect(flushSessionPersistenceMock).toHaveBeenCalledTimes(1)
+    expect(flushSessionPersistenceMock).toHaveBeenCalledExactlyOnceWith('session:branched-session')
 
     persisted.resolve()
     await act(async () => {

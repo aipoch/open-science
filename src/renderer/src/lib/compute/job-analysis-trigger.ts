@@ -79,7 +79,7 @@ export type JobAnalysisTriggerDeps = {
     jobIds: readonly string[]
   ) => Promise<string | undefined>
   // The Session Message and terminal response must be durable before settling the Compute claim.
-  flushPersistence: () => Promise<void>
+  flushPersistence: (sessionId: string) => Promise<void>
   createMessageId: () => string
   transitionAnalysis: (request: ComputeJobAnalysisTransition) => Promise<void>
   getJobsForSession: (sessionId: string) => Promise<JobSummary[]>
@@ -245,7 +245,7 @@ export const createJobAnalysisTrigger = (deps: JobAnalysisTriggerDeps): JobAnaly
     state: Exclude<ComputeJobAnalysisState, 'dispatched'>
   ): Promise<void> => {
     try {
-      await deps.flushPersistence()
+      await deps.flushPersistence(sessionId)
       await deps.transitionAnalysis({ sessionId, jobIds, messageId, state })
       if (disposed) return
       deps.log('analysis-turn:settled', `session=${sessionId} state=${state}`)

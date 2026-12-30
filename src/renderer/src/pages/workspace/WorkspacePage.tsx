@@ -190,6 +190,7 @@ type WorkspacePageProps = {
 type ManualReviewRequestState = Readonly<{
   pending: boolean
   error: string | null
+  errorOccurredAt?: number
 }>
 
 const newConversationDraftKeyFor = (projectId: string): string => `new:${projectId}`
@@ -1321,10 +1322,11 @@ const WorkspaceConversationOwner = ({
     activeSession.runtimeContext?.permission?.state === 'pending'
       ? (activeSession.error ?? activeSessionOperationError)
       : null
+  // ConversationPanel keeps the composer notice separately and orders it against the export by time.
   const visibleActionError =
     activeManualReviewRequest?.error ??
-    attachmentError ??
     sessionController.view.exportError ??
+    attachmentError ??
     (activeSession ? (durablePermissionError ?? activeSessionOperationError) : actionError)
 
   const compactActiveContext = useCallback((): void => {
@@ -1524,7 +1526,7 @@ const WorkspaceConversationOwner = ({
       beforeOpen?.()
       // The draft effect saves the outgoing doc/attachments and restores the new-conversation state.
       clearActionError()
-      sessionController.actions.clearExportError()
+      sessionController.actions.setExportError(null)
       setAttachmentError(null)
       useNavigationStore.getState().recordUserNavigation()
       const existing = useWorkspaceTabs.getState().projects[scopedProjectId] ?? emptyWorkspaceTabs
@@ -1730,6 +1732,7 @@ const WorkspaceConversationOwner = ({
   }
 
   const openPackageExport = async (session: ChatSession): Promise<void> => {
+    sessionController.actions.setExportError(null)
     const previous = usePackageOperationStore.getState().operation?.id
     try {
       await exportSessionPackage(session)
@@ -1737,12 +1740,14 @@ const WorkspaceConversationOwner = ({
       const operation = usePackageOperationStore.getState().operation
       // Transfer failures have their own retry surface. Failures before admission stay in Workspace.
       if (operation?.id === previous || operation?.kind !== 'export')
-        setAttachmentError(error instanceof Error ? error.message : String(error))
+        sessionController.actions.setExportError(
+          error instanceof Error ? error.message : String(error)
+        )
     }
   }
 
   const openSessionWithoutExportError = (sessionId: string): void => {
-    sessionController.actions.clearExportError()
+    sessionController.actions.setExportError(null)
     openSession(sessionId)
   }
 
@@ -1837,9 +1842,10 @@ const WorkspaceConversationOwner = ({
         error = t('Review could not start. Try again.')
       } finally {
         manualReviewPendingSessionIdsRef.current.delete(sessionId)
+        const errorOccurredAt = error ? Date.now() : undefined
         setManualReviewRequests((current) => {
           if (error) {
-            return { ...current, [sessionId]: { pending: false, error } }
+            return { ...current, [sessionId]: { pending: false, error, errorOccurredAt } }
           }
           const next = { ...current }
           delete next[sessionId]
@@ -2168,6 +2174,9 @@ const WorkspaceConversationOwner = ({
           persistenceBlocked: persistenceBlockedSessionIds.includes(activeSession?.id ?? ''),
           persistenceIssue,
           actionError: visibleActionError,
+          actionErrorOccurredAt:
+            activeManualReviewRequest?.errorOccurredAt ??
+            sessionController.view.exportErrorOccurredAt,
           actionErrorCode:
             !activeSession && visibleActionError === actionError
               ? runtime.actionErrorCode

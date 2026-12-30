@@ -126,7 +126,7 @@ const ConversationExportDialogContent = ({
     setError(undefined)
     try {
       const expectedContentHash = await hashConversationExportContent(session)
-      await flushSessionPersistence()
+      await flushSessionPersistence(`session:${session.id}`)
       const result = await exporter({
         projectId: session.projectId,
         sessionId: session.id,

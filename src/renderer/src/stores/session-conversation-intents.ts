@@ -1,6 +1,9 @@
 import type { SessionConversationCommand } from '../../../shared/conversation-command-contract'
 import { projectConversationMessage } from '../../../shared/conversation-graph'
-import type { PersistedChatSession } from '../../../shared/session-persistence'
+import type {
+  PersistedChatSession,
+  SessionMetadataReceipt
+} from '../../../shared/session-persistence'
 
 const discardedPreparations = new Set<string>()
 
@@ -136,6 +139,30 @@ export const captureSessionConversationIntents = (
         : command
     )
   )
+}
+
+// Catalog updates and command receipts confirm display fields, never the full transcript.
+// Match the exact transition so a local edit between snapshots still reaches the saver.
+type ConfirmedMetadata = Partial<Pick<SessionMetadataReceipt, 'title' | 'pinned'>>
+const metadataProjections = new WeakMap<
+  PersistedChatSession,
+  { source: WeakRef<PersistedChatSession>; confirmed: ConfirmedMetadata }
+>()
+
+export const recordSessionMetadataProjection = (
+  source: PersistedChatSession,
+  projected: PersistedChatSession,
+  confirmed: ConfirmedMetadata
+): void => {
+  metadataProjections.set(projected, { source: new WeakRef(source), confirmed })
+}
+
+export const confirmedSessionMetadata = (
+  source: PersistedChatSession,
+  projected: PersistedChatSession
+): ConfirmedMetadata | undefined => {
+  const projection = metadataProjections.get(projected)
+  return projection?.source.deref() === source ? projection.confirmed : undefined
 }
 
 export const recordSessionConversationAuthority = (

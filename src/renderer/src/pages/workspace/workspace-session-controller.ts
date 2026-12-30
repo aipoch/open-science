@@ -93,6 +93,7 @@ type WorkspaceSessionController = {
       jobList: { open: boolean; sessionId: string; initialJob?: JobSummary }
     }
     exportError: string | null
+    exportErrorOccurredAt?: number
     deletingIds: ReadonlySet<string>
     specialist: {
       newConversationId: string | undefined
@@ -105,7 +106,7 @@ type WorkspaceSessionController = {
     }
   }
   actions: {
-    clearExportError: () => void
+    setExportError: (error: string | null) => void
     openEdit: (session: ChatSession) => void
     closeEdit: () => void
     changeEditTitleDraft: (draft: string) => void
@@ -190,7 +191,10 @@ const useWorkspaceSessionController = ({
   const specialistResolutionTokens = useRef(new Map<string, symbol>())
   const handoffResolutionTokens = useRef(new Map<string, symbol>())
   const pendingSwitchResolutionTokens = useRef(new Map<string, Map<string | null, symbol>>())
-  const [exportError, setExportError] = useState<string | null>(null)
+  const [exportFailure, setExportFailure] = useState<{ message: string; occurredAt: number }>()
+  const setExportError = useCallback((message: string | null): void => {
+    setExportFailure(message === null ? undefined : { message, occurredAt: Date.now() })
+  }, [])
   const sessionDetails = useWorkspaceSessionDetailsController(
     isPersistenceReady,
     () => setExportError(t('Could not load this session for editing.')),
@@ -734,7 +738,8 @@ const useWorkspaceSessionController = ({
         exportConversation: exportConversationDialog,
         jobList: jobListDialog
       },
-      exportError,
+      exportError: exportFailure?.message ?? null,
+      exportErrorOccurredAt: exportFailure?.occurredAt,
       deletingIds,
       specialist: {
         newConversationId: newConversationSpecialistId,
@@ -747,7 +752,7 @@ const useWorkspaceSessionController = ({
       }
     },
     actions: {
-      clearExportError: () => setExportError(null),
+      setExportError,
       openEdit: sessionDetails.open,
       closeEdit: sessionDetails.close,
       changeEditTitleDraft: sessionDetails.changeTitle,
