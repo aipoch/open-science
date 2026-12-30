@@ -238,7 +238,11 @@ describe('SessionMessageLink', () => {
       externalButton?.click()
       await vi.runAllTimersAsync()
     })
-    expect(open).toHaveBeenCalledWith('https://example.com/paper#results', '_blank', 'noreferrer')
+    expect(open).toHaveBeenCalledWith(
+      'https://example.com/paper#results',
+      '_blank',
+      'noopener,noreferrer'
+    )
     expect(document.activeElement).toBe(sourceLink)
     expect(usePreviewWorkbenchStore.getState()).toMatchObject({
       panelState: previewStateBeforeExternalOpen.panelState,

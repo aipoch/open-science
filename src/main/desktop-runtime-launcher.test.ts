@@ -490,6 +490,8 @@ describe('desktop preview proxy', () => {
     await writeFile(join(root, 'web-service.json'), JSON.stringify({ pid: 123, port: 40001 }))
     const proxy = await createDesktopPreviewProxy(root, 123)
     expect(proxy.port).toBe(40001)
+    const id = randomUUID()
+    const preview = `open-science-preview://${id}/file?part=2`
     fetcher.mockResolvedValueOnce(
       new Response('data', {
         status: 206,
@@ -500,7 +502,7 @@ describe('desktop preview proxy', () => {
       })
     )
     const response = await proxy.fetch(
-      new Request('open-science-preview://resource/file?part=2', {
+      new Request(preview, {
         headers: { range: 'bytes=1-4', cookie: 'untrusted', authorization: 'untrusted' }
       })
     )
@@ -508,22 +510,25 @@ describe('desktop preview proxy', () => {
     expect(response.status).toBe(206)
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'")
     const [url, init] = fetcher.mock.calls[0]
-    expect(url).toBe('http://127.0.0.1:40001/preview/resource/file?part=2')
+    expect(String(url)).toBe(`http://127.0.0.1:40001/preview/${id}/file?part=2`)
+    expect(init.headers.get('range')).toBe('bytes=1-4')
+    expect(response.headers.get('content-range')).toBe('bytes 1-4/10')
     expect(init.headers.get('authorization')).toBe(`Bearer ${'b'.repeat(43)}`)
     expect(init.headers.get('cookie')).toBeNull()
     expect(response.headers.get('authorization')).toBeNull()
     proxy.dispose()
-    await expect(proxy.fetch(new Request('open-science-preview://resource/file'))).rejects.toThrow()
+    await expect(proxy.fetch(new Request(preview))).rejects.toThrow()
     expect(fetcher).toHaveBeenCalledOnce()
   })
-  it('rejects a replaced backend and non-preview schemes', async () => {
+  it('rejects a replaced backend, non-preview schemes, invalid resource IDs and POSTs', async () => {
     const { root, fetcher } = await fixture()
     await writeFile(join(root, 'web-service.json'), JSON.stringify({ pid: 123, port: 40001 }))
     await expect(createDesktopPreviewProxy(root, 124)).rejects.toThrow()
     const proxy = await createDesktopPreviewProxy(root, 123)
     await expect(proxy.fetch(new Request('file:///private/secret'))).rejects.toThrow()
+    await expect(proxy.fetch(new Request('open-science-preview://resource/file'))).rejects.toThrow()
     await expect(
-      proxy.fetch(new Request('open-science-preview://resource/file', { method: 'POST' }))
+      proxy.fetch(new Request(`open-science-preview://${randomUUID()}/file`, { method: 'POST' }))
     ).rejects.toThrow()
     expect(fetcher).not.toHaveBeenCalled()
     proxy.dispose()
