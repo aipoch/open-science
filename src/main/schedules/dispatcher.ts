@@ -30,6 +30,7 @@ export type ScheduleExecution = {
 }
 export class ScheduleBusyError extends Error {}
 export class ScheduleObservationError extends Error {}
+class ScheduleObservationTimeout extends ScheduleObservationError {}
 export class ScheduleRejectedError extends Error {
   constructor(
     message: string,
@@ -44,6 +45,7 @@ const grace = 86400000
 const retryMs = 15000
 const maxConcurrentRuns = 4
 const observationBudgetMs = 1000
+const preflightBudgetMs = 10_000
 const pastEnd = (endAt: Date | null, now: number): boolean =>
   endAt !== null && now > endAt.getTime()
 
@@ -54,7 +56,8 @@ async function withinBudget<T>(work: Promise<T>, timeoutMs: number): Promise<T> 
       work,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new ScheduleObservationError('Schedule observation wait budget exceeded.')),
+          () =>
+            reject(new ScheduleObservationTimeout('Schedule observation wait budget exceeded.')),
           Math.max(0, timeoutMs)
         )
       })
@@ -102,6 +105,10 @@ async function pruneHistory(tx: Prisma.TransactionClient, scheduleId: string): P
 export class ScheduleDispatcher {
   private readonly live = new Map<string, Promise<void>>()
   private readonly observations = new Map<string, Promise<ScheduleEvidence>>()
+  private readonly lateReads = new Map<
+    string,
+    { key: string; evidence: ScheduleEvidence; expires: number }
+  >()
   private readonly occupied = new Set<string>()
   private readonly waiting = new Map<string, number>()
   private readonly claimRetryAt = new Map<string, number>()
@@ -192,6 +199,7 @@ export class ScheduleDispatcher {
   suspend(): void {
     this.started = false
     this.stopped = true
+    this.lateReads.clear()
     clearTimeout(this.timer)
     this.timer = undefined
   }
@@ -237,18 +245,51 @@ export class ScheduleDispatcher {
     )
   }
 
-  private inspect(work: Work): Promise<ScheduleEvidence> {
-    const key = JSON.stringify([work.id, work.attemptCount])
+  private async inspect(
+    work: Work,
+    budgetMs = observationBudgetMs,
+    retryRead = false
+  ): Promise<ScheduleEvidence> {
+    const key = JSON.stringify([
+      work.id,
+      work.attemptCount,
+      work.phase,
+      work.scheduleRevision,
+      work.schedule.sessionId,
+      work.runSessionId,
+      work.promptMessageId,
+      work.dispatchAuthorizedAt,
+      work.admittedAt
+    ])
+    const late = this.lateReads.get(work.id)
+    this.lateReads.delete(work.id)
+    if (retryRead && late?.key === key && late.expires > Date.now()) return late.evidence
     let observation = this.observations.get(key)
     if (!observation) {
       observation = Promise.resolve()
         .then(() => this.executor.inspect(work))
+        .then((evidence) => {
+          // Hand off only a pre-authorization absence or a durable terminal outcome.
+          // A later scan must still claim the same attempt and pass the dispatch fence.
+          if (
+            retryRead &&
+            !this.stopped &&
+            (!work.dispatchAuthorizedAt && !work.admittedAt
+              ? evidence.kind === 'missing'
+              : evidence.kind === 'succeeded' ||
+                (evidence.kind === 'failed' && evidence.reason === 'failed'))
+          )
+            this.lateReads.set(work.id, { key, evidence, expires: Date.now() + 4 * retryMs })
+          return evidence
+        })
         .finally(() => this.observations.delete(key))
       this.observations.set(key, observation)
     }
-    // Timeout only abandons this read's result. Keep the underlying read deduplicated
-    // until it settles; late evidence must not mutate a timed-out attempt or redispatch it.
-    return withinBudget(observation, observationBudgetMs)
+    // A timed-out read can never write or dispatch on its own. A timely result
+    // is consumed here and must not survive into a subsequent admission check.
+    const evidence = await withinBudget(observation, budgetMs)
+    if (retryRead) this.lateReads.delete(work.id)
+    return evidence
   }
 
   tick(now = Date.now()): Promise<void> {
@@ -262,6 +303,8 @@ export class ScheduleDispatcher {
   private async scan(now: number): Promise<void> {
     const db = await this.database()
     if (this.stopped) return
+    for (const [id, read] of this.lateReads)
+      if (read.expires <= Date.now()) this.lateReads.delete(id)
     // Reconstruct capacity before admitting new work, including background scripts and restart recovery.
     const active = await db.scheduleOccurrence.findMany({
       where: {
@@ -507,15 +550,20 @@ export class ScheduleDispatcher {
       finishedAt: null
     }
     const nextAttemptAt = new Date(now + retryMs)
-    const inspect = async (): Promise<ScheduleEvidence | undefined> => {
+    const inspect = async (
+      budgetMs = observationBudgetMs,
+      retryRead = false
+    ): Promise<ScheduleEvidence | undefined> => {
       try {
-        return await this.inspect(work)
+        return await this.inspect(work, budgetMs, retryRead)
       } catch (error) {
         this.observeCapacity(work, false)
         if (!(error instanceof ScheduleObservationError)) throw error
         log.warn('schedule evidence temporarily unavailable; retrying observation', {
           scheduleId: work.scheduleId,
           occurrenceId: work.id,
+          budgetMs,
+          timedOut: error instanceof ScheduleObservationTimeout,
           ...diagnosticErrorFields(error)
         })
         await db.scheduleOccurrence.updateMany({ where: scope, data: { nextAttemptAt } })
@@ -599,21 +647,36 @@ export class ScheduleDispatcher {
     try {
       if (!work.schedule.sessionId && !work.runSessionId)
         return await finish('skipped', 'conversation_unavailable')
-      const e = await inspect()
+      const preflight = !work.dispatchAuthorizedAt && !work.admittedAt
+      const expired = (): boolean =>
+        work.scheduledAt.getTime() < Math.max(now, Date.now()) - grace ||
+        pastEnd(work.schedule.endAt, Math.max(now, Date.now()))
+      const changed =
+        work.schedule.revision !== work.scheduleRevision ||
+        work.schedule.pausedAt ||
+        work.schedule.finishedAt
+      if (preflight && (changed || expired())) {
+        this.lateReads.delete(id)
+        return await finish('skipped', expired() ? 'expired' : 'changed')
+      }
+      // Keep the short recovery sweep and shutdown deadlines. A large journal may
+      // finish between sweeps. Only an admitted prompt can reuse a terminal receipt.
+      const overduePrompt = Boolean(
+        work.phase === 'admitted' &&
+        work.promptMessageId &&
+        work.admittedAt &&
+        now - work.admittedAt.getTime() >= 60_000
+      )
+      const e = await inspect(
+        preflight ? preflightBudgetMs : observationBudgetMs,
+        preflight || overduePrompt
+      )
       if (!e) return
       if (e.kind !== 'missing') return await observe(e)
       if (work.dispatchAuthorizedAt || work.admittedAt)
         return await finish('interrupted', 'unconfirmed')
-      const expired =
-        work.scheduledAt.getTime() < now - grace ||
-        pastEnd(work.schedule.endAt, Math.max(now, Date.now()))
-      if (
-        work.schedule.revision !== work.scheduleRevision ||
-        work.schedule.pausedAt ||
-        work.schedule.finishedAt ||
-        expired
-      )
-        return await finish('skipped', expired ? 'expired' : 'changed')
+      if (expired()) return await finish('skipped', 'expired')
+      if (this.stopped) return
       if (this.occupied.size >= maxConcurrentRuns)
         throw new ScheduleBusyError('Schedule execution capacity is full.')
       this.occupied.add(id)
