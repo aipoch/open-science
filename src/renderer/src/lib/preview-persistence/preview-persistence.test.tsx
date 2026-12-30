@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
-import {
-  readBrowserSession,
-  saveBrowserSession
-} from '../../pages/workspace/previews/browser-session'
+import { readBrowserSession, saveBrowserSession } from '@/lib/browser/browser-session'
 import { openWorkspaceTab, previewTab, useWorkspaceTabs } from '../../stores/workspace-tabs-store'
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { act } from 'react'
@@ -757,6 +754,8 @@ describe('usePreviewPersistence per-project save/restore', () => {
       root.unmount()
     })
     container.remove()
+    localStorage.clear()
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 

@@ -157,7 +157,7 @@ import {
 } from '../pdf-region-evidence'
 import { pdfjsLib } from '../pdfjs'
 import { isUnavailableFileError } from '../preview-errors'
-import { createManagedPreviewRequest } from '../preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import { createPreviewResourceKey } from '../preview-resource-key'
 import type { PreviewFileRendererProps } from '../preview-types'
 import { useNearViewport } from '../useNearViewport'

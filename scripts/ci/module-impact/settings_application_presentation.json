@@ -57,6 +57,7 @@
     "src/renderer/src/pages/settings/SettingsGlobalSearch.test.tsx",
     "src/renderer/src/pages/settings/SettingsGlobalSearch.tsx",
     "src/renderer/src/pages/settings/BrowserPanel.tsx",
+    "src/renderer/src/pages/settings/BrowserPanelControls.tsx",
     "src/renderer/src/pages/settings/BrowserPanel.render.test.tsx",
     "src/renderer/src/pages/settings/SettingsPanelHeader.tsx",
     "src/renderer/src/pages/settings/SettingsPanelLoadingBoundary.render.test.tsx",

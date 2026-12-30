@@ -1,4 +1,4 @@
-import { BrowserSurface } from './BrowserSurface'
+import { BrowserSurface } from '@/components/browser/BrowserSurface'
 import { browserAddress } from '../../../../../shared/browser-navigation'
 import { useTranslation } from 'react-i18next'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'

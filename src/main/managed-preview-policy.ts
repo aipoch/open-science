@@ -1,9 +1,5 @@
 import { INTRODUCTION_ASSET_READ_CONCURRENCY } from '../shared/introduction-assets'
-import {
-  introductionAssetPath,
-  introductionBootstrap,
-  INTRODUCTION_PROTOCOL
-} from '../shared/introduction-bootstrap'
+import { introductionAssetPath } from '../shared/introduction-bootstrap'
 
 // Offline scene players use nested srcdoc workspaces and load embedded assets through blob URLs.
 export const scenePlayerPolicy =
@@ -12,7 +8,7 @@ export const scenePlayerPolicy =
 export const scenePreviewHeader = 'x-open-science-scene-video'
 
 export const browserApplicationHeader = 'x-open-science-application'
-// Both introduction transports keep the same viewport and layout rules.
+// Preserve image layout while the visible introduction assets change.
 const imageLifecycle = `  const placeholders = new WeakMap();
   // Typed OM preserves auto and percentages, including stylesheet rules and HTML hints.
   const placeholderFor = image => {
@@ -104,79 +100,6 @@ const restoreImageLayout = `        const restore = placeholders.get(image);
           }
         }
 `
-
-// Desktop business images have separate leases per visible element. Map their live
-// blob URLs into the same trusted navigation path as other introduction links.
-const bindIntroductionImages = `(port, parts, destinations) => {
-  const targets = new Map();
-  for (const part of parts) {
-    if (part.id) targets.set(part.id, part.destination);
-  }
-  if (!targets.size) return;
-  const imageById = new Map();
-  const urls = new Map();
-  const requested = new Map();
-  let nextRequestId = 0;
-  const send = port.postMessage.bind(port);
-  ${imageLifecycle}
-  ${imageObserver}
-  port.addEventListener('message', ({ data }) => {
-    if (!data?.requestId || requested.get(data.id) !== data.requestId) return;
-    if (data.type === 'package-image-response' && data.blob instanceof Blob) {
-      if (urls.has(data.id)) return;
-      const url = URL.createObjectURL(data.blob);
-      urls.set(data.id, url);
-      destinations.set(url, targets.get(data.id));
-      imageById.get(data.id).src = url;
-    } else if (data.type === 'package-image-error') {
-      requested.delete(data.id);
-    }
-  });
-  window.addEventListener('pagehide', event => {
-    if (!event.isTrusted) return;
-    observer?.disconnect();
-    // The outer preview can outlive this document, including pending reads.
-    for (const [id, requestId] of requested) send({ type: 'package-image-release', id, requestId });
-    requested.clear();
-    for (const url of urls.values()) URL.revokeObjectURL(url);
-    urls.clear();
-  }, { once: true });
-  document.addEventListener('load', event => {
-    const image = event.target;
-    ${restoreImageLayout}
-  }, true);
-  return observeImages;
-}`
-
-// Only this inner document is replaced with authored HTML.
-const introductionDocument = `<!doctype html><meta charset="utf-8"><script>
-(() => {
-  const channel = new MessageChannel();
-  const port = channel.port1;
-  port.onmessage = ({data}) => {
-    if (Array.isArray(data.parts)) (${introductionBootstrap})(port, data.parts, false, data.nonce, ${bindIntroductionImages});
-  };
-  parent.postMessage(null, '*', [channel.port2]);
-})();
-</script>`
-
-// Keep the response CSP on a fixed parent. Its frame-src 'none' permits inline srcdoc
-// but blocks the child's own URL navigations, including script and refresh redirects.
-export const htmlDraftFrameDocument = Buffer.from(`<!doctype html><meta charset="utf-8">
-<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>
-<script>
-(() => {
-  function ready(event) {
-    if (event.origin !== 'null' || event.source !== frames[0] || event.ports.length !== 1) return;
-    removeEventListener('message', ready);
-    parent.postMessage({ htmlDraftFrame: location.hash.slice(1), ...${JSON.stringify(INTRODUCTION_PROTOCOL)} }, '*', [event.ports[0]]);
-  }
-  addEventListener('message', ready);
-})();
-</script>
-<iframe title="introduction.html" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${introductionDocument
-  .replaceAll('&', '&amp;')
-  .replaceAll('"', '&quot;')}"></iframe>`)
 
 // This adapter is installed only on an isolated browser profile. The shared HTTP route
 // remains sandboxed, including direct visits from an authenticated Web client.
@@ -275,7 +198,7 @@ const directoryDocument = String.raw`
     if(!task || task.requestId!==data.requestId)return
     if(!data.data || data.last)clearTimeout(task.timeout)
     if(!data.data){pending.delete(data.id);task.reject();return}
-    task.parts.push(Uint8Array.from(atob(data.data),c=>c.charCodeAt(0)))
+    if(!appendChunk(task.parts,data.data)){clearTimeout(task.timeout);pending.delete(data.id);task.reject();return}
     if(!data.last)return
     pending.delete(data.id)
     task.resolve(new Blob(task.parts,{type:data.mime}))
@@ -369,6 +292,10 @@ export function observeApplication(prefix: string, introduction: boolean): strin
      event.preventDefault()
      if(phase==='dragenter')send('file-drag')
    },true)
+   function appendChunk(parts,data){
+     if(typeof data!=='string'||data.length>1048576)return false
+     try{parts.push(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));return true}catch{return false}
+   }
    const imageById = new Map(), urls = new Map(), requested = new Map(), chunks = new Map()
    let nextRequestId = crypto.getRandomValues(new Uint32Array(1))[0]
    function installImages(send) {
@@ -381,7 +308,7 @@ export function observeApplication(prefix: string, introduction: boolean): strin
        if(!image || urls.has(data.id))return
        if(!data.data){chunks.delete(data.id);requested.delete(data.id);return}
        const parts=chunks.get(data.id) || []
-       parts.push(Uint8Array.from(atob(data.data),c=>c.charCodeAt(0)))
+       if(!appendChunk(parts,data.data)){chunks.delete(data.id);requested.delete(data.id);return}
        if(!data.last){chunks.set(data.id,parts);return}
        chunks.delete(data.id)
        const url=URL.createObjectURL(new Blob(parts,{type:data.mime}))
@@ -437,19 +364,11 @@ export function observeApplication(prefix: string, introduction: boolean): strin
 export function applicationMessage(
   prefix: string,
   message: string
-):
-  | import('../shared/source-preview').FrameImageMessage
-  | { type: 'directory-failed' }
-  | { type: 'file-drag' }
-  | { type: 'branch' }
-  | { type: 'chapter'; path: string; background: boolean }
-  | { type: 'attachment'; destination: string }
-  | { type: 'film-ready'; duration?: number }
-  | undefined {
+): import('../shared/source-preview').ApplicationEvent | undefined {
   if (message.length > 8192 || !message.startsWith(prefix)) return
   const data = message.slice(prefix.length)
   const asset = /^asset:(asset-[0-9]{1,6}):([0-9]{1,12}):(.*)$/s.exec(data)
-  if (asset && asset[3].length <= 512)
+  if (asset && Number(asset[2]) > 0 && asset[3].length <= 512)
     return {
       type: 'package-asset-request',
       id: asset[1],
@@ -458,7 +377,7 @@ export function applicationMessage(
     }
   const image =
     /^(package-image-request|package-image-release):(image-[0-9]{1,6}):([0-9]{1,12})$/.exec(data)
-  if (image)
+  if (image && Number(image[3]) > 0)
     return {
       type:
         image[1] === 'package-image-request' ? 'package-image-request' : 'package-image-release',

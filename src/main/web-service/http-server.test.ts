@@ -7351,3 +7351,33 @@ it('does not release hosted browser ownership when its transport disconnects', a
   await closed
   expect(release).not.toHaveBeenCalled()
 })
+
+it.each([true, false])(
+  'retains all browser resources for reconnect, browser first %s',
+  async (browserFirst) => {
+    const { WebClientLeaseRegistry } = await import('./http-server')
+    const release = vi.fn()
+    const registry = new WebClientLeaseRegistry(release)
+    const open = (): ReturnType<typeof registry.acquireSocket> =>
+      registry.acquireSocket('local', 'client', 'client')
+    vi.useFakeTimers()
+    try {
+      const browser = open(),
+        events = open()
+      if (browserFirst) browser.release(true, true)
+      events.release()
+      if (!browserFirst) browser.release(true, true)
+      vi.advanceTimersByTime(14999)
+      expect(release).not.toHaveBeenCalled()
+      const reattached = open()
+      vi.advanceTimersByTime(15000)
+      expect(release).not.toHaveBeenCalled()
+      reattached.release(true, true)
+      vi.advanceTimersByTime(15000)
+      expect(release).toHaveBeenCalledExactlyOnceWith('client', 'local')
+    } finally {
+      registry.dispose()
+      vi.useRealTimers()
+    }
+  }
+)

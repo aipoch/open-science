@@ -1,4 +1,4 @@
-import { readBrowserLibrary } from '@/pages/workspace/previews/browser-library'
+import { openBrowserLink } from '@/lib/browser/browser-library'
 import { createSourcePreviewItem } from '@/lib/source-preview'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTranslation } from 'react-i18next'
@@ -71,13 +71,12 @@ export function JobTerminalOutput({
             rel="noopener noreferrer"
             onClick={(event) => {
               event.preventDefault()
-              if (event.ctrlKey || event.metaKey)
-                usePreviewWorkbenchStore
-                  .getState()
-                  .openLinkedBrowserTab(item, undefined, !event.shiftKey)
-              else if (readBrowserLibrary().linkTarget === 'external')
-                window.open(item.url, '_blank', 'noopener,noreferrer')
-              else usePreviewWorkbenchStore.getState().upsertAndActivateItem(item)
+              openBrowserLink(
+                item,
+                usePreviewWorkbenchStore.getState(),
+                event.ctrlKey || event.metaKey,
+                !event.shiftKey
+              )
             }}
           >
             {text}

@@ -33,6 +33,7 @@ import {
   ChartNoAxesCombined,
   Cloud,
   Globe,
+  PanelsTopLeft,
   Handshake,
   KeyRound,
   LockKeyhole,
@@ -367,7 +368,7 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'general', labelKey: 'General', Icon: Settings2 },
       { id: 'appearance', labelKey: 'Appearance', Icon: Palette },
       { id: 'notifications', labelKey: 'Notifications', Icon: Bell },
-      { id: 'browser', labelKey: 'Built-in browser', Icon: Globe }
+      { id: 'browser', labelKey: 'Built-in browser', Icon: PanelsTopLeft }
     ]
   },
   {
@@ -1900,7 +1901,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                 data-slot="settings-content-scroll"
                 data-settings-active-panel={activePanel}
                 className={cn(
-                  'min-h-0 flex-1 overflow-y-auto',
+                  'min-h-0 flex-1',
+                  activePanel === 'browser' ? 'overflow-hidden' : 'overflow-y-auto',
                   activePanel === 'network' && networkView.kind === 'domains' && 'scroll-pb-32'
                 )}
               >
@@ -2108,7 +2110,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                     ) : activePanel === 'notifications' ? (
                       <NotificationsPanel />
                     ) : activePanel === 'browser' ? (
-                      <BrowserPanel />
+                      <BrowserPanel key={currentRoute.target} target={currentRoute.target} />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
                     ) : activePanel === 'team' ? (

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BrowserContext, CDPSession } from 'playwright-core'
+import type { BrowserContext, CDPSession, Page } from 'playwright-core'
 import { applicationData, siteBytes } from '../browser-data'
 import type { BrowserDataRequest, BrowserDataResult } from '../../shared/browser-data'
 import { browserAddress } from '../../shared/browser-navigation'
@@ -29,6 +29,18 @@ export async function clearSiteStorage(
   if (entries.length || databaseNames.length) throw Error('Site storage remains')
 }
 
+function siteOwners(page: Page, origin: string): Page[] {
+  return page
+    .context()
+    .pages()
+    .filter(
+      (other) =>
+        other !== page &&
+        !other.isClosed() &&
+        other.frames().some((frame) => browserAddress(frame.url())?.origin === origin)
+    )
+}
+
 // Inventory refreshes, other windows and destructive operations share a
 // Chromium profile. Never publish a transient busy response as fresh usage.
 export class HostedMaintenance {
@@ -36,7 +48,8 @@ export class HostedMaintenance {
   private readonly maintenanceQueue = new Map<string, Promise<void>>()
   constructor(
     private profiles: HostedProfiles,
-    private release: (profile: string) => void
+    private release: (profile: string) => void,
+    private readonly reconnectTimeout: (owner: Page) => number
   ) {}
   busy(profile: string): boolean {
     return this.maintaining.has(profile)
@@ -48,7 +61,7 @@ export class HostedMaintenance {
   ): Promise<BrowserDataResult> {
     const prior = this.maintenanceQueue.get(principal) ?? Promise.resolve()
     const result = prior.then(() => {
-      if (!current()) throw Error()
+      if (!current()) throw Error('Browser maintenance was cancelled')
       return this.performMaintenance(principal, input, current)
     })
     const done = result
@@ -62,25 +75,38 @@ export class HostedMaintenance {
     this.maintenanceQueue.set(principal, done)
     return result
   }
+  // An unmounted view sends close immediately. An unexpectedly disconnected
+  // page may still be reclaimed, so wait for its lease rather than killing it.
+  async waitForRelease(page: Page, origin: string, pauseTimeout = 0): Promise<boolean> {
+    const owners = siteOwners(page, origin)
+    await Promise.all(
+      owners.map(async (owner) => {
+        const timeout = this.reconnectTimeout(owner) || pauseTimeout
+        if (timeout) await owner.waitForEvent('close', { timeout }).catch(() => undefined)
+      })
+    )
+    return !siteOwners(page, origin).length
+  }
+  inUse(page: Page, origin: string): boolean {
+    return siteOwners(page, origin).length > 0
+  }
   private async performMaintenance(
     principal: string,
     input: BrowserDataRequest,
     current: () => boolean
   ): Promise<BrowserDataResult> {
-    if (input.action === 'downloads') throw Error()
+    if (input.action === 'downloads') throw Error('Downloads are managed by the Web client')
     const profile = 'app' in input ? 'application:' + principal : principal
-    if (this.maintaining.has(profile)) return { tabs: [], error: 'busy' }
     this.maintaining.add(profile)
     try {
       const context = await this.profiles.context(profile)
-      if (!current()) throw Error()
+      if (!current()) throw Error('Browser maintenance was cancelled')
       const page = await context.newPage()
       try {
         const cdp = await context.newCDPSession(page)
         if (input.action === 'cache') {
           await cdp.send('Network.clearBrowserCache')
           const apps = 'application:' + principal
-          if (this.maintaining.has(apps)) throw Error()
           this.maintaining.add(apps)
           try {
             const app = await this.profiles.context(apps)
@@ -88,7 +114,7 @@ export class HostedMaintenance {
             try {
               await (await app.newCDPSession(probe)).send('Network.clearBrowserCache')
             } finally {
-              await probe.close()
+              await probe.close().catch(() => undefined)
             }
           } finally {
             this.maintaining.delete(apps)
@@ -97,25 +123,14 @@ export class HostedMaintenance {
           return { tabs: [] }
         }
         const origin = 'app' in input ? hostedOrigin(input.app) : input.site
-        const owners = context
-          .pages()
-          .filter(
-            (p) => p !== page && p.frames().some((f) => browserAddress(f.url())?.origin === origin)
-          )
-        if (owners.length && input.action !== 'inspect') {
-          await Promise.all(
-            owners.map((p) =>
-              p.isClosed()
-                ? undefined
-                : p.waitForEvent('close', { timeout: 3000 }).catch(() => undefined)
-            )
-          )
-          if (owners.some((p) => !p.isClosed())) return { tabs: [], error: 'busy' }
-        }
+        const findOwners = (): Page[] => siteOwners(page, origin)
+        const owners = findOwners()
+        if (input.action !== 'inspect' && !(await this.waitForRelease(page, origin, 3000)))
+          return { tabs: [], error: 'busy' }
         const tabs = await Promise.all(
           owners.filter((p) => !p.isClosed()).map((p) => p.title().catch(() => ''))
         )
-        if (!current()) throw Error()
+        if (!current()) throw Error('Browser maintenance was cancelled')
         const openProbe = async (): Promise<void> => {
           await cdp.send('Network.setBypassServiceWorker', { bypass: true })
           const url = origin + '/' + randomUUID()
@@ -125,7 +140,9 @@ export class HostedMaintenance {
               : r.abort()
           )
           await page.goto(url)
-          if (!current() || page.url() !== url) throw Error()
+          if (!current() || page.url() !== url) throw Error('Maintenance probe navigation changed')
+          if (input.action !== 'inspect' && findOwners().length)
+            throw Error('Browser data is in use')
         }
         if ('site' in input) {
           const domain = new URL(origin).hostname.toLowerCase()
@@ -134,12 +151,9 @@ export class HostedMaintenance {
               (c) => c.domain.replace(/^\./, '').toLowerCase() === domain
             )
           if (input.action === 'cookies') {
-            for (const cookie of await cookies())
-              await context.clearCookies({
-                domain: cookie.domain,
-                name: cookie.name,
-                path: cookie.path
-              })
+            if (findOwners().length) return { tabs: [], error: 'busy' }
+            const domains = new Set((await cookies()).map((cookie) => cookie.domain))
+            for (const exact of domains) await context.clearCookies({ domain: exact })
           }
           if (input.action === 'clear') {
             await openProbe()
@@ -148,7 +162,7 @@ export class HostedMaintenance {
           const count = (await cookies()).length
           const { usage } = await cdp.send('Storage.getUsageAndQuota', { origin })
           if ((input.action === 'clear' && usage) || (input.action === 'cookies' && count))
-            throw Error()
+            throw Error('Browser data remains after clearing')
           if (input.action === 'clear') {
             return { tabs, cookies: count, bytes: 0 }
           }
@@ -164,7 +178,7 @@ export class HostedMaintenance {
               })
               return entries
             } finally {
-              await session.detach()
+              await session.detach().catch(() => undefined)
             }
           })
           return { tabs, cookies: count, bytes }
@@ -178,7 +192,7 @@ export class HostedMaintenance {
         const result = await applicationData(input, (code) => page.evaluate(code))
         return { ...result, tabs }
       } finally {
-        await page.close()
+        await page.close().catch(() => undefined)
       }
     } finally {
       this.maintaining.delete(profile)

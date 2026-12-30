@@ -1,4 +1,4 @@
-import { createManagedPreviewRequest } from './preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import type { BrowserPlace } from './browser-places'
 
 export async function checkApplicationLinks(

@@ -49,7 +49,7 @@ export const browserEvent = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.enum(['package-image-request', 'package-image-release']),
     id: z.string().regex(/^image-[0-9]{1,6}$/),
-    requestId: z.int().nonnegative()
+    requestId: z.int().positive()
   }),
   z.strictObject({
     type: z.literal('package-asset-request'),

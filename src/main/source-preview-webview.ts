@@ -1,3 +1,4 @@
+import { dataRequest } from '../shared/browser-data'
 import {
   session as electronSession,
   webFrameMain,
@@ -9,7 +10,7 @@ import {
   type WebContents,
   type WebPreferences
 } from 'electron'
-import { z } from 'zod'
+import { bindPreviewPopups, isPdfViewerStreamNavigation } from './source-preview-popups'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import {
@@ -32,7 +33,7 @@ import {
 } from '../shared/source-preview'
 
 import type { BrowserDataResult } from '../shared/browser-data'
-import { applicationData, parseDataRequest, siteBytes } from './browser-data'
+import { applicationData, siteBytes } from './browser-data'
 
 import { basename, join, parse } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -101,6 +102,9 @@ export const removeSourcePreviewCookies = async (domain: string): Promise<void> 
 export const clearSourcePreviewOriginStorage = async (origin: string): Promise<void> => {
   const url = parseHttpsSourceUrl(origin)
   if (!url || url.origin !== origin) throw new Error('Expected an HTTPS origin')
+  await clearOriginStorage(origin)
+}
+const clearOriginStorage = async (origin: string): Promise<void> => {
   await getSourcePreviewSession().clearStorageData({
     origin,
     storages: ['filesystem', 'indexdb', 'localstorage', 'serviceworkers', 'cachestorage']
@@ -167,17 +171,31 @@ const configureSourcePreviewSession = (sourceSession: Electron.Session): void =>
   sourceSession.on('will-download', (_event, item, guest) => {
     if (!guest || !isRegisteredSourcePreviewGuest(guest, sourceSession)) return
     if (automaticDownloads) {
-      const filename = basename(item.getFilename()).replace(/[\\/:*?"<>|\p{Cc}]/gu, '_')
+      const filename = basename(item.getFilename())
+        .replace(/[. ]+$/u, '')
+        .replace(/[\\/:*?"<>|\p{Cc}]/gu, '_')
       if (
         filename &&
         !filename.startsWith('.') &&
-        !/\.(app|exe|cmd|com|bat|js|ps1|sh|command|msi|dmg|pkg|lnk|url|scr)$/i.test(filename)
+        !/\.(app|exe|cmd|com|bat|js|ps1|sh|command|msi|dmg|pkg|lnk|url|scr|vbs|vbe|hta|jar|mjs|cjs|jse|wsf|wsh|psm1|reg|pif|msix|cpl|scf|desktop|action|workflow)$/i.test(
+          filename
+        )
       ) {
         const { name, ext } = parse(filename)
-        for (let index = 0; index < 1000; index++) {
+        for (let index = 0; index < 2; index++) {
           const path = join(
             app.getPath('downloads'),
-            index ? name + ' (' + index + ')' + ext : filename
+            index
+              ? name +
+                  ' (' +
+                  (downloading.has(
+                    join(app.getPath('downloads'), filename).normalize('NFC').toLowerCase()
+                  )
+                    ? '1'
+                    : randomUUID()) +
+                  ')' +
+                  ext
+              : filename
           )
           const key = path.normalize('NFC').toLowerCase()
           if (!downloading.has(key) && !existsSync(path)) {
@@ -252,6 +270,7 @@ export function retainBrowserApplication(
     profiles.set(partition, profile)
     profileBySession.set(session, profile)
     configureSourcePreviewSession(session)
+    if (probes.has(session)) session.protocol.unhandle('open-science-preview')
     session.protocol.handle('open-science-preview', async (request) => {
       if (probes.get(session) === request.url) return probeResponse()
       const binding = leases.get(request.headers.get(guestHeader) ?? '')
@@ -299,22 +318,21 @@ export function retainBrowserApplication(
         const chapter = url.searchParams.get('chapter')
         return done({ redirectURL: origin + (chapter?.startsWith('/') ? chapter : lease.path) })
       }
-      if (
-        details.resourceType === 'mainFrame' &&
-        details.method === 'GET' &&
-        browserAddress(details.url) &&
-        guest &&
-        isRegisteredSourcePreviewGuest(guest, session) &&
-        guest.hostWebContents &&
-        !guest.hostWebContents.isDestroyed()
-      ) {
-        guest.hostWebContents.send(BROWSER_EVENT_CHANNEL, {
-          type: 'open-web',
-          guestId: guest.id,
-          url: details.url
-        })
-        done({ cancel: true })
-        return
+      if (details.resourceType === 'mainFrame' && browserAddress(details.url)) {
+        if (
+          details.method === 'GET' &&
+          guest &&
+          isRegisteredSourcePreviewGuest(guest, session) &&
+          guest.hostWebContents &&
+          !guest.hostWebContents.isDestroyed()
+        ) {
+          guest.hostWebContents.send(BROWSER_EVENT_CHANNEL, {
+            type: 'open-web',
+            guestId: guest.id,
+            url: details.url
+          })
+        }
+        return done({ cancel: true })
       }
       done({})
     })
@@ -331,13 +349,21 @@ export function retainBrowserApplication(
     fetchPreview
   })
 }
-export function releaseBrowserApplication(clientId: string, resourceId?: string): void {
-  for (const [partition, profile] of profiles) {
+export function releaseBrowserApplication(clientId?: string, resourceId?: string): void {
+  for (const profile of profiles.values()) {
     for (const [id, lease] of profile.leases) {
-      if (lease.clientId === clientId && (!resourceId || resourceId === lease.resourceId))
+      if (
+        (clientId === undefined || lease.clientId === clientId) &&
+        (!resourceId || resourceId === lease.resourceId)
+      )
         profile.leases.delete(id)
     }
-    if (!profile.leases.size) {
+  }
+  releaseUnusedProfiles()
+}
+function releaseUnusedProfiles(): void {
+  for (const [partition, profile] of profiles) {
+    if (!profile.leases.size && !probes.has(profile.session)) {
       profile.session.protocol.unhandle('open-science-preview')
       profile.session.webRequest.onBeforeRequest(null)
       profile.session.webRequest.onBeforeSendHeaders(null)
@@ -347,25 +373,13 @@ export function releaseBrowserApplication(clientId: string, resourceId?: string)
   }
 }
 
-// Chromium's built-in PDF viewer loads the document in a child frame at a per-stream UUID.
-// Only the viewer itself may initiate this navigation. Redirects keep the normal HTTPS policy.
-const PDF_VIEWER_BASE = 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/'
-const isPdfViewerStreamNavigation = (
-  event: Electron.WebContentsWillFrameNavigateEventParams
-): boolean =>
-  !event.isMainFrame &&
-  event.url.startsWith(PDF_VIEWER_BASE) &&
-  z.regexes.uuid4.test(event.url.slice(PDF_VIEWER_BASE.length)) &&
-  event.initiator?.url === PDF_VIEWER_BASE + 'index.html' &&
-  event.frame?.parent === event.initiator
-
 // The DOM owns guest lifetime. Main owns security and the focused source used by page find.
 export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
   const host = window.webContents
   host.ipc?.handle(BROWSER_DATA_CHANNEL, (event, value) => {
     if (event.sender !== host || event.senderFrame !== host.mainFrame)
       throw Error('Unexpected browser data caller')
-    const request = parseDataRequest(value)
+    const request = dataRequest.parse(value)
     const run = maintenance.then(() => manageData(request))
     maintenance = run.then(
       () => {},
@@ -383,7 +397,7 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
   ): void => {
     const profile = profiles.get(params.partition)
     const selector =
-      profile && params.src?.startsWith(profile.origin + '/') ? new URL(params.src) : undefined
+      profile && params.src?.startsWith(profile.origin + '/') ? URL.parse(params.src) : undefined
     const lease = profile?.leases.get(selector?.searchParams.get('launch') ?? '')
     const permitted = profile
       ? lease?.owner === host && selector?.pathname === lease.path
@@ -456,86 +470,21 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
             url.startsWith('blob:' + profile.origin + '/'))) ||
         (!main && isAllowedSourceDescendantNavigation(url))
       )
-    // Ordinary tab dispositions can be routed before the request starts.
-    // Named targets, script-created windows and POSTs need Chromium's real
-    // WindowProxy, request body, opener and browsing-context group.
-    const children = new Set<BrowserWindow>()
-    const registerChildren = (parent: WebContents): void => {
-      parent.setWindowOpenHandler((details) => {
-        if (!alive() || !details || children.size >= 12) return { action: 'deny' }
-        const { url, frameName, postBody, disposition } = details
-        if (
-          url !== 'about:blank' &&
-          !permittedUrl(url) &&
-          !url.startsWith('blob:https://') &&
-          !url.startsWith('blob:http://')
-        )
-          return { action: 'deny' }
-        if (
-          parent === guest &&
-          browserAddress(url) &&
-          !postBody &&
-          (!frameName || frameName === '_blank') &&
-          (disposition === 'foreground-tab' ||
-            disposition === 'background-tab' ||
-            disposition === 'new-window')
-        ) {
-          host.send(BROWSER_EVENT_CHANNEL, {
-            guestId: guest.id,
-            type: 'new-tab',
-            url,
-            background: disposition === 'background-tab'
-          })
-          return { action: 'deny' }
+    const disposePopups = bindPreviewPopups(
+      guest,
+      host,
+      alive,
+      (child) => {
+        registeredSourceGuests.add(child)
+        const lease = guestLeases.get(guest)
+        if (lease) guestLeases.set(child, lease)
+        return () => {
+          registeredSourceGuests.delete(child)
+          guestLeases.delete(child)
         }
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            autoHideMenuBar: true,
-            alwaysOnTop: false,
-            fullscreen: false,
-            frame: true,
-            webPreferences: {
-              session: guest.session,
-              contextIsolation: true,
-              sandbox: true,
-              nodeIntegration: false,
-              nodeIntegrationInSubFrames: false,
-              nodeIntegrationInWorker: false,
-              webSecurity: true,
-              webviewTag: false,
-              allowRunningInsecureContent: false
-            }
-          }
-        }
-      })
-      parent.on('did-create-window', registerWindow)
-    }
-    const registerWindow = (child: BrowserWindow): void => {
-      if (!alive()) {
-        child.destroy()
-        return
-      }
-      children.add(child)
-      const wc = child.webContents
-      registeredSourceGuests.add(wc)
-      const lease = guestLeases.get(guest)
-      if (lease) guestLeases.set(wc, lease)
-      registerChildren(wc)
-      wc.on('will-navigate', (event, url) => {
-        if (url !== 'about:blank' && !permittedUrl(url)) event.preventDefault()
-      })
-      wc.on('will-frame-navigate', navigate)
-      wc.on('will-redirect', redirect)
-      child.once('closed', () => {
-        registeredSourceGuests.delete(wc)
-        wc.removeListener('will-frame-navigate', navigate)
-        wc.removeListener('will-redirect', redirect)
-        children.delete(child)
-        if (alive()) guest.focus()
-      })
-    }
-    registerChildren(guest)
+      },
+      profile?.origin
+    )
     let method = 'unknown'
     const committed = (_event: Electron.Event, url: string): void => {
       const response = navigationResponse.get(guest)
@@ -623,7 +572,7 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
       }
       host.emit('before-input-event', event, value)
     }
-    const contextSnapshotKey = `__openScienceSourceContextMenu_${guest.id}_${Math.random().toString(36).slice(2)}`
+    const contextSnapshotKey = `__openScienceSourceContextMenu_${guest.id}_${randomUUID()}`
     const rememberContextTarget = (
       _event: Electron.Event,
       _url: string,
@@ -721,8 +670,7 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
       }
     }
     const cleanup = (): void => {
-      guest.removeListener('did-create-window', registerWindow)
-      for (const child of children) if (!child.isDestroyed()) child.destroy()
+      disposePopups()
       registeredSourceGuests.delete(guest)
       cleanups.delete(guest)
       if (activeSources.get(host) === guest) activeSources.delete(host)
@@ -776,7 +724,7 @@ export const installSourcePreviewWebviews = (window: BrowserWindow): void => {
 
 let maintenance = Promise.resolve()
 async function manageData(
-  request: ReturnType<typeof parseDataRequest>
+  request: ReturnType<typeof dataRequest.parse>
 ): Promise<BrowserDataResult> {
   if (request.action === 'downloads') {
     automaticDownloads = request.mode === 'save'
@@ -797,24 +745,26 @@ async function manageData(
     return { tabs: [] }
   }
   const session = 'app' in request ? appSession(request.app) : online
-  const guests = webContents
-    .getAllWebContents()
-    .filter(
-      (w) =>
-        !w.isDestroyed() &&
-        w.session === session &&
-        ('app' in request ||
-          w.mainFrame.framesInSubtree.some(
-            (frame) => browserAddress(frame.url)?.origin === request.site
-          ))
-    )
+  const inspectGuests = (): WebContents[] =>
+    webContents
+      .getAllWebContents()
+      .filter(
+        (w) =>
+          !w.isDestroyed() &&
+          w.session === session &&
+          ('app' in request ||
+            w.mainFrame?.framesInSubtree.some(
+              (frame) => browserAddress(frame.url)?.origin === request.site
+            ))
+      )
+  const guests = inspectGuests()
   if (guests.length && request.action !== 'inspect') {
     // Renderer unmount and the settings IPC can arrive in either order.
     const signal = AbortSignal.timeout(3000)
     await Promise.all(
       guests.map((guest) => once(guest, 'destroyed', { signal }).catch(() => undefined))
     )
-    if (guests.some((guest) => !guest.isDestroyed())) return { tabs: [], error: 'busy' }
+    if (inspectGuests().length) return { tabs: [], error: 'busy' }
   }
   const tabs = guests
     .filter((w) => !w.isDestroyed())
@@ -832,12 +782,7 @@ async function manageData(
     const domain = new URL(request.site).hostname
     if (request.action === 'cookies') await removeSourcePreviewCookies(domain)
     if (request.action === 'clear') {
-      if (request.site.startsWith('https:')) await clearSourcePreviewOriginStorage(request.site)
-      else
-        await session.clearStorageData({
-          origin: request.site,
-          storages: ['filesystem', 'indexdb', 'localstorage', 'serviceworkers', 'cachestorage']
-        })
+      await clearOriginStorage(request.site)
     }
     const cookies = (await getSourcePreviewCookies(domain)).length
     if (request.action === 'cookies' && cookies) throw Error('Cookies remain')
@@ -879,7 +824,7 @@ async function manageData(
           })
           return entries
         } finally {
-          if (!guest.isDestroyed()) guest.debugger.detach()
+          if (!guest.isDestroyed() && guest.debugger.isAttached()) guest.debugger.detach()
         }
       })
       return { tabs, cookies, bytes }
@@ -907,6 +852,8 @@ async function manageData(
   try {
     await view.webContents.loadURL(url)
     if (view.webContents.getURL() !== url) throw Error('Wrong application')
+    if (request.action === 'clear' && inspectGuests().some((w) => w !== view.webContents))
+      return { tabs: [], error: 'busy' }
     if (request.action === 'clear')
       await session.clearStorageData({ storages: ['filesystem', 'serviceworkers', 'cachestorage'] })
     const result = await applicationData(request, (code) =>
@@ -915,7 +862,8 @@ async function manageData(
     return { ...result, tabs }
   } finally {
     probes.delete(session)
-    if (temporary) session.protocol.unhandle(scheme)
+    if (!profileBySession.has(session)) session.protocol.unhandle(scheme)
+    else releaseUnusedProfiles()
     if (!view.webContents.isDestroyed()) view.webContents.close()
   }
 }

@@ -1,29 +1,29 @@
 // @vitest-environment jsdom
 import { renderHook, cleanup, act, waitFor } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
-import { useBrowserVisits } from './use-browser-visits'
-import { checkApplicationLinks } from './browser-links'
+import { useBrowserVisits } from '@/components/browser/use-browser-visits'
+import { checkApplicationLinks } from '@/lib/browser/browser-links'
 import {
   clearBrowserCache,
   maintenanceEvent,
   notifyMaintenance,
   subscribeMaintenance
-} from './browser-maintenance'
+} from '@/lib/browser/browser-maintenance'
 import { vi, beforeEach, expect, it } from 'vitest'
 import { createBrowserTab } from '../../../../../shared/browser-navigation'
-import { browserLocation, onlinePlace, filePlace, openPlace } from './browser-places'
-import { readBrowserSession, saveBrowserSession } from './browser-session'
+import { browserLocation, onlinePlace, filePlace, openPlace } from '@/lib/browser/browser-places'
+import { readBrowserSession, saveBrowserSession } from '@/lib/browser/browser-session'
 import {
   browserSuggestions,
   recordVisit,
   recordApplicationPage,
   useBrowserLibrary,
-  subscribeBrowserLibrary,
+  startBrowserLibrary,
   readBrowserLibrary,
   updateBrowserLibrary,
   rememberClosed,
   removeBrowserPlace
-} from './browser-library'
+} from '@/lib/browser/browser-library'
 
 const url = 'https://research.example/paper'
 it('validates the encoded address before sending a navigation command', () => {
@@ -49,7 +49,16 @@ const tab = (
     browser
   }
 }
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  localStorage.clear()
+  window.dispatchEvent(new StorageEvent('storage', { key: null }))
+  const stop = startBrowserLibrary()
+  return () => {
+    stop()
+    cleanup()
+    vi.unstubAllGlobals()
+  }
+})
 it('preserves an older active tab within the restart limit', () => {
   const items = Array.from({ length: 31 }, (_, i) => ({
     ...tab('GET', url + '/' + i),
@@ -161,14 +170,14 @@ it('syncs the download mode once across tabs and ignores unrelated storage write
       }
     }
   } as unknown as Window['api']
-  const subscriptions = [1, 2, 3].map(() => subscribeBrowserLibrary(() => {}))
+  const stop = startBrowserLibrary()
   try {
     window.dispatchEvent(new StorageEvent('storage', { key: 'other' }))
     updateBrowserLibrary((s) => ({ ...s, history: [] }))
     updateBrowserLibrary((s) => ({ ...s, download: 'save' }))
     expect(calls).toEqual(['ask', 'save'])
   } finally {
-    subscriptions.forEach((stop) => stop())
+    stop()
     window.api = previous
   }
 })

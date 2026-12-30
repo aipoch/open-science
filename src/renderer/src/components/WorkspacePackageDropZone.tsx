@@ -44,6 +44,13 @@ export function WorkspacePackageDropZone({
   const [hover, setHover] = useState<Feedback>()
   const hovering = !!hover
   const visible = hovering || !!feedback
+  useEffect(() => {
+    if (!hovering) return
+    document.body.style.setProperty('--browser-pointer-events', 'none')
+    return () => {
+      document.body.style.removeProperty('--browser-pointer-events')
+    }
+  }, [hovering])
   const fade = useRef<Animation | null>(null)
   const labels: Record<Feedback, string> = {
     package: t('Drop to import the Session package'),

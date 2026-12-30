@@ -3,15 +3,17 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent } from '@testing-library/react'
-import { Button } from '@/components/ui/button'
+import { Trash2 } from 'lucide-react'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { ConfirmPopover } from './BrowserPanel'
+import { SettingsIconAction } from './SettingsLayout'
+import { ConfirmPopover } from './BrowserPanelControls'
 
 describe('BrowserPanel confirmation popovers', () => {
   let container: HTMLDivElement
   let root: Root
 
   beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     container = document.createElement('div')
     document.body.appendChild(container)
     root = createRoot(container)
@@ -20,6 +22,7 @@ describe('BrowserPanel confirmation popovers', () => {
   afterEach(() => {
     act(() => root.unmount())
     container.remove()
+    vi.unstubAllGlobals()
   })
 
   const renderPopover = async (
@@ -45,7 +48,7 @@ describe('BrowserPanel confirmation popovers', () => {
             }
             onConfirm={onConfirm}
           >
-            <Button aria-label={title}>Delete</Button>
+            <SettingsIconAction icon={Trash2} label={title} tooltip={false} disabled={disabled} />
           </ConfirmPopover>
         </TooltipProvider>
       )
@@ -61,6 +64,10 @@ describe('BrowserPanel confirmation popovers', () => {
 
       const popover = document.querySelector('[role="dialog"]') as HTMLElement
       expect(popover).not.toBeNull()
+      const trigger = container.querySelector('button')!
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+      expect(trigger.getAttribute('aria-controls')).toBe(popover.id)
+      expect(trigger.dataset.state).toBe('open')
       expect(popover.textContent).toContain('First page')
       expect(popover.textContent).toContain('Second page')
 

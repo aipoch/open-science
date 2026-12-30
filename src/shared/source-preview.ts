@@ -48,40 +48,35 @@ export type SourceLinkMetadata = { title?: string; description?: string; imageUr
 
 export const BROWSER_DATA_CHANNEL = 'source-preview:data'
 export const BROWSER_EVENT_CHANNEL = 'source-preview:browser'
-export type FrameImageMessage =
-  | {
-      type: 'package-asset-request'
-      id: string
-      requestId: number
-      path: string
-    }
-  | {
-      type: 'package-image-request' | 'package-image-release'
-      id: string
-      requestId: number
-    }
+type HostedEvent = import('./browser-event').BrowserEvent
+export type FrameImageMessage = Extract<
+  HostedEvent,
+  { type: 'package-asset-request' | 'package-image-request' | 'package-image-release' }
+>
+export type ApplicationEvent =
+  | FrameImageMessage
+  | Extract<
+      HostedEvent,
+      {
+        type: 'directory-failed' | 'file-drag' | 'branch' | 'chapter' | 'attachment' | 'film-ready'
+      }
+    >
 export type BrowserGuestEvent = { guestId: number } & (
+  | ApplicationEvent
+  | Extract<
+      HostedEvent,
+      {
+        type:
+          'missing-resource' | 'open-web' | 'page-menu' | 'link-menu' | 'new-tab' | 'child-closed'
+      }
+    >
   | {
       type: 'history'
       index: number
-      entries: { url: string; title: string; method?: 'GET' | 'POST' | 'unknown' }[]
+      entries: Omit<Extract<HostedEvent, { type: 'history' }>['entries'][number], 'id'>[]
     }
-  | FrameImageMessage
   | { type: 'exit-fullscreen' }
-  | { type: 'missing-resource'; path: string }
-  | { type: 'film-ready'; duration?: number }
-  | { type: 'directory-failed' }
-  | { type: 'file-drag' }
-  | { type: 'branch' }
-  | { type: 'chapter'; path: string; background: boolean }
-  | { type: 'attachment'; destination: string }
-  | { type: 'open-web'; url: string }
-  | { type: 'page-menu'; x: number; y: number }
-  | { type: 'link-menu'; url: string; x: number; y: number }
-  | { type: 'new-tab'; url: string; background: boolean; child?: string }
-  | { type: 'child-closed' }
-  | { type: 'download-failed' }
-  | { type: 'download-ended' }
+  | { type: 'download-failed' | 'download-ended' }
   | { type: 'traverse'; offset: -1 | 1 }
 )
 // Chromium repeats the origin below the profile in its IndexedDB filenames.

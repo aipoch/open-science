@@ -991,6 +991,7 @@ async function startDesktop(): Promise<void> {
   ])
   const installRelay = (): void => {
     relay?.uninstall()
+    releaseBrowserApplication()
     const attached = client!
     relay = installDesktopRuntimeElectronAdapter(
       {
@@ -1023,9 +1024,8 @@ async function startDesktop(): Promise<void> {
               return value
             })
           if (channel === 'preview-resources:release')
-            return result.then((value) => {
+            return result.finally(() => {
               releaseBrowserApplication(clientId, (input[0] as { resourceId: string }).resourceId)
-              return value
             })
           return result
         },

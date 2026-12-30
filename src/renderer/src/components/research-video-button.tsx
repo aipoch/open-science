@@ -1,4 +1,4 @@
-import { BrowserSurface } from '@/pages/workspace/previews/BrowserSurface'
+import { BrowserSurface } from '@/components/browser/BrowserSurface'
 import type { ManagedPreviewResource } from '../../../shared/preview-resources'
 import {
   FILM_LANGUAGE_ERROR,

@@ -1,8 +1,5 @@
-import type { BrowserItem } from '../../pages/workspace/previews/browser-places'
-import {
-  saveBrowserSession,
-  readBrowserSession
-} from '../../pages/workspace/previews/browser-session'
+import type { BrowserItem } from '@/lib/browser/browser-places'
+import { saveBrowserSession, readBrowserSession } from '@/lib/browser/browser-session'
 import {
   addMissingPreviewTabs,
   panes,

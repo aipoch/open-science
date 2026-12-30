@@ -12,8 +12,8 @@ import {
   SOURCE_PREVIEW_PARTITION,
   type BrowserGuestEvent,
   type SourcePreviewLoadState
-} from '../../../../../shared/source-preview'
-import { PreviewActionMenuAdapterContext } from '../preview-actions/preview-action-adapter-context'
+} from '../../../../shared/source-preview'
+import { PreviewActionMenuAdapterContext } from '@/pages/workspace/preview-actions/preview-action-adapter-context'
 
 // A connected custom element can still be waiting for Electron's asynchronous guest attachment.
 const getGuestId = (guest: WebviewTag): number | undefined => {
@@ -44,7 +44,7 @@ export const DesktopBrowser = ({
   onState: (state: SourcePreviewLoadState) => void
 }): React.JSX.Element => {
   const handlers = useRef({ onState, onBrowserEvent })
-  useEffect(() => {
+  useLayoutEffect(() => {
     handlers.current = { onState, onBrowserEvent }
   }, [onState, onBrowserEvent])
   const hostRef = useRef<HTMLDivElement>(null)
@@ -54,6 +54,13 @@ export const DesktopBrowser = ({
   const adapter = useContext(PreviewActionMenuAdapterContext)
   useLayoutEffect(() => {
     const host = hostRef.current!
+    const previous = webviewRef.current
+    if (
+      previous?.parentElement === host &&
+      (previous.getAttribute('data-source-url') !== sourceUrl ||
+        previous.getAttribute('partition') !== partition)
+    )
+      previous.remove()
     const guest =
       webviewRef.current?.parentElement === host
         ? webviewRef.current
@@ -186,7 +193,7 @@ export const DesktopBrowser = ({
   }, [concealed, webviewRef])
   useEffect(() => {
     webviewRef.current?.setAttribute('title', title)
-  }, [title, webviewRef])
+  }, [title, webviewRef, sourceUrl, partition])
   useEffect(
     () =>
       window.api.sourcePreview?.onContextMenu((request) => {
@@ -219,7 +226,7 @@ export const DesktopBrowser = ({
           id={anchor}
           ref={hostRef}
           hidden={concealed}
-          className="fixed z-[1] overflow-hidden [body:has([data-file-drag=true])_&]:pointer-events-none"
+          className="fixed z-1 overflow-hidden pointer-events-(--browser-pointer-events)"
           style={{
             positionAnchor: anchor,
             top: 'anchor(top)',

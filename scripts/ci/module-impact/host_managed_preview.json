@@ -1,7 +1,9 @@
 {
   "ownerPaths": [
+    "src/main/browser-generated-files.ts",
     "src/main/browser-data.ts",
     "src/main/browser-data.test.ts",
+    "src/main/browser-resources.test.ts",
     "src/main/browser-resources.ts",
     "src/main/image-preview-resize.ts",
     "src/main/image-preview-resize.test.ts",
@@ -31,6 +33,7 @@
   "testFiles": {
     "owner": [
       "src/main/browser-data.test.ts",
+      "src/main/browser-resources.test.ts",
       "src/main/image-preview-resize.test.ts",
       "src/main/managed-file-preview.test.ts",
       "src/main/managed-preview-ipc.test.ts",

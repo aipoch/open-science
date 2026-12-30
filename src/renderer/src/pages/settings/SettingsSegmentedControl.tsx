@@ -12,6 +12,7 @@ type SettingsSegmentedControlProps<Value extends string> = {
   value: Value
   options: readonly SettingsSegmentedControlOption<Value>[]
   onValueChange: (value: Value) => void
+  disabled?: boolean
   ariaLabel: string
   semantics?: 'radio' | 'tab'
   columnWidth?: string
@@ -24,6 +25,7 @@ const SettingsSegmentedControl = <Value extends string>({
   options,
   onValueChange,
   ariaLabel,
+  disabled,
   semantics = 'radio',
   columnWidth = '4rem',
   className,
@@ -47,7 +49,9 @@ const SettingsSegmentedControl = <Value extends string>({
         interactive && 'transition-transform duration-150 motion-reduce:transition-none'
       )}
       style={{
-        width: columnWidth,
+        width: columnWidth.endsWith('%')
+          ? 'calc((100% - 0.25rem) / ' + options.length + ')'
+          : columnWidth,
         transform: `translateX(${selectedIndex * 100}%)`
       }}
     />
@@ -78,7 +82,7 @@ const SettingsSegmentedControl = <Value extends string>({
         value={value}
         onValueChange={selectValue}
         orientation="horizontal"
-        className="w-fit"
+        className={columnWidth.endsWith('%') ? 'w-full' : 'w-fit'}
       >
         <Tabs.List
           aria-label={ariaLabel}
@@ -88,6 +92,7 @@ const SettingsSegmentedControl = <Value extends string>({
           {indicator}
           {options.map((option, index) => (
             <Tabs.Trigger
+              disabled={disabled}
               key={option.value}
               value={option.value}
               className={segmentClasses(index === selectedIndex)}

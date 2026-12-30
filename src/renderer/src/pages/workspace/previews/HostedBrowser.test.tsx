@@ -2,7 +2,7 @@
 import { createRef } from 'react'
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react'
 import { it, expect, vi, afterEach } from 'vitest'
-import { HostedBrowser, type HostedControls } from './HostedBrowser'
+import { HostedBrowser, type HostedControls } from '@/components/browser/HostedBrowser'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (s: string) => s }) }))
 const sockets: Socket[] = []
@@ -151,4 +151,29 @@ it('shows a dismissible warning when a hosted application resource exceeds the l
   expect(screen.getByRole('alert').textContent).toContain('File too large to preview')
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('explicitly closes the host tab on maintenance unmount before dropping the socket', () => {
+  const { socket } = mount()
+  cleanup()
+  expect(socket.messages.at(-1)).toEqual({ type: 'close' })
+  expect(socket.readyState).toBe(3)
+})
+it('closes an in-flight socket without sending a command before it is open', () => {
+  const { socket } = mount()
+  socket.readyState = 0
+  cleanup()
+  expect(socket.messages.map((m) => m.type)).toEqual(['attach'])
+  expect(socket.readyState).toBe(3)
+})
+
+it('keeps oversized pasted input off the transport and reports the limit', () => {
+  const { socket } = mount()
+  const text = 'a'.repeat(1024 * 1024 + 1)
+  fireEvent.input(screen.getByRole('textbox'), {
+    target: { value: text },
+    inputType: 'insertFromPaste'
+  })
+  expect(screen.getByText('Paste a shorter selection.')).toBeTruthy()
+  expect(socket.messages.map((message) => message.type)).not.toContain('text')
 })

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert } from '@/components/ui/alert'
 import { Globe2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { SourcePreviewLoadState } from '../../../../../shared/source-preview'
+import type { SourcePreviewLoadState } from '../../../../shared/source-preview'
 const getFailureCode = (
   state: Extract<SourcePreviewLoadState, { phase: 'failed' }>
 ): string | undefined => {
@@ -44,7 +44,7 @@ const getFailureDescription = (
   }
 }
 
-export const SourcePreviewSkeleton = (): React.JSX.Element => {
+const SourcePreviewSkeleton = (): React.JSX.Element => {
   const { t } = useTranslation()
 
   return (

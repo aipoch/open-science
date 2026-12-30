@@ -38,8 +38,7 @@ type AcquireManagedVersionPreviewRequest = ManagedPreviewPresentation & {
 } & ({ source: 'artifact' } | { source: 'upload' })
 
 export type IntroductionInput = {
-  browserAsset?: { mime: string; data: string }
-  browserDocument?: { html: string; assets: { id: string; path: string }[] }
+  browserDocument?: { html: string }
 }
 
 type AcquirePathPreviewRequest = ManagedPreviewPresentation & {

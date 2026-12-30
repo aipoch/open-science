@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PreviewFileItem, PreviewSourceItem } from '@/stores/preview-workbench-contract'
-import { browserAddress } from '../../../../../shared/browser-navigation'
-import { type BrowserPlace, onlinePlace, filePlace } from './browser-places'
-import { recordApplicationPage, recordVisit } from './browser-library'
+import { browserAddress } from '../../../../shared/browser-navigation'
+import { type BrowserPlace, onlinePlace, filePlace } from '@/lib/browser/browser-places'
+import { recordApplicationPage, recordVisit } from '@/lib/browser/browser-library'
 import type { Context, Engine } from './use-browser-branches'
 
 export function useBrowserVisits({
@@ -28,7 +28,7 @@ export function useBrowserVisits({
   const [failedEntry, setFailedEntry] = useState<typeof entry>()
   const chapterPath =
     active === 'file' && applicationId && !file && entry?.url.startsWith(origin + '/')
-      ? new URL(entry.url).pathname.slice(1)
+      ? URL.parse(entry.url)?.pathname.slice(1)
       : undefined
   const place = useMemo(() => {
     if (online) {

@@ -1,6 +1,6 @@
 import type { BrowserContext, Cookie } from 'playwright-core'
 import { createHash } from 'node:crypto'
-import { access, constants, realpath, stat } from 'node:fs/promises'
+import { access, constants, realpath, stat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -54,7 +54,7 @@ function* browserCandidates(): Generator<BrowserCandidate> {
 
 async function launch(root: string, principal: string): Promise<BrowserContext> {
   let lastFailure: { candidate: string; error: unknown } | undefined
-  let detected = false
+  const attempted = new Set<string>()
   for (const { name, channel, path } of browserCandidates()) {
     if (!path || !isAbsolute(path)) continue
     let executablePath: string
@@ -69,7 +69,8 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // browser that was found but could not start.
       continue
     }
-    detected = true
+    if (attempted.has(executablePath)) continue
+    attempted.add(executablePath)
     let profile: BrowserContext | undefined
     try {
       const { chromium } = await import('playwright-core')
@@ -88,7 +89,7 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       // Edge clears session cookies when its last page closes. Keep one blank
       // page until idle shutdown captures the cookies and closes the profile.
       const startup = profile.pages()
-      const isEdge = channel === 'msedge' || /(?:msedge|microsoft-edge)/i.test(executablePath)
+      const isEdge = channel === 'msedge' || /(?:msedge|microsoft[- ]edge)/i.test(executablePath)
       const keepAlive =
         isEdge && !principal.startsWith('application:')
           ? (startup.find((page) => page.url() === 'about:blank') ?? (await profile.newPage()))
@@ -122,7 +123,7 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
       candidate: lastFailure.candidate,
       ...diagnosticErrorFields(lastFailure.error)
     })
-  } else if (!detected) log.warn('No supported browser installation was detected')
+  } else log.warn('No supported browser installation was detected')
   throw new Error('Browser unavailable')
 }
 
@@ -142,8 +143,10 @@ export class HostedProfiles {
     let profile = this.profiles.get(principal)
     if (!profile) {
       profile = Promise.resolve(this.closing.get(principal)).then(async () => {
+        const current = (): boolean => !this.closed && this.profiles.get(principal) === profile
+        if (!current()) throw Error('Browser closed')
         const ctx = await launch(this.root, principal)
-        if (this.closed) {
+        if (!current()) {
           await ctx.close()
           throw Error('Browser closed')
         }
@@ -157,7 +160,7 @@ export class HostedProfiles {
               throw error
             }
           }
-          if (this.closed) {
+          if (!current()) {
             await ctx.close()
             throw Error('Browser closed')
           }
@@ -174,9 +177,40 @@ export class HostedProfiles {
   }
 
   revoke(principalId?: string): void {
-    for (const principal of this.sessionCookies.keys())
-      if (principal !== 'local' && (!principalId || principal === 'remote:' + principalId))
-        this.sessionCookies.delete(principal)
+    const keys = new Set([
+      ...this.sessionCookies.keys(),
+      ...this.idle.keys(),
+      ...this.closing.keys(),
+      ...this.profiles.keys()
+    ])
+    if (principalId) {
+      keys.add('remote:' + principalId)
+      keys.add('application:remote:' + principalId)
+    }
+    for (const principal of keys) {
+      const owner = principal.replace(/^application:/, '')
+      if (!owner.startsWith('remote:') || (principalId && owner !== 'remote:' + principalId))
+        continue
+      clearTimeout(this.idle.get(principal))
+      this.idle.delete(principal)
+      this.sessionCookies.delete(principal)
+      const profile = this.profiles.get(principal)
+      this.profiles.delete(principal)
+      const closing = Promise.allSettled([
+        this.closing.get(principal),
+        profile?.then((ctx) => ctx.close())
+      ])
+        .then(() =>
+          rm(profilePath(this.root, principal), { recursive: true, force: true, maxRetries: 3 })
+        )
+        .catch((error) =>
+          log.warn('Could not remove revoked browser profile', diagnosticErrorFields(error))
+        )
+        .finally(() => {
+          if (this.closing.get(principal) === closing) this.closing.delete(principal)
+        })
+      this.closing.set(principal, closing)
+    }
   }
   scheduleClose(principal: string): void {
     clearTimeout(this.idle.get(principal))
@@ -200,13 +234,16 @@ export class HostedProfiles {
             }
           })
           .catch(() => {})
-          .finally(() => this.closing.delete(principal))
+          .finally(() => {
+            if (this.closing.get(principal) === closing) this.closing.delete(principal)
+          })
         this.closing.set(principal, closing)
       }, 1000)
     )
   }
   async close(): Promise<void> {
     this.closed = true
+    this.revoke()
     this.sessionCookies.clear()
     for (const timer of this.idle.values()) clearTimeout(timer)
     await Promise.allSettled(this.closing.values())

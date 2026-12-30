@@ -12,7 +12,7 @@ import { createKeyedRequestReader } from './project-file-preview-queue'
 import type { MessageArtifact } from './preview-file-item'
 import { getPreviewThumbnailReadEncoding } from './preview-support'
 import { isUnavailableFileError } from './previews/preview-errors'
-import { createPreviewRequestScope, getPreviewFileReader } from './previews/preview-file-reader'
+import { createPreviewRequestScope, getPreviewFileReader } from '@/lib/preview-file-reader'
 
 type ProjectFilePreviewTarget = {
   id: string

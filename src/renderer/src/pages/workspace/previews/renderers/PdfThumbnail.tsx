@@ -10,7 +10,7 @@ import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 
 import { createManagedPdfLoadingTask } from '../managed-pdf-document'
 import { isUnavailableFileError } from '../preview-errors'
-import { createManagedPreviewRequest } from '../preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import { useNearViewport } from '../useNearViewport'
 
 const THUMBNAIL_WIDTH = 220

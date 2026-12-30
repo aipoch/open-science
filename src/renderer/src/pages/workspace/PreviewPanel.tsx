@@ -63,7 +63,7 @@ import {
   type PreviewTabActionDeps
 } from './preview-tab-actions'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { BrowserPaneContext } from './previews/browser-file-context'
+import { BrowserPaneContext } from '@/components/browser/browser-file-context'
 import { SourceWebPreview } from './previews/SourceWebPreview'
 import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
@@ -377,7 +377,7 @@ const PreviewTab = ({
     current?.document.kind === 'web'
       ? current.title &&
         current.title !== current.document.url &&
-        !current.title.startsWith(new URL(current.document.url).host + '/')
+        !current.title.startsWith((URL.parse(current.document.url)?.host ?? '') + '/')
         ? current.title
         : tab.type === 'source' && tab.url
           ? tab.title
@@ -777,7 +777,8 @@ const ExpandablePreviewPanel = ({
         <div
           aria-hidden="true"
           data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          className={`${dialogOverlayClassName} cursor-default`}
+          style={{ zIndex: parentLayer + 19 }}
           onClick={onRestore}
         />
       ) : null}
@@ -791,11 +792,12 @@ const ExpandablePreviewPanel = ({
         id={expanded ? undefined : getPreviewPanelId(item.id)}
         aria-labelledby={expanded ? undefined : getPreviewTabId(item.id)}
         tabIndex={-1}
+        style={expanded ? { zIndex: parentLayer + 20 } : undefined}
         data-state={expanded ? 'open' : undefined}
         className={
           expanded
             ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+                'box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
             : previewCardClassName
         }
@@ -868,8 +870,6 @@ const PreviewFilePanel = ({
             imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
             onPdfPageCountChange={reportPdfPageCount}
             // Floating controls inherit the expanded surface layer through portals.
-            tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-            actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
             onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
             onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
             // The floating surface covers the conversation panel, so a View in context navigation
@@ -929,7 +929,8 @@ const PreviewToolPanel = ({
         <div
           aria-hidden="true"
           data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          className={`${dialogOverlayClassName} cursor-default`}
+          style={{ zIndex: parentLayer + 19 }}
           onClick={closeExpanded}
         />
       ) : null}
@@ -943,11 +944,12 @@ const PreviewToolPanel = ({
         aria-labelledby={isExpanded ? undefined : getPreviewTabId(item.id)}
         tabIndex={-1}
         hidden={!isActive && !isExpanded}
+        style={isExpanded ? { zIndex: parentLayer + 20 } : undefined}
         data-state={isExpanded ? 'open' : undefined}
         className={
           isExpanded
             ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+                'box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
             : item.toolKind === 'package-guide'
               ? previewCardClassName

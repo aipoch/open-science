@@ -4,7 +4,6 @@ import {
   encodedApplicationPath,
   type ApplicationFiles
 } from './browser-resources'
-import { htmlDraftFrameDocument } from './managed-preview-policy'
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import { open, stat, realpath } from 'node:fs/promises'
@@ -130,7 +129,6 @@ type ManagedPreviewResourceSnapshot = {
   mtimeNs: bigint
 }
 
-type IntroductionAsset = { data: Buffer; mime: string }
 type AcquireManagedPreviewOptions = {
   // Supplied exclusively by the validated Film command, never by the renderer.
   publishedFilm?: true
@@ -143,10 +141,7 @@ type ResourceEntry = ManagedPreviewResource & {
   localFile?: LocalPreviewFile
   ownerId: number
   filePath?: string
-  draftFrame?: true
   browserData?: Buffer
-  browserMembers?: Map<string, IntroductionAsset>
-  browserAssetScope?: string
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
@@ -294,93 +289,31 @@ class ManagedPreviewResources {
         }
       }
       const id = this.createId()
-      if (request.browserAsset || request.browserDocument) {
-        const scope = JSON.stringify([
-          request.source,
-          request.projectId,
-          request.sessionId,
-          request.path
-        ])
-        const { browserAsset, browserDocument } = request
-        const members = new Map<string, IntroductionAsset>()
-        let data: Buffer
-        let files: ApplicationFiles | undefined
-        if (browserAsset) {
-          if (
-            browserDocument ||
-            typeof browserAsset.data !== 'string' ||
-            browserAsset.data.length > 12 * 1024 ** 2 ||
-            typeof browserAsset.mime !== 'string' ||
-            !/^image\/(png|jpeg|webp|avif|gif)$/.test(browserAsset.mime)
-          )
-            throw new Error('Invalid introduction image.')
-          data = Buffer.from(browserAsset.data, 'base64')
-          if (!data.length || data.length > 8 * 1024 ** 2)
-            throw new Error('Invalid introduction image size.')
-        } else {
-          if (
-            !browserDocument ||
-            typeof browserDocument.html !== 'string' ||
-            Buffer.byteLength(browserDocument.html) >
-              PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 2 * 1024 ** 2 ||
-            !Array.isArray(browserDocument.assets) ||
-            browserDocument.assets.length > 32
-          )
-            throw new Error('Invalid introduction document.')
-          data = Buffer.from(browserDocument.html)
-          let total = 0
-          for (const { id, path } of browserDocument.assets) {
-            const asset = this.resources.get(id)
-            if (
-              !asset?.browserData ||
-              asset.ownerId !== ownerId ||
-              asset.browserAssetScope !== scope ||
-              typeof path !== 'string' ||
-              !/^[a-zA-Z0-9_-]{1,128}\.(png|jpg|jpeg|webp|gif|avif)$/.test(path) ||
-              members.has(path)
-            )
-              throw new Error('Invalid introduction image reference.')
-            total += asset.size
-            if (total > 64 * 1024 ** 2) throw new Error('Introduction images too large.')
-            members.set(path, { data: asset.browserData, mime: asset.mimeType })
-          }
-          files = await applicationFiles(request, 'introduction.html', undefined, this.options)
-        }
-        const resource: ManagedPreviewResource = {
-          id,
-          url: `${PREVIEW_SCHEME}://${id}/${files?.application.path ?? 'image'}`,
-          ...(files && { application: { ...files.application, introduction: true } }),
-          size: data.byteLength,
-          version: 1,
-          mimeType: browserAsset?.mime ?? 'text/html; charset=utf-8'
-        }
-        this.resources.set(id, {
-          ...resource,
-          ownerId,
-          sandboxedAttachment: true,
-          localOnly: draft,
-          files,
-          browserData: data,
-          browserMembers: members,
-          browserAssetScope: browserAsset ? scope : undefined
-        })
-        return resource
-      }
-      const resource = {
+      const { browserDocument } = request
+      if (
+        !browserDocument ||
+        typeof browserDocument.html !== 'string' ||
+        Buffer.byteLength(browserDocument.html) >
+          PACKAGE_INTRODUCTION_HTML_MAX_BYTES + 2 * 1024 ** 2
+      )
+        throw new Error('Invalid introduction document.')
+      const data = Buffer.from(browserDocument.html)
+      const files = await applicationFiles(request, 'introduction.html', undefined, this.options)
+      const resource: ManagedPreviewResource = {
         id,
-        application: (await applicationFiles(request, 'draft.html', undefined, this.options))
-          .application,
-        url: `${PREVIEW_SCHEME}://${id}/draft.html`,
-        size: htmlDraftFrameDocument.byteLength,
-        mimeType: 'text/html; charset=utf-8',
-        version: 1
+        url: PREVIEW_SCHEME + '://' + id + '/' + files.application.path,
+        application: { ...files.application, introduction: true },
+        size: data.byteLength,
+        version: 1,
+        mimeType: 'text/html; charset=utf-8'
       }
       this.resources.set(id, {
         ...resource,
         ownerId,
         sandboxedAttachment: true,
         localOnly: draft,
-        draftFrame: true
+        files,
+        browserData: data
       })
       return resource
     }
@@ -759,11 +692,9 @@ class ManagedPreviewResources {
       throw new Error('Managed preview resource is not available.')
     }
 
-    let member: IntroductionAsset | undefined
     if (resource.files && pathname !== undefined) {
       const path = applicationPath(pathname, resource.files.portable)
-      member = resource.browserMembers?.get(path)
-      if (!member && path !== resource.files.application.path) {
+      if (path !== resource.files.application.path) {
         if (!resource.files.open) throw new Error('No such member.')
         const result = await resource.files.open(path)
         if (this.resources.get(resourceId) !== resource) {
@@ -774,23 +705,19 @@ class ManagedPreviewResources {
       }
     }
     const previewScope = {
-      application: resource.files?.application,
+      application: resource.application ?? resource.files?.application,
       sandboxedAttachment: resource.sandboxedAttachment,
       introductionDownload: resource.introductionDownload,
       signal: resource.trustedLease?.signal
     }
 
-    const memory =
-      member?.data ??
-      resource.browserData ??
-      (resource.draftFrame ? htmlDraftFrameDocument : resource.imagePreview?.data)
+    const memory = resource.browserData ?? resource.imagePreview?.data
     if (memory) {
       let data: Buffer | undefined = memory
       const size = data.byteLength
       const releaseRead = this.retainResourceRead(resource)
       return {
         ...previewScope,
-        draftFrame: resource.draftFrame,
         fileHandle: {
           read: async (buffer, offset, length, position) => {
             previewScope.signal?.throwIfAborted()
@@ -804,7 +731,7 @@ class ManagedPreviewResources {
             await releaseRead()
           }
         },
-        mimeType: member?.mime ?? resource.mimeType,
+        mimeType: resource.mimeType,
         size,
         verifyUnchanged: async () => previewScope.signal?.throwIfAborted()
       }

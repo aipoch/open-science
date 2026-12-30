@@ -1,9 +1,10 @@
+import { isHostedBrowserClient } from './browser-library'
 import {
   cacheBatchSize,
   dataResult,
   type BrowserDataRequest,
   type BrowserDataResult
-} from '../../../../../shared/browser-data'
+} from '../../../../shared/browser-data'
 
 export async function browserData(input: BrowserDataRequest): Promise<BrowserDataResult> {
   const client = document.documentElement.dataset.browserClient
@@ -16,24 +17,33 @@ export async function browserData(input: BrowserDataRequest): Promise<BrowserDat
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     url.searchParams.set('client', client)
     const socket = new WebSocket(url)
-    const timer = setTimeout(() => {
-      reject(Error())
+    let settled = false
+    const finish = (error?: unknown, result?: BrowserDataResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null
       socket.close()
-    }, 60000)
-    socket.onopen = () => socket.send(JSON.stringify(input))
-    socket.onmessage = ({ data }) => {
+      if (result) resolve(result)
+      else reject(error)
+    }
+    const timer = setTimeout(() => finish(Error('Browser maintenance timed out')), 60000)
+    socket.onopen = () => {
       try {
-        resolve(dataResult.parse(JSON.parse(data)))
-      } catch {
-        reject(Error())
-      } finally {
-        socket.close()
+        socket.send(JSON.stringify(input))
+      } catch (error) {
+        finish(error)
       }
     }
-    socket.onclose = () => {
-      clearTimeout(timer)
-      reject(Error())
+    socket.onmessage = ({ data }) => {
+      try {
+        finish(undefined, dataResult.parse(JSON.parse(data)))
+      } catch (error) {
+        finish(error)
+      }
     }
+    socket.onerror = () => finish(Error('Browser maintenance connection failed'))
+    socket.onclose = () => finish(Error('Browser maintenance closed without a result'))
   })
 }
 export const maintenanceEvent = 'open-science-browser-maintenance'
@@ -52,7 +62,9 @@ export function notifyMaintenance(target: string): void {
 export function subscribeMaintenance(handler: (target: string) => void): () => void {
   if (!channel && typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(maintenanceEvent)
-    channel.onmessage = (e) => deliver(e.data)
+    channel.onmessage = (e) => {
+      if (typeof e.data === 'string') deliver(e.data)
+    }
   }
   listeners.add(handler)
   return () => {
@@ -67,7 +79,7 @@ export function subscribeMaintenance(handler: (target: string) => void): () => v
 export async function clearBrowserCache(ids: string[]): Promise<void> {
   // Hosted Chromium clears its two profiles directly. Desktop also has a
   // persistent partition for each application, even when no tabs are open.
-  const apps = document.documentElement.dataset.browserClient ? [] : ids
+  const apps = isHostedBrowserClient() ? [] : ids
   let start = 0
   do {
     const result = await browserData({
@@ -75,7 +87,7 @@ export async function clearBrowserCache(ids: string[]): Promise<void> {
       action: 'cache',
       apps: apps.slice(start, start + cacheBatchSize)
     })
-    if (result.error) throw Error()
+    if (result.error) throw Error('Browser cache cleanup failed')
     start += cacheBatchSize
   } while (start < apps.length)
 }

@@ -1,6 +1,7 @@
-import { findLimit } from '../../../../../shared/browser-command'
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
+import { findLimit } from '../../../../shared/browser-command'
 import { ActionMenuItems, useActionMenuTarget } from '@/components/action-menu'
-import type { PreviewCapabilityId } from '../preview-actions/preview-action-model'
+import type { PreviewCapabilityId } from '@/pages/workspace/preview-actions/preview-action-model'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -24,8 +25,12 @@ import {
   DropdownMenuItem
 } from '@/components/ui/dropdown-menu'
 import { Alert } from '@/components/ui/alert'
-import { browserLocation, type BrowserPlace } from './browser-places'
-import { browserSuggestions, useBrowserLibrary, updateBrowserLibrary } from './browser-library'
+import { browserLocation, type BrowserPlace } from '@/lib/browser/browser-places'
+import {
+  browserSuggestions,
+  useBrowserLibrary,
+  updateBrowserLibrary
+} from '@/lib/browser/browser-library'
 
 export type BrowserStep = { label: string; engine: 'web' | 'file'; index: number }
 type Step = BrowserStep
@@ -63,43 +68,49 @@ export function BrowserFind({
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
-    <div
-      data-preview-escape-boundary
-      className={
-        overlay
-          ? 'absolute right-2 top-2 flex items-center gap-1 rounded-lg bg-popover p-1 shadow-menu'
-          : 'flex items-center gap-1 border-b px-2 py-1'
-      }
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        if (event.key === 'Escape') {
-          event.stopPropagation()
-          onClose()
+    <TooltipProvider>
+      <div
+        data-preview-escape-boundary
+        className={
+          overlay
+            ? 'pointer-events-auto flex w-full max-w-64 items-center gap-1 rounded-lg bg-popover p-1 shadow-menu'
+            : 'flex items-center gap-1 border-b px-2 py-1'
         }
-      }}
-    >
-      <Input
-        autoFocus
-        aria-label={t('Find')}
-        maxLength={findLimit}
-        aria-invalid={missing}
-        onChange={onChange}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-          const text = event.currentTarget.value.slice(0, findLimit)
-          if (text.trim()) onFind(text, event.shiftKey)
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            onClose()
+          }
         }}
-      />
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        aria-label={t('Close')}
-        title={t('Close')}
-        onClick={onClose}
       >
-        <X />
-      </Button>
-    </div>
+        <Input
+          autoFocus
+          aria-label={t('Find')}
+          maxLength={findLimit}
+          aria-invalid={missing}
+          onChange={onChange}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+            const text = event.currentTarget.value.slice(0, findLimit)
+            if (text.trim()) onFind(text, event.shiftKey)
+          }}
+        />
+        <Tooltip>
+          <TooltipTrigger
+            asChild
+            onFocus={(e) => {
+              if (!e.target.matches(':focus-visible')) e.preventDefault()
+            }}
+          >
+            <Button size="icon-xs" variant="ghost" aria-label={t('Close')} onClick={onClose}>
+              <X />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t('Close')}</TooltipContent>
+        </Tooltip>
+      </div>
+    </TooltipProvider>
   )
 }
 
@@ -151,52 +162,61 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
     ))
   const direction = (steps: Step[], label: string, arrow: ReactNode): React.JSX.Element => (
     <DropdownMenu open={list === label} onOpenChange={(open) => setList(open ? label : undefined)}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          size="icon"
-          variant="ghost"
-          className={icon}
-          disabled={!steps.length}
-          aria-label={label}
-          title={label}
-          onPointerDown={(e) => {
-            e.preventDefault()
-            held.current = false
-            if (!e.button)
-              hold.current = window.setTimeout(() => {
-                held.current = true
-                setList(label)
-              }, 500)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              if (steps[0]) props.travel(steps[0])
-            }
-          }}
-          onPointerUp={() => window.clearTimeout(hold.current)}
-          onPointerLeave={() => window.clearTimeout(hold.current)}
-          onPointerCancel={() => window.clearTimeout(hold.current)}
-          onContextMenu={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            setList(label)
-          }}
-          onClick={() => {
-            if (!held.current && steps[0]) props.travel(steps[0])
-            held.current = false
+      <Tooltip>
+        <TooltipTrigger
+          asChild
+          onFocus={(e) => {
+            if (!e.target.matches(':focus-visible')) e.preventDefault()
           }}
         >
-          {arrow}
-        </Button>
-      </DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild>
+            <Button
+              size="icon"
+              variant="ghost"
+              className={icon}
+              disabled={!steps.length}
+              aria-label={label}
+              onPointerDown={(e) => {
+                e.preventDefault()
+                held.current = false
+                if (!e.button)
+                  hold.current = window.setTimeout(() => {
+                    held.current = true
+                    setList(label)
+                  }, 500)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  if (steps[0]) props.travel(steps[0])
+                }
+              }}
+              onPointerUp={() => window.clearTimeout(hold.current)}
+              onPointerLeave={() => window.clearTimeout(hold.current)}
+              onPointerCancel={() => window.clearTimeout(hold.current)}
+              onContextMenu={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                setList(label)
+              }}
+              onClick={() => {
+                if (!held.current && steps[0]) props.travel(steps[0])
+                held.current = false
+              }}
+            >
+              {arrow}
+            </Button>
+          </DropdownMenuTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
       <DropdownMenuContent align="start" data-preview-escape-boundary className="max-h-64 max-w-sm">
         {historyItems(steps)}
       </DropdownMenuContent>
     </DropdownMenu>
   )
   return (
-    <>
+    <TooltipProvider>
       <div
         role="group"
         aria-label={t('Navigation')}
@@ -205,17 +225,26 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
       >
         {direction(props.back, t('Back'), <ArrowLeft />)}
         {direction(props.forward, t('Forward'), <ArrowRight />)}
-        <Button
-          variant="ghost"
-          size="icon"
-          className={icon}
-          disabled={props.blank}
-          aria-label={props.loading ? t('Stop') : t('Reload')}
-          title={props.loading ? t('Stop') : t('Reload')}
-          onClick={props.refresh}
-        >
-          {props.loading ? <X /> : <RotateCw />}
-        </Button>
+        <Tooltip>
+          <TooltipTrigger
+            asChild
+            onFocus={(e) => {
+              if (!e.target.matches(':focus-visible')) e.preventDefault()
+            }}
+          >
+            <Button
+              variant="ghost"
+              size="icon"
+              className={icon}
+              disabled={props.blank}
+              aria-label={props.loading ? t('Stop') : t('Reload')}
+              onClick={props.refresh}
+            >
+              {props.loading ? <X /> : <RotateCw />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{props.loading ? t('Stop') : t('Reload')}</TooltipContent>
+        </Tooltip>
         <Popover
           open={!!matches.length}
           onOpenChange={(open) => {
@@ -276,28 +305,37 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
                   }
                 }}
               />
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-pressed={Boolean(bookmarked)}
-                disabled={!place}
-                aria-label={t('Bookmark')}
-                title={t('Bookmark')}
-                onClick={() => {
-                  if (
-                    place &&
-                    !updateBrowserLibrary((s) => ({
-                      ...s,
-                      bookmarks: bookmarked
-                        ? s.bookmarks.filter((p) => p.key !== place.key)
-                        : [{ ...place, time: Date.now() }, ...s.bookmarks]
-                    }))
-                  )
-                    setMessage(t('Bookmark could not be saved. Try again.'))
-                }}
-              >
-                <Star className={bookmarked ? 'fill-primary text-primary' : ''} />
-              </Button>
+              <Tooltip>
+                <TooltipTrigger
+                  asChild
+                  onFocus={(e) => {
+                    if (!e.target.matches(':focus-visible')) e.preventDefault()
+                  }}
+                >
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-pressed={Boolean(bookmarked)}
+                    disabled={!place}
+                    aria-label={t('Bookmark')}
+                    onClick={() => {
+                      if (
+                        place &&
+                        !updateBrowserLibrary((s) => ({
+                          ...s,
+                          bookmarks: bookmarked
+                            ? s.bookmarks.filter((p) => p.key !== place.key)
+                            : [{ ...place, time: Date.now() }, ...s.bookmarks]
+                        }))
+                      )
+                        setMessage(t('Bookmark could not be saved. Try again.'))
+                    }}
+                  >
+                    <Star className={bookmarked ? 'fill-primary text-primary' : ''} />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>{t('Bookmark')}</TooltipContent>
+              </Tooltip>
             </div>
           </PopoverAnchor>
           <PopoverPanel
@@ -333,29 +371,47 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           </PopoverPanel>
         </Popover>
         {props.original && (
-          <Button
-            size="icon"
-            variant="ghost"
-            className={icon}
-            aria-label={t('Back to {{panel}}', { panel: props.original })}
-            title={t('Back to original file')}
-            onClick={props.home}
-          >
-            <CornerUpLeft />
-          </Button>
-        )}
-        <DropdownMenu key={props.address}>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className={icon}
-              aria-label={t('More browser actions')}
-              title={t('More browser actions')}
+          <Tooltip>
+            <TooltipTrigger
+              asChild
+              onFocus={(e) => {
+                if (!e.target.matches(':focus-visible')) e.preventDefault()
+              }}
             >
-              <Ellipsis />
-            </Button>
-          </DropdownMenuTrigger>
+              <Button
+                size="icon"
+                variant="ghost"
+                className={icon}
+                aria-label={t('Back to {{panel}}', { panel: props.original })}
+                onClick={props.home}
+              >
+                <CornerUpLeft />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('Back to original file')}</TooltipContent>
+          </Tooltip>
+        )}
+        <DropdownMenu>
+          <Tooltip>
+            <TooltipTrigger
+              asChild
+              onFocus={(e) => {
+                if (!e.target.matches(':focus-visible')) e.preventDefault()
+              }}
+            >
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={icon}
+                  aria-label={t('More browser actions')}
+                >
+                  <Ellipsis />
+                </Button>
+              </DropdownMenuTrigger>
+            </TooltipTrigger>
+            <TooltipContent>{t('More browser actions')}</TooltipContent>
+          </Tooltip>
           <DropdownMenuContent align="end" className="z-modal min-w-48">
             <ActionMenuItems
               entries={actions.entries}
@@ -366,16 +422,27 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           </DropdownMenuContent>
         </DropdownMenu>
         {props.close && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={icon}
-            aria-label={t('Close preview of {{title}}', { title: props.title })}
-            title={t('Close preview of {{title}}', { title: props.title })}
-            onClick={props.close}
-          >
-            <X />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              asChild
+              onFocus={(e) => {
+                if (!e.target.matches(':focus-visible')) e.preventDefault()
+              }}
+            >
+              <Button
+                variant="ghost"
+                size="icon"
+                className={icon}
+                aria-label={t('Close preview of {{title}}', { title: props.title })}
+                onClick={props.close}
+              >
+                <X />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('Close preview of {{title}}', { title: props.title })}
+            </TooltipContent>
+          </Tooltip>
         )}
       </div>
       {props.children}
@@ -391,6 +458,6 @@ export function BrowserNavigation(props: Props): React.JSX.Element {
           }}
         />
       )}
-    </>
+    </TooltipProvider>
   )
 }

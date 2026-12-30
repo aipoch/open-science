@@ -21,7 +21,7 @@ import {
   caseAttachmentPreviewPath,
   type CaseAttachmentApi
 } from '../../../../../shared/case-attachments'
-import { createManagedPreviewRequest } from './preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 
 const caseRequestId = '859298a3-8b29-4686-8c4b-a65140b4985d'
 

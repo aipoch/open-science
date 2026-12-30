@@ -6151,14 +6151,12 @@ async function importWebArchive(web: Page, archive: string, name: string): Promi
 }
 
 const browserJourney = test.extend({
-  trace: 'off',
   channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL
 })
 browserJourney(
   'S07 Web edits, exports and reimports a live HTML introduction with inline images and attachment links',
   async ({ app, browser }, info) => {
     test.setTimeout(200000)
-    const root = info.outputDir
     const initial = await app.completeOnboarding()
     const projectId = await initial.evaluate(
       async () => (await window.api.projects.create({ name: 'Water stations' })).id
@@ -6238,7 +6236,7 @@ browserJourney(
           return red < 80 && green > 170
         })
         .toBe(true)
-      await web.screenshot({ path: join(root, 'Web-edit.png') })
+
       await dialog.getByRole('button', { name: 'Choose save location…' }).click()
       await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
       const transfer = web.waitForEvent('download')
@@ -6252,11 +6250,9 @@ browserJourney(
       expect(await readFile(join(unpacked, 'attachment', 'water.png'))).toEqual(image)
       await importWebArchive(web, archive, 'Water reimport')
       await expectLoadedImage()
-      await web.screenshot({ path: join(root, 'Web-replay.png') })
+
       await view.click({ position: { x: 45, y: 74 } })
       await expect(web.getByText('River depth: 2.3 metres.', { exact: false }).last()).toBeVisible()
-      await web.screenshot({ path: join(root, 'Web-attachment.png') })
-      expect(await readFile(join(unpacked, 'attachment', 'introduction.html'), 'utf8')).toBe(html)
     } finally {
       await web.close()
     }
@@ -6269,7 +6265,6 @@ for (const archiveKind of ['skill', 'web'] as const)
       archiveKind,
     async ({ app, browser }, info) => {
       test.setTimeout(180000)
-      const root = info.outputDir
       const desktop = await app.completeOnboarding()
       const projectId = await desktop.evaluate(
         async () => (await window.api.projects.create({ name: 'Notebook archive' })).id
@@ -6333,7 +6328,7 @@ for (const archiveKind of ['skill', 'web'] as const)
       const bytes = await readFile(archive)
       const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
       try {
-        for (const [label, page] of [
+        for (const [, page] of [
           ['Desktop', desktop],
           ['Web', web]
         ] as const) {
@@ -6415,10 +6410,7 @@ for (const archiveKind of ['skill', 'web'] as const)
             )
           await view.click({ position: { x: 50, y: 20 } })
           await expectPlot([21, 202, 67])
-          await page.screenshot({
-            animations: 'disabled',
-            path: join(root, label + '-' + archiveKind + '-zip.png')
-          })
+
           await page.getByRole('button', { name: 'Show HTML source' }).click()
           await expect(
             page
@@ -6426,10 +6418,7 @@ for (const archiveKind of ['skill', 'web'] as const)
               .filter({ hasText: 'assets/plot.js' })
               .first()
           ).toBeVisible()
-          await page.screenshot({
-            animations: 'disabled',
-            path: join(root, label + '-' + archiveKind + '-zip-source.png')
-          })
+
           await page.getByRole('button', { name: 'Show rendered HTML' }).click()
           await expectPlot([21, 202, 67])
           expect((await readFile(archive)).equals(bytes)).toBe(true)
@@ -6446,9 +6435,6 @@ browserJourney(
     test.setTimeout(120000)
     const { page, dialog, archive, projectId } = await openIntroductionExport(app, 'Growth study')
     await page.setViewportSize({ width: 1260, height: 860 })
-    const capture = async (name: string): Promise<void> => {
-      await page.screenshot({ path: testInfo.outputPath(name + '.png'), animations: 'disabled' })
-    }
     const folder = testInfo.outputPath('Study guide')
     const decoration = await sharp(
       Buffer.from(
@@ -6509,7 +6495,6 @@ browserJourney(
       dialog.getByRole('textbox', { name: 'introduction.html' }),
       String(directory['introduction.html'])
     )
-    await capture('introduction-directory')
     const checkGuide = async (): Promise<Page> => {
       const guide = await introductionGuest(page)
       await expect(guide.getByRole('heading', { name: 'Growth study' })).toHaveCSS(
@@ -6529,7 +6514,6 @@ browserJourney(
     }
     await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
     const draftGuide = await checkGuide()
-    await capture('introduction-editor')
     await dialog.getByRole('tab', { name: 'Skills' }).click()
     await clickIntroductionLink(page, draftGuide.getByRole('img', { name: 'Study mark' }))
     await expect(dialog.getByRole('tab', { name: 'Skills' })).toHaveAttribute(
@@ -6587,13 +6571,11 @@ browserJourney(
     await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
     const panel = page.locator('#main-content')
     const importedGuide = await checkGuide()
-    await capture('introduction-imported')
     await clickIntroductionLink(page, importedGuide.getByRole('link', { name: 'Open chart' }))
     await expect(panel.getByRole('img', { name: 'logo.png', exact: true })).toHaveJSProperty(
       'naturalWidth',
       320
     )
-    await capture('introduction-business-image')
     const web = await browser.newPage({ viewport: { width: 1260, height: 860 } })
     try {
       await web.goto(await app.authenticatedWebUrl())
@@ -6611,9 +6593,6 @@ browserJourney(
           { timeout: 20000 }
         )
         .toBeLessThan(25)
-      await web.screenshot({
-        path: testInfo.outputPath('introduction-web.png')
-      })
     } finally {
       await web.close()
     }

@@ -2,22 +2,21 @@ import { copyText } from '@/lib/clipboard'
 import { ActionMenuProviderContext } from '@/components/action-menu/action-menu-context'
 import { BrowserFailure, BrowserLoading } from './BrowserFailure'
 import { ActionMenuTarget, ActionMenuProvider, useActionMenu } from '@/components/action-menu'
-import { PreviewActionMenuAdapterProvider } from '../preview-actions/preview-action-adapter'
+import { PreviewActionMenuAdapterProvider } from '@/pages/workspace/preview-actions/preview-action-adapter'
 import {
   PREVIEW_CAPABILITY_CATALOG,
   BROWSER_MENU_RECIPE,
   type PreviewActionBindings,
   type PreviewCapabilityId,
   shouldHandlePreviewContextMenu
-} from '../preview-actions/preview-action-model'
+} from '@/pages/workspace/preview-actions/preview-action-model'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
-import { HostedBrowser, type HostedControls } from './HostedBrowser'
+import { HostedBrowser } from './HostedBrowser'
 import {
   useCallback,
   useContext,
   useEffect,
   useEffectEvent,
-  useMemo,
   useRef,
   useState,
   useLayoutEffect,
@@ -29,10 +28,10 @@ import { BrowserFind, BrowserNavigation, type BrowserStep } from './BrowserNavig
 import { BrowserFileContext } from './browser-file-context'
 import { useBrowserBranches, type Engine, type Context, type History } from './use-browser-branches'
 import { useBrowserVisits } from './use-browser-visits'
-import { readBrowserLibrary } from './browser-library'
+import { readBrowserLibrary } from '@/lib/browser/browser-library'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'
 import { useTranslation } from 'react-i18next'
-import type { WebviewTag } from 'electron'
+import { useBrowserControls, useDesktopPresentation } from './use-browser-controls'
 import { Button } from '@/components/ui/button'
 import { Alert } from '@/components/ui/alert'
 import {
@@ -44,9 +43,9 @@ import {
   applicationOrigin,
   applicationPartition,
   type BrowserGuestEvent
-} from '../../../../../shared/source-preview'
-import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
-import { browserAddress, type BrowserDocument } from '../../../../../shared/browser-navigation'
+} from '../../../../shared/source-preview'
+import type { ManagedPreviewResource } from '../../../../shared/preview-resources'
+import { browserAddress, type BrowserDocument } from '../../../../shared/browser-navigation'
 import { DesktopBrowser } from './DesktopBrowser'
 
 export function BrowserSurface(props: Parameters<typeof BrowserContent>[0]): React.JSX.Element {
@@ -81,8 +80,8 @@ function BrowserContent({
   onFilmReady?: (duration?: number) => void
   introduction?: {
     image?: (
-      message: import('../../../../../shared/source-preview').FrameImageMessage,
-      reply: (chunk: import('../../../../../shared/browser-command').ImageChunk) => Promise<void>
+      message: import('../../../../shared/source-preview').FrameImageMessage,
+      reply: (chunk: import('../../../../shared/browser-command').ImageChunk) => Promise<void>
     ) => void
     open: (destination: string) => void
   }
@@ -118,10 +117,12 @@ function BrowserContent({
   const [missing, setMissing] = useState<string>()
   const [transferError, setTransferError] = useState(false)
   const original = item.type === 'file' ? item.name : undefined
-  const hosted = Boolean(document.documentElement.dataset.browserClient)
-  const hostedFile = useRef<HostedControls | null>(null)
-  const fallbackHost = useRef<HostedControls | null>(null)
-  const fallbackGuest = useRef<WebviewTag | null>(null)
+  const branches = useBrowserBranches(
+    application?.id,
+    initial,
+    chapter ? origin + chapter : initial,
+    direct
+  )
   const {
     active,
     contexts,
@@ -136,11 +137,11 @@ function BrowserContent({
     restoreBranch,
     resume,
     handleLoad
-  } = useBrowserBranches(application?.id, initial, chapter ? origin + chapter : initial, direct)
-  const hostedWeb = contexts.web?.host ?? fallbackHost
-  const webRef = contexts.web?.native ?? fallbackGuest
+  } = branches
+  const handles = useBrowserControls(branches)
+  const { hosted, hostedFile, hostedWeb, webRef, controls, ref } = handles
   const [clearSite, setClearSite] = useState<string>()
-  const current = contexts[active]!
+  const current = contexts[active] ?? contexts.file
   const history = current.history
   const entry = history?.entries[history.index]
   const committed =
@@ -151,6 +152,12 @@ function BrowserContent({
   const site = hosted && active === 'web' && entry ? browserAddress(entry.url)?.origin : undefined
   const file = !current.paused && active === 'file' && location.split(/[?#]/, 1)[0] === initial
   const showSource = file && sourceVisible
+  const [fullscreen, setFullscreen] = useState(Boolean(document.fullscreenElement))
+  useEffect(() => {
+    const changed = (): void => setFullscreen(Boolean(document.fullscreenElement))
+    document.addEventListener('fullscreenchange', changed)
+    return () => document.removeEventListener('fullscreenchange', changed)
+  }, [])
   useEffect(() => {
     // Escape leaves browser fullscreen before the owning dialog handles it.
     const escape = (event: KeyboardEvent): void => {
@@ -189,13 +196,6 @@ function BrowserContent({
     return () => attach?.(undefined)
   }, [attach, file])
   const loading = !current.paused && (pending || current.load?.phase === 'loading')
-  const ref = hosted
-    ? active === 'file'
-      ? hostedFile
-      : hostedWeb
-    : active === 'file'
-      ? fileRef
-      : webRef
   const displayAddress = (): string => {
     if (!origin || !location.startsWith(origin + '/'))
       return online ?? (location ? t('Web page') : '')
@@ -207,10 +207,8 @@ function BrowserContent({
     }
   }
   const address = displayAddress()
-  const generation = useMemo(
-    () =>
-      usePreviewWorkbenchStore.getState().items.find((i) => i.id === item.id)?.browser?.generation,
-    [item.id]
+  const generation = usePreviewWorkbenchStore(
+    (s) => s.items.find((i) => i.id === item.id)?.browser?.generation
   )
   const commit = useEffectEvent((current: History['entries'][number]): void => {
     if (generation === undefined) return
@@ -266,7 +264,8 @@ function BrowserContent({
       if (
         (engine === active &&
           document.fullscreenElement &&
-          document.fullscreenElement === fileRef.current) ||
+          (document.fullscreenElement === fileRef.current ||
+            document.fullscreenElement === container.current)) ||
         (engine === active &&
           document.fullscreenElement &&
           document.fullscreenElement === webRef.current)
@@ -439,15 +438,7 @@ function BrowserContent({
     const offset = target - (contexts[engine]?.history?.index ?? 0)
     if (engine === 'file' && (parked || pending)) restoreBranch()
     if (active !== engine) switchTo(engine)
-    if (offset && !contexts[engine]?.paused)
-      (hosted
-        ? engine === 'file'
-          ? hostedFile
-          : hostedWeb
-        : engine === 'file'
-          ? fileRef
-          : webRef
-      ).current?.goToOffset(offset)
+    if (offset && !contexts[engine]?.paused) controls[engine].current?.goToOffset(offset)
   }
   const steps = (engine: Engine): BrowserStep[] => {
     const snapshot = contexts[engine]?.history
@@ -510,48 +501,14 @@ function BrowserContent({
       ref.current?.reload()
     }
   }
-  useLayoutEffect(() => {
-    if (!hosted && current.load?.phase === 'loaded') {
-      try {
-        ;(active === 'web' ? webRef : fileRef).current?.setZoomFactor(zoom / 100)
-      } catch {
-        /* Attaching */
-      }
-    }
-  }, [zoom, active, current.load, hosted, webRef, fileRef])
-  useLayoutEffect(() => {
-    if (hosted || !container.current) return
-    const parent = container.current
-    const sync = (): void => {
-      for (const guest of [fileRef.current, webRef.current]) {
-        if (!guest?.isConnected) continue
-        const hidden =
-          guest !== ref.current || showSource || !activeTab || !parent.clientWidth || !!popup
-        if (hidden) guest.blur()
-        try {
-          if (hidden === guest.isAudioMuted()) continue
-          guest.setAudioMuted(hidden)
-          if (hidden) {
-            void guest
-              .executeJavaScript(
-                "document.querySelectorAll('audio,video').forEach(media => media.pause())"
-              )
-              .catch(() => {
-                if (guest.isConnected && guest === ref.current && !guest.isLoading())
-                  reportFailure()
-              })
-          }
-        } catch {
-          /* The guest is attaching. */
-        }
-      }
-    }
-    sync()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(sync)
-    observer.observe(parent)
-    return () => observer.disconnect()
-  }, [ref, showSource, activeTab, hosted, popup, current.load, webRef, fileRef, reportFailure])
+  useDesktopPresentation(
+    handles,
+    branches,
+    container,
+    zoom,
+    showSource || !activeTab || !!popup,
+    reportFailure
+  )
   const onFileEvent = (event: BrowserGuestEvent): void => onEvent('file', event)
   const onWebEvent = (event: BrowserGuestEvent): void => onEvent('web', event)
   const view = (engine: Engine, context: Context, inactive = false): React.JSX.Element => (
@@ -699,7 +656,7 @@ function BrowserContent({
     'reset-zoom': { execute: () => setZoom(100) },
     'zoom-in': { disabled: zoom >= 200, execute: () => setZoom(Math.min(200, zoom + 10)) },
     fullscreen: {
-      ...(document.fullscreenElement ? { labelKey: 'Exit full screen', icon: Minimize } : {}),
+      ...(fullscreen ? { labelKey: 'Exit full screen', icon: Minimize } : {}),
       execute: () =>
         void (
           document.fullscreenElement
@@ -712,10 +669,9 @@ function BrowserContent({
     },
     'browser-settings': {
       execute: () => {
-        const target = active === 'file' ? application?.id : online && new URL(online).origin
-        if (target) sessionStorage.setItem('browser-settings-target', target)
-        else sessionStorage.removeItem('browser-settings-target')
-        useSettingsStore.getState().openSettingsToPanel('browser')
+        const target =
+          active === 'file' ? application?.id : online && browserAddress(online)?.origin
+        useSettingsStore.getState().resumeSettingsRoute({ panel: 'browser', target })
       }
     },
     'clear-site': { hidden: !site, execute: () => setClearSite(site) },
@@ -831,7 +787,7 @@ function BrowserContent({
         />
       )}
       {source && (
-        <div hidden={!showSource} style={{ zoom: zoom / 100 }} className="min-h-0 flex-1">
+        <div hidden={!showSource} className="min-h-0 flex-1">
           {source}
         </div>
       )}
@@ -876,7 +832,8 @@ function BrowserContent({
         <Alert
           role="alert"
           level="warning"
-          title={t('Download failed')}
+          variant="inline"
+          description={t('Download failed')}
           onDismiss={() => setTransferError(false)}
         />
       )}
@@ -887,7 +844,7 @@ function BrowserContent({
             key={popup.id}
             onClose={() => {
               setPopup(undefined)
-              ;(active === 'file' ? fileRef : webRef).current?.focus()
+              ref.current?.focus()
             }}
           />
         </div>

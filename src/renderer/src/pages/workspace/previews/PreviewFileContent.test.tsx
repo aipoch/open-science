@@ -1981,7 +1981,7 @@ describe('PreviewFileContent', () => {
     await click('Forward')
     expect(paper.closest('[hidden]')).toBeNull()
     await click('Back')
-    const { notifyMaintenance } = await import('./browser-maintenance')
+    const { notifyMaintenance } = await import('@/lib/browser/browser-maintenance')
     await act(async () => notifyMaintenance('https://paper.test'))
     expect(paper.isConnected).toBe(false)
     expect(file.isConnected).toBe(true)

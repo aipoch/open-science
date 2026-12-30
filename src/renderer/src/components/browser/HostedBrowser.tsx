@@ -1,35 +1,33 @@
-import { browserEvent, type BrowserEvent } from '../../../../../shared/browser-event'
+import { blobToBase64 } from '@/lib/browser/blob-to-base64'
+import { browserEvent, type BrowserEvent } from '../../../../shared/browser-event'
 import { HostedDownloads, type PendingDownload } from './hosted-downloads'
 import { copyText } from '@/lib/clipboard'
-import { textLimit, type BrowserCommand } from '../../../../../shared/browser-command'
+import { textLimit, type BrowserCommand } from '../../../../shared/browser-command'
 import {
   useRef,
   useCallback,
   useLayoutEffect,
-  useEffect,
   useImperativeHandle,
   useState,
   type RefObject,
   type MouseEvent
 } from 'react'
-import { readBrowserLibrary } from './browser-library'
+import { readBrowserLibrary } from '@/lib/browser/browser-library'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { useTranslation } from 'react-i18next'
 import { Alert } from '@/components/ui/alert'
 import { Textarea } from '@/components/ui/textarea'
 import { BrowserFind } from './BrowserNavigation'
-import type {
-  BrowserGuestEvent,
-  SourcePreviewLoadState
-} from '../../../../../shared/source-preview'
+import type { BrowserGuestEvent, SourcePreviewLoadState } from '../../../../shared/source-preview'
 
 export type HostedControls = {
-  image: (chunk: import('../../../../../shared/browser-command').ImageChunk) => void
+  image: (chunk: import('../../../../shared/browser-command').ImageChunk) => void
   goToOffset: (offset: number) => void
   stop: () => void
   reload: () => void
   loadURL: (url: string) => Promise<void>
   clearSite: (origin: string) => void
+  focus: () => void
   find: () => void
 }
 
@@ -39,14 +37,6 @@ const dimensions = (node: HTMLElement, zoom: number): { width: number; height: n
 })
 const bytes = (data: string): Uint8Array<ArrayBuffer> =>
   Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
-const readUpload = (file: File): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).split(',')[1])
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-
 export function HostedBrowser({
   controls,
   concealed = false,
@@ -101,7 +91,7 @@ export function HostedBrowser({
   const [uncopied, setUncopied] = useState<string>()
   const [found, setFound] = useState<boolean | undefined>()
   const handlers = useRef({ onState, onBrowserEvent })
-  useEffect(() => {
+  useLayoutEffect(() => {
     handlers.current = { onState, onBrowserEvent }
   }, [onState, onBrowserEvent])
   const endDownload = useCallback((): void => {
@@ -144,6 +134,7 @@ export function HostedBrowser({
         setTransferError(undefined)
         send({ type: 'clear-site', origin })
       },
+      focus: () => keyboard.current?.focus({ preventScroll: true }),
       find: () => setFind(true)
     }),
     []
@@ -179,11 +170,16 @@ export function HostedBrowser({
       const socket = new WebSocket(endpoint)
       transport.current = socket
       socket.onopen = () => {
-        if (stopped) {
+        if (stopped || transport.current !== socket) {
           socket.close()
           return
         }
-        const file = resourceId ? new URL(sourceUrl) : undefined
+        const file = resourceId ? URL.parse(sourceUrl) : undefined
+        if (resourceId && !file) {
+          report()
+          socket.close()
+          return
+        }
         send({
           type: 'attach',
           visible: isVisible(),
@@ -215,13 +211,17 @@ export function HostedBrowser({
               }
               bitmap.close()
             })
-            .catch(() => {})
+            .catch((error) => {
+              if (!stopped && transport.current === socket)
+                console.warn('Could not decode a hosted browser frame', error)
+            })
           return
         }
         let event: BrowserEvent
         try {
           event = browserEvent.parse(JSON.parse(data))
-        } catch {
+        } catch (error) {
+          console.warn('Invalid hosted browser event', error)
           report()
           socket.close()
           return
@@ -360,7 +360,7 @@ export function HostedBrowser({
       window.clearTimeout(timer)
       send({ type: 'close' })
       const socket = transport.current
-      if (socket?.readyState === WebSocket.OPEN) socket.close()
+      if (socket && socket.readyState <= WebSocket.OPEN) socket.close()
       transport.current = null
     }
   }, [child, id, resourceId, sourceUrl, downloads, endDownload])
@@ -484,9 +484,10 @@ export function HostedBrowser({
             list.map(async (file) => ({
               name: file.name,
               mime: file.type,
-              data: await readUpload(file)
+              data: await blobToBase64(file)
             }))
-          ).catch(() => {
+          ).catch((error) => {
+            console.warn('Could not read selected browser files', error)
             setTransferError('upload')
           })
           if (files) send({ type: 'upload', files })
@@ -507,7 +508,7 @@ export function HostedBrowser({
           }}
         />
       )}
-      <div className="pointer-events-none absolute end-2 top-2 z-10 flex max-w-[min(28rem,calc(100%-1rem))] flex-col items-end gap-2">
+      <div className="pointer-events-none absolute end-2 top-2 z-10 flex w-[min(28rem,calc(100%-1rem))] flex-col items-end gap-2">
         {uncopied && (
           <Alert
             className="pointer-events-auto"

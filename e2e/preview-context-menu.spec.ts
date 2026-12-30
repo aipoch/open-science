@@ -156,7 +156,12 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
     await localHtmlFrame
       .getByText('Local native context area', { exact: true })
       .click({ button: 'right' })
-    await page.waitForTimeout(300)
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    )
     await expect(page.getByTestId('preview-content-context-menu')).toBeHidden()
 
     const localHtmlHeading = localHtmlFrame.getByRole('heading', {
@@ -243,7 +248,12 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   await managedPassthrough.click({
     button: 'right'
   })
-  await page.waitForTimeout(300)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
   await expect(page.getByTestId('preview-content-context-menu')).toBeHidden()
   await managedHtmlFrame
     .getByRole('heading', { name: 'HTML context menu fixture' })
@@ -293,7 +303,12 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
     body.prepend(target)
   })
   await officePassthrough.click({ button: 'right' })
-  await page.waitForTimeout(300)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  )
   await expect(page.getByTestId('preview-content-context-menu')).toBeHidden()
   await officePassthrough.evaluate((target) => target.remove())
   await officeFrame.locator('body').click({ button: 'right', position: { x: 40, y: 40 } })
@@ -329,9 +344,8 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
 test('S01 S15 S17 host-local HTML and a project attachment retain different views across online navigation', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(150000)
-  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1240, height: 840 } })
   const pages: string[] = []
   const server = createServer((req, res) => {
@@ -375,7 +389,7 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
     await sendPrompt(desktop, 'Review the appendix', 'Deterministic reply:')
     await web.goto(await app.authenticatedWebUrl())
     await openProjectSession(web, 'Handbook', 'Review the appendix')
-    for (const [label, page] of [
+    for (const [, page] of [
       ['Desktop', desktop],
       ['Web', web]
     ] as const) {
@@ -411,12 +425,12 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
       expect(bounds[0]!.x).toBeLessThan(bounds[1]!.x)
       expect(bounds[1]!.x).toBeLessThan(bounds[2]!.x)
       expect(new Set(bounds.map((box) => box!.y)).size).toBe(1)
-      await page.screenshot({ path: join(root, label + '-menu.png'), animations: 'disabled' })
+
       await page.keyboard.press('Escape')
       await surface.click({ button: 'right', position: { x: 245, y: 150 } })
       await expect(command('Copy path')).toBeVisible()
       await expect(command('Built-in browser')).toBeVisible()
-      await page.screenshot({ path: join(root, label + '-context.png'), animations: 'disabled' })
+
       await command('Zoom in').click()
       await more.click()
       await expect(command('Reset zoom')).toContainText('110%')
@@ -453,10 +467,7 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
       await file.click()
       await expect(source).toHaveAttribute('aria-pressed', 'true')
       expect(await position()).toBe(y)
-      await page.screenshot({
-        path: join(root, label + '-disk-source.png'),
-        animations: 'disabled'
-      })
+
       await field.fill(article)
       await field.press('Enter')
       await expect(field).toHaveValue(article)
@@ -506,12 +517,8 @@ test('S01 S15 S17 host-local HTML and a project attachment retain different view
               .some((p) => p.url() === article + '?y=500&value=true')
           )
           .toBe(true)
-      await page.screenshot({
-        path: join(root, label + '-disk-review.png'),
-        animations: 'disabled'
-      })
+
       expect(await readFile(join(directory, local), 'utf8')).toBe(html)
-      console.log(label, 'source position', y, 'reading state', pages)
     }
   } finally {
     await web.close()

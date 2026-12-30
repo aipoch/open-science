@@ -1,3 +1,4 @@
+import { cn } from '@/lib/utils'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
@@ -120,7 +121,11 @@ import { ManagedVersionDiffError } from './ManagedVersionDiffError'
 import { PreviewProvenanceSplit } from './PreviewProvenanceSplit'
 import { ManagedVersionDiffContent } from './ManagedVersionDiffContent'
 import { PreviewActionMenuAdapterProvider } from './preview-actions/preview-action-adapter'
-import { BrowserFileContext, type BrowserFileControls } from './previews/browser-file-context'
+import {
+  BrowserFileContext,
+  useBrowserFileCommands,
+  type BrowserFileControls
+} from '@/components/browser/browser-file-context'
 import { usePreviewActions } from './preview-actions/preview-action-hooks'
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
@@ -542,7 +547,7 @@ const PreviewFileHeader = ({
                 {t('In session context')}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="z-[70] min-w-36">
+            <DropdownMenuContent align="end" className="min-w-36">
               <DropdownMenuItem disabled={pdfContextAction.pending} onSelect={pdfContextAction.run}>
                 <Link2Off className="mr-2 size-4" aria-hidden="true" />
                 {pdfContextAction.label}
@@ -708,7 +713,7 @@ const PreviewFileHeader = ({
                       <MoreHorizontal aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="z-[70] min-w-36">
+                  <DropdownMenuContent align="end" className="min-w-36">
                     <ActionMenuItems
                       entries={managedMenuEntries}
                       onSelect={previewActions.execute}
@@ -978,10 +983,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [conflictHead, setConflictHead] = useState<ManagedFileVersionDescriptor>()
     const [activePdfTranslation, setActivePdfTranslation] = useState<ActivePdfTranslation>()
     const [pendingTranslationLeave, setPendingTranslationLeave] = useState<() => boolean | void>()
-    const reportPdfTranslation = useCallback((translation: ActivePdfTranslation | undefined) => {
-      setActivePdfTranslation(translation)
-      if (!translation) setPendingTranslationLeave(undefined)
-    }, [])
+    const reportPdfTranslation = useCallback(
+      (translation: ActivePdfTranslation | undefined) => {
+        setActivePdfTranslation(translation)
+        if (!translation) setPendingTranslationLeave(undefined)
+      },
+      [setPendingTranslationLeave]
+    )
     const [pendingLeaveAction, setPendingLeaveAction] = useState<() => boolean | void>()
     const saveGenerationRef = useRef(0)
     const pendingSaveRef = useRef<ManagedFileVersionSaveTextEditRequest | undefined>(undefined)
@@ -1526,7 +1534,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         setPendingLeaveAction((current) => current ?? action)
         return false
       },
-      [isDirty, activePdfTranslation]
+      [isDirty, activePdfTranslation, setPendingLeaveAction, setPendingTranslationLeave]
     )
     const requestLeave = useCallback(
       (action: () => boolean | void): boolean => guardLeave(action) && action() !== false,
@@ -2122,31 +2130,83 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const previewActionTargetId = 'preview-file-content'
 
     const [browserView, setBrowserView] = useState<'file' | 'web'>()
-    const browserControls: BrowserFileControls = {
-      attach: setBrowserView,
+    const commands = useBrowserFileCommands({
       bindings: previewActionBindings,
-      identityKey: previewActionIdentityKey,
       close: closePreview,
-      actions: (source) => <BrowserFileActions item={contentItem} source={source} />,
-      versions: managedNavigationInspect ? (
-        <BrowserVersions
-          versions={managedNavigationInspect.versions}
-          current={managedNavigationInspect.selectedVersionId}
-          select={selectManagedVersion}
-          more={<VersionHistoryLoadButton history={managedWorkflow.history} />}
+      select: managedNavigationInspect ? selectManagedVersion : selectPreviewVersion,
+      identityKey: previewActionIdentityKey
+    })
+    const browserControls = useMemo<BrowserFileControls>(
+      () => ({
+        attach: setBrowserView,
+        bindings: commands.bindings,
+        identityKey: commands.identityKey,
+        close: commands.close,
+        actions: (source) => <BrowserFileActions item={contentItem} source={source} />,
+        versions: managedNavigationInspect ? (
+          <BrowserVersions
+            versions={managedNavigationInspect.versions}
+            current={managedNavigationInspect.selectedVersionId}
+            select={commands.select}
+            more={<VersionHistoryLoadButton history={managedWorkflow.history} />}
+          />
+        ) : lineage ? (
+          <BrowserVersions
+            versions={lineage.versions.map((v) => ({
+              id: v.versionId,
+              versionNumber: v.versionNumber
+            }))}
+            current={selectedVersionId}
+            select={commands.select}
+            more={<VersionHistoryLoadButton history={lineageHistory} />}
+          />
+        ) : undefined
+      }),
+      [
+        commands,
+        contentItem,
+        managedNavigationInspect,
+        managedWorkflow.history,
+        lineage,
+        selectedVersionId,
+        lineageHistory
+      ]
+    )
+    const previewContent = (
+      <BrowserFileContext.Provider value={browserControls}>
+        <PreviewFileContent
+          {...(mode !== 'diff'
+            ? {
+                onImageEditorVersionChange: reportImageEditorVersion,
+                onPinImageSource: () => applyVersionItem(contentItem, true)
+              }
+            : {})}
+          imageEditPresentation={imageEditPresentation}
+          onImageEditActionChange={reportImageEditAction}
+          key={previewContentKey}
+          item={contentItem}
+          downloadVersionContext={managedWorkflow.downloadVersionContext}
+          annotationVersionId={annotationVersionId}
+          annotationBlockedByHistoricalVersion={annotationBlockedByHistoricalVersion}
+          annotationVersionPending={annotationVersionPending}
+          activeAnnotations={activeAnnotations}
+          onAddAnnotation={onAddAnnotation}
+          onUpdateAnnotationNote={onUpdateAnnotationNote}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onUndoAnnotation={onUndoAnnotation}
+          onRedoAnnotation={onRedoAnnotation}
+          onAnnotationError={onAnnotationError}
+          onRetry={retryManagedPreview}
+          onPdfReadingPositionChange={reportPdfReadingPosition}
+          pdfProseRegions={pdfProseRegions}
+          pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
+          onPdfProseRegionsChange={
+            readingContextBindingId && !hidePdfReadingEntry ? reportPdfProseRegions : undefined
+          }
+          onPdfTranslationChange={reportPdfTranslation}
         />
-      ) : lineage ? (
-        <BrowserVersions
-          versions={lineage.versions.map((v) => ({
-            id: v.versionId,
-            versionNumber: v.versionNumber
-          }))}
-          current={selectedVersionId}
-          select={selectPreviewVersion}
-          more={<VersionHistoryLoadButton history={lineageHistory} />}
-        />
-      ) : undefined
-    }
+      </BrowserFileContext.Provider>
+    )
     return (
       <ActionMenuProvider
         testId="preview-content-context-menu"
@@ -2308,7 +2368,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                                 variant={mode === 'diff' ? 'default' : 'ghost'}
                                 size="icon-xs"
                                 className={
-                                  mode === 'diff' ? undefined : previewHeaderActionClassName
+                                  mode === 'diff'
+                                    ? undefined
+                                    : cn(
+                                        previewHeaderActionClassName,
+                                        'aria-disabled:opacity-50 aria-disabled:cursor-not-allowed'
+                                      )
                                 }
                                 aria-label={
                                   mode === 'diff'
@@ -2319,8 +2384,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                                         name: resolvedPreviewItem.name
                                       })
                                 }
-                                disabled={mode !== 'diff' && !managedControlsInspect.canDiff}
-                                onClick={toggleDiff}
+                                aria-disabled={mode !== 'diff' && !managedControlsInspect.canDiff}
+                                onClick={
+                                  mode !== 'diff' && !managedControlsInspect.canDiff
+                                    ? undefined
+                                    : toggleDiff
+                                }
                               >
                                 <FileDiff aria-hidden="true" />
                               </Button>
@@ -2600,37 +2669,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                     !managedInspect.canDiff &&
                     managedWorkflow.isSelectedSourceText ? (
                       renderContent ? (
-                        <BrowserFileContext.Provider value={browserControls}>
-                          <PreviewFileContent
-                            imageEditPresentation={imageEditPresentation}
-                            onImageEditActionChange={reportImageEditAction}
-                            key={previewContentKey}
-                            item={contentItem}
-                            downloadVersionContext={managedWorkflow.downloadVersionContext}
-                            annotationVersionId={annotationVersionId}
-                            annotationBlockedByHistoricalVersion={
-                              annotationBlockedByHistoricalVersion
-                            }
-                            annotationVersionPending={annotationVersionPending}
-                            activeAnnotations={activeAnnotations}
-                            onAddAnnotation={onAddAnnotation}
-                            onUpdateAnnotationNote={onUpdateAnnotationNote}
-                            onRemoveAnnotation={onRemoveAnnotation}
-                            onUndoAnnotation={onUndoAnnotation}
-                            onRedoAnnotation={onRedoAnnotation}
-                            onAnnotationError={onAnnotationError}
-                            onRetry={retryManagedPreview}
-                            onPdfReadingPositionChange={reportPdfReadingPosition}
-                            pdfProseRegions={pdfProseRegions}
-                            pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
-                            onPdfProseRegionsChange={
-                              readingContextBindingId && !hidePdfReadingEntry
-                                ? reportPdfProseRegions
-                                : undefined
-                            }
-                            onPdfTranslationChange={reportPdfTranslation}
-                          />
-                        </BrowserFileContext.Provider>
+                        previewContent
                       ) : null
                     ) : managedWorkflow.diffResult ? (
                       <ManagedVersionDiffContent
@@ -2697,39 +2736,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       onAccept={() => void acceptPptxDraft()}
                       onReject={() => void pptxDraft.reject()}
                     >
-                      <BrowserFileContext.Provider value={browserControls}>
-                        <PreviewFileContent
-                          imageEditPresentation={imageEditPresentation}
-                          onImageEditActionChange={reportImageEditAction}
-                          key={previewContentKey}
-                          item={contentItem}
-                          onImageEditorVersionChange={reportImageEditorVersion}
-                          onPinImageSource={() => applyVersionItem(contentItem, true)}
-                          downloadVersionContext={managedWorkflow.downloadVersionContext}
-                          annotationVersionId={annotationVersionId}
-                          annotationBlockedByHistoricalVersion={
-                            annotationBlockedByHistoricalVersion
-                          }
-                          annotationVersionPending={annotationVersionPending}
-                          activeAnnotations={activeAnnotations}
-                          onAddAnnotation={onAddAnnotation}
-                          onUpdateAnnotationNote={onUpdateAnnotationNote}
-                          onRemoveAnnotation={onRemoveAnnotation}
-                          onUndoAnnotation={onUndoAnnotation}
-                          onRedoAnnotation={onRedoAnnotation}
-                          onAnnotationError={onAnnotationError}
-                          onRetry={retryManagedPreview}
-                          onPdfReadingPositionChange={reportPdfReadingPosition}
-                          pdfProseRegions={pdfProseRegions}
-                          pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
-                          onPdfProseRegionsChange={
-                            readingContextBindingId && !hidePdfReadingEntry
-                              ? reportPdfProseRegions
-                              : undefined
-                          }
-                          onPdfTranslationChange={reportPdfTranslation}
-                        />
-                      </BrowserFileContext.Provider>
+                      {previewContent}
                     </PptxDraftFrame>
                   ) : null}
                 </div>

@@ -621,7 +621,7 @@ it('reads an exact-limit HTML replacement as UTF-8 and keeps it through rejected
     source: 'html-draft-frame',
     path: 'draft.html',
     sessionId: expect.stringMatching(/^draft:/),
-    browserDocument: { html: expect.stringContaining(text), assets: [] }
+    browserDocument: { html: expect.stringContaining(text) }
   })
   expect(ui.getByRole('button', { name: 'Show HTML source' })).toBeDefined()
   await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())

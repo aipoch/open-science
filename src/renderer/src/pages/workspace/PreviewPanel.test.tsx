@@ -1150,11 +1150,13 @@ describe('PreviewPanel', () => {
         ?.dispatchEvent(new MouseEvent('pointermove', { bubbles: true }))
       await new Promise((resolve) => setTimeout(resolve, 300))
     })
-    // The full-screen dialog floats at z-[61]; header tooltips must layer above it. Radix puts
-    // role="tooltip" on a visually-hidden span, so assert on the styled content div instead.
-    expect(
-      document.body.querySelector('[data-radix-popper-content-wrapper] [data-state]')?.className
-    ).toContain('z-[70]')
+    // Radix portals retain the dialog's overlay context even when mounted on body.
+    const dialogLayer = Number(dialog!.style.zIndex)
+    expect(dialogLayer).toBeGreaterThan(Number(overlay!.style.zIndex))
+    const tooltip = document.body.querySelector<HTMLElement>(
+      '[data-radix-popper-content-wrapper] [data-state]'
+    )
+    expect(Number(tooltip?.style.zIndex)).toBeGreaterThan(dialogLayer)
 
     const contextMenuEvent = new MouseEvent('contextmenu', {
       bubbles: true,
@@ -1169,9 +1171,10 @@ describe('PreviewPanel', () => {
       await Promise.resolve()
     })
     expect(contextMenuEvent.defaultPrevented).toBe(true)
-    expect(
-      document.body.querySelector('[data-testid="preview-content-context-menu"]')?.classList
-    ).toContain('z-[70]')
+    const contextMenu = document.body.querySelector<HTMLElement>(
+      '[data-testid="preview-content-context-menu"]'
+    )
+    expect(Number(contextMenu?.style.zIndex)).toBeGreaterThan(dialogLayer)
 
     await act(async () => {
       dialog

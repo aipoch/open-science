@@ -10,8 +10,11 @@ export class HostedNavigation {
   private revision = 0
   constructor(private cdp: CDPSession) {}
   async start(): Promise<void> {
-    this.cdp.on('Network.requestWillBeSent', ({ type, loaderId, request }) => {
-      if (type !== 'Document' || !loaderId) return
+    const {
+      frameTree: { frame }
+    } = await this.cdp.send('Page.getFrameTree')
+    this.cdp.on('Network.requestWillBeSent', ({ type, frameId, loaderId, request }) => {
+      if (type !== 'Document' || frameId !== frame.id || !loaderId) return
       this.methods.set(loaderId, methodOf(request.method))
       if (this.methods.size > 128) this.methods.delete(this.methods.keys().next().value!)
     })

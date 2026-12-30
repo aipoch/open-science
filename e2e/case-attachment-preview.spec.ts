@@ -6,8 +6,6 @@ import sharp from 'sharp'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test as base } from './fixtures/electron-app'
-import { createManagedPreviewProtocolHandler } from '../src/main/managed-preview-handler'
-import { ManagedPreviewResources } from '../src/main/managed-preview-resources'
 import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
 
 const title = 'Rainfall and river discharge'
@@ -145,44 +143,6 @@ const test = base.extend<{
 base.use({ channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
 test.use({ windowMode: 'normal', channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL })
 
-// Exercise the managed response without relying on Electron's navigation guard or the app's CSP.
-base('blocks script and meta refresh navigation inside HTML introductions', async ({ page }) => {
-  const resources = new ManagedPreviewResources({ resolvePath: async () => '' })
-  const frame = await resources.acquire(1, { source: 'html-draft-frame', path: 'draft.html' })
-  const response = await createManagedPreviewProtocolHandler(resources)(new Request(frame.url))
-  const body = await response.text()
-  resources.releaseOwner(1)
-  const requests: string[] = []
-  await page.route('**/*', (route) => {
-    if (route.request().url() === 'https://preview.invalid/')
-      return route.fulfill({ headers: Object.fromEntries(response.headers), body })
-    requests.push(route.request().url())
-    return route.abort()
-  })
-  const blocked = new Set<string>()
-  page.on('console', (message) => {
-    const target = message.text().match(/https:\/\/(script|refresh)\.invalid/)
-    if (target && message.text().includes('frame-src')) blocked.add(target[1])
-  })
-  for (const html of [
-    `<script>location.replace('https://script.invalid/')</script>`,
-    '<meta http-equiv="refresh" content="0;url=https://refresh.invalid/">'
-  ]) {
-    await page.evaluate((html) => {
-      const iframe = document.createElement('iframe')
-      iframe.sandbox.add('allow-scripts')
-      iframe.src = 'https://preview.invalid/#test'
-      window.addEventListener('message', (event) => {
-        if (event.source === iframe.contentWindow && event.data?.htmlDraftFrame === 'test')
-          event.ports[0].postMessage({ parts: [html] })
-      })
-      document.body.append(iframe)
-    }, html)
-  }
-  await expect.poll(() => blocked.size + requests.length).toBe(2)
-  expect(requests).toEqual([])
-})
-
 async function serveTeam(
   bytes: Buffer,
   features = ['attachment']
@@ -272,7 +232,7 @@ for (const source of ['official', 'team'] as const) {
     source === 'official'
       ? 'official case attachments open, switch and collapse in the marketplace dialog'
       : 'team case attachments load once and return focus to the marketplace card',
-    async ({ app, catalog, introductionFormat }, testInfo) => {
+    async ({ app, catalog, introductionFormat }) => {
       const team = source === 'team' ? await serveTeam(catalog.bytes) : undefined
       try {
         await app.completeOnboarding()
@@ -333,7 +293,7 @@ for (const source of ['official', 'team'] as const) {
           await expect(
             dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
           ).toHaveJSProperty('naturalWidth', 640)
-          await page.screenshot({ path: testInfo.outputPath(source + '-image.png') })
+
           await noteTab.click()
           await expect(note).toBeVisible()
         }
@@ -443,7 +403,7 @@ for (const source of ['official', 'team'] as const) {
         const stationLink = frame.getByRole('link', { name: 'Read the station observations' })
         await stationLink.evaluate((link: HTMLElement) => link.click())
         await expect(dialog.getByRole('tab')).toHaveCount(1)
-        await page.screenshot({ path: testInfo.outputPath('official-introduction.png') })
+
         await expectInlineImage()
         await expect(reading).toBeVisible()
         const table = frame.getByRole('table', { name: 'Measurement summary' })
@@ -519,7 +479,7 @@ for (const source of ['official', 'team'] as const) {
 test('marketplace hides unavailable official and team attachments without downloading packages', async ({
   app,
   catalog
-}, testInfo) => {
+}) => {
   const team = await serveTeam(
     await readFile('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'),
     []
@@ -546,10 +506,7 @@ test('marketplace hides unavailable official and team attachments without downlo
       'example-2/attachment/attachment.json'
     )
     await expect(banner).toHaveCount(0)
-    await page.screenshot({
-      path: testInfo.outputPath('official-no-attachments.png'),
-      animations: 'disabled'
-    })
+
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await page.getByRole('tab', { name: 'team', exact: true }).click()
     await page
@@ -558,10 +515,7 @@ test('marketplace hides unavailable official and team attachments without downlo
       .click()
     await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
     await expect(banner).toHaveCount(0)
-    await page.screenshot({
-      path: testInfo.outputPath('team-no-attachments.png'),
-      animations: 'disabled'
-    })
+
     expect(team.downloads()).toBe(0)
     expect(await readFile(catalog.gate + '.package-requests', 'utf8').catch(() => '')).toBe('')
   } finally {
@@ -573,7 +527,7 @@ test('local Web reads case attachments, cancels a pending download and hides una
   app,
   browser,
   catalog
-}, testInfo) => {
+}) => {
   await app.completeOnboarding()
   const before = await existingRecords(app.page)
   const web = await browser.newPage({ viewport: { width: 1440, height: 960 } })
@@ -625,7 +579,7 @@ test('local Web reads case attachments, cancels a pending download and hides una
     await expect.poll(() => color(2)).toBeGreaterThan(500)
     await report.click({ position: { x: 45, y: 98 } })
     await expect.poll(() => color(1)).toBeGreaterThan(500)
-    await web.screenshot({ path: testInfo.outputPath('local-web-introduction.png') })
+
     await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
     await expect
       .poll(() =>
@@ -645,10 +599,7 @@ test('local Web reads case attachments, cancels a pending download and hides una
       'example-2/attachment/attachment.json'
     )
     await expect(banner).toHaveCount(0)
-    await web.screenshot({
-      path: testInfo.outputPath('local-web-no-attachments.png'),
-      animations: 'disabled'
-    })
+
     expect(await existingRecords(app.page)).toEqual(before)
   } finally {
     await web.close()

@@ -7,7 +7,8 @@ import { WebSocket } from 'ws'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { HostedProfiles } from './hosted-profiles'
 import { HostedNavigation } from './hosted-navigation'
-import { HostedBrowsers, HostedApplicationResponses } from './hosted-browser'
+import { HostedApplicationResponses } from './hosted-application-responses'
+import { HostedBrowsers } from './hosted-browser'
 
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('playwright-core', () => ({ chromium: { launchPersistentContext: launch } }))
@@ -134,7 +135,15 @@ it.each([
   '%s releases the host page after %s and preserves session cookies across idle shutdown',
   async (channel, reason) => {
     vi.useFakeTimers()
-    const cdp = Object.assign(new EventEmitter(), { send: async () => undefined })
+    const shot = Promise.withResolvers<void>()
+    const cdp = Object.assign(new EventEmitter(), {
+      send: async (command: string) => {
+        if (command === 'Page.captureScreenshot') return shot.promise
+        return command === 'Page.getFrameTree'
+          ? { frameTree: { frame: { id: 'main' } } }
+          : undefined
+      }
+    })
     const page = Object.assign(new EventEmitter(), {
       keyboard: { insertText: vi.fn() },
       context: () => profile,
@@ -163,6 +172,9 @@ it.each([
       newCDPSession: async () => cdp,
       close: vi.fn(async () => undefined)
     }
+    vi.mocked(registry.findExecutable).mockImplementation((name) => ({
+      executablePath: () => (name === channel ? process.execPath : undefined)
+    }))
     launch.mockImplementation(async (_, options) => {
       if (options.channel !== channel) throw Error('Browser unavailable')
       return profile
@@ -203,10 +215,13 @@ it.each([
     try {
       const first = connect()
       await vi.waitFor(() => expect(page.goto).toHaveBeenCalledOnce())
+      // ResizeObserver can request a visible tab before the first snapshot returns.
+      first.emit('message', JSON.stringify({ type: 'visible', value: true }), false)
       first.emit('message', JSON.stringify({ type: 'text', text: '统计笔记' }), false)
       first.emit('close')
       await vi.advanceTimersByTimeAsync(14999)
       expect(page.keyboard.insertText).toHaveBeenCalledExactlyOnceWith('统计笔记')
+      shot.resolve()
       expect(page.close).not.toHaveBeenCalled()
       if (reason === 'close') {
         page.bringToFront.mockClear()
@@ -237,7 +252,7 @@ it.each([
 )
 
 it('allows site reload only for the committed GET, including back and failed navigation', async () => {
-  const frame = { loaderId: 'paper', unreachableUrl: '' }
+  const frame = { id: 'main', loaderId: 'paper', unreachableUrl: '' }
   const cdp = Object.assign(new EventEmitter(), { send: async () => ({ frameTree: { frame } }) })
   const navigation = new HostedNavigation(cdp as unknown as import('playwright-core').CDPSession)
   await navigation.start()
@@ -246,8 +261,21 @@ it('allows site reload only for the committed GET, including back and failed nav
     ['answer', 'POST'],
     ['export', 'GET']
   ]) {
-    cdp.emit('Network.requestWillBeSent', { type: 'Document', loaderId, request: { method } })
+    cdp.emit('Network.requestWillBeSent', {
+      type: 'Document',
+      frameId: 'main',
+      loaderId,
+      request: { method }
+    })
   }
+  expect(await navigation.canReload()).toBe(true)
+  for (let i = 0; i < 130; i++)
+    cdp.emit('Network.requestWillBeSent', {
+      type: 'Document',
+      frameId: 'child',
+      loaderId: String(i),
+      request: { method: 'GET' }
+    })
   expect(await navigation.canReload()).toBe(true)
   frame.loaderId = 'answer'
   expect(await navigation.canReload()).toBe(false)
@@ -264,7 +292,7 @@ it('closes both idle profiles after clearing the web and application caches', as
   const [web, app] = [0, 1].map(() => ({
     pages: () => [],
     route: vi.fn(),
-    newPage: async () => ({ close: vi.fn() }),
+    newPage: async () => ({ close: vi.fn(async () => {}) }),
     newCDPSession: async () => ({ send: vi.fn() }),
     cookies: async () => [],
     close: vi.fn()
@@ -341,3 +369,44 @@ it('reserves application bytes through fulfillment, releasing them even on failu
   expect(await responses.fulfill({ fulfill }, range())).toBe(true)
   expect(fulfill).toHaveBeenLastCalledWith({ status: 206, headers, body: Buffer.from('abc') })
 })
+
+it('does not resurrect a remote profile revoked while launching', async () => {
+  const profiles = new HostedProfiles('test')
+  const gate = Promise.withResolvers<unknown>()
+  const close = vi.fn(async () => {})
+  launch.mockReturnValue(gate.promise)
+  const context = profiles.context('remote:temporary')
+  await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce())
+  profiles.revoke('temporary')
+  gate.resolve({ pages: () => [], close })
+  try {
+    await expect(context).rejects.toThrow()
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    await profiles.close()
+  }
+})
+
+it.each([true, false])(
+  'waits for a disconnected owner and rechecks the origin before clearing (released: %s)',
+  async (released) => {
+    const { HostedMaintenance } = await import('./hosted-maintenance')
+    const origin = 'https://journal.test'
+    let closed = false
+    const owner = {
+      isClosed: () => closed,
+      frames: () => [{ url: () => origin + '/read' }],
+      waitForEvent: vi.fn(async () => {
+        closed = released
+      })
+    }
+    const page = {
+      context: () => ({ pages: () => [page, owner] })
+    } as unknown as import('playwright-core').Page
+    const maintenance = new HostedMaintenance(new HostedProfiles('test'), vi.fn(), () => 16000)
+    expect(await maintenance.waitForRelease(page, origin)).toBe(released)
+    expect(owner.waitForEvent).toHaveBeenCalledExactlyOnceWith('close', { timeout: 16000 })
+    expect(maintenance.inUse(page, origin)).toBe(!released)
+    expect(maintenance.inUse(page, 'https://other.test')).toBe(false)
+  }
+)

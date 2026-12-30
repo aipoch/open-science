@@ -218,7 +218,7 @@ const createManagedPreviewProtocolHandler = (
         ('sandboxedAttachment' in resource && resource.sandboxedAttachment)
       const html = resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'
       if (html) {
-        const introduction = 'draftFrame' in resource && !!resource.draftFrame
+        const introduction = Boolean(resource.application?.introduction)
         const policy = resource.sceneFilmPlayer
           ? scenePlayerPolicy
           : htmlPreviewPolicy(introduction)

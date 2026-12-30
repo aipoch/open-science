@@ -70,7 +70,7 @@ import {
   createPreviewFileItemFromMention,
   createPreviewFileItemFromUpload
 } from './preview-file-item'
-import { createPreviewRequestScope } from './previews/preview-file-reader'
+import { createPreviewRequestScope } from '@/lib/preview-file-reader'
 
 import { ReviewerCard } from '@/components/ReviewerCard'
 import { TooltipProvider } from '@/components/ui/tooltip'

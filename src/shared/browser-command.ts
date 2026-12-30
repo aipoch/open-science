@@ -26,14 +26,17 @@ export const browserCommand = z.discriminatedUnion('type', [
     type: z.literal('image-chunk'),
     id: z.string().regex(/^(?:image|asset)-[0-9]{1,6}$/),
     requestId: z.number().int().positive(),
-    data: z.string().max(textLimit),
+    data: z.base64().max(textLimit),
     mime: z.string().max(64),
     last: z.boolean()
   }),
   z.strictObject({ type: z.literal('resize'), ...viewport }),
   z.strictObject({ type: z.literal('visible'), value: z.boolean() }),
   z.strictObject({ type: z.literal('close') }),
-  z.strictObject({ type: z.literal('clear-site'), origin: address }),
+  z.strictObject({
+    type: z.literal('clear-site'),
+    origin: address.refine((value) => browserAddress(value)?.origin === value)
+  }),
   z.strictObject({ type: z.literal('stop') }),
   z.strictObject({ type: z.literal('reload') }),
   z.strictObject({ type: z.literal('chapter'), path: chapter }),

@@ -1,3 +1,5 @@
+import { blobToBase64 } from '@/lib/browser/blob-to-base64'
+import { copyText } from '@/lib/clipboard'
 import type { ResearchVideoProgress } from '@aipoch/research-film/contracts'
 import {
   RESEARCH_VIDEO_EXPORT_OPTIONS,
@@ -29,8 +31,8 @@ import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
-import { BrowserFileContext } from '../browser-file-context'
-import { BrowserSurface } from '../BrowserSurface'
+import { BrowserFileContext } from '@/components/browser/browser-file-context'
+import { BrowserSurface } from '@/components/browser/BrowserSurface'
 import { PreviewErrorCard, PreviewLoadingContent } from '../PreviewFallback'
 import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
 import type { PreviewFileRendererProps } from '../preview-types'
@@ -167,12 +169,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
           }
           archive = new Blob([new Uint8Array(zipSync(members, { level: 0 }))])
         }
-        const data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(String(reader.result).split(',')[1])
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(archive)
-        })
+        const data = await blobToBase64(archive)
         setCandidate(data)
       } catch {
         setZipFailed(true)
@@ -353,7 +350,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         text += decoder.decode(bytes, { stream: true })
         begin = end
       }
-      await navigator.clipboard.writeText(text + decoder.decode())
+      await copyText(text + decoder.decode())
       setCopied('success')
       window.setTimeout(() => setCopied(undefined), 1600)
     } catch {
@@ -561,6 +558,8 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       {installPrompt}
       {exportError && (
         <Alert
+          role="alert"
+          onDismiss={() => setExportError(undefined)}
           level="warning"
           variant="inline"
           description={
@@ -571,7 +570,13 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         />
       )}
       {htmlDownload.status === 'error' && (
-        <Alert level="warning" variant="inline" description={t('Download failed. Try again')} />
+        <Alert
+          role="alert"
+          onDismiss={htmlDownload.dismissError}
+          level="warning"
+          variant="inline"
+          description={t('Download failed. Try again')}
+        />
       )}
       {exportedPath && (
         <ResearchVideoExportComplete

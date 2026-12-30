@@ -67,6 +67,7 @@ const caseAttachment = {
 
 function renderIntroduction(surface = 'workspace', size?: number): RenderResult {
   const isCase = surface === 'case'
+  if (surface.endsWith('web')) document.documentElement.dataset.browserClient = 'test'
   if (surface.endsWith('web'))
     document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
   if (surface === 'local web')
@@ -99,6 +100,22 @@ describe('HTML package introduction preview', () => {
   beforeEach(() => {
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
     vi.resetAllMocks()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        static OPEN = 1
+        readyState = 1
+        send = vi.fn()
+        close = vi.fn()
+      }
+    )
     read.mockResolvedValue(encoded(html))
     list.mockResolvedValue([group])
     acquire.mockResolvedValue(frameResource)
@@ -113,6 +130,7 @@ describe('HTML package introduction preview', () => {
 
   afterEach(() => {
     cleanup()
+    delete document.documentElement.dataset.browserClient
     document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
     document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
     vi.restoreAllMocks()
@@ -153,6 +171,13 @@ describe('HTML package introduction preview', () => {
         })
       )
       expect(browserDocument.html).toContain(html.slice(html.indexOf('<h1>')))
+      if (surface.endsWith('web')) {
+        expect(document.querySelector('canvas[data-hosted-browser]')).toBeTruthy()
+        expect(document.querySelector('webview')).toBeNull()
+        unmount()
+        expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'frame' })
+        return
+      }
       const guest = document.querySelector('webview')!
       Object.assign(guest, { getWebContentsId: () => 7 })
       const send = (guestId: number): void =>

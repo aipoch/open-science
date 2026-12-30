@@ -2052,7 +2052,11 @@ class ElectronAppHarness implements ElectronApp {
 
   async captureSaveAs(path: string): Promise<void> {
     await this.runningApplication.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+      const original = dialog.showSaveDialog
+      dialog.showSaveDialog = async () => {
+        dialog.showSaveDialog = original
+        return { canceled: false, filePath }
+      }
     }, path)
   }
 
@@ -2063,7 +2067,15 @@ class ElectronAppHarness implements ElectronApp {
         if (!guest) throw Error('Guest unavailable')
         guest.session.once('will-download', (_event, item) => {
           if (!args.path) item.cancel()
-          else item.setSavePath(args.path + '/' + item.getFilename().replaceAll('/', '_'))
+          else
+            item.setSavePath(
+              process
+                .getBuiltinModule('node:path')!
+                .join(
+                  args.path,
+                  process.getBuiltinModule('node:path')!.basename(item.getFilename())
+                )
+            )
         })
       },
       { url, path }

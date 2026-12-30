@@ -26,7 +26,7 @@ import {
 } from '../../../../../shared/package-attachment'
 import { FileTypeIcon } from '../file-type-icon'
 import { createPreviewFileItem } from '../preview-file-item'
-import { BrowserFileContext } from './browser-file-context'
+import { BrowserFileContext } from '@/components/browser/browser-file-context'
 import { PreviewFileContent } from './PreviewFileContent'
 import { PreviewErrorCard, PreviewLoadingContent } from './PreviewFallback'
 import { PreviewRuntimeBoundary } from './preview-runtime'

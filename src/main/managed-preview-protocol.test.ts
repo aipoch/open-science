@@ -23,7 +23,7 @@ import {
 } from './managed-preview-protocol'
 
 describe('managed preview protocol', () => {
-  it('serves the editor bootstrap in the ordinary HTML sandbox until its owner releases it', async () => {
+  it('serves a prepared draft in the ordinary HTML sandbox until its owner releases it', async () => {
     const resolvePath = vi.fn()
     const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
       resolvePath
@@ -31,7 +31,11 @@ describe('managed preview protocol', () => {
     const handle = createManagedPreviewProtocolHandler(resources, undefined, {
       isolatedDesktopOrigin: true
     })
-    const frame = await resources.acquire(3, { source: 'html-draft-frame', path: 'draft.html' })
+    const frame = await resources.acquire(3, {
+      source: 'html-draft-frame',
+      path: 'draft.html',
+      browserDocument: { html: '<h1>Course</h1>' }
+    })
     const response = await handle(new Request(frame.url))
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'")
@@ -43,7 +47,7 @@ describe('managed preview protocol', () => {
     )
     expect(response.headers.get('content-security-policy')).toContain('font-src data: blob:')
     expect(response.headers.get('content-security-policy')).toContain("worker-src 'none'")
-    expect(await response.text()).toContain('getAssetText')
+    expect(await response.text()).toContain('<h1>Course</h1>')
     expect(resolvePath).not.toHaveBeenCalled()
     expect((await handle(new Request(frame.url), true)).status).toBe(404)
     resources.releaseOwner(3)
@@ -72,6 +76,7 @@ describe('managed preview protocol', () => {
       projectId: 'p',
       sessionId: 's',
       path: `att_html:${verified.checksum}`,
+      browserDocument: { html: '<p>Intro</p>' },
       introductionFrame: true
     } as const
     await expect(resources.acquire(3, request)).rejects.toThrow('Session unavailable.')
@@ -81,7 +86,8 @@ describe('managed preview protocol', () => {
       source: 'html-draft-frame',
       projectId: 'p',
       sessionId: 's',
-      path: 'draft.html'
+      path: 'draft.html',
+      browserDocument: { html: '<p>Draft</p>' }
     })
     expect(frame.application?.id).toMatch(/^[a-f0-9]{64}$/)
     expect(draft.application?.id).toBeTruthy()
@@ -92,7 +98,7 @@ describe('managed preview protocol', () => {
     const response = await handle(new Request(frame.url), true)
     expect(response.headers.get('content-security-policy')).toContain("frame-src 'none'")
     expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
-    expect(await response.text()).toContain('MessageChannel')
+    expect(await response.text()).toContain('<p>Intro</p>')
     resources.releaseOwner(3)
     expect((await handle(new Request(frame.url), true)).status).toBe(404)
   })
@@ -1224,7 +1230,7 @@ it('keeps local app storage across rename and atomic saves without merging copie
   }
 })
 
-it('delivers a prepared introduction and bounded image to its owner, distinct from drafts and other owners', async () => {
+it('requires a prepared document and scopes its bytes to one owner', async () => {
   const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
     resolvePath: vi.fn()
   })
@@ -1234,29 +1240,15 @@ it('delivers a prepared introduction and bounded image to its owner, distinct fr
     projectId: 'p',
     sessionId: 's'
   }
-  const image = await resources.acquire(1, {
-    ...source,
-    browserAsset: { data: 'YWJj', mime: 'image/png' }
-  })
-  const browserDocument = {
-    html: '<img src="figure.png">',
-    assets: [{ id: image.id, path: 'figure.png' }]
-  }
-  await expect(resources.acquire(2, { ...source, browserDocument })).rejects.toThrow()
+  await expect(resources.acquire(1, source)).rejects.toThrow('Invalid introduction document')
+  const browserDocument = { html: '<img src="figure.png">' }
   const frame = await resources.acquire(1, { ...source, browserDocument })
-  await expect(
-    resources.acquire(1, { ...source, sessionId: 'other', browserDocument })
-  ).rejects.toThrow()
-  const other = await resources.acquire(1, {
-    ...source,
-    sessionId: 'other',
-    browserDocument: { ...browserDocument, assets: [] }
-  })
+  const other = await resources.acquire(1, { ...source, sessionId: 'other', browserDocument })
   expect(frame.application?.id).not.toBe(other.application?.id)
   expect(frame.application?.path).toBe('introduction.html')
   const handle = createManagedPreviewProtocolHandler(resources)
   expect(await (await handle(new Request(frame.url))).text()).toContain(browserDocument.html)
-  expect(await (await handle(new Request(new URL('figure.png', frame.url)))).text()).toBe('abc')
+  expect((await handle(new Request(new URL('figure.png', frame.url)))).status).toBe(404)
   expect((await handle(new Request(new URL('other.png', frame.url)))).status).toBe(404)
   resources.releaseOwner(1)
   expect((await handle(new Request(frame.url))).status).toBe(404)

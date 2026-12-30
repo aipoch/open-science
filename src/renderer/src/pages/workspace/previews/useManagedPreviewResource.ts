@@ -5,7 +5,7 @@ import type { ManagedPreviewResource } from '../../../../../shared/preview-resou
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
 import { usePreviewResourceKey } from './usePreviewResourceGeneration'
-import { createManagedPreviewRequest } from './preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 
 type ManagedPreviewResourceState =
   | { status: 'idle'; resource?: undefined; error?: undefined }

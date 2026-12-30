@@ -29,6 +29,7 @@ export type ManagedFileDownloadInput = Readonly<{
 export type ManagedFileDownloadController = Readonly<{
   status: DownloadStatus
   sizeLimitError: boolean
+  dismissError: () => void
   execute: (requestedVersionId?: string | null) => Promise<void>
 }>
 
@@ -163,6 +164,12 @@ export const useManagedFileDownload = ({
   }
 
   return {
+    dismissError: () =>
+      setState((old) =>
+        old.identity === identity && old.status === 'error'
+          ? { ...old, status: 'idle', sizeLimitError: false }
+          : old
+      ),
     status: state.identity === identity ? state.status : 'idle',
     sizeLimitError: state.identity === identity && state.sizeLimitError,
     execute

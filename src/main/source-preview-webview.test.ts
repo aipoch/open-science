@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   installSourcePreviewWebviews,
   getActiveSourceContents,
@@ -22,7 +22,14 @@ const previewSession = Object.assign(new EventEmitter(), {
     remove: vi.fn(async () => undefined)
   }
 })
-previewSession.setMaxListeners(0)
+const windows = new Set<EventEmitter>()
+afterEach(() => {
+  for (const window of windows) window.emit('closed')
+  windows.clear()
+  previewSession.cookies.get.mockReset().mockResolvedValue([])
+  previewSession.cookies.remove.mockClear()
+  previewSession.clearStorageData.mockClear()
+})
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/isolated/browser-downloads' },
@@ -57,6 +64,7 @@ const setup = (): {
     getZoomFactor: () => 1.25
   })
   const owner = Object.assign(new EventEmitter(), { webContents: host })
+  windows.add(owner)
   installSourcePreviewWebviews(owner as unknown as Electron.BrowserWindow)
   const guest = Object.assign(new EventEmitter(), {
     id: 12,
@@ -467,7 +475,15 @@ describe('source guest security', () => {
         )
         return setSavePath
       }
-      expect(start('course.exe')).not.toHaveBeenCalled()
+      for (const name of [
+        'course.exe',
+        'course.exe. ',
+        'code.vbs',
+        'code.hta',
+        'code.mjs',
+        'notes.jar'
+      ])
+        expect(start(name)).not.toHaveBeenCalled()
       expect(start('notes.json')).toHaveBeenCalledWith(expect.stringMatching(/notes\.json$/))
       expect(start('notes.json')).toHaveBeenCalledWith(expect.stringMatching(/notes \(1\)\.json$/))
     } finally {
@@ -672,4 +688,20 @@ describe('source partition management', () => {
     for (const origin of ['', 'https://example.com/path', 'http://example.com'])
       await expect(clearSourcePreviewOriginStorage(origin)).rejects.toThrow()
   })
+})
+
+it('isolates child navigation errors from the opener and permits blank popup writes', () => {
+  const s = setup()
+  s.attach()
+  const wc = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() })
+  s.guest.emit(
+    'did-create-window',
+    Object.assign(new EventEmitter(), { webContents: wc, isDestroyed: () => true })
+  )
+  const preventDefault = vi.fn()
+  wc.emit('will-frame-navigate', { url: 'about:blank', isMainFrame: true, preventDefault })
+  expect(preventDefault).not.toHaveBeenCalled()
+  wc.emit('will-frame-navigate', { url: 'file:///blocked', isMainFrame: true, preventDefault })
+  expect(preventDefault).toHaveBeenCalledOnce()
+  expect(s.host.send).not.toHaveBeenCalled()
 })

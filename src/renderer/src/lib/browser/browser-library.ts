@@ -1,9 +1,10 @@
-import { useSyncExternalStore } from 'react'
+import type { PreviewSourceItem } from '@/stores/preview-workbench-contract'
 import { create } from 'zustand'
-import { createStore } from 'zustand/vanilla'
-import { browserAddress } from '../../../../../shared/browser-navigation'
+import { browserAddress } from '../../../../shared/browser-navigation'
 import { type BrowserPlace, type BrowserItem, currentPlace, onlinePlace } from './browser-places'
 
+export const isHostedBrowserClient = (): boolean =>
+  typeof document !== 'undefined' && Boolean(document.documentElement.dataset.browserClient)
 export type BrowserLibrary = {
   history: BrowserPlace[]
   bookmarks: BrowserPlace[]
@@ -26,10 +27,7 @@ function decodeLibrary(raw: string | null): BrowserLibrary {
     restore: true,
     zoom: 100,
     linkTarget: 'tab',
-    download:
-      typeof document !== 'undefined' && document.documentElement.dataset.browserClient
-        ? 'save'
-        : 'ask'
+    download: isHostedBrowserClient() ? 'save' : 'ask'
   }
   try {
     const data = JSON.parse(raw ?? 'null')
@@ -54,30 +52,34 @@ function decodeLibrary(raw: string | null): BrowserLibrary {
   }
   return initial
 }
-const library = createStore<BrowserLibrary>(() => decodeLibrary(null))
-let snapshot: string | null | undefined
-let listening = 0
-function refreshLibrary(): BrowserLibrary {
-  let raw: string | null = null
+function readStorage(): string | null {
   try {
-    raw = localStorage.getItem(libraryKey)
+    return localStorage.getItem(libraryKey)
   } catch {
-    /* Private storage. */
+    return null
   }
+}
+let snapshot = readStorage()
+const library = create<{ data: BrowserLibrary; downloadSyncFailed: boolean }>(() => ({
+  data: decodeLibrary(snapshot),
+  downloadSyncFailed: false
+}))
+export const dismissDownloadFailure = (): void => library.setState({ downloadSyncFailed: false })
+export const useDownloadSyncFailed = (): boolean => library((s) => s.downloadSyncFailed)
+function refreshLibrary(): BrowserLibrary {
+  const raw = readStorage()
   if (snapshot !== raw) {
     snapshot = raw
-    library.setState(decodeLibrary(raw), true)
+    library.setState({ data: decodeLibrary(raw) })
   }
-  return library.getState()
+  return library.getState().data
 }
-export function readBrowserLibrary(): BrowserLibrary {
-  return listening ? library.getState() : refreshLibrary()
-}
-export const useDownloadSyncFailed = create<boolean>(() => false)
+export const readBrowserLibrary = (): BrowserLibrary => library.getState().data
 let downloadMode: BrowserLibrary['download'] | undefined
 function syncDownloads(mode: BrowserLibrary['download']): void {
   if (
-    document.documentElement.dataset.browserClient ||
+    typeof window === 'undefined' ||
+    isHostedBrowserClient() ||
     !window.api?.sourcePreview?.data ||
     mode === downloadMode
   )
@@ -86,35 +88,27 @@ function syncDownloads(mode: BrowserLibrary['download']): void {
   void window.api.sourcePreview
     .data({ type: 'data', action: 'downloads', mode })
     .then((result) => {
-      if (result.error) throw Error()
-      if (downloadMode === mode) useDownloadSyncFailed.setState(false)
+      if (result.error) throw Error('Download preferences unavailable')
+      if (downloadMode === mode) dismissDownloadFailure()
     })
     .catch(() => {
       if (downloadMode === mode) {
         downloadMode = undefined
-        useDownloadSyncFailed.setState(true)
+        library.setState({ downloadSyncFailed: true })
       }
     })
 }
 function onStorage(event: StorageEvent): void {
   if (event.key === libraryKey || event.key === null) syncDownloads(refreshLibrary().download)
 }
-export function subscribeBrowserLibrary(listener: (state: BrowserLibrary) => void): () => void {
-  if (listening++ === 0) {
-    window.addEventListener('storage', onStorage)
-    syncDownloads(refreshLibrary().download)
-  }
-  const stop = library.subscribe(listener)
-  return () => {
-    stop()
-    if (--listening === 0) {
-      window.removeEventListener('storage', onStorage)
-      downloadMode = undefined
-    }
-  }
+// One subscription per renderer, independent of panel and tab lifetimes.
+export function startBrowserLibrary(): () => void {
+  window.addEventListener('storage', onStorage)
+  syncDownloads(refreshLibrary().download)
+  return () => window.removeEventListener('storage', onStorage)
 }
 export function useBrowserLibrary<T>(select: (state: BrowserLibrary) => T): T {
-  return useSyncExternalStore(subscribeBrowserLibrary, () => select(readBrowserLibrary()))
+  return library((state) => select(state.data))
 }
 export function updateBrowserLibrary(update: (state: BrowserLibrary) => BrowserLibrary): boolean {
   try {
@@ -129,8 +123,8 @@ export function updateBrowserLibrary(update: (state: BrowserLibrary) => BrowserL
     const raw = JSON.stringify(updated)
     localStorage.setItem(libraryKey, raw)
     snapshot = raw
-    library.setState(updated, true)
-    if (listening) syncDownloads(updated.download)
+    library.setState({ data: updated })
+    syncDownloads(updated.download)
     return true
   } catch {
     return false
@@ -236,4 +230,19 @@ export function browserSuggestions(
     if (matches.length === 6) break
   }
   return matches
+}
+
+export function openBrowserLink(
+  item: PreviewSourceItem,
+  workbench: {
+    openLinkedBrowserTab: (item: PreviewSourceItem, opener?: string, background?: boolean) => void
+    upsertAndActivateItem: (item: PreviewSourceItem) => void
+  },
+  explicit = false,
+  background = false
+): void {
+  if (explicit) workbench.openLinkedBrowserTab(item, undefined, background)
+  else if (readBrowserLibrary().linkTarget === 'external')
+    window.open(item.url, '_blank', 'noopener,noreferrer')
+  else workbench.upsertAndActivateItem(item)
 }

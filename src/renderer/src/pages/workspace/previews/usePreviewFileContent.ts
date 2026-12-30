@@ -17,7 +17,7 @@ import {
 import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 
-import { createManagedPreviewRequest, getPreviewFileReader } from './preview-file-reader'
+import { createManagedPreviewRequest, getPreviewFileReader } from '@/lib/preview-file-reader'
 import {
   isManagedFilePublicationPendingError,
   isPackageAttachmentChangedError,

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActionMenuProvider } from '@/components/action-menu'
 import { SourceWebPreview } from './SourceWebPreview'
-import { DesktopBrowser } from './DesktopBrowser'
+import { DesktopBrowser } from '@/components/browser/DesktopBrowser'
 import type { PreviewSourceItem } from '@/stores/preview-workbench-store'
 import type { WebviewTag } from 'electron'
 
@@ -31,6 +31,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
+  localStorage.clear()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 const render = async (title = 'Paper'): Promise<void> => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createManagedPreviewRequest } from './preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 
 describe('createManagedPreviewRequest', () => {
   it('builds a managed request from logical identity without forwarding the projection path', () => {

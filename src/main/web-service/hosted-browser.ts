@@ -1,10 +1,13 @@
+import { captureMedia } from './hosted-media'
+import { HostedApplicationResponses } from './hosted-application-responses'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { BrowserEvent } from '../../shared/browser-event'
 import { HostedProfiles } from './hosted-profiles'
 import { HostedMaintenance, clearSiteStorage, hostedOrigin } from './hosted-maintenance'
 import { HostedNavigation } from './hosted-navigation'
-import { parseDataRequest } from '../browser-data'
+import { dataRequest } from '../../shared/browser-data'
 import { randomUUID } from 'node:crypto'
-import type { CDPSession, FileChooser, Page, Route } from 'playwright-core'
+import type { CDPSession, FileChooser, Page } from 'playwright-core'
 import { WebSocket } from 'ws'
 import {
   browserCommand as command,
@@ -19,6 +22,8 @@ import {
   serveBrowserApplication
 } from '../managed-preview-policy'
 
+const log = createLogger('web-service:hosted-browser')
+export const browserReconnectMs = 15000
 type FetchPreview = (request: Request, remote?: boolean) => Promise<Response>
 type DocumentLease = ManagedPreviewResource & { application: { id: string; path: string } }
 type Attach = Extract<Command, { type: 'attach' }>
@@ -37,6 +42,8 @@ type Tab = {
   timer?: NodeJS.Timeout
   navigation?: HostedNavigation
   casting?: boolean
+  startingCast?: Promise<void>
+  capturing?: boolean
   visible: boolean
   origin?: string
   stopped: boolean
@@ -47,137 +54,15 @@ type Tab = {
 const connected = (link?: Link): link is Link =>
   Boolean(link && link.socket.readyState === WebSocket.OPEN && link.current())
 const emit = (tab: Tab, payload: BrowserEvent): void => {
-  if (!tab.stopped && connected(tab.link)) tab.link.socket.send(JSON.stringify(payload))
+  if (tab.stopped || !connected(tab.link)) return
+  if (tab.link.socket.bufferedAmount > 8 * 1024 * 1024) {
+    tab.link.socket.close(1013, 'Browser client is behind')
+    return
+  }
+  tab.link.socket.send(JSON.stringify(payload))
 }
 const fail = (tab: Tab, reason: 'navigation' | 'unavailable' = 'navigation'): void =>
   emit(tab, { type: 'error', reason })
-
-// The media tap lives in an isolated Chromium world. It can only send one
-// fixed-size signed PCM block. It has no access to the host or its clipboard.
-// captureStream respects the browser's origin and protected-media policies.
-async function captureMedia(cdp: CDPSession, tab: Tab): Promise<void> {
-  const worldName = 'open-science-media'
-  await cdp.send('Runtime.enable')
-  await cdp.send('Runtime.addBinding', { name: 'sendAudioBlock', executionContextName: worldName })
-  // Middle and modified links create orphan targets in headless Chromium
-  // (no opener and no popup event). Route these before the default action.
-  await cdp.send('Runtime.addBinding', {
-    name: 'openModifiedLink',
-    executionContextName: worldName
-  })
-  cdp.on('Runtime.bindingCalled', ({ name, payload }) => {
-    if (name === 'openModifiedLink') {
-      const url = browserAddress(payload.slice(1))?.href
-      if (url && tab.origin && url.startsWith(tab.origin + '/')) return
-      if (url && tab.visible) emit(tab, { type: 'new-tab', url, background: payload[0] === 'b' })
-      return
-    }
-    if (
-      name !== 'sendAudioBlock' ||
-      payload.length !== 2732 ||
-      !tab.visible ||
-      !connected(tab.link) ||
-      tab.link.socket.bufferedAmount > 524288
-    )
-      return
-    emit(tab, { type: 'audio', data: payload })
-  })
-  await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-    worldName,
-    source: `
-    (() => {
-      function modified(e) {
-        if (!e.isTrusted || e.defaultPrevented || (e.button!==1 && !(e.button===0 && (e.metaKey || e.ctrlKey)))) return
-        const anchor=e.composedPath().find(el=>el instanceof HTMLAnchorElement)
-        if(!anchor || anchor.hasAttribute('download') || !['https:','http:'].includes(anchor.protocol) || anchor.username || anchor.password) return
-        if(${Boolean(tab.resource)} && anchor.origin===location.origin)return
-        e.preventDefault()
-        openModifiedLink((e.shiftKey?'f':'b') + anchor.href)
-      }
-      window.addEventListener('click',modified)
-      window.addEventListener('auxclick',modified)
-      let context
-      const active = new WeakMap()
-      document.addEventListener('playing', event => {
-        const media = event.target
-        if (!(media instanceof HTMLMediaElement) || active.has(media)) return
-        let stream
-        try { stream = media.captureStream() } catch { return }
-        if (!stream.getAudioTracks().length) return
-        context ??= new AudioContext({sampleRate:24000})
-        context.resume().catch(()=>{})
-        const source = context.createMediaStreamSource(stream)
-        const tap = context.createScriptProcessor(1024, 1, 1)
-        source.connect(tap)
-        tap.connect(context.destination)
-        const stop = () => {
-          active.delete(media)
-          source.disconnect()
-          tap.disconnect()
-          for (const track of stream.getTracks()) track.stop()
-          media.removeEventListener('pause',stop)
-          media.removeEventListener('emptied',stop)
-        }
-        active.set(media, tap)
-        media.addEventListener('pause',stop)
-        media.addEventListener('emptied',stop)
-        tap.onaudioprocess = e => {
-          if (media.paused || media.muted || !media.volume) return
-          const pcm = new Int16Array(1024)
-          const samples = e.inputBuffer.getChannelData(0)
-          for(let i=0;i<pcm.length;i++)
-            pcm[i]=Math.max(-1,Math.min(1,samples[i]*media.volume))*32767
-          sendAudioBlock(btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))))
-        }
-      },true)
-    })()
-  `
-  })
-}
-
-// Playwright requires a complete body. Account for concurrent requests until
-// fulfill finishes, including the time Playwright spends serializing the bytes.
-export class HostedApplicationResponses {
-  private pending = 0
-  constructor(private readonly limit = 64 * 1024 * 1024) {}
-  async fulfill(route: Pick<Route, 'fulfill'>, result: Response): Promise<boolean> {
-    const options = { status: result.status, headers: Object.fromEntries(result.headers) }
-    if (!result.body) {
-      await route.fulfill(options)
-      return true
-    }
-    const length = result.headers.get('content-length')
-    const size = Number(length)
-    if (
-      !length ||
-      !/^\d+$/.test(length) ||
-      size > this.limit ||
-      this.pending + size > 2 * this.limit
-    ) {
-      await result.body.cancel()
-      await route.fulfill({ status: 413, body: '' })
-      return false
-    }
-    this.pending += size
-    try {
-      const body = Buffer.alloc(size)
-      let offset = 0
-      for await (const chunk of result.body) {
-        if (chunk.byteLength > size - offset) {
-          await route.fulfill({ status: 413, body: '' })
-          return false
-        }
-        body.set(chunk, offset)
-        offset += chunk.byteLength
-      }
-      if (offset !== size) throw new Error('Incomplete application response')
-      await route.fulfill({ ...options, body })
-      return true
-    } finally {
-      this.pending -= size
-    }
-  }
-}
 
 // Sessions are owned by the authenticated principal. A random per-window client and
 // per-tab id allow reconnect, never cross-window control or general CDP access.
@@ -194,8 +79,13 @@ export class HostedBrowsers {
     private preview?: FetchPreview
   ) {
     this.profiles = new HostedProfiles(root)
-    this.maintenance = new HostedMaintenance(this.profiles, (profile) =>
-      this.scheduleClose(profile)
+    this.maintenance = new HostedMaintenance(
+      this.profiles,
+      (profile) => this.scheduleClose(profile),
+      (page) =>
+        [...this.tabs.values()].some((tab) => tab.page === page && !tab.link && tab.timer)
+          ? browserReconnectMs + 1000
+          : 0
     )
   }
   retain(client: string, resource: ManagedPreviewResource, principal = 'local'): void {
@@ -251,6 +141,7 @@ export class HostedBrowsers {
   async close(): Promise<void> {
     this.closed = true
     for (const tab of this.tabs.values()) this.dispose(tab)
+    this.clients.clear()
     this.leases.clear()
     await this.profiles.close()
   }
@@ -265,6 +156,7 @@ export class HostedBrowsers {
     this.clients.set(client, principal)
     let tab: Tab | undefined
     let management = false
+    let motion: { command: Command } | undefined
     let pending = 0
     let queue = Promise.resolve()
     const reject = (): void => socket.close(1008, 'Invalid browser request')
@@ -274,17 +166,17 @@ export class HostedBrowsers {
       if (tab && tab.link === link && !tab.stopped) {
         const stale = tab
         stale.link = undefined
-        stale.timer = setTimeout(() => this.dispose(stale), 15000)
+        stale.timer = setTimeout(() => this.dispose(stale), browserReconnectMs)
       }
     })
     socket.on('message', (data, binary) => {
-      if (binary || !connected(link) || this.closed || pending >= 256) return reject()
+      if (binary || !connected(link) || this.closed) return reject()
       let input: Command
       try {
         if (management) return reject()
         const value = JSON.parse(data.toString())
         if (!tab && value?.type === 'data') {
-          const request = parseDataRequest(value)
+          const request = dataRequest.parse(value)
           management = true
           clearTimeout(opening)
           void this.maintenance
@@ -293,7 +185,8 @@ export class HostedBrowsers {
               (result) => {
                 if (connected(link)) socket.send(JSON.stringify(result))
               },
-              () => {
+              (error) => {
+                log.warn('Browser maintenance failed', diagnosticErrorFields(error))
                 if (connected(link)) socket.send(JSON.stringify({ tabs: [], error: 'failed' }))
               }
             )
@@ -379,21 +272,35 @@ export class HostedBrowsers {
         this.dispose(target)
         return
       }
+      // Coalesce adjacent motion only. Button and keyboard events are ordering barriers.
+      const moving = input.type === 'pointer' && input.event === 'mouseMoved'
+      if (moving && motion) {
+        motion.command = input
+        return
+      }
+      if (pending >= 256) return socket.close(1013, 'Browser input is busy')
+      const queued = { command: input }
+      motion = moving ? queued : undefined
       pending++
       queue = queue
         .then(async () => {
           // Drain inputs accepted before a transport loss in order. Reattachment
           // waits for this queue, while explicit close and revocation still cancel it.
-          if (!target.stopped && authorized()) await this.input(target, input)
+          if (motion === queued) motion = undefined
+          if (!target.stopped && authorized()) await this.input(target, queued.command)
         })
-        .catch(() => {
-          if (!target.stopped && target.link === link)
-            fail(
-              target,
-              ['navigate', 'reload', 'chapter', 'traverse'].includes(input.type)
-                ? 'navigation'
-                : 'unavailable'
-            )
+        .catch((error) => {
+          if (target.stopped || target.link !== link) return
+          if (['navigate', 'reload', 'chapter', 'traverse'].includes(input.type)) fail(target)
+          else if (target.page?.isClosed?.()) fail(target, 'unavailable')
+          else {
+            log.debug('Browser command interrupted', {
+              command: input.type,
+              ...diagnosticErrorFields(error)
+            })
+            if (input.type === 'find') emit(target, { type: 'found', found: false })
+            if (input.type === 'visible') socket.close(1013, 'Retry browser display')
+          }
         })
         .finally(() => {
           pending--
@@ -410,7 +317,7 @@ export class HostedBrowsers {
         ? 1
         : 0
     const index = snapshot.currentIndex - skip
-    if (index < 0) return
+    if (index < 0 || snapshot.currentIndex >= snapshot.entries.length) return
     const entries = snapshot.entries.slice(skip).map(({ id, url, title }, position) => ({
       ...(position === index && method ? { method } : {}),
       id: String(id),
@@ -430,24 +337,49 @@ export class HostedBrowsers {
   }
   private async cast(tab: Tab, visible: boolean): Promise<void> {
     tab.visible = visible
-    if (!tab.cdp || Boolean(tab.casting) === visible) return
-    tab.casting = visible
+    if (tab.startingCast) await tab.startingCast
+    if (!tab.cdp || tab.stopped || tab.visible !== visible || Boolean(tab.casting) === visible)
+      return
     if (!visible) {
       await tab.cdp.send('Page.stopScreencast')
+      tab.casting = false
       return
     }
-    await tab.page?.bringToFront()
-    if (!tab.visible || tab.stopped) return
-    await tab.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 86, everyNthFrame: 1 })
-    await this.frame(tab)
+    const cdp = tab.cdp
+    const start = async (): Promise<void> => {
+      await tab.page?.bringToFront()
+      if (!tab.visible || tab.stopped) return
+      await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 86, everyNthFrame: 1 })
+      tab.casting = true
+      // A compositor snapshot can stall during navigation. It must never
+      // own the input queue or prevent the next socket from attaching.
+      void this.frame(tab)
+    }
+    tab.startingCast = start().finally(() => {
+      tab.startingCast = undefined
+    })
+    await tab.startingCast
   }
   private async frame(tab: Tab): Promise<void> {
-    if (!tab.cdp || !tab.visible || tab.stopped) return
-    const shot = await tab.cdp
-      .send('Page.captureScreenshot', { format: 'jpeg', quality: 86 })
-      .catch(() => undefined)
-    if (shot && connected(tab.link) && tab.visible)
-      tab.link.socket.send(Buffer.from(shot.data, 'base64'))
+    if (!tab.cdp || !tab.visible || tab.stopped || tab.capturing) return
+    tab.capturing = true
+    const link = tab.link
+    try {
+      const shot = await tab.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 86 })
+      if (
+        shot &&
+        link === tab.link &&
+        connected(link) &&
+        tab.visible &&
+        !tab.stopped &&
+        link.socket.bufferedAmount < 2097152
+      )
+        link.socket.send(Buffer.from(shot.data, 'base64'))
+    } catch (error) {
+      if (!tab.stopped) log.debug('Browser snapshot interrupted', diagnosticErrorFields(error))
+    } finally {
+      tab.capturing = false
+    }
   }
   private async open(tab: Tab, input: Attach): Promise<void> {
     const context = await this.profiles.context(tab.profile)
@@ -495,7 +427,7 @@ export class HostedBrowsers {
         stopped: false
       }
       this.tabs.set(key, pageTab)
-      pageTab.timer = setTimeout(() => this.dispose(pageTab), 15000)
+      pageTab.timer = setTimeout(() => this.dispose(pageTab), browserReconnectMs)
       pageTab.ready = this.bindPage(pageTab, { ...input, id, child: true }, child)
         .then(() => {
           if (pageTab.stopped || child.isClosed() || tab.stopped) return
@@ -513,7 +445,12 @@ export class HostedBrowsers {
     tab.navigation = new HostedNavigation(cdp)
     await tab.navigation.start()
     await cdp.send('Page.enable')
-    await captureMedia(cdp, tab)
+    await captureMedia(
+      cdp,
+      tab,
+      () => connected(tab.link) && tab.link.socket.bufferedAmount <= 524288,
+      (event) => emit(tab, event)
+    )
     cdp.on('Page.screencastFrame', ({ data, sessionId }) => {
       void cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
       if (tab.visible && connected(tab.link) && tab.link.socket.bufferedAmount < 2097152)
@@ -546,28 +483,48 @@ export class HostedBrowsers {
       tab.chooser = chooser
       emit(tab, { type: 'choose', multiple: chooser.isMultiple() })
     })
+    let activeDownloads = 0
     page.on('download', (download) => {
       const id = randomUUID()
       const receiver = tab.link
       const attached = (): boolean => !tab.stopped && tab.link === receiver && connected(receiver)
+      const cancel = (): void => {
+        void download.cancel().catch(() => {})
+      }
+      if (!receiver || !attached() || activeDownloads >= 4) {
+        cancel()
+        if (attached()) emit(tab, { type: 'download-failed', id })
+        return
+      }
+      activeDownloads++
+      receiver.socket.once('close', cancel)
       void (async () => {
+        let size = 0
         const stream = await download.createReadStream()
-        if (!attached()) throw new Error()
+        if (!attached()) throw new Error('Download disconnected')
         emit(tab, { type: 'download', id, name: download.suggestedFilename() })
         for await (const chunk of stream) {
-          if (!attached()) throw new Error()
+          size += chunk.length
+          if (size > 512 * 1024 ** 2) throw new Error('Download too large')
+          if (!attached()) throw new Error('Download disconnected')
           while (connected(tab.link) && tab.link.socket.bufferedAmount > 2097152)
             await new Promise((resolve) => setTimeout(resolve, 25))
-          if (!attached()) throw new Error()
+          if (!attached()) throw new Error('Download disconnected')
           emit(tab, { type: 'chunk', id, data: Buffer.from(chunk).toString('base64') })
         }
-        if (await download.failure()) throw new Error()
+        if (await download.failure()) throw new Error('Download interrupted')
         if (attached()) emit(tab, { type: 'complete', id })
       })()
-        .catch(() => {
+        .catch((error) => {
+          cancel()
+          log.debug('Download interrupted', diagnosticErrorFields(error))
           if (attached()) emit(tab, { type: 'download-failed', id })
         })
-        .finally(() => download.delete().catch(() => {}))
+        .finally(() => {
+          activeDownloads--
+          receiver.socket.off('close', cancel)
+          return download.delete().catch(() => {})
+        })
     })
     const document = tab.resource
     let url = input.url
@@ -738,7 +695,7 @@ export class HostedBrowsers {
             })
             .catch(() => undefined)
         }
-        if (tab.visible !== input.value) await this.cast(tab, input.value)
+        await this.cast(tab, input.value)
         break
       case 'chapter':
         if (tab.origin)
@@ -781,16 +738,10 @@ export class HostedBrowsers {
         break
       case 'clear-site': {
         const origin = input.origin
-        const busy = page
-          .context()
-          .pages()
-          .some(
-            (other) =>
-              other !== page &&
-              other.frames().some((frame) => browserAddress(frame.url())?.origin === origin)
-          )
         if (
-          busy ||
+          !(await this.maintenance.waitForRelease(page, origin)) ||
+          tab.stopped ||
+          !connected(tab.link) ||
           tab.resource ||
           !(await tab.navigation?.canReload()) ||
           browserAddress(page.url())?.origin !== origin
@@ -801,14 +752,21 @@ export class HostedBrowsers {
         try {
           await cdp.send('Page.setWebLifecycleState', { state: 'frozen' })
           try {
-            if (browserAddress(page.url())?.origin !== origin) throw Error()
+            if (
+              tab.stopped ||
+              !connected(tab.link) ||
+              browserAddress(page.url())?.origin !== origin ||
+              this.maintenance.inUse(page, origin)
+            )
+              throw Error('Site changed during maintenance')
             await clearSiteStorage(cdp, origin, 'page')
           } finally {
             await cdp.send('Page.setWebLifecycleState', { state: 'active' })
           }
           if (browserAddress(page.url())?.origin === origin && (await tab.navigation?.canReload()))
             await page.reload({ waitUntil: 'commit' })
-        } catch {
+        } catch (error) {
+          log.warn('Could not clear the active site', diagnosticErrorFields(error))
           emit(tab, { type: 'clear-failed' })
         }
         return

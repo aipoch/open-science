@@ -1,4 +1,4 @@
-import { HostedBrowsers } from './hosted-browser'
+import { HostedBrowsers, browserReconnectMs } from './hosted-browser'
 import type { ManagedPreviewResource } from '../../shared/preview-resources'
 import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
 import { compactResearchFilmHtml } from '../research-video/shareable-html'
@@ -426,24 +426,21 @@ type RetainedWebClient = {
   clientId: string
   httpRequests: number
   sockets: number
+  browserDisconnectedAt?: number
   idleTimer?: ReturnType<typeof setTimeout>
 }
 
 type WebClientLease = Readonly<{
   isCurrent: () => boolean
-  release: (disconnected?: boolean, preserveBrowser?: boolean) => void
+  release: (disconnected?: boolean, browserDisconnected?: boolean) => void
 }>
 
-class WebClientLeaseRegistry {
+export class WebClientLeaseRegistry {
   private readonly clientsByPrincipal = new Map<string, Map<string, RetainedWebClient>>()
   private disposed = false
 
   constructor(
-    private readonly releaseClient: (
-      clientId: string,
-      principalId: string,
-      preserveBrowser?: boolean
-    ) => void,
+    private readonly releaseClient: (clientId: string, principalId: string) => void,
     private readonly maxClientsPerPrincipal = MAX_WEB_CLIENTS_PER_PRINCIPAL,
     private readonly httpIdleTtlMs = DEFAULT_HTTP_CLIENT_IDLE_TTL_MS
   ) {
@@ -517,12 +514,20 @@ class WebClientLeaseRegistry {
 
     return Object.freeze({
       isCurrent: () => !released && clients.get(clientNonce) === client,
-      release: (disconnected = false, preserveBrowser = false) => {
+      release: (disconnected = false, browserDisconnected = false) => {
         if (released) return
         released = true
         if (clients.get(clientNonce) !== client) return
         client[kind] -= 1
+        // Both transports own the same preview resources. Disconnect order must
+        // not shorten the grace period, nor may an HTTP request extend it forever.
+        if (browserDisconnected) client.browserDisconnectedAt = Date.now()
+        const grace =
+          client.browserDisconnectedAt === undefined
+            ? 0
+            : Math.max(0, client.browserDisconnectedAt + browserReconnectMs - Date.now())
         if (
+          !grace &&
           (kind === 'sockets' || disconnected) &&
           client.sockets === 0 &&
           client.httpRequests === 0
@@ -530,7 +535,7 @@ class WebClientLeaseRegistry {
           clients.delete(clientNonce)
           if (clients.size === 0) this.clientsByPrincipal.delete(principalId)
           if (client.idleTimer) clearTimeout(client.idleTimer)
-          this.releaseClient(client.clientId, client.principalId, preserveBrowser)
+          this.releaseClient(client.clientId, client.principalId)
           return
         }
         clients.delete(clientNonce)
@@ -548,7 +553,7 @@ class WebClientLeaseRegistry {
             if (clients.size === 0) this.clientsByPrincipal.delete(principalId)
             delete client.idleTimer
             this.releaseClient(client.clientId, client.principalId)
-          }, this.httpIdleTtlMs)
+          }, grace || this.httpIdleTtlMs)
           client.idleTimer.unref()
         }
       }
@@ -2767,9 +2772,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   )
   const browsers = new HostedBrowsers(options.bootstrap.configRoot, options.fetchPreview)
   const webClientLeases = new WebClientLeaseRegistry(
-    (clientId, principalId, preserveBrowser) => {
+    (clientId, principalId) => {
       try {
-        if (!preserveBrowser) browsers.release(clientId)
+        browsers.release(clientId)
         commandClient.releaseClient('web', clientId)
         commandClient.releaseClient('task', clientId)
       } finally {
@@ -3584,23 +3589,6 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   // Both sockets use the same authentication, client lease, revocation and shutdown.
   // The browser has its own inbound file budget. Events remain receive-only.
   wsServer.on('connection', (socket, request) => {
-    senders.set(
-      socket,
-      createWebSocketFrameSender(
-        socket,
-        (failure) => {
-          log.warn('web event transport terminated', failure)
-        },
-        {
-          // Preserve the HTTP event stream’s existing framing allowance.
-          maxFrameBytes: MAX_WEB_EVENT_FRAME_BYTES,
-          socketByteBudget: MAX_WEB_EVENT_FRAME_BYTES,
-          budget: outboundBudget,
-          isAuthorized: () => isWebSocketAuthorizationCurrent(socket),
-          writeTimeoutMs: 30_000
-        }
-      )
-    )
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
     const clientNonce = parseClientNonce(url.searchParams.getAll('client'))
     const externalAuthorization = externalSockets.get(socket)
@@ -3657,6 +3645,23 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       )
       return
     }
+    senders.set(
+      socket,
+      createWebSocketFrameSender(
+        socket,
+        (failure) => {
+          log.warn('web event transport terminated', failure)
+        },
+        {
+          // Preserve the HTTP event stream’s existing framing allowance.
+          maxFrameBytes: MAX_WEB_EVENT_FRAME_BYTES,
+          socketByteBudget: MAX_WEB_EVENT_FRAME_BYTES,
+          budget: outboundBudget,
+          isAuthorized: () => isWebSocketAuthorizationCurrent(socket),
+          writeTimeoutMs: 30_000
+        }
+      )
+    )
     socket.on('message', () => socket.close(1002, 'Inbound messages are not supported'))
     socket.on('pong', () => awaitingPong.delete(socket))
     if (url.searchParams.get('liveness') === '1') livenessSockets.add(socket)

@@ -1,12 +1,9 @@
-import type {
-  ArtifactPreviewResult,
-  ReadArtifactPreviewRequest
-} from '../../../../../shared/artifacts'
+import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../../shared/artifacts'
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
-import type { AcquireManagedPreviewRequest } from '../../../../../shared/preview-resources'
-import { parseUploadVersionReference } from '../../../../../shared/uploads'
-import { parsePackageAttachmentContentPath } from '../../../../../shared/package-attachment'
-import { parseCaseAttachmentPreviewPath } from '../../../../../shared/case-attachments'
+import type { AcquireManagedPreviewRequest } from '../../../shared/preview-resources'
+import { parseUploadVersionReference } from '../../../shared/uploads'
+import { parsePackageAttachmentContentPath } from '../../../shared/package-attachment'
+import { parseCaseAttachmentPreviewPath } from '../../../shared/case-attachments'
 
 type PreviewFileReader = (request: ReadArtifactPreviewRequest) => Promise<ArtifactPreviewResult>
 

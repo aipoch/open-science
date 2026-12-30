@@ -1,5 +1,5 @@
-import { browserFileIdentity } from '../pages/workspace/previews/browser-places'
-import { rememberClosed } from '../pages/workspace/previews/browser-library'
+import { browserFileIdentity } from '@/lib/browser/browser-places'
+import { rememberClosed } from '@/lib/browser/browser-library'
 import {
   createBrowserTab,
   type BrowserDocument,

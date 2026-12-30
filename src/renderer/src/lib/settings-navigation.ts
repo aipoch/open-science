@@ -179,27 +179,29 @@ export type NetworkView = { kind: 'list' | 'mirror' | 'proxy' | 'domains' }
 // A Settings history entry contains only the active panel's state. This sum type prevents unrelated
 // panel views from forming impossible combinations or leaking into every navigation transition.
 export type SettingsRoute = {
-  [Panel in SettingsPanelId]: Panel extends 'skills'
-    ? { panel: Panel; view: SkillsView }
-    : Panel extends 'model'
-      ? { panel: Panel; view: ModelView }
-      : Panel extends 'connectors'
-        ? { panel: Panel; view: ConnectorsView }
-        : Panel extends 'network'
-          ? { panel: Panel; view: NetworkView }
-          : Panel extends 'compute'
-            ? { panel: Panel; view: ComputeView }
-            : Panel extends 'credentials'
-              ? { panel: Panel; view: CredentialsView }
-              : Panel extends 'specialists'
-                ? { panel: Panel; view: SpecialistsView }
-                : Panel extends 'archived'
-                  ? { panel: Panel; view: ArchivedView }
-                  : Panel extends 'memory'
-                    ? { panel: Panel; view: MemoryView }
-                    : Panel extends 'tags'
-                      ? { panel: Panel; view: TagsView }
-                      : { panel: Panel }
+  [Panel in SettingsPanelId]: Panel extends 'browser'
+    ? { panel: Panel; target?: string }
+    : Panel extends 'skills'
+      ? { panel: Panel; view: SkillsView }
+      : Panel extends 'model'
+        ? { panel: Panel; view: ModelView }
+        : Panel extends 'connectors'
+          ? { panel: Panel; view: ConnectorsView }
+          : Panel extends 'network'
+            ? { panel: Panel; view: NetworkView }
+            : Panel extends 'compute'
+              ? { panel: Panel; view: ComputeView }
+              : Panel extends 'credentials'
+                ? { panel: Panel; view: CredentialsView }
+                : Panel extends 'specialists'
+                  ? { panel: Panel; view: SpecialistsView }
+                  : Panel extends 'archived'
+                    ? { panel: Panel; view: ArchivedView }
+                    : Panel extends 'memory'
+                      ? { panel: Panel; view: MemoryView }
+                      : Panel extends 'tags'
+                        ? { panel: Panel; view: TagsView }
+                        : { panel: Panel }
 }[SettingsPanelId]
 
 export const INITIAL_SETTINGS_ROUTE: SettingsRoute = {

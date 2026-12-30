@@ -1479,7 +1479,7 @@ describe('Data and content application commands', () => {
       { key: 'previewSave', args: [request('preview-save')], owner: deps.preview.save },
       {
         key: 'previewResourceAcquire',
-        args: [request('preview-resource-acquire')],
+        args: [{ source: 'upload', projectId: 'project', fileId: 'file' }],
         owner: deps.managedPreview.acquire,
         passCallerLease: true
       },

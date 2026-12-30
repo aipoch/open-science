@@ -1,6 +1,6 @@
 {
   "ownerPaths": [
-    "src/renderer/src/pages/workspace/previews/browser-library.ts",
+    "src/renderer/src/lib/browser/browser-library.ts",
     "src/renderer/src/pages/workspace/previews/browser-library.test.ts",
     "src/renderer/src/stores/preview-close-guard.test.ts",
     "src/renderer/src/stores/preview-close-guard.ts",
@@ -9,17 +9,17 @@
     "src/renderer/src/stores/preview-workbench-store.test.ts",
     "src/renderer/src/stores/preview-workbench-store.ts",
     "src/renderer/src/stores/preview-workbench-contract.ts",
-    "src/renderer/src/pages/workspace/previews/browser-places.ts",
-    "src/renderer/src/pages/workspace/previews/browser-session.ts"
+    "src/renderer/src/lib/browser/browser-places.ts",
+    "src/renderer/src/lib/browser/browser-session.ts"
   ],
   "interfacePaths": [
-    "src/renderer/src/pages/workspace/previews/browser-library.ts",
+    "src/renderer/src/lib/browser/browser-library.ts",
     "src/renderer/src/stores/preview-close-guard.ts",
     "src/renderer/src/stores/preview-leave-guard.ts",
     "src/renderer/src/stores/preview-workbench-store.ts",
     "src/renderer/src/stores/preview-workbench-contract.ts",
-    "src/renderer/src/pages/workspace/previews/browser-places.ts",
-    "src/renderer/src/pages/workspace/previews/browser-session.ts"
+    "src/renderer/src/lib/browser/browser-places.ts",
+    "src/renderer/src/lib/browser/browser-session.ts"
   ],
   "consumerModules": [],
   "testFiles": {

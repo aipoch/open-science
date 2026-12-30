@@ -1,8 +1,4 @@
-import {
-  dataRequest,
-  type BrowserDataRequest,
-  type BrowserDataResult
-} from '../shared/browser-data'
+import { type BrowserDataRequest, type BrowserDataResult } from '../shared/browser-data'
 
 // Quota-managed bytes exclude localStorage. Do not display zero for a closed
 // origin whose key/value sizes are unavailable. Keep all values in the host.
@@ -18,8 +14,6 @@ export async function siteBytes(
   }
 }
 
-export const parseDataRequest = (value: unknown): BrowserDataRequest => dataRequest.parse(value)
-
 // Run only in the host's script-free document for this application origin.
 export async function applicationData(
   input: Extract<BrowserDataRequest, { app: string }>,
@@ -28,7 +22,7 @@ export async function applicationData(
   if (input.action === 'clear') {
     await evaluate(`(async () => {
       for (const { name } of await indexedDB.databases()) {
-        if (!name) continue
+        if (typeof name !== 'string') continue
         await new Promise((resolve, reject) => {
           const request = indexedDB.deleteDatabase(name)
           request.onsuccess = () => resolve()

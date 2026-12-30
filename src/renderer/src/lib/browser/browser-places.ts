@@ -3,8 +3,8 @@ import type {
   PreviewItem,
   PreviewSourceItem
 } from '@/stores/preview-workbench-contract'
-import type { BrowserTab } from '../../../../../shared/browser-navigation'
-import { browserAddress, replayableAddress } from '../../../../../shared/browser-navigation'
+import type { BrowserTab } from '../../../../shared/browser-navigation'
+import { browserAddress, replayableAddress } from '../../../../shared/browser-navigation'
 
 export type BrowserPlace = {
   key: string

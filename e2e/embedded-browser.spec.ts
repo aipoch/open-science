@@ -134,9 +134,8 @@ const iframe=document.createElement('iframe');iframe.src=URL.createObjectURL(new
 test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(150_000)
-  const root = info.outputDir
   let charts = 0
   const server = createServer((req, res) => {
     if (req.url === '/chart-loaded') {
@@ -167,7 +166,6 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
   const project = 'Statistics'
   const web = await browser.newPage({ viewport: { width: 1380, height: 900 } })
   try {
-    console.log({ origin, chromium: browser.version() })
     const desktop = await startProject(app, project)
     await attachHtml(
       desktop,
@@ -190,7 +188,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
     )
     await sendPrompt(desktop, prompt, 'Deterministic reply:')
     const url = await app.authenticatedWebUrl()
-    console.log('Service', new URL(url).origin)
+
     await web.goto(url)
     await openProjectSession(web, project, prompt)
     for (const [platform, page] of [
@@ -198,7 +196,6 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
       ['Web', web]
     ] as const) {
       await page.getByRole('button', { name: 'Files', exact: true }).click()
-      const start = Date.now()
       await page.getByRole('button', { name: 'Preview uploaded file ' + name }).click()
       const surface = browserSurface(page)
       await expect(surface).toBeVisible({ timeout: 15000 })
@@ -207,21 +204,18 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
         await expect.poll(() => !!guest()).toBe(true)
         await expect(guest()!.locator('#nested')).toHaveText('Blob OK')
       }
-      const elapsed = Date.now() - start
       const click = clickBrowserRow(surface, 65)
       await click(32)
       if (platform === 'Desktop') await guest()!.keyboard.insertText('未保存的中文笔记')
       else await page.keyboard.insertText('未保存的中文笔记')
       await click(76)
-      await page.screenshot({ path: join(root, platform + '.png') })
+
       await page.getByRole('button', { name: 'Show HTML source' }).click()
       const source = page.getByRole('textbox', { name: 'Source', exact: true })
       await expect(source).toHaveAttribute('aria-readonly', 'true')
       await expect(source).toHaveAttribute('contenteditable', 'false')
-      const switching = Date.now()
       await page.getByRole('button', { name: 'Show rendered HTML' }).click()
       await expect(surface).toBeVisible()
-      const switchMs = Date.now() - switching
       const destination = await app.createTestDirectory('downloads-' + platform.toLowerCase())
       const path = join(destination, '笔记.json')
       if (platform === 'Desktop') {
@@ -235,7 +229,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
         .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 7000 })
         .toContain('未保存的中文笔记')
       const payload = JSON.parse(await readFile(path, 'utf8'))
-      console.log({ platform, elapsed, switchMs, payload })
+
       expect(payload).toEqual({
         note: '未保存的中文笔记',
         results: [
@@ -252,7 +246,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
           'Blob OK'
         ]
       })
-      await page.screenshot({ path: join(root, platform + '-return.png') })
+
       const address = page.locator('[data-browser-navigation]:visible').getByRole('textbox')
       const priorCharts = charts
       await address.fill(origin + '/online-chart')
@@ -260,7 +254,7 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
       await expect.poll(() => charts).toBe(priorCharts + 1)
       await expect(address).toHaveValue(origin + '/online-chart')
       await expect(page.locator('[data-browser-file-tools]')).toHaveCount(0)
-      await page.screenshot({ path: join(root, platform + '-online-chart.png') })
+
       await page.getByRole('button', { name: 'Back to course.html' }).click()
       await expect(page.getByRole('button', { name: 'Show HTML source' })).toBeVisible()
     }
@@ -272,9 +266,8 @@ test('S01 S02 S03 S04 S05 preserve interactive HTML across source view', async (
 
 test('S01 S10 S11 S12 Desktop keeps a live document across independent native histories', async ({
   app
-}, info) => {
+}) => {
   test.setTimeout(120000)
-  const root = info.outputDir
   const site = createServer((request, response) => {
     if (request.url === '/chart.js')
       response
@@ -316,15 +309,10 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
       ])
     ).toEqual(['undefined', 'undefined', 'undefined', ''])
     await file.locator('#note').click()
-    console.log(
-      'focus',
-      await file.evaluate(() => [document.hasFocus(), document.activeElement?.tagName]),
-      await page.evaluate(() => document.activeElement?.tagName)
-    )
+
     await file.keyboard.insertText('未保存的笔记')
     await expect(file.locator('#note')).toHaveValue('未保存的笔记', { timeout: 2500 })
-    await page.waitForTimeout(120)
-    await page.screenshot({ path: join(root, 'Desktop-file.png') })
+
     await page.getByRole('button', { name: 'Show HTML source' }).click()
     await expect(
       page
@@ -340,7 +328,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
     await expect(article.locator('h1')).toHaveText('Article')
     await expect(page.getByRole('button', { name: 'Show HTML source' })).toHaveCount(0)
     await article.evaluate(() => (localStorage.remember = 'same-profile'))
-    await page.screenshot({ path: join(root, 'Desktop-online.png') })
+
     await article.getByText('Next').click()
     await expect(article.locator('h2')).toHaveText('Second page')
     const bar = page.locator('[data-browser-navigation]:visible')
@@ -352,7 +340,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
     await expect(bar.getByRole('button', { name: 'Reload', exact: true })).toBeVisible({
       timeout: 2500
     })
-    await page.screenshot({ path: join(root, 'Desktop-return.png') })
+
     await bar.getByRole('button', { name: 'Forward', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Show HTML source' })).toHaveCount(0)
     expect(await article.evaluate(() => localStorage.remember)).toBe('same-profile')
@@ -362,7 +350,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
     await expect(
       page.getByRole('alert').filter({ hasText: 'Could not load this source' })
     ).toBeVisible({ timeout: 5000 })
-    await page.screenshot({ path: join(root, 'Desktop-retry.png') })
+
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect
       .poll(() =>
@@ -388,7 +376,7 @@ test('S01 S10 S11 S12 Desktop keeps a live document across independent native hi
     await expect(restored.locator('#store')).toHaveText('localStorage OK')
     expect(await restored.evaluate(() => localStorage.recovery)).toBe('persisted')
     await expect(restored.locator('#note')).toHaveValue('')
-    await page.screenshot({ path: join(root, 'Desktop-reconnected.png') })
+
     await page.getByRole('button', { name: 'Close preview of course.html' }).click()
     await expect
       .poll(
@@ -606,7 +594,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           progress: '第一章'
         })
         await expect(web.getByRole('alert')).toHaveCount(0)
-        await web.screenshot({ path: join(root, 'Web-course.png') })
+
         // Capture the actual browser download even on hosts with a native picker.
         await useDownloadFallback(web)
         expect(
@@ -618,7 +606,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           )
         ).toBe(name)
         expect(await readFile(join(root, name), 'utf8')).toBe(html)
-        console.log(route, name, Buffer.byteLength(html), 'original bytes match')
+
         await surface.click({ position: { x: 64, y: 160 } })
         const bar = web.locator('[data-browser-navigation]:visible')
         await expect(bar.getByRole('textbox')).toHaveValue(origin + '/journal.html')
@@ -647,7 +635,6 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
             await expect(other.getByRole('button', { name: 'Show HTML source' })).toBeVisible()
             await expect(bar.getByRole('textbox')).toHaveValue(origin + '/second.html')
             expect(other.url()).toBe(otherHome)
-            await other.screenshot({ path: join(root, 'Web-other.png') })
           } finally {
             await other.close()
           }
@@ -660,25 +647,11 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           await web.keyboard.press('Control+f')
           const find = web.getByRole('textbox', { name: 'Find', exact: true })
           await expect.poll(() => controlReleased).toBe(true)
-          await find.fill('x'.repeat(513))
-          await expect(find).toHaveValue('x'.repeat(512))
           await find.fill('Findings')
           await find.press('Enter')
           await expect.poll(() => found).toBe(true)
           await find.press('Escape')
           await web.locator('textarea:visible').last().focus()
-          if (route === 'local') {
-            await web
-              .locator('textarea:visible')
-              .last()
-              .evaluate((el: HTMLTextAreaElement) => {
-                el.value = 'a'.repeat(1024 * 1024 + 1)
-                el.dispatchEvent(
-                  new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' })
-                )
-              })
-            await expect(web.getByText('Paste a shorter selection.')).toBeVisible()
-          }
           await web.keyboard.press('Control+c')
           await expect.poll(() => copies).toBe(1)
           const address = bar.getByRole('textbox', { name: 'URL' })
@@ -713,7 +686,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           await expect.poll(() => requests.includes('/playing')).toBe(true)
           await expect.poll(() => audio, { timeout: 5000 }).toBe(true)
         }
-        await web.screenshot({ path: join(root, 'Web-online.png') })
+
         if (route === 'local') {
           const count = requests.filter((r) => r === '/prior-empty').length
           const openMenu = (): Promise<void> =>
@@ -727,7 +700,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           await openMenu()
           await clear.click()
           await expect(confirm).toHaveCSS('opacity', '1')
-          await web.screenshot({ path: join(root, 'Web-confirm.png') })
+
           await confirm.getByRole('button', { name: 'Clear site data' }).click()
           await expect
             .poll(() => requests.filter((r) => r === '/prior-empty').length)
@@ -745,7 +718,6 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         )
         expect(requests).toEqual(expect.arrayContaining(['/journal.html', '/second.html']))
         expect(web.url()).toBe(home)
-        await web.screenshot({ path: join(root, 'Web-return.png') })
       } finally {
         await web.close()
         forward?.server.close()
@@ -756,9 +728,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
     }
   )
 
-test('Web service renders an interactive document without a desktop process', async ({
-  page
-}, info) => {
+test('Web service renders an interactive document without a desktop process', async ({ page }) => {
   test.setTimeout(120000)
   const root = await mkdtemp(join(tmpdir(), 'open-science-browser-'))
   const storage = join(root, 'storage')
@@ -834,9 +804,7 @@ test('Web service renders an interactive document without a desktop process', as
     await page.getByRole('button', { name: 'Preview uploaded file course.html' }).click()
     const canvas = page.locator('[data-hosted-browser][data-ready=true]:visible')
     await expect(canvas).toBeVisible({ timeout: 20000 })
-    await page.screenshot({
-      path: join(info.outputDir, 'Web-standalone.png')
-    })
+
     const downloaded = page.waitForEvent('download', { timeout: 10000 })
     await canvas.click({ position: { x: 35, y: 100 } })
     const file = await downloaded
@@ -856,9 +824,8 @@ test('Web service renders an interactive document without a desktop process', as
 test('S15 S16 S17 browser actions follow the committed document on Desktop and Web', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(150000)
-  const root = info.outputDir
   const site = createServer((request, response) => {
     if (request.url === '/offline' && !retry) {
       request.socket.destroy()
@@ -910,7 +877,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await expect(page.locator(`[data-mention-filename="${name}"]`)).toBeVisible()
       await expect(url).toHaveValue(name)
       await expect(toolbar).toBeVisible()
-      await page.screenshot({ path: join(root, label + '-mention.png'), animations: 'disabled' })
+
       await source.click()
       if (page === web) await web.context().grantPermissions(['clipboard-read', 'clipboard-write'])
       await toolbar.getByRole('button', { name: 'Copy source' }).click()
@@ -932,7 +899,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await url.press('Escape')
       await expect(url).toHaveValue(name)
       await expect(source).toHaveAttribute('aria-pressed', 'true')
-      await page.screenshot({ path: join(root, label + '-tools.png') })
+
       await url.fill(origin + '/journal.html')
       await url.press('Enter')
       await expect(url).toHaveValue(origin + '/journal.html')
@@ -945,7 +912,7 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await expect(home).toHaveText('')
       await expect(home).toHaveAttribute('title', 'Back to original file')
       await expect(browserSurface(page)).toBeVisible()
-      await page.screenshot({ path: join(root, label + '-journal.png') })
+
       await bar.getByRole('button', { name: 'Back', exact: true }).click()
       await expect(source).toHaveAttribute('aria-pressed', 'true')
       expect(await scroll(0)).toBe(pos)
@@ -960,14 +927,14 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       await bar.getByRole('button', { name: 'More browser actions' }).click()
       await page.getByRole('menuitem', { name: 'Zoom in' }).click()
       await expect(page.getByText('110%', { exact: true })).toBeVisible()
-      await page.screenshot({ path: join(root, label + '-direct.png') })
+
       retry = false
       await url.fill(origin + '/offline')
       await url.press('Enter')
       const again = page.getByRole('button', { name: 'Try again', exact: true })
       await expect(again).toBeVisible({ timeout: 8000 })
       const failure = page.getByText('Could not load this source', { exact: true })
-      await page.screenshot({ path: join(root, label + '-navigation-error.png') })
+
       await expect(failure).toHaveCount(1)
       const card = page.locator('[data-source-preview-error]')
       await expect(card).toContainText('Could not load this source')
@@ -1001,9 +968,8 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
 test('S14 file versions stay independent of web history on Desktop and Web', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(150000)
-  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 900, height: 720 } })
   try {
     const desktop = await startProject(app, 'Browser editions')
@@ -1037,7 +1003,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       await versions.click()
       const previous = page.getByRole('menuitem', { name: 'Previous file version' })
       await expect(previous).toBeEnabled()
-      await page.screenshot({ path: join(root, label + '-versions.png') })
+
       await previous.click()
       await expect(versions).toHaveAttribute('title', 'Versions · v1')
       await tools.getByRole('button', { name: 'Show HTML source' }).click()
@@ -1046,7 +1012,7 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
       for (const row of [bar, tools])
         expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
-      await page.screenshot({ path: join(root, label + '-earlier.png') })
+
       const original = (await code.innerText()).match(/<h1>Course edition [0-9]+<\/h1>/)?.[0]
       if (!original) throw Error('Missing published source')
       const path = join(
@@ -1081,7 +1047,6 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
       await expect
         .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 8000 })
         .toBe(original)
-      await writeFile(join(root, label + '-v1.html'), await readFile(path))
       await expect(versions).toHaveAttribute('title', 'Versions · v1')
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
     }
@@ -1093,9 +1058,8 @@ test('S14 file versions stay independent of web history on Desktop and Web', asy
 test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent tabs', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(180000)
-  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
   const log: string[] = []
   const csv = '编号,名称\r\n1,置信区间\r\n'
@@ -1204,7 +1168,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
           .toBe(true)
       if (label === 'Web')
         await expect(bar.getByRole('button', { name: 'Bookmark', exact: true })).toBeEnabled()
-      await page.screenshot({ path: join(root, label + '-child.png') })
+
       await bar.getByRole('button', { name: /Close preview/ }).click()
       await ready()
       await expect(page.locator('[data-browser-surface]')).toHaveCount(1)
@@ -1225,7 +1189,7 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       await expect.poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 8000 }).toBe(csv)
       await ready()
       await expect(bar.getByRole('button', { name: 'Back', exact: true })).toBeDisabled()
-      await page.screenshot({ path: join(root, label + '-opener.png') })
+
       const tabs = page.locator('[data-browser-surface]')
       await surface.click({ position: { x: 70, y: 270 }, button: 'middle' })
       await expect(tabs).toHaveCount(2, { timeout: 5500 })
@@ -1245,10 +1209,8 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
       await expect(address).toHaveValue(origin + '/paper')
       await expect.poll(() => log.filter((i) => i === 'GET /paper ').length).toBe(4)
       await expect.poll(() => log.filter((i) => i === 'GET /paper-opener-false ').length).toBe(4)
-      console.log(label, log)
     }
   } finally {
-    console.log('Requests', log)
     site.close()
     await web.close()
   }
@@ -1257,9 +1219,8 @@ test('S01 S04 S05 S12 S13 browser windows retain opener, POST and independent ta
 test('S01 S10 S11 S12 course survives split movement, collapse, background reading and branches', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(180000)
-  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1400, height: 900 } })
   const paperRequests: string[] = []
   const site = createServer((req, res) => {
@@ -1343,7 +1304,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
       await dragIntoTemporaryTabStrip(page, fileTab, left.getByRole('tablist'))
       await expect(left.locator('[data-browser-file-tools]')).toBeVisible({ timeout: 6000 })
       await expect(area).toBeVisible()
-      await page.screenshot({ path: join(root, label + '-moved.png') })
+
       await fileTab.dragTo(right.getByRole('tablist'))
       await expect(right.locator('[data-browser-file-tools]')).toBeVisible()
       await expect(area).toBeVisible()
@@ -1393,7 +1354,7 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
       await expect(url).toHaveValue(origin + '/other')
       await expect(forward).toBeDisabled()
       await expect(page.locator('[data-browser-surface]')).toHaveCount(2)
-      await page.screenshot({ path: join(root, label + '-branch.png') })
+
       await url.fill(origin + '/article')
       const suggestion = page
         .getByRole('listbox', { name: 'URL' })
@@ -1406,7 +1367,6 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
       await expect
         .poll(() => paperRequests.filter((x) => x === '/article').length)
         .toBeGreaterThan(2)
-      console.log(label, paperRequests, first)
     }
   } finally {
     await web.close()
@@ -1417,9 +1377,8 @@ test('S01 S10 S11 S12 course survives split movement, collapse, background readi
 for (const platform of ['Desktop', 'Web'] as const) {
   test(
     'S01 S02 S06 S14 ' + platform + ' checks stored notes after reload, reopen and process restart',
-    async ({ app, browser }, info) => {
+    async ({ app, browser }) => {
       test.setTimeout(210000)
-      const root = info.outputDir
       const project = 'Durable course'
       const prompt = 'Remember this exercise'
       const name = 'durable.html'
@@ -1514,12 +1473,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
           .poll(() => readFile(path, 'utf8').catch(() => ''), { timeout: 10000 })
           .toContain('answer')
         const payload = await readFile(path, 'utf8')
-        await writeFile(join(root, platform + '-' + stage + '.json'), payload)
-        console.log(platform, stage, payload)
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-' + stage + '.png')
-        })
+
         return JSON.parse(payload)
       }
       const durable = { note: '第十二章', answer: { score: 97, text: '置信区间' } }
@@ -1582,11 +1536,8 @@ for (const platform of ['Desktop', 'Web'] as const) {
         }
         await showData()
         const current = settings.locator('[data-current-browser-page=true]')
-        await expect(current).toContainText('Open', { timeout: 16000 })
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-application-data.png')
-        })
+        await expect(current).toContainText('Currently open', { timeout: 16000 })
+
         const rowActions = current.locator('[data-browser-row-actions]')
         const remove = rowActions.getByRole('button', { name: 'Delete', exact: true })
         await expect(current.getByRole('button', { name: 'More actions' })).toHaveCount(0)
@@ -1600,10 +1551,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await expect(page.getByRole('tooltip')).toHaveText('Select')
         await remove.hover()
         await expect(page.getByRole('tooltip')).toHaveText('Delete')
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-app-hover.png')
-        })
+
         const clearSelected = settings.getByRole('button', { name: 'Clear selected' })
         await expect(clearSelected).toHaveCount(0)
         await rowActions.getByRole('button', { name: 'Select', exact: true }).click()
@@ -1612,7 +1560,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await expect(rowActions).toHaveCSS('opacity', '1')
         await rowActions.getByRole('button', { pressed: true }).click()
         await expect(clearSelected).toHaveCount(0)
-        await settings.getByRole('button', { name: 'Preferences', exact: true }).click()
+        await settings.getByRole('tab', { name: 'Preferences', exact: true }).click()
         await settings.getByRole('combobox', { name: 'Default zoom' }).click()
         await page.getByRole('option', { name: '110%' }).click()
         await browserDataAction(
@@ -1629,10 +1577,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await remove.click()
         const deletePopover = page.getByRole('dialog', { name: 'Delete', exact: true })
         await expect(deletePopover).toContainText(name)
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-confirm.png')
-        })
+
         await deletePopover.getByRole('button', { name: 'Cancel', exact: true }).click()
         await closeData()
         expect(await read('cancelled')).toMatchObject(durable)
@@ -1682,9 +1627,8 @@ for (const platform of ['Desktop', 'Web'] as const) {
 for (const platform of ['Desktop', 'Web'] as const) {
   test(
     'S02 S14 ' + platform + ' restarts on the committed GET without repeating a form or download',
-    async ({ app, browser }, info) => {
+    async ({ app, browser }) => {
       test.setTimeout(160000)
-      const root = info.outputDir
       const calls: string[] = []
       const site = createServer((req, res) => {
         if (req.url !== '/favicon.ico') calls.push(req.method + ' ' + req.url)
@@ -1763,10 +1707,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
         expect(state).toContain('/review')
         expect(state).not.toContain('/result')
         expect(state).not.toContain('/export-data')
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-before-replay.png')
-        })
+
         page = (await restartSession(app, web, project, prompt, desktop)).page
         await expect(page.getByRole('tab', { name: 'Review study', exact: true })).toBeVisible({
           timeout: 10000
@@ -1798,12 +1739,7 @@ for (const platform of ['Desktop', 'Web'] as const) {
             .find((p) => p.url() === base + '/review')
           await expect(study!.getByRole('heading', { name: 'Study results' })).toBeVisible()
         }
-        await page.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-after-replay.png')
-        })
       } finally {
-        console.log(platform, calls)
         site.close()
         await web?.close()
       }
@@ -1854,14 +1790,13 @@ test.describe('Film', () => {
           (render
             ? ' exports Film to MP4 and decodes video and audio'
             : ' plays and shares Film and preserves playback'),
-        async ({ app, browser }, info) => {
+        async ({ app, browser }) => {
           test.skip(
             render && process.env.OPEN_SCIENCE_E2E_FILM_ENCODERS !== '1',
             'Requires FFmpeg and ffprobe'
           )
           test.setTimeout(240000)
           const { execFileSync } = await import('node:child_process')
-          const root = info.outputDir
           const dir = await app.createTestDirectory('films')
           const { playerPath, duration } = await makeFilm(dir)
           const original = await readFile(playerPath)
@@ -1916,17 +1851,11 @@ test.describe('Film', () => {
                   )
                   .toBeGreaterThan(0.05)
               }
-              await page.screenshot({
-                animations: 'disabled',
-                path: join(root, platform + '-film.png')
-              })
+
               await page.getByRole('button', { name: 'More browser actions' }).click()
               await page.getByRole('menuitem', { name: 'Full screen', exact: true }).click()
               await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true)
-              await page.screenshot({
-                animations: 'disabled',
-                path: join(root, platform + '-film-full.png')
-              })
+
               if (!web) {
                 // Playback must continue while the guest is fullscreen.
                 await expect
@@ -1938,10 +1867,7 @@ test.describe('Film', () => {
               await page.keyboard.press('Escape')
               await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(false)
               await expect(share).toBeVisible({ timeout: 5000 })
-              await page.screenshot({
-                animations: 'disabled',
-                path: join(root, platform + '-film-return.png')
-              })
+
               const saved = join(dir, 'shared.html')
               if (web) {
                 await saveWebDownload(web, saved, () => share.click(), 12000)
@@ -1958,10 +1884,7 @@ test.describe('Film', () => {
                 .toBe(true)
               await page.getByRole('button', { name: 'Show HTML source' }).click()
               await expect(surface).toHaveCount(0)
-              await page.screenshot({
-                animations: 'disabled',
-                path: join(root, platform + '-film-source.png')
-              })
+
               await page.getByRole('button', { name: 'Show rendered HTML' }).click()
               await expect(surface).toBeVisible()
               if (guest) expect(page.context().pages()).toContain(guest)
@@ -1976,10 +1899,7 @@ test.describe('Film', () => {
             await expect(page.locator('[data-research-video-export-status]')).toBeVisible()
             await page.getByRole('button', { name: 'Show HTML source' }).click()
             await expect(page.locator('[data-research-video-export-status]')).toBeVisible()
-            await page.screenshot({
-              animations: 'disabled',
-              path: join(root, platform + '-film-encoding.png')
-            })
+
             await closePreview()
             await open.click()
             await expect(share).toBeVisible()
@@ -2000,21 +1920,12 @@ test.describe('Film', () => {
                 { encoding: 'utf8' }
               ).toString()
             )
-            console.log(
-              platform,
-              'Film',
-              duration,
-              'seconds',
-              metadata.format.duration,
-              'actual seconds, audio blocks',
-              audio
-            )
+
             expect(
               metadata.streams.map((s: { codec_name: string }) => s.codec_name).sort()
             ).toEqual(['aac', 'h264'])
             expect(Number(metadata.format.duration)).toBeCloseTo(duration, 1)
             execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'])
-            await writeFile(join(root, platform + '-film.mp4'), await readFile(path))
             expect((await readFile(playerPath)).equals(original)).toBe(true)
             await closePreview()
           } finally {
@@ -2027,10 +1938,9 @@ test.describe('Film', () => {
 test('S03 loads a selected course tree with adjacent assets and shared chapter storage', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(160000)
   const { zipSync } = await import('fflate')
-  const root = info.outputDir
   const project = 'Optics'
   const prompt = 'Load the optics course'
   const name = 'optics.html'
@@ -2110,7 +2020,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
       ).toBeVisible({
         timeout: 15000
       })
-      await page.screenshot({ animations: 'disabled', path: join(root, platform + '-missing.png') })
+
       const picker = page.waitForEvent('filechooser')
       await page
         .getByRole('button', {
@@ -2148,16 +2058,13 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
       }
       await expect.poll(color, { timeout: 16000 }).toBe(1)
       await expect(page.getByRole('textbox', { name: 'URL' })).toHaveValue('pages/optics.html')
-      await page.screenshot({
-        animations: 'disabled',
-        path: join(root, platform + '-resources.png')
-      })
+
       await page
         .locator('webview:visible,[data-hosted-browser]:visible')
         .click({ position: { x: 65, y: 30 } })
       await expect.poll(color).toBe(2)
       await expect(page.locator('[data-browser-file-tools]:visible')).toHaveCount(0)
-      await page.screenshot({ animations: 'disabled', path: join(root, platform + '-chapter.png') })
+
       await bar.getByRole('button', { name: 'Back', exact: true }).click()
       await expect.poll(color).toBe(1)
       await bar.getByRole('button', { name: 'Forward', exact: true }).click()
@@ -2197,7 +2104,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
       await frame.click({ position: { x: 60, y: 90 } })
       await expect(address).toHaveValue('pages/next.html?copy=1#note')
       await expect.poll(color).toBe(2)
-      await page.screenshot({ path: join(root, platform + '-compare.png') })
+
       await bar.getByRole('button', { name: 'Back to ' + name }).click()
       await expect(address).toHaveValue('pages/optics.html')
       await expect.poll(color).toBe(1)
@@ -2214,7 +2121,7 @@ test('S03 loads a selected course tree with adjacent assets and shared chapter s
         await frame.click({ position: { x: 70, y: 125 } })
         await expect(page.getByRole('tab')).toHaveCount(tabCount + 1)
         await expect.poll(color).toBe(1)
-        await page.screenshot({ path: join(root, 'Web-application-popup.png') })
+
         await bar.getByRole('button', { name: 'Reload', exact: true }).click()
         await expect.poll(color).toBe(2)
       }
@@ -2231,7 +2138,6 @@ for (const platform of ['Desktop', 'Web'] as const)
       ' manages a frame-denied journal and verifies storage separately from cookies',
     async ({ app, browser }, info) => {
       test.setTimeout(175000)
-      const root = info.outputDir
       const states: string[] = []
       const site = createServer((req, res) => {
         if (req.url === '/data') {
@@ -2290,7 +2196,7 @@ for (const platform of ['Desktop', 'Web'] as const)
         const panel = await openGeneralSettings(other)
         await panel.getByRole('combobox', { name: 'Search settings' }).fill('Built-in browser')
         await panel.getByRole('option').filter({ hasText: 'Built-in browser' }).first().click()
-        await panel.getByRole('button', { name: 'Website data', exact: true }).click()
+        await panel.getByRole('tab', { name: 'Website data', exact: true }).click()
         const rowBefore = panel
           .locator('[data-browser-row-actions]')
           .locator('..')
@@ -2313,10 +2219,11 @@ for (const platform of ['Desktop', 'Web'] as const)
         await rowBefore.getByRole('button', { name: 'Clear site data' }).click()
         const warning = other.getByRole('dialog', { name: 'Clear site data', exact: true })
         await expect(warning).toContainText('Optics journal', { timeout: 5500 })
-        await other.screenshot({
-          animations: 'disabled',
-          path: join(root, platform + '-fresh-inspection.png')
-        })
+        if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+          const path = info.outputPath(platform + '-fresh-inspection.png')
+          await other.screenshot({ path, animations: 'disabled' })
+          await info.attach(platform + '-fresh-inspection', { path, contentType: 'image/png' })
+        }
         await warning.getByRole('button', { name: 'Cancel' }).click()
         await expect(view).toBeVisible()
         await expect(field).toHaveValue(origin + '/article')
@@ -2331,7 +2238,7 @@ for (const platform of ['Desktop', 'Web'] as const)
         const find = page.getByRole('textbox', { name: 'Find', exact: true })
         await find.fill('refraction')
         await find.press('Enter')
-        await page.screenshot({ animations: 'disabled', path: join(root, platform + '-find.png') })
+
         await find.press('Escape')
         const dir = await app.createTestDirectory('journal')
         const csv = join(dir, 'readings.csv')
@@ -2361,10 +2268,7 @@ for (const platform of ['Desktop', 'Web'] as const)
             await button.hover()
             await expect(page.getByRole('tooltip')).toHaveText(label)
           }
-          await page.screenshot({
-            animations: 'disabled',
-            path: join(root, platform + '-site-' + operation.replaceAll(' ', '-') + '.png')
-          })
+
           if (operation === 'Clear cache') {
             await browserDataAction(
               page,
@@ -2373,6 +2277,8 @@ for (const platform of ['Desktop', 'Web'] as const)
             )
           } else {
             await button.click()
+            await expect(button).toHaveAttribute('aria-expanded', 'true', { timeout: 1500 })
+            await expect(button).toHaveAttribute('data-state', 'open')
           }
           const confirm =
             operation === 'Clear cache'
@@ -2382,30 +2288,26 @@ for (const platform of ['Desktop', 'Web'] as const)
           await expect(settings.getByText('Done', { exact: true })).toBeVisible({ timeout: 18000 })
           if (operation === 'Clear cookies') {
             await expect(row).toContainText('Cookies: 0')
-            await page.screenshot({
-              animations: 'disabled',
-              path: join(root, platform + '-signed-out.png')
-            })
-            await settings.getByRole('button', { name: 'Browsing history', exact: true }).click()
+
+            await settings.getByRole('tab', { name: 'Browsing history', exact: true }).click()
             await browserDataAction(
               page,
               settings.locator('[data-browser-section-actions]'),
               'Clear browsing history'
             )
-            await confirm.getByRole('button', { name: 'Clear browsing history' }).click()
-            await settings.getByRole('button', { name: 'Bookmarks', exact: true }).click()
+            await page
+              .getByRole('alertdialog')
+              .getByRole('button', { name: 'Clear browsing history' })
+              .click()
+            await settings.getByRole('tab', { name: 'Bookmarks', exact: true }).click()
             await expect(settings.getByText(origin + '/article', { exact: false })).toBeVisible()
-            await page.screenshot({
-              animations: 'disabled',
-              path: join(root, platform + '-bookmark.png')
-            })
           }
           await settings.getByRole('button', { name: 'Close settings' }).click()
           const before = states.length
           if (operation === 'Clear cache') await view.click({ position: { x: 50, y: 85 } })
           else await page.getByRole('button', { name: 'Reload', exact: true }).last().click()
           await expect.poll(() => states.length, { timeout: 12000 }).toBeGreaterThan(before)
-          console.log(platform, operation, states)
+
           expect(states.at(-1)).toBe(state)
           expect(await readFile(csv, 'utf8')).toContain('1,37')
         }
@@ -2419,9 +2321,8 @@ for (const platform of ['Desktop', 'Web'] as const)
 test('S14 settings search synchronizes browser preferences between windows on the same device', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(150000)
-  const root = info.outputDir
   const { openGeneralSettings } = await import('./fixtures/settings-preferences')
   const desktop = await app.completeOnboarding()
   await desktop.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
@@ -2456,17 +2357,12 @@ test('S14 settings search synchronizes browser preferences between windows on th
         await expect(b.getByRole('combobox', { name, exact: true })).toHaveText(value)
       }
       const restore = a.getByRole('switch', { name: 'Restore tabs on startup' })
-      await restore.hover()
-      await expect(first.getByRole('tooltip')).toHaveText('Restore tabs on startup')
       await expect(restore).toHaveAttribute('data-state', 'checked')
       await restore.click()
       const synced = b.getByRole('switch', { name: 'Restore tabs on startup' })
       await expect(synced).not.toBeChecked()
       await expect(synced).toHaveAttribute('data-state', 'unchecked')
-      await second.screenshot({
-        animations: 'disabled',
-        path: join(root, platform + '-preferences.png')
-      })
+
       await first.evaluate(() => {
         const key = 'open-science-browser-library-v1'
         const library = JSON.parse(localStorage.getItem(key)!)
@@ -2478,7 +2374,7 @@ test('S14 settings search synchronizes browser preferences between windows on th
         }))
         localStorage.setItem(key, JSON.stringify(library))
       })
-      const history = b.getByRole('button', { name: 'Browsing history', exact: true })
+      const history = b.getByRole('tab', { name: 'Browsing history', exact: true })
       await history.click()
       const search = b.getByRole('searchbox', { name: 'Search', exact: true })
       const initial = await search.boundingBox()
@@ -2504,9 +2400,8 @@ test('S14 settings search synchronizes browser preferences between windows on th
 test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two independent histories', async ({
   app,
   browser
-}, info) => {
+}) => {
   test.setTimeout(180000)
-  const root = info.outputDir
   const web = await browser.newPage({ viewport: { width: 1370, height: 900 } })
   const log: string[] = []
   const site = createServer((req, res) => {
@@ -2548,7 +2443,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
   try {
     const desktop = await startProject(app, 'Peer review')
     await sendPrompt(desktop, prompt, 'Review the evidence')
-    for (const [label, page] of await pairedSession(app, desktop, web, 'Peer review', prompt)) {
+    for (const [, page] of await pairedSession(app, desktop, web, 'Peer review', prompt)) {
       log.length = 0
       const shell = page.url()
       const bar = page.locator('[data-browser-navigation]:visible')
@@ -2618,10 +2513,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
       await expect(back).toBeDisabled()
       await forward.click()
       await visit(origin + '/publisher.html')
-      await page.screenshot({
-        animations: 'disabled',
-        path: join(root, label + '-independent.png')
-      })
+
       await link.click()
       await expect(tabs).toHaveCount(3)
       await visit(article)
@@ -2642,7 +2534,7 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
       await field.press('ArrowDown')
       await field.press('Enter')
       await visit(article)
-      await page.screenshot({ animations: 'disabled', path: join(root, label + '-suggestion.png') })
+
       await field.fill(origin + '/waiting')
       await field.press('Enter')
       await expect.poll(() => log.includes('/waiting')).toBe(true)
@@ -2654,7 +2546,6 @@ test('S01 S10 S12 S13 S16 chat reuse follows the actual document across two inde
       })
       await visit(article)
       await expect(page.getByRole('button', { name: 'Try again', exact: true })).toHaveCount(0)
-      console.log(label, 'actual URL reuse and traversal', log)
     }
   } finally {
     await web.close()
@@ -2667,21 +2558,6 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
   browser
 }, info) => {
   test.setTimeout(180000)
-  const root = info.outputDir
-  const { execFileSync } = await import('node:child_process')
-  const sample = (): { rssKiB: number | null; children: number | null } => {
-    if (process.platform === 'win32') return { rssKiB: null, children: null }
-    const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], { encoding: 'utf8' })
-      .trim()
-      .split('\n')
-      .map((line) => line.trim().split(/\s+/).map(Number))
-    const tree = new Set([process.pid])
-    for (let i = 0; i < 8; i++) for (const [pid, ppid] of rows) if (tree.has(ppid)) tree.add(pid)
-    return {
-      rssKiB: rows.filter(([pid]) => tree.has(pid)).reduce((sum, row) => sum + row[2], 0),
-      children: tree.size - 1
-    }
-  }
   const web = await browser.newPage({ viewport: { width: 1150, height: 810 } })
   const requests: string[] = []
   let hoveredPath = ''
@@ -2720,7 +2596,12 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
     socket.on('close', () => sockets--)
   })
   try {
-    const desktop = await readyAgent(app)
+    await readyAgent(app)
+    await app.beginResourceProfile({
+      sampleIntervalMs: 500,
+      outputRoot: info.outputPath('resources')
+    })
+    const desktop = app.page
     await app.setMainWindowSize(1150, 810)
     await createProject(desktop, 'Statistics')
     await attachHtml(desktop, name, content)
@@ -2742,109 +2623,67 @@ test('S01 S12 large course traverses a long chain and closes three tabs @capacit
                   p.url().startsWith('open-science-preview://app-') ||
                   p.url().startsWith(origin + '/read/')
               ).length
-      const initial = sample()
-      let peakKiB = initial.rssKiB
-      const timer = setInterval(() => {
-        const value = sample().rssKiB
-        if (value) peakKiB = Math.max(peakKiB || 0, value)
-      }, 400)
-      try {
-        const started = Date.now()
-        await page.getByRole('button', { name: 'Preview uploaded attachment ' + name }).click()
-        await expect(surface).toBeVisible({ timeout: 20000 })
-        await expect.poll(connections).toBe(1)
-        if (page === desktop)
-          await expect(guestPage(page)!.locator('h1')).toHaveText('统计学 · 置信区间')
-        const startupMs = Date.now() - started
-        const loaded = sample()
-        const file = page.getByRole('tab', { name, exact: true })
-        for (const colorScheme of ['light', 'dark'] as const) {
-          await page.emulateMedia({ colorScheme })
-          await expect
-            .poll(() => page.locator('html').evaluate((n) => n.classList.contains('dark')))
-            .toBe(colorScheme === 'dark')
-          await expect(page.locator('[data-browser-file-tools]:visible')).toBeVisible()
-          expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
-          const path = join(root, label + '-large-' + colorScheme + '.png')
-          await page.getByRole('button', { name: 'Show HTML source' }).waitFor()
-          await page.evaluate(async () => {
-            await Promise.all(
-              document
-                .getAnimations()
-                .filter((a) => a instanceof CSSTransition)
-                .map((a) => a.finished.catch(() => {}))
-            )
-          })
-          if (page === desktop) await writeFile(path, await app.captureBrowserViewport())
-          else await page.screenshot({ path, animations: 'disabled' })
-        }
-        requests.length = 0
-        hoveredPath = ''
-        for (const index of [0, 1]) {
-          await page.getByRole('link', { name: 'Read /read/' + index }).click()
-          await expect(
-            page.getByRole('tab', { name: 'Paper /read/' + index, exact: true })
-          ).toBeVisible({ timeout: 15000 })
-          await expect(surface).toBeVisible()
-        }
-        await expect(all).toHaveCount(3)
-        await expect.poll(connections).toBe(3)
-        const multiple = sample()
-        const begin = Date.now()
-        const position = { x: 50, y: 50 }
-        for (let i = 2; i <= 16; i++) {
-          // A committed URL can precede the guest's first interactive frame.
-          await expect
-            .poll(async () => {
-              await surface.hover({ position })
-              return hoveredPath
-            })
-            .toBe('/read/' + (i - 1))
-          await surface.click({ position })
-          await expect(field).toHaveValue(origin + '/read/' + i)
-        }
-        const chainMs = Date.now() - begin
-        expect(requests).toEqual(Array.from({ length: 17 }, (_, i) => '/read/' + i))
-        await expect(all).toHaveCount(3)
-        await expect.poll(connections).toBe(3)
-        const chain = sample()
-        const switched = Date.now()
-        await file.click()
-        await expect(field).toHaveValue(name)
+      await app.markResourceProfilePhase(label.toLowerCase())
+      const started = Date.now()
+      await page.getByRole('button', { name: 'Preview uploaded attachment ' + name }).click()
+      await expect(surface).toBeVisible({ timeout: 20000 })
+      await expect.poll(connections).toBe(1)
+      if (page === desktop)
+        await expect(guestPage(page)!.locator('h1')).toHaveText('统计学 · 置信区间')
+      expect(Date.now() - started).toBeLessThan(25000)
+      const file = page.getByRole('tab', { name, exact: true })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await expect
+          .poll(() => page.locator('html').evaluate((n) => n.classList.contains('dark')))
+          .toBe(colorScheme === 'dark')
+        await expect(page.locator('[data-browser-file-tools]:visible')).toBeVisible()
+        expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+        await expect(page.getByRole('button', { name: 'Show HTML source' })).toBeVisible()
+      }
+      requests.length = 0
+      hoveredPath = ''
+      for (const index of [0, 1]) {
+        await page.getByRole('link', { name: 'Read /read/' + index }).click()
+        await expect(
+          page.getByRole('tab', { name: 'Paper /read/' + index, exact: true })
+        ).toBeVisible({ timeout: 15000 })
         await expect(surface).toBeVisible()
-        const returnMs = Date.now() - switched
-        await page.screenshot({ path: join(root, label + '-large-return.png') })
-        for (let count = 2; count >= 0; count--) {
-          await bar.getByRole('button', { name: /Close preview/ }).click()
-          await expect(all).toHaveCount(count)
-          await expect.poll(connections).toBe(count)
-        }
-        const closed = sample()
-        // Sample RSS after closing the UI. Server page lifetime is tested separately.
-        await new Promise((resolve) => setTimeout(resolve, 2500))
-        const settled = sample()
-        const data = {
-          label,
-          bytes: content.length,
-          initial,
-          loaded,
-          multiple,
-          chain,
-          closed,
-          settled,
-          peakKiB,
-          startupMs,
-          chainMs,
-          returnMs,
-          connections: connections(),
-          requests
-        }
-        console.log(data)
-        await writeFile(join(root, label + '-resources.json'), JSON.stringify(data, null, 2))
-      } finally {
-        clearInterval(timer)
+      }
+      await expect(all).toHaveCount(3)
+      await expect.poll(connections).toBe(3)
+      const begin = Date.now()
+      const position = { x: 50, y: 50 }
+      for (let i = 2; i <= 16; i++) {
+        // A committed URL can precede the guest's first interactive frame.
+        await expect
+          .poll(async () => {
+            await surface.hover({ position })
+            return hoveredPath
+          })
+          .toBe('/read/' + (i - 1))
+        await surface.click({ position })
+        await expect(field).toHaveValue(origin + '/read/' + i)
+      }
+      expect(Date.now() - begin).toBeLessThan(90000)
+      expect(requests).toEqual(Array.from({ length: 17 }, (_, i) => '/read/' + i))
+      await expect(all).toHaveCount(3)
+      await expect.poll(connections).toBe(3)
+      const switched = Date.now()
+      await file.click()
+      await expect(field).toHaveValue(name)
+      await expect(surface).toBeVisible()
+      expect(Date.now() - switched).toBeLessThan(10000)
+
+      for (let count = 2; count >= 0; count--) {
+        await bar.getByRole('button', { name: /Close preview/ }).click()
+        await expect(all).toHaveCount(count)
+        await expect.poll(connections).toBe(count)
       }
     }
+    const { summary } = await app.finishResourceProfile()
+    expect(summary.sampleCount).toBeGreaterThan(0)
+    expect(summary.durationMs).toBeLessThan(info.timeout)
   } finally {
     await web.close()
     server.close()

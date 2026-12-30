@@ -54,6 +54,7 @@ task/job cancellation separately from stopping a client wait.
 
 Web previews automatically detect Chrome, Edge or Chromium on the **backend host**.
 If no browser is available, install one in its standard location and select **Try again**.
+On Linux, run the backend as a non-root user with Chromium’s sandbox enabled. The host must support user namespaces or a working Chromium sandbox helper.
 Desktop uses Electron.
 
 ## Install from npm

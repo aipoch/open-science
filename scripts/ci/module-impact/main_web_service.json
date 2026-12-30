@@ -14,6 +14,8 @@
     "src/main/web-service/hosted-browser.test.ts",
     "src/main/web-service/http-server.test.ts",
     "src/main/web-service/hosted-browser.ts",
+    "src/main/web-service/hosted-media.ts",
+    "src/main/web-service/hosted-application-responses.ts",
     "src/main/web-service/http-server.ts",
     "src/main/web-service/index.test.ts",
     "src/main/web-service/index.ts",

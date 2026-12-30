@@ -1,12 +1,9 @@
 import { createRef, useRef, useEffect, useState, useEffectEvent, type RefObject } from 'react'
 import type { WebviewTag } from 'electron'
 import type { HostedControls } from './HostedBrowser'
-import { subscribeMaintenance } from './browser-maintenance'
-import type {
-  BrowserGuestEvent,
-  SourcePreviewLoadState
-} from '../../../../../shared/source-preview'
-import { browserAddress } from '../../../../../shared/browser-navigation'
+import { subscribeMaintenance } from '@/lib/browser/browser-maintenance'
+import type { BrowserGuestEvent, SourcePreviewLoadState } from '../../../../shared/source-preview'
+import { browserAddress } from '../../../../shared/browser-navigation'
 
 export type Engine = 'file' | 'web'
 export type History = Extract<BrowserGuestEvent, { type: 'history' }>
@@ -57,7 +54,7 @@ export function useBrowserBranches(
   // Preserve the live forward branch until the provisional document commits.
   const [parked, setParked] = useState<{ web: WebContext; boundary?: number }>()
 
-  const current = contexts[active]!
+  const current = contexts[active] ?? contexts.file
   const entry = current.history?.entries[current.history.index]
   const update = (engine: Engine, patch: Partial<Context>): void => {
     setContexts((old) => (old[engine] ? { ...old, [engine]: { ...old[engine], ...patch } } : old))

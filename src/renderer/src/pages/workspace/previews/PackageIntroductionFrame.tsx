@@ -1,7 +1,8 @@
+import { blobToBase64 } from '@/lib/browser/blob-to-base64'
 import { useContext, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BrowserSurface } from './BrowserSurface'
-import { BrowserFileContext } from './browser-file-context'
+import { BrowserSurface } from '@/components/browser/BrowserSurface'
+import { BrowserFileContext } from '@/components/browser/browser-file-context'
 import { HtmlModeToggle } from './renderers/HtmlPreview'
 import { SourcePreviewContent } from './renderers/SourcePreview'
 import { PreviewLoadingContent } from './PreviewFallback'
@@ -36,15 +37,6 @@ import { Alert } from '@/components/ui/alert'
 
 import type { FrameImageMessage } from '../../../../../shared/source-preview'
 import type { ImageChunk } from '../../../../../shared/browser-command'
-
-function base64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result).split(',')[1])
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(blob)
-  })
-}
 
 type HandleImage = (message: FrameImageMessage, reply: (chunk: ImageChunk) => Promise<void>) => void
 
@@ -112,7 +104,7 @@ function imageHandler(
       const size = 768 * 1024
       for (let i = 0; i < blob.size; i += size) {
         if (leases.get(id) !== active) return
-        const data = await base64(blob.slice(i, i + size))
+        const data = await blobToBase64(blob.slice(i, i + size))
         if (leases.get(id) !== active) return
         await reply({
           type: 'image-chunk',
@@ -128,8 +120,9 @@ function imageHandler(
       .then(() => {
         if (type === 'package-asset-request' && leases.get(id) === active) leases.delete(id)
       })
-      .catch(() => {
+      .catch((error) => {
         if (leases.get(id) !== active) return
+        console.warn('Could not deliver an introduction asset', error)
         lease.release()
         leases.delete(id)
         void reply({ type: 'image-chunk', id, requestId, data: '', mime: '', last: true }).catch(
@@ -219,14 +212,15 @@ export function PackageIntroductionFrame({
         ? '<!doctype html><meta name="open-science-introduction-directory" content="1">'
         : markup.join('')
       const resource = await acquireIntroductionResource(
-        { ...request, browserDocument: { html, assets: [] } },
+        { ...request, browserDocument: { html } },
         signal
       )
       if (!signal.aborted)
         setResult({ frameInput, resource, image: imageHandler(images, prepared, reader, signal) })
     }
-    void prepare().catch(() => {
+    void prepare().catch((error) => {
       if (!signal.aborted) {
+        console.warn('Could not prepare the package introduction', error)
         controller.abort()
         setResult({ frameInput })
       }

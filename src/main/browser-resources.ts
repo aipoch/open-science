@@ -121,21 +121,22 @@ async function localIdentity(filePath: string, root?: string): Promise<string> {
     const index = join(root, 'browser-file-identities.json')
     let rows: { path: string; file: string; id: string }[] = []
     try {
-      rows = JSON.parse(await readFile(index, 'utf8'))
+      const parsed: unknown = JSON.parse(await readFile(index, 'utf8'))
       if (
-        !Array.isArray(rows) ||
-        !rows.every(
+        !Array.isArray(parsed) ||
+        !parsed.every(
           (r) =>
             r &&
             [r.path, r.file, r.id].every((k) => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k))
         )
       )
-        throw new Error('Invalid browser identity index')
-      rows = rows.slice(-identityLimit)
+        throw new SyntaxError('Invalid browser identity index')
+      rows = parsed.slice(-identityLimit)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw error
+      if (error instanceof SyntaxError) {
         log.warn('Discarding invalid browser identity index', { error: String(error) })
-        await unlink(index).catch(() => {})
       }
     }
     const previous = rows.find((r) => r.file === file) ?? rows.find((r) => r.path === path)
@@ -144,7 +145,13 @@ async function localIdentity(filePath: string, root?: string): Promise<string> {
     const candidate = previous?.id ?? file
     const owner = rows.find((row) => row.id === candidate)
     const id = owner && owner !== previous ? randomBytes(32).toString('hex') : candidate
-    if (previous?.path === path && previous.file === file && previous.id === id) return id
+    if (
+      previous === rows.at(-1) &&
+      previous?.path === path &&
+      previous.file === file &&
+      previous.id === id
+    )
+      return id
     rows = rows.filter((r) => r.file !== file && r.path !== path)
     rows.push({ path, file, id })
     if (rows.length > identityLimit) rows = rows.slice(-identityLimit)
