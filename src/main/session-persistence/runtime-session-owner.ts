@@ -955,6 +955,57 @@ export class RuntimeSessionOwner {
     this.publishSessionUpdated(committed)
   }
 
+  // Prompt preparation found image-only PDF content while the local OCR component was absent.
+  // Persist the exact logical file and immutable Version so the renderer can offer installation
+  // after a reload without marking newer versions of the same file.
+  async markPromptUploadsOcrRequired(input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }): Promise<void> {
+    const identities = new Set(input.uploads.map(uploadIdentityKey))
+    if (identities.size === 0) return
+    const scope: RuntimeSessionTurnScope = {
+      projectId: input.projectId,
+      sessionId: input.sessionId,
+      promptMessageId: input.promptMessageId,
+      agentFrameId: '',
+      messageBranchId: '',
+      runtimeSegmentId: '',
+      executionId: `attachment-ocr:${input.promptMessageId}`
+    }
+    const markMessage = <
+      Message extends { id: string; uploads?: Array<{ id: string; versionId?: string }> }
+    >(
+      message: Message
+    ): Message => {
+      if (message.id !== input.promptMessageId) return message
+      const matches = (upload: { id: string; versionId?: string }): boolean =>
+        identities.has(uploadIdentityKey(upload))
+      if (!message.uploads?.some(matches)) return message
+      return {
+        ...message,
+        uploads: message.uploads.map((upload) =>
+          matches(upload) ? { ...upload, pdfOcrRequired: true as const } : upload
+        )
+      }
+    }
+    const committed = await this.dependencies.mutateSession(scope, (latest) => ({
+      ...latest,
+      messages: latest.messages.map(markMessage),
+      ...(latest.conversationGraph
+        ? {
+            conversationGraph: {
+              ...latest.conversationGraph,
+              messages: latest.conversationGraph.messages.map(markMessage)
+            }
+          }
+        : {})
+    }))
+    this.publishSessionUpdated(committed)
+  }
+
   async begin(
     scope: RuntimeSessionTurnScope,
     admission: RuntimeSessionAdmission = {},

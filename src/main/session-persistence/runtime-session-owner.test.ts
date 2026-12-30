@@ -711,6 +711,40 @@ describe('RuntimeSessionOwner', () => {
     expect(publishSessionUpdated).toHaveBeenCalledOnce()
   })
 
+  it('marks only the named prompt PDF uploads as requiring OCR', async () => {
+    const turn = scope()
+    const initial = session(turn)
+    const scan = {
+      id: 'upload-scan',
+      sessionId: turn.sessionId,
+      name: 'scan.pdf',
+      originalName: 'scan.pdf',
+      mimeType: 'application/pdf',
+      size: 47,
+      versionId: 'version-scan',
+      versionNumber: 1,
+      sha256: 'b'.repeat(64)
+    }
+    const other = { ...scan, id: 'upload-other', name: 'paper.pdf', originalName: 'paper.pdf' }
+    initial.messages[0]!.uploads = [scan, other]
+    initial.conversationGraph!.messages[0]!.uploads = [scan, other]
+    const { owner, sessions, mutateSession, publishSessionUpdated } = harness([initial])
+
+    await owner.markPromptUploadsOcrRequired({
+      projectId: turn.projectId,
+      sessionId: turn.sessionId,
+      promptMessageId: turn.promptMessageId,
+      uploads: [{ id: scan.id, versionId: scan.versionId }]
+    })
+
+    const durable = sessions.get(turn.sessionId)!
+    const expected = [{ ...scan, pdfOcrRequired: true }, other]
+    expect(durable.messages[0]!.uploads).toEqual(expected)
+    expect(durable.conversationGraph!.messages[0]!.uploads).toEqual(expected)
+    expect(mutateSession).toHaveBeenCalledOnce()
+    expect(publishSessionUpdated).toHaveBeenCalledWith(durable)
+  })
+
   it('does not queue private thought chunks for durable runtime persistence', async () => {
     const turn = scope()
     const { owner, mutateSession } = harness()

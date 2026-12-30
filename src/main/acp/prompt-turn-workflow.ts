@@ -338,6 +338,12 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     promptMessageId: string
     uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   }) => Promise<void>
+  markPromptUploadsOcrRequired?: (input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }) => Promise<void>
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
 }>
@@ -938,6 +944,7 @@ class AcpPromptTurnWorkflow {
       context = readyPrepared.transferContextTurn()
       emitUserMessage()
       const unreadableUploads = readyPrepared.unreadableUploads
+      const pdfOcrRequiredUploads = readyPrepared.pdfOcrRequiredUploads
       const unreadablePromptMessageId = request.provenanceContext?.promptMessageId
       if (
         unreadableUploads?.length &&
@@ -955,6 +962,29 @@ class AcpPromptTurnWorkflow {
           // The prompt already carries the named notice; a marker write failure is not a turn failure.
           try {
             log.warn('unreadable image marker write failed', {
+              sessionId,
+              ...errorLogFields(error)
+            })
+          } catch {
+            // Diagnostics must not replace the prompt lifecycle.
+          }
+        }
+      }
+      if (
+        pdfOcrRequiredUploads?.length &&
+        unreadablePromptMessageId &&
+        this.options.markPromptUploadsOcrRequired
+      ) {
+        try {
+          await this.options.markPromptUploadsOcrRequired({
+            projectId: this.options.resolveProjectId(sessionId),
+            sessionId,
+            promptMessageId: unreadablePromptMessageId,
+            uploads: pdfOcrRequiredUploads
+          })
+        } catch (error) {
+          try {
+            log.warn('PDF OCR marker write failed', {
               sessionId,
               ...errorLogFields(error)
             })

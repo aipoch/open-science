@@ -154,6 +154,9 @@ export type PersistedUploadedAttachment = {
   // Durable proof that prompt preparation could not decode this image. It survives reload so the
   // message bubble can keep warning the user to replace the file.
   imageUnreadable?: true
+  // Durable proof that prompt preparation found image-only PDF content without OCR available.
+  // It survives reload so the message bubble can offer the OCR installation surface.
+  pdfOcrRequired?: true
 }
 
 // A prepared prompt upload and a Message attachment are the same file only when both the logical

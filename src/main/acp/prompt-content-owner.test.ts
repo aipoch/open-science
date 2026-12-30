@@ -827,6 +827,48 @@ describe('AcpPromptContentOwner', () => {
     }
   })
 
+  it('marks an image-only current PDF upload when OCR is unavailable', async () => {
+    const root = await createRoot()
+    const uploads = new UploadRepository(root)
+    const [staged] = await stageUploadFixtures(uploads, {
+      files: [{ name: 'scan.pdf', mimeType: 'application/pdf', content: '%PDF-1.4 fake' }]
+    })
+    vi.mocked(extractPdfText).mockResolvedValueOnce({
+      text: '',
+      pageCount: 1,
+      truncated: false,
+      coverage: {
+        textPages: [],
+        ocrPages: [],
+        unavailablePages: [1],
+        uncheckedPages: [],
+        unverifiedPages: [1]
+      }
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'default-project',
+      text: 'Read scan.pdf.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [staged!],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+    try {
+      expect(prepared.pdfOcrRequiredUploads).toEqual([{ id: staged!.id }])
+      expect(prepared.turnInputs?.uploads).toHaveLength(1)
+    } finally {
+      prepared.close()
+    }
+  })
+
   it.each([
     ['总结整篇论文的贡献', true, 'full-document', false],
     ['这个方法有哪些局限？', true, 'auto', false],

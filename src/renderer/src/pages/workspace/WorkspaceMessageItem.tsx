@@ -116,6 +116,7 @@ import {
 import { copyMessageToClipboard } from './composer/message-clipboard'
 import { resolveSessionProviderId } from './error-report'
 import { FileTypeIcon } from './file-type-icon'
+import { PdfOcrRequiredIndicator } from '@/components/pdf-ocr-required-indicator'
 import { requestPdfReadingReveal } from './pdf-reading-reveal'
 import {
   FILE_MISSING_TAG_KEY,
@@ -1207,30 +1208,35 @@ const MessageUploadAttachmentList = ({
           ? `${t('Preview uploaded attachment {{name}}', { name: attachmentName })}. ${t('Image could not be read')}`
           : t('Preview uploaded attachment {{name}}', { name: attachmentName })
         return (
-          <button
+          <div
             key={attachment.taskInput ? uploadIdentityKey(attachment) : attachment.id}
-            type="button"
-            className={uploadedAttachmentButtonClassName}
-            onClick={() => {
-              onPreviewUploadAttachment(attachment)
-            }}
-            aria-label={unreadableLabel}
-            title={attachment.imageUnreadable ? t('Image could not be read') : attachment.path}
+            className="inline-flex items-center gap-1.5"
           >
-            <FileTypeIcon
-              name={attachmentName}
-              mimeType={attachment.mimeType}
-              className="size-3.5"
-            />
-            <ExtensionPreservingFileName name={attachmentName} compact />
-            {attachment.imageUnreadable ? (
-              <TriangleAlert
-                className="size-3.5 shrink-0 text-status-warning-foreground"
-                strokeWidth={2}
-                aria-hidden="true"
+            <button
+              type="button"
+              className={uploadedAttachmentButtonClassName}
+              onClick={() => {
+                onPreviewUploadAttachment(attachment)
+              }}
+              aria-label={unreadableLabel}
+              title={attachment.imageUnreadable ? t('Image could not be read') : attachment.path}
+            >
+              <FileTypeIcon
+                name={attachmentName}
+                mimeType={attachment.mimeType}
+                className="size-3.5"
               />
-            ) : null}
-          </button>
+              <ExtensionPreservingFileName name={attachmentName} compact />
+              {attachment.imageUnreadable ? (
+                <TriangleAlert
+                  className="size-3.5 shrink-0 text-status-warning-foreground"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+              ) : null}
+            </button>
+            <PdfOcrRequiredIndicator required={attachment.pdfOcrRequired === true} />
+          </div>
         )
       })}
     </div>

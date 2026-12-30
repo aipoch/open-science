@@ -129,6 +129,9 @@ type PreparedAcpPromptContent = {
   // Uploads whose image bytes could not be decoded. The runtime marks these exact Message
   // attachments (logical file and immutable Version) so the user sees which file to replace.
   unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  // Uploads whose PDF text extraction found image-only content without an OCR component. The
+  // runtime marks these exact Message attachments so the renderer can offer OCR installation.
+  pdfOcrRequiredUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   turnInputs?: AcpPromptTurnInputs
   close: () => void
 }
@@ -158,6 +161,7 @@ type PdfExtractionResult = {
   pageCount?: number
   extractedChars: number
   extractorTruncated: boolean
+  ocrRequired?: true
 }
 
 type LinkedPdfContext = Readonly<{
@@ -332,6 +336,7 @@ class AcpPromptContentOwner {
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
     const unreadableUploads = new Map<string, { id: string; versionId?: string }>()
+    const pdfOcrRequiredUploads = new Map<string, { id: string; versionId?: string }>()
 
     let content: string | ContentBlock[]
     if (
@@ -489,6 +494,13 @@ class AcpPromptContentOwner {
               ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})
             })
           }
+          if (resolved.pdfOcrRequired && index >= input.historyUploads.length) {
+            const identity = uploadIdentityKey(resolved.attachment)
+            pdfOcrRequiredUploads.set(identity, {
+              id: resolved.attachment.id,
+              ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})
+            })
+          }
           promptUploads[index] = resolved.attachment
           const versionId = resolved.attachment.versionId
           const source = versionId
@@ -594,6 +606,9 @@ class AcpPromptContentOwner {
         : {}),
       ...(imageSources.length > 0 ? { imageSources } : {}),
       ...(unreadableUploads.size > 0 ? { unreadableUploads: [...unreadableUploads.values()] } : {}),
+      ...(pdfOcrRequiredUploads.size > 0
+        ? { pdfOcrRequiredUploads: [...pdfOcrRequiredUploads.values()] }
+        : {}),
       ...(hasTurnInputs
         ? {
             turnInputs: {
@@ -738,7 +753,13 @@ class AcpPromptContentOwner {
     snapshots: TurnResourceSnapshotStore,
     nativeImage = false
   ): Promise<
-    { attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true } | undefined
+    | {
+        attachment: UploadedAttachment
+        blocks: ContentBlock[]
+        unreadableImage?: true
+        pdfOcrRequired?: true
+      }
+    | undefined
   > {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
     let unreadableImage = false
@@ -771,7 +792,9 @@ class AcpPromptContentOwner {
         attachment: UploadedAttachment
         blocks: ContentBlock[]
         unreadableImage?: true
+        pdfOcrRequired?: true
       }
+      let pdfOcrRequired = false
       try {
         if (attachment.taskInput && lease.logicalFile.sessionId !== attachment.sessionId) {
           throw new Error('Explicit Upload Version belongs to a different Session.')
@@ -869,9 +892,13 @@ class AcpPromptContentOwner {
             undefined,
             () => {
               unreadableImage = true
+            },
+            () => {
+              pdfOcrRequired = true
             }
           ),
-          ...(unreadableImage ? { unreadableImage: true as const } : {})
+          ...(unreadableImage ? { unreadableImage: true as const } : {}),
+          ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
         }
       } catch (error) {
         await lease.close().catch(() => undefined)
@@ -907,6 +934,7 @@ class AcpPromptContentOwner {
       }
     }
 
+    let pdfOcrRequired = false
     return {
       attachment,
       blocks: await this.buildFileContentBlocks(
@@ -927,9 +955,13 @@ class AcpPromptContentOwner {
         undefined,
         () => {
           unreadableImage = true
+        },
+        () => {
+          pdfOcrRequired = true
         }
       ),
-      ...(unreadableImage ? { unreadableImage: true as const } : {})
+      ...(unreadableImage ? { unreadableImage: true as const } : {}),
+      ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
     }
   }
 
@@ -1080,7 +1112,8 @@ class AcpPromptContentOwner {
     pdfReadingPosition?: PdfReadingPosition,
     linkedPdfContext?: LinkedPdfContext,
     pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>,
-    onUnreadableImage?: () => void
+    onUnreadableImage?: () => void,
+    onPdfOcrRequired?: () => void
   ): Promise<ContentBlock[]> {
     const { absolutePath, uri, skillImportUri, name, mimeType, size, allowSkillImportReference } =
       descriptor
@@ -1377,6 +1410,7 @@ class AcpPromptContentOwner {
         pdfReadingPosition,
         pdfScope
       )
+      if (extraction.ocrRequired) onPdfOcrRequired?.()
       const blocks = await this.admitTextResource(
         extraction.block,
         descriptor,
@@ -1626,11 +1660,22 @@ class AcpPromptContentOwner {
     })
 
     try {
-      const { text, pageCount, truncated } = await extractPdfText(
-        filePath,
-        scope === 'current-page' ? readingPosition?.pageNumber : undefined
-      )
+      // The generic attachment path does not run OCR, but asking the extractor to inspect page
+      // operators lets it distinguish an image-only PDF from an empty or malformed one. Keep the
+      // targeted reading call unchanged because it has its own page-specific extraction contract.
+      const { text, pageCount, truncated, coverage } = readingPosition
+        ? await extractPdfText(
+            filePath,
+            scope === 'current-page' ? readingPosition.pageNumber : undefined
+          )
+        : await extractPdfText(filePath, undefined, { ocr: true })
       if (!text) {
+        const ocrRequired = Boolean(
+          coverage &&
+          coverage.textPages.length === 0 &&
+          coverage.unavailablePages.length > 0 &&
+          (coverage.unverifiedPages?.length ?? 0) > 0
+        )
         const pageNumber = readingPosition
           ? Math.min(readingPosition.pageNumber, pageCount)
           : undefined
@@ -1644,7 +1689,8 @@ class AcpPromptContentOwner {
           status: 'no-selectable-text',
           pageCount,
           extractedChars: 0,
-          extractorTruncated: false
+          extractorTruncated: false,
+          ...(ocrRequired ? { ocrRequired: true as const } : {})
         }
       }
 

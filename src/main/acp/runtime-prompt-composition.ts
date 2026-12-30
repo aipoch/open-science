@@ -935,6 +935,8 @@ const composeAcpRuntimePromptOwners = (
       ? {
           markPromptUploadsUnreadable: (input) =>
             options.runtimeSessions!.markPromptUploadsUnreadable(input),
+          markPromptUploadsOcrRequired: (input) =>
+            options.runtimeSessions!.markPromptUploadsOcrRequired(input),
           beginRuntimeSessionTurn: async (
             request,
             executionId,
