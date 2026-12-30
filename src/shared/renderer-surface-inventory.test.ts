@@ -55,6 +55,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'acp.setForegroundSessions',
   'update.openProcessManager',
   'researchVideo.onActivityChanged',
+  'packageAttachments.template',
   'packageAttachments.expandDroppedPaths',
   'packageAttachments.cancelDroppedPaths',
   'packageAttachments.resourceStatus',

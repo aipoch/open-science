@@ -1290,6 +1290,37 @@ describe('RestrictedInferenceRunner', () => {
     await expect(runner.run(runInput())).rejects.toBe(failure)
   })
 
+  it('reports only nonblank output from the active prompt without exposing thought text', async () => {
+    const onOutputActivity = vi.fn()
+    const sessionId = 'provider-session-1'
+    const thought = event({
+      kind: 'thought',
+      sessionId,
+      role: 'assistant',
+      text: 'private analysis'
+    })
+    let emit: (value: AcpRuntimeEvent) => void
+    const { runner } = await makeRunner(backend(claudeCodeFramework), {
+      onRuntime: (options) => {
+        emit = options.callbacks!.onEvent!
+        emit(thought)
+      },
+      events: [
+        event({ ...thought, sessionId: 'other' }),
+        event({ ...thought, text: '  ' }),
+        event({ sessionId, role: 'user', text: 'question' }),
+        event({ sessionId, role: 'assistant', text: ' ' }),
+        event({ kind: 'system', sessionId, text: 'heartbeat' }),
+        thought,
+        event({ sessionId, role: 'assistant', text: 'OK' }),
+        event({ kind: 'stop', sessionId })
+      ]
+    })
+    await expect(runner.run(runInput({ onOutputActivity }))).resolves.toMatchObject({ text: ' OK' })
+    emit!(thought)
+    expect(onOutputActivity.mock.calls).toEqual([[], []])
+  })
+
   it('excludes normalized thought events from restricted inference output', async () => {
     const { runner } = await makeRunner(backend(claudeCodeFramework), {
       events: [

@@ -66,8 +66,10 @@ export function PackageIntroductionFrame({
   assets,
   attachment,
   onOpenLink,
-  resolveImage
+  resolveImage,
+  onPrepared
 }: {
+  onPrepared?: (ok: boolean) => void
   content: string
   attachmentsKey: number | PackageAttachmentDraft['files']
   assets?: IntroductionSources
@@ -90,6 +92,7 @@ export function PackageIntroductionFrame({
     [content, attachmentsKey, request, assets]
   )
   const [result, setResult] = useState<{ frameInput: typeof frameInput; src?: string }>()
+  const prepared = useEffectEvent((ok: boolean) => onPrepared?.(ok))
   const open = useEffectEvent(onOpenLink)
   const resolve = useEffectEvent((destination: string) => resolveImage?.(destination))
 
@@ -115,6 +118,7 @@ export function PackageIntroductionFrame({
       controller.abort()
       port?.close()
       port = undefined
+      prepared(false)
       setResult({ frameInput })
     }
     let timeout = window.setTimeout(fail, introductionFrameTimeoutMs(0))
@@ -180,6 +184,7 @@ export function PackageIntroductionFrame({
           if (data?.introductionReady !== INTRODUCTION_PROTOCOL.version || data.nonce !== nonce)
             return fail()
           ready = true
+          prepared(true)
           window.clearTimeout(timeout)
           return
         }

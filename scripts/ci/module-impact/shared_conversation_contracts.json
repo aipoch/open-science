@@ -1,6 +1,7 @@
 {
   "ownerPaths": [
     "src/shared/package-attachment.test.ts",
+    "src/shared/introduction-template.ts",
     "src/shared/package-attachment.ts",
     "src/shared/introduction-assets.ts",
     "src/shared/introduction-bootstrap.ts",
@@ -75,6 +76,7 @@
     "src/shared/package-resource-folder.test.ts"
   ],
   "interfacePaths": [
+    "src/shared/introduction-template.ts",
     "src/shared/package-attachment.ts",
     "src/shared/introduction-assets.ts",
     "src/shared/introduction-bootstrap.ts",

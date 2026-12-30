@@ -49,6 +49,8 @@ export type RestrictedInferenceRunInput = Readonly<{
   agentName: string
   description: string
   signal?: AbortSignal
+  // Signal streamed assistant text or reasoning without exposing its contents.
+  onOutputActivity?: () => void
   onTimings?: (timings: {
     runtimeSessionId?: string
     promptSentMs?: number

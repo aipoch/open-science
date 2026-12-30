@@ -298,6 +298,9 @@ type DataContentApplicationCommandDependencies = Readonly<{
   videoExportTools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   managedPreview: ManagedPreviewApplicationCommandOwner
   preview: PreviewApplicationCommandOwner
+  templateGeneration?: ReturnType<
+    typeof import('./session-package/template-generation').createTemplateGeneration
+  >
   packageAttachments?: ReturnType<typeof createPackageAttachmentCommands>
   projectFiles: ProjectFilesHandlers
   projects: ProjectHandlers
@@ -623,6 +626,11 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [request: PreviewResources.ReleaseManagedPreviewRequest],
     void
   >('preview-resources:release'),
+  packageAttachmentTemplate: defineApplicationCommand<
+    'packageAttachments:template',
+    readonly [import('../shared/introduction-template').TemplateRequest],
+    import('../shared/introduction-template').TemplateResult
+  >('packageAttachments:template'),
   packageAttachmentExpand: defineApplicationCommand<
     'packageAttachments:expand-dropped-paths',
     readonly [string[], string],
@@ -959,6 +967,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.previewResearchVideoProgress
   ] as const),
   defineApplicationCommandGroup('project-files', [
+    dataContentApplicationCommands.packageAttachmentTemplate,
     dataContentApplicationCommands.packageAttachmentExpand,
     dataContentApplicationCommands.packageAttachmentCancelDrop,
     dataContentApplicationCommands.packageAttachmentList,
@@ -1481,6 +1490,11 @@ const registerDataContentApplicationCommands = (
         dependencies.managedPreview.release(callerLease, args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[4], {
+      'packageAttachments:template': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:template')
+        if (!dependencies.templateGeneration) throw new Error('Template generation unavailable')
+        return dependencies.templateGeneration(invocation.callerLease, invocation.args[0])
+      },
       'packageAttachments:expand-dropped-paths': (invocation) => {
         assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
         return attachmentDrops.expand(invocation.callerLease, ...invocation.args)
