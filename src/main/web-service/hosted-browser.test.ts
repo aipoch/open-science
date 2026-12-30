@@ -77,6 +77,33 @@ it.each(['local', applicationProfile('local', 'a'.repeat(64))])(
   }
 )
 
+it('blocks external POSTs before an application popup has a page or frame', async () => {
+  const profiles = new HostedProfiles('test')
+  const profile = new MockProfile()
+  launch.mockResolvedValueOnce(profile)
+  try {
+    await profiles.context(applicationProfile('local', 'b'.repeat(64)))
+    const target = new URL('https://paper.test/submit')
+    const policy = profile.route.mock.calls.find(([matches]) => matches(target))
+    expect(policy).toBeDefined()
+    const request = {
+      url: () => target.href,
+      method: () => 'POST',
+      isNavigationRequest: () => true,
+      frame: vi.fn(() => {
+        throw Error('Popup frame not created yet')
+      })
+    }
+    const route = { request: () => request, abort: vi.fn(), continue: vi.fn(), fulfill: vi.fn() }
+    await policy![1](route)
+    expect(route.abort).toHaveBeenCalledOnce()
+    expect(route.continue).not.toHaveBeenCalled()
+    expect(route.fulfill).not.toHaveBeenCalled()
+  } finally {
+    await profiles.close()
+  }
+})
+
 it('does not start a profile without an installed engine and detects a newly provisioned shell on retry', async () => {
   const profiles = new HostedProfiles('test')
   const lookup = vi.mocked(registry.findExecutable)

@@ -599,17 +599,15 @@ export class HostedBrowsers {
             return route.abort()
           }
         }
-        if (
-          request.isNavigationRequest() &&
-          request.frame() === page.mainFrame() &&
-          request.method() === 'GET' &&
-          browserAddress(target)
-        ) {
-          if (tab.child) emit(tab, { type: 'new-tab', url: target, background: false })
-          else emit(tab, { type: 'open-web', url: target })
+        // Keep the application mounted. Only a validated GET can be opened
+        // in the online profile, never a replay of a form submission.
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          if (request.method() === 'GET' && browserAddress(target)) {
+            if (tab.child) emit(tab, { type: 'new-tab', url: target, background: false })
+            else emit(tab, { type: 'open-web', url: target })
+          }
           return route.abort('aborted')
         }
-        // Let the context guard check external destinations, including POSTs.
         await route.fallback()
       })
     }

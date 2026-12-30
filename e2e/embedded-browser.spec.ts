@@ -455,6 +455,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
       const movie = await readFile(join(__dirname, 'fixtures', 'video-preview', 'landscape.mp4'))
       const site = createServer((request, response) => {
         requests.push(request.url!)
+        if (request.url === '/submission') return response.writeHead(204).end()
         if (request.url === '/tone.wav')
           return response.writeHead(200, { 'Content-Type': 'audio/wav' }).end(tone())
         if (request.url === '/movie.mp4')
@@ -486,8 +487,11 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
       const name = 'statistics.html'
       const html = `<!doctype html><meta charset=utf-8><title>Confidence</title>
  <style>body{font:18px system-ui;color:#1b3546;margin:20px}button,a,textarea{display:block;box-sizing:border-box;height:56px;width:300px;line-height:50px;font:inherit;margin:0}a{line-height:56px}</style>
- <textarea id=note></textarea><button id=save>导出笔记</button><a href="${origin}/journal.html">阅读期刊</a><h1>Confidence intervals</h1><p id=out></p>
- <script>localStorage.progress='第一章';out.textContent=localStorage.progress;save.onclick=()=>{const a=document.createElement('a');a.download='笔记.json';a.href=URL.createObjectURL(new Blob([JSON.stringify({text:note.value,progress:localStorage.progress})]));a.click()}</script>`
+ <textarea id=note></textarea><button id=save>导出笔记</button><a href="${origin}/journal.html">阅读期刊</a>
+ <form method=post action="${origin}/submission" onsubmit="attempts.push(event.submitter.formTarget)">
+ <button formtarget="_self">Submit</button><button formtarget="_blank">Submit in a new tab</button></form>
+ <h1>Confidence intervals</h1><p id=out></p>
+ <script>const attempts=[];localStorage.progress='第一章';out.textContent=localStorage.progress;save.onclick=()=>{const a=document.createElement('a');a.download='笔记.json';a.href=URL.createObjectURL(new Blob([JSON.stringify({text:note.value,progress:localStorage.progress,attempts})]));a.click()}</script>`
       let forward: Awaited<ReturnType<typeof forwardRemote>> | undefined
       const web = await browser.newPage({
         ignoreHTTPSErrors: route === 'remoteit',
@@ -501,6 +505,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         let found = false,
           audio = false,
           copies = 0,
+          openedTabs = 0,
           controlReleased = false,
           attaches = 0
         await web.addInitScript(() => {
@@ -524,6 +529,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
             if (typeof payload === 'string') {
               const event = JSON.parse(payload)
               if (event.type === 'history') attaches++
+              if (event.type === 'new-tab') openedTabs++
               if (event.type === 'audio') {
                 if (Buffer.from(event.data, 'base64').some((b) => b !== 0)) audio = true
                 return
@@ -582,6 +588,8 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
           const count = attaches
           await web.evaluate(() => window.dispatchEvent(new Event('drop-browser')))
           await expect.poll(() => attaches).toBeGreaterThan(count)
+          await surface.click({ position: { x: 80, y: 224 } })
+          await surface.click({ position: { x: 80, y: 270 } })
         }
         const download = web.waitForEvent('download', { timeout: 10000 })
         await surface.click({ position: { x: 85, y: 100 } })
@@ -591,6 +599,7 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         await file.saveAs(path)
         expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({
           text: '统计笔记',
+          attempts: route === 'local' ? ['_self', '_blank'] : [],
           progress: '第一章'
         })
         await expect(web.getByRole('alert')).toHaveCount(0)
@@ -610,6 +619,8 @@ for (const route of ['local', 'lan', 'remoteit'] as const)
         await surface.click({ position: { x: 64, y: 160 } })
         const bar = web.locator('[data-browser-navigation]:visible')
         await expect(bar.getByRole('textbox')).toHaveValue(origin + '/journal.html')
+        expect(requests).not.toContain('/submission')
+        expect(openedTabs).toBe(0)
         await expect(web.getByRole('button', { name: 'Show HTML source' })).toHaveCount(0)
         await surface.click({ position: { x: 70, y: 48 } })
         await expect(bar.getByRole('textbox')).toHaveValue(origin + '/second.html')

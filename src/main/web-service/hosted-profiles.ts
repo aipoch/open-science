@@ -1,4 +1,4 @@
-import type { BrowserContext, Cookie } from 'playwright-core'
+import type { BrowserContext, Cookie, Request } from 'playwright-core'
 import { createHash } from 'node:crypto'
 import { access, constants, realpath, stat, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -60,20 +60,21 @@ function* browserCandidates(): Generator<BrowserCandidate> {
   for (const path of paths) yield { name: `system:${path}`, path }
 }
 
+function isTopLevelNavigation(request: Request): boolean {
+  if (!request.isNavigationRequest()) return false
+  try {
+    return !request.frame().parentFrame()
+  } catch {
+    // The first request of a popup precedes its Page and sometimes even its Frame.
+    return true
+  }
+}
+
 async function guardNavigation(profile: BrowserContext): Promise<void> {
-  // The first request of a popup precedes its Page and sometimes even its Frame.
   await profile.route(
     (url) => !browserAddress(url.href),
-    (route) => {
-      const request = route.request()
-      if (!request.isNavigationRequest()) return route.continue()
-      try {
-        if (request.frame().parentFrame()) return route.continue()
-      } catch {
-        // Treat an unbound navigation as top-level until its frame exists.
-      }
-      return route.abort('blockedbyclient')
-    }
+    (route) =>
+      isTopLevelNavigation(route.request()) ? route.abort('blockedbyclient') : route.continue()
   )
   // Chromium handles non-network documents (e.g. about:blank) without a route.
   // Initial blank popup creation is not a navigation. Preserve downloads as well.
@@ -146,9 +147,15 @@ async function launch(root: string, principal: string): Promise<BrowserContext> 
         // The first popup request precedes Playwright's popup event, so it
         // has no trusted opener yet. Page routes take precedence once bound.
         await profile.route(
-          (url) => url.protocol === 'https:' && url.hostname.endsWith('.invalid'),
+          (url) => Boolean(browserAddress(url.href)),
           (route) => {
             const request = route.request()
+            const url = new URL(request.url())
+            if (url.protocol !== 'https:' || !url.hostname.endsWith('.invalid')) {
+              if (request.method() !== 'GET' && isTopLevelNavigation(request))
+                return route.abort('aborted')
+              return route.continue()
+            }
             if (!request.isNavigationRequest() || request.method() !== 'GET') return route.abort()
             return route.fulfill({
               contentType: 'text/html',
