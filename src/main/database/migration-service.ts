@@ -1,4 +1,8 @@
 import { teamLiteratureLinksMigration } from './migrations/0061-team-literature-links'
+import {
+  literatureCollectionSearchMigration,
+  backfillLiteratureCollectionSearch
+} from './migrations/0062-literature-collection-search'
 import { sessionSchedulesMigration } from './migrations/0058-session-schedules'
 import {
   imageModelsMigration,
@@ -296,6 +300,11 @@ const LITERATURE_PERSONAL_NOTE_SEARCH_CHECKSUM = checksumMigrationPayload(
   literaturePersonalNoteSearchMigration.statements,
   literaturePersonalNoteSearchMigration.verifiers,
   literaturePersonalNoteSearchMigration.operations
+)
+const LITERATURE_COLLECTION_SEARCH_CHECKSUM = checksumMigrationPayload(
+  literatureCollectionSearchMigration.id,
+  literatureCollectionSearchMigration.statements,
+  literatureCollectionSearchMigration.verifiers
 )
 const BASELINE_CHECKSUM = checksumMigrationPayload(
   BASELINE_ID,
@@ -1097,6 +1106,12 @@ const MIGRATION_MANIFEST = [
       teamLiteratureLinksMigration.statements,
       teamLiteratureLinksMigration.verifiers
     ),
+    backupOnApply: 'required',
+    backupRetention: 'retain'
+  },
+  {
+    ...literatureCollectionSearchMigration,
+    checksum: LITERATURE_COLLECTION_SEARCH_CHECKSUM,
     backupOnApply: 'required',
     backupRetention: 'retain'
   }
@@ -2295,6 +2310,12 @@ const applyManifestMigration = async (
           migration.checksum === LITERATURE_DOI_IDENTITY_CHECKSUM
         ) {
           await backfillLiteratureDoiIdentity(transaction)
+        }
+        if (
+          migration.id === literatureCollectionSearchMigration.id &&
+          migration.checksum === LITERATURE_COLLECTION_SEARCH_CHECKSUM
+        ) {
+          await backfillLiteratureCollectionSearch(transaction)
         }
         if (options.repairVisionEvidenceReference && !contractAlreadySatisfied) {
           // The upstream history created VisionEvidence before this immutable migration. Rebuild it

@@ -62,7 +62,8 @@ it('upgrades historical permissions without inferring descriptions or changing a
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
     const after = await client.$queryRawUnsafe<Array<Record<string, unknown>>>(

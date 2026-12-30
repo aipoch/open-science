@@ -3,6 +3,7 @@ import type { ScreeningDatabase, ScreeningStore, SmartScope } from '@aipoch/lite
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { saveSmartRuleVersion } from './smart-rule-history'
 import { readSmartRunProgress } from './smart-run-progress'
+import { normalizeLiteratureSearchTextV1 } from '../../shared/literature-search-text'
 
 type Client = PrismaClient | Prisma.TransactionClient
 export async function screeningScope(
@@ -222,7 +223,9 @@ export function screeningStore(client: Client): ScreeningStore {
           data: {
             name: input.name,
             nameKey: input.name.toLowerCase(),
+            normalizedName: normalizeLiteratureSearchTextV1(input.name),
             description: input.description,
+            normalizedDescription: normalizeLiteratureSearchTextV1(input.description),
             sortOrder: (last?.sortOrder ?? -1) + 1,
             smart: {
               create: {

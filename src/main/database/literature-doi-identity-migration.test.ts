@@ -16,7 +16,7 @@ import { LiteratureCatalog } from '../literature/catalog'
 import { MIGRATION_MANIFEST, migrateApplicationDatabase } from './migration-service'
 
 const DOI_MIGRATION_ID = '0053_literature_doi_identity'
-const CURRENT_MIGRATION_ID = '0061_team_literature_links'
+const CURRENT_MIGRATION_ID = '0062_literature_collection_search'
 
 describe('DOI identity migration', () => {
   let root: string | undefined
@@ -219,6 +219,7 @@ describe('DOI identity migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
+        '0061_team_literature_links',
         CURRENT_MIGRATION_ID
       ]
     })
@@ -384,6 +385,7 @@ describe('DOI identity migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
+        '0061_team_literature_links',
         CURRENT_MIGRATION_ID
       ]
     })
@@ -478,6 +480,7 @@ describe('DOI identity migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
+        '0061_team_literature_links',
         CURRENT_MIGRATION_ID
       ]
     })
@@ -542,6 +545,7 @@ describe('DOI identity migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
+        '0061_team_literature_links',
         CURRENT_MIGRATION_ID
       ]
     })

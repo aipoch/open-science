@@ -30,6 +30,7 @@ import {
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
 import { searchTitleRank } from '../../shared/search-text'
+import { normalizeLiteratureSearchTextV1 } from '../../shared/literature-search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -114,6 +115,15 @@ const observeRawRows = (client: PrismaClient): { client: PrismaClient; rowCounts
     }) as Prisma.TransactionClient
   const observed = new Proxy(client, {
     get(target, property, receiver) {
+      if (property === '$queryRaw') {
+        return async (...args: unknown[]): Promise<unknown> => {
+          const rows = await (
+            target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown>
+          )(...args)
+          if (Array.isArray(rows)) rowCounts.push(rows.length)
+          return rows
+        }
+      }
       if (property === '$transaction') {
         return (
           operation: (transaction: Prisma.TransactionClient) => Promise<unknown>,
@@ -1726,6 +1736,160 @@ describe('LiteratureCatalog', () => {
     expect(rowCounts.sort((a, b) => a - b)).toEqual([1, 5])
   })
 
+  it('treats SQL wildcard characters as literal collection search text', async () => {
+    const catalog = await setup()
+    await catalog.transact({ kind: 'create-collection', name: 'a%b' })
+    await catalog.transact({ kind: 'create-collection', name: 'a_b' })
+    await catalog.transact({ kind: 'create-collection', name: 'abc' })
+
+    await expect(catalog.search({ scope: 'collections', query: '%' })).resolves.toMatchObject({
+      totalCount: 1,
+      entries: [{ name: 'a%b' }]
+    })
+    await expect(catalog.search({ scope: 'collections', query: '_' })).resolves.toMatchObject({
+      totalCount: 1,
+      entries: [{ name: 'a_b' }]
+    })
+  })
+
+  it('counts and limits global Collection search candidates in SQL', async () => {
+    const catalog = await setup()
+    for (let index = 0; index < 26; index += 1) {
+      await catalog.transact({ kind: 'create-collection', name: `Collection ${index}` })
+    }
+    const { client: observed, rowCounts } = observeRawRows(client!)
+    const observedCatalog = new LiteratureCatalog(async () => observed)
+
+    const counted = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'collection',
+      query: 'Collection',
+      countOnly: true,
+      limit: 5
+    })
+    expect(counted).toEqual({ entries: [], totalCount: 26 })
+    expect(rowCounts).toEqual([1])
+
+    rowCounts.length = 0
+    const page = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'collection',
+      query: 'Collection',
+      limit: 5
+    })
+    expect(page).toMatchObject({ totalCount: 26, nextOffset: 5 })
+    expect(page.entries).toHaveLength(5)
+    expect(rowCounts.sort((a, b) => a - b)).toEqual([1, 5])
+  })
+
+  it('skips a Collection deleted between page selection and hydration', async () => {
+    const catalog = await setup()
+    const created = []
+    for (let index = 0; index < 6; index += 1)
+      created.push(
+        await catalog.transact({ kind: 'create-collection', name: `Collection ${index}` })
+      )
+
+    let deleted = false
+    const raced = new Proxy(client!, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw')
+          return async (...args: unknown[]) => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown[]>
+            )(...args)
+            if (!deleted && rows.length && 'id' in (rows[0] as object)) {
+              deleted = true
+              await target.literatureCollection.delete({
+                where: { id: (rows[0] as { id: string }).id }
+              })
+            }
+            return rows
+          }
+        return Reflect.get(target, property, receiver)
+      }
+    })
+    const racedCatalog = new LiteratureCatalog(async () => raced)
+
+    await expect(racedCatalog.search({ scope: 'collections', limit: 5 })).resolves.toMatchObject({
+      totalCount: 6,
+      entries: created.slice(1, 5).map(({ id }) => expect.objectContaining({ id })),
+      nextOffset: 4
+    })
+  })
+
+  it('does not advertise a next page when the lookahead Collection is deleted', async () => {
+    const catalog = await setup()
+    const created = []
+    for (let index = 0; index < 6; index += 1)
+      created.push(
+        await catalog.transact({ kind: 'create-collection', name: `Collection ${index}` })
+      )
+
+    let deleted = false
+    const raced = new Proxy(client!, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw')
+          return async (...args: unknown[]) => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown[]>
+            )(...args)
+            if (!deleted && rows.length > 5 && 'id' in (rows[5] as object)) {
+              deleted = true
+              await target.literatureCollection.delete({
+                where: { id: (rows[5] as { id: string }).id }
+              })
+            }
+            return rows
+          }
+        return Reflect.get(target, property, receiver)
+      }
+    })
+    const racedCatalog = new LiteratureCatalog(async () => raced)
+
+    await expect(racedCatalog.search({ scope: 'collections', limit: 5 })).resolves.toMatchObject({
+      totalCount: 6,
+      entries: created.slice(0, 5).map(({ id }) => expect.objectContaining({ id })),
+      nextOffset: undefined
+    })
+  })
+
+  it('preserves pagination when a deleted lookahead has later Collections', async () => {
+    const catalog = await setup()
+    const created = []
+    for (let index = 0; index < 7; index += 1)
+      created.push(
+        await catalog.transact({ kind: 'create-collection', name: `Collection ${index}` })
+      )
+
+    let deleted = false
+    const raced = new Proxy(client!, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw')
+          return async (...args: unknown[]) => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown[]>
+            )(...args)
+            if (!deleted && rows.length > 5 && 'id' in (rows[5] as object)) {
+              deleted = true
+              await target.literatureCollection.delete({
+                where: { id: (rows[5] as { id: string }).id }
+              })
+            }
+            return rows
+          }
+        return Reflect.get(target, property, receiver)
+      }
+    })
+    const racedCatalog = new LiteratureCatalog(async () => raced)
+
+    await expect(racedCatalog.search({ scope: 'collections', limit: 5 })).resolves.toMatchObject({
+      totalCount: 7,
+      entries: created.slice(0, 5).map(({ id }) => expect.objectContaining({ id })),
+      nextOffset: 5
+    })
+  })
+
   it('pages same-score and same-timestamp papers and collections in stable order', async () => {
     const catalog = await setup()
     const papers: { id: string; title: string }[] = []
@@ -2027,6 +2191,38 @@ describe('LiteratureCatalog', () => {
     expect(new Set(page.entries.map((entry) => 'id' in entry && entry.id))).toEqual(
       new Set([paper.id, collection.id])
     )
+  })
+
+  it('matches legacy collections whose stored name uses full-width characters', async () => {
+    const catalog = await setup()
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Legacy' })
+    await client!.literatureCollection.update({
+      where: { id: collection.id },
+      data: {
+        name: 'ＡＢＣ',
+        nameKey: 'ａｂｃ',
+        description: 'ＦｏｏＢａｒ',
+        normalizedName: normalizeLiteratureSearchTextV1('ＡＢＣ'),
+        normalizedDescription: normalizeLiteratureSearchTextV1('ＦｏｏＢａｒ')
+      }
+    })
+
+    for (const query of ['ABC', 'ＡＢＣ']) {
+      expect(
+        await catalog.search({ scope: 'global-search', entryKind: 'collection', query })
+      ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+      expect(await catalog.search({ scope: 'collections', query })).toMatchObject({
+        totalCount: 1,
+        entries: [{ id: collection.id, name: 'ＡＢＣ' }]
+      })
+    }
+    expect(
+      await catalog.search({ scope: 'global-search', entryKind: 'collection', query: 'foo' })
+    ).toMatchObject({ totalCount: 1, entries: [{ id: collection.id, name: 'ＡＢＣ' }] })
+    expect(await catalog.search({ scope: 'collections', query: 'foo' })).toMatchObject({
+      totalCount: 0,
+      entries: []
+    })
   })
 
   it('excludes deleted project membership from item views and counts', async () => {

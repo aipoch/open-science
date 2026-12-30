@@ -55,7 +55,8 @@ it('upgrades an existing database without copying or changing Bookmarks', async 
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
     expect(await client.$queryRaw`SELECT * FROM "Bookmark"`).toEqual(before)
@@ -192,7 +193,8 @@ it.each(['upload-version', 'artifact-version'] as const)(
           '0058_session_schedules',
           '0059_session_history',
           '0060_image_models',
-          '0061_team_literature_links'
+          '0061_team_literature_links',
+          '0062_literature_collection_search'
         ]
       })
       const rows = await client.pdfAnnotation.findMany({ orderBy: { id: 'asc' } })

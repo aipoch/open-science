@@ -845,6 +845,8 @@ model LiteratureCollection {
   name        String
   nameKey     String
   description String                     @default("")
+  normalizedName        String           @default("")
+  normalizedDescription String           @default("")
   parentId    String?
   sortOrder   Int                        @default(0)
   createdAt   DateTime                   @default(now())

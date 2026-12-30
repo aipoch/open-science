@@ -416,9 +416,10 @@ describe('D02/D04 persisted database boundaries', () => {
           '0058_session_schedules',
           '0059_session_history',
           '0060_image_models',
-          '0061_team_literature_links'
+          '0061_team_literature_links',
+          '0062_literature_collection_search'
         ],
-        to: '0061_team_literature_links'
+        to: '0062_literature_collection_search'
       })
       // Literature adds contentBlobId to version rows while preserving their original fields.
       expect(await Promise.all(tables.map(readRows))).toMatchObject(before)

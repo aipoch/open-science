@@ -15,7 +15,7 @@ import {
 } from './migration-service'
 
 const migrationId = '0051_literature_reading_status'
-const currentMigrationId = '0061_team_literature_links'
+const currentMigrationId = '0062_literature_collection_search'
 const historicalManifest = MIGRATION_MANIFEST.filter(({ id }) => id < migrationId)
 let root: string
 let client: PrismaClient
@@ -34,14 +34,10 @@ async function seedHistoricalDatabase(): Promise<void> {
     ("id", "itemType", "title", "abstract", "metadataRevision", "createdAt", "updatedAt")
     VALUES ('paper', 'journalArticle', 'Existing paper', 'Preserved abstract', 7,
       1700000000000, 1700000001000)`
-  await client.literatureCollection.create({
-    data: {
-      id: 'collection',
-      name: 'Existing collection',
-      nameKey: 'existing collection',
-      items: { create: { itemId: 'paper', sortOrder: 3 } }
-    }
-  })
+  await client.$executeRaw`INSERT INTO "LiteratureCollection" (id, name, "nameKey", "createdAt", "updatedAt")
+    VALUES ('collection', 'Existing collection', 'existing collection', 1700000000000, 1700000000000)`
+  await client.$executeRaw`INSERT INTO "LiteratureCollectionItem" ("collectionId", "itemId", "sortOrder")
+    VALUES ('collection', 'paper', 3)`
 }
 
 it('upgrades the 0050 schema with unread defaults while preserving items, relationships and history', async () => {
@@ -50,7 +46,7 @@ it('upgrades the 0050 schema with unread defaults while preserving items, relati
   const [item] = await client.$queryRaw<Array<Record<string, unknown>>>`
     SELECT * FROM "LiteratureItem" WHERE id = 'paper'
   `
-  const collections = await client.literatureCollection.findMany({ include: { items: true } })
+  const collections = await client.$queryRaw`SELECT * FROM "LiteratureCollection" ORDER BY id`
   const ledger = await client.$queryRaw`SELECT * FROM "_open_science_migrations" ORDER BY id`
 
   expect(await migrateApplicationDatabase(client)).toMatchObject({
@@ -67,15 +63,17 @@ it('upgrades the 0050 schema with unread defaults while preserving items, relati
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
+      '0061_team_literature_links',
       currentMigrationId
     ]
   })
   expect(await client.$queryRaw`SELECT * FROM "LiteratureItem" WHERE id = 'paper'`).toEqual([
     { ...item, readingStatus: 'unread', normalizedPersonalNote: '' }
   ])
-  expect(await client.literatureCollection.findMany({ include: { items: true } })).toEqual(
-    collections
-  )
+  expect(
+    await client.$queryRaw`SELECT "id", "name", "nameKey", "description", "parentId", "sortOrder",
+      "createdAt", "updatedAt", "revision" FROM "LiteratureCollection" ORDER BY id`
+  ).toEqual(collections)
   expect(
     await client.$queryRaw`SELECT * FROM "_open_science_migrations" WHERE id < ${migrationId} ORDER BY id`
   ).toEqual(ledger)
@@ -157,6 +155,7 @@ it('rolls back the added column and ledger entry if migration verification fails
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
+      '0061_team_literature_links',
       currentMigrationId
     ]
   })

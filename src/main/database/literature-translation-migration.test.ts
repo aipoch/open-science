@@ -44,7 +44,8 @@ it('upgrades the prior schema with empty unified tables and is idempotent', asyn
       '0058_session_schedules',
       '0059_session_history',
       '0060_image_models',
-      '0061_team_literature_links'
+      '0061_team_literature_links',
+      '0062_literature_collection_search'
     ]
   })
   expect(await client.literatureItem.findUnique({ where: { id: 'paper' } })).toEqual({

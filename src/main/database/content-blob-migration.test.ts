@@ -109,7 +109,8 @@ describe('Content blob migration', () => {
         '0058_session_schedules',
         '0059_session_history',
         '0060_image_models',
-        '0061_team_literature_links'
+        '0061_team_literature_links',
+        '0062_literature_collection_search'
       ]
     })
     await expect(
@@ -218,10 +219,11 @@ describe('Content blob migration', () => {
                 '0058_session_schedules',
                 '0059_session_history',
                 '0060_image_models',
-                '0061_team_literature_links'
+                '0061_team_literature_links',
+                '0062_literature_collection_search'
               ],
         from: schema === 'pre-ledger' ? null : '0029_compute_host_execution_mode',
-        to: '0061_team_literature_links'
+        to: '0062_literature_collection_search'
       })
 
       await expect(
