@@ -23,6 +23,7 @@ import {
 } from '../managed-preview-policy'
 
 const log = createLogger('web-service:hosted-browser')
+const chromiumErrorPage = 'chrome-error://chromewebdata/'
 export const browserReconnectMs = 15000
 type FetchPreview = (request: Request, remote?: boolean) => Promise<Response>
 type DocumentLease = ManagedPreviewResource & { application: { id: string; path: string } }
@@ -312,6 +313,16 @@ export class HostedBrowsers {
     const state = await tab.navigation?.snapshot()
     if (!state) return
     const { snapshot, method, failed } = state
+    // Chromium commits an internal error document but keeps the failed HTTP(S)
+    // request in history. Keep that entry for Retry without exposing an internal URL.
+    if (
+      tab.page?.url() === chromiumErrorPage &&
+      (!failed || !browserAddress(snapshot.entries[snapshot.currentIndex]?.url ?? ''))
+    ) {
+      fail(tab)
+      this.dispose(tab)
+      return
+    }
     const skip =
       snapshot.entries[0]?.url === 'about:blank' && !(tab.child && snapshot.entries.length === 1)
         ? 1
@@ -411,7 +422,12 @@ export class HostedBrowsers {
       tab.capture = undefined
       // A redirect or browser-managed document may skip request routing. Never
       // publish it to the client if Chromium could not cancel the navigation.
-      if (!browserAddress(frame.url()) && !(tab.child && frame.url() === 'about:blank')) {
+      const url = frame.url()
+      if (
+        url !== chromiumErrorPage &&
+        !browserAddress(url) &&
+        !(tab.child && url === 'about:blank')
+      ) {
         fail(tab)
         this.dispose(tab)
         return

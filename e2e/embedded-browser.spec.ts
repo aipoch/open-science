@@ -938,7 +938,8 @@ test('S15 S16 S17 browser actions follow the committed document on Desktop and W
       const home = bar.getByRole('button', { name: 'Back to study.html' })
       await expect(home).toBeVisible()
       await expect(home).toHaveText('')
-      await expect(home).toHaveAttribute('title', 'Back to original file')
+      await home.hover()
+      await expect(home).toHaveAccessibleDescription('Back to original file')
       await expect(browserSurface(page)).toBeVisible()
 
       await bar.getByRole('button', { name: 'Back', exact: true }).click()
