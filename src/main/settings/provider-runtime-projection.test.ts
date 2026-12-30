@@ -1349,3 +1349,22 @@ it('projects the shared HTTP grant only when the backend supplies it', () => {
     }).provider.allowInsecureHttp
   ).toBe(true)
 })
+
+it('projects MiniMax DeepSeek Flash with the bundled 1M context', () => {
+  const owner = new ProviderRuntimeProjectionOwner()
+  const provider: StoredProvider = {
+    id: 'minimax',
+    type: 'official',
+    vendorId: 'minimax',
+    name: 'MiniMax',
+    model: 'deepseek-flash',
+    fetchedModels: ['deepseek-flash'],
+    modelCatalog: { fetchedAt: 1, models: [{ id: 'deepseek-flash' }] }
+  }
+  const target = owner.resolveRuntimeTarget(
+    provider,
+    { kind: 'required', model: 'deepseek-flash' },
+    getAgentFramework('open-science-agent')
+  )
+  expect(target.provider).toMatchObject({ model: 'deepseek-flash', contextWindow: 1_000_000 })
+})
