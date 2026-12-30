@@ -465,6 +465,45 @@ describe('complete Artifact save over the production local RPC', () => {
     }
   })
 
+  it('keeps case-sensitive filenames separate when the MCP request id is reused', async () => {
+    const f = await setup()
+    const env = await f.environment()
+
+    const results = await Promise.all(
+      ['A.txt', 'a.txt'].map((filename) =>
+        writeArtifactFileForCurrentRun(
+          f.compatibilityRepository,
+          env,
+          { filename, source: inlineSource(filename) },
+          { requestId: 'opencode-request-1' }
+        )
+      )
+    )
+
+    expect(await f.client.artifactVersion.count()).toBe(2)
+    expect(results.map((result) => result.name).sort()).toEqual(['A.txt', 'a.txt'])
+  })
+
+  it('replays a pre-upgrade operation id after the request identity changes', async () => {
+    const f = await setup()
+    const env = await f.environment()
+    const requestId = 'opencode-request-1'
+    const legacyWriteOperationId = `artifact-write-${hash(
+      JSON.stringify(['project-1', 'session-1', 'artifact-run-1', requestId])
+    )}`
+    const input = { filename: 'legacy.txt', source: inlineSource('legacy') }
+
+    const first = await writeArtifactFileForCurrentRun(f.compatibilityRepository, env, input, {
+      writeOperationId: legacyWriteOperationId
+    })
+    const retry = await writeArtifactFileForCurrentRun(f.compatibilityRepository, env, input, {
+      requestId
+    })
+
+    expect(retry.versionId).toBe(first.versionId)
+    expect(await f.client.artifactVersion.count()).toBe(1)
+  })
+
   it('replays after local source deletion and rejects changed inline content without touching a newer version', async () => {
     const f = await setup()
     const workspace = join(f.storageRoot, 'workspace')

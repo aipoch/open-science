@@ -24,7 +24,6 @@ import { fetchLocalRpc } from '../local-rpc-transport'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ArtifactRepository } from './repository'
 import { canReuseFileDigest, inlineDecodedSize } from '../bounded-file-io'
-import { normalizeArtifactFilename } from './storage-layout'
 
 const ARTIFACT_MCP_SERVER_NAME = 'open-science-artifacts'
 
@@ -283,6 +282,25 @@ const serializeArtifactSaveRequest = (request: SaveArtifactVersionRequest): stri
   return body
 }
 
+const requestOperationId = (
+  projectId: string,
+  appSessionId: string,
+  artifactRunId: string,
+  requestId: string | number,
+  filename?: string
+): string =>
+  `artifact-write-${createHash('sha256')
+    .update(
+      JSON.stringify([
+        projectId,
+        appSessionId,
+        artifactRunId,
+        requestId,
+        ...(filename === undefined ? [] : [filename])
+      ])
+    )
+    .digest('hex')}`
+
 const callArtifactRpc = async (
   environment: ArtifactMcpEnvironment,
   capabilityToken: string,
@@ -391,20 +409,21 @@ const writeArtifactFileForCurrentRun = async (
   const writeOperationId =
     invocation.writeOperationId ??
     (invocation.requestId !== undefined
-      ? `artifact-write-${createHash('sha256')
-          .update(
-            // OpenCode's Desktop Tools proxy creates a fresh MCP client for each call, so
-            // transport request ids can repeat. Keep retries idempotent while separating files.
-            JSON.stringify([
-              projectId,
-              appSessionId,
-              context.artifactRunId,
-              invocation.requestId,
-              normalizeArtifactFilename(input.filename)
-            ])
-          )
-          .digest('hex')}`
+      ? requestOperationId(
+          projectId,
+          appSessionId,
+          context.artifactRunId,
+          invocation.requestId,
+          // OpenCode's Desktop Tools proxy creates a fresh MCP client for each call, so
+          // transport request ids can repeat. Keep retries idempotent while separating files.
+          input.filename
+        )
       : `artifact-write-${randomUUID()}`)
+
+  const legacyWriteOperationId =
+    invocation.writeOperationId === undefined && invocation.requestId !== undefined
+      ? requestOperationId(projectId, appSessionId, context.artifactRunId, invocation.requestId)
+      : undefined
 
   let transportedSource = source
   if (source.kind === 'inline') {
@@ -434,6 +453,7 @@ const writeArtifactFileForCurrentRun = async (
       messageBranchId: context.messageBranchId,
       runtimeSegmentId: context.runtimeSegmentId,
       promptMessageId: context.promptMessageId,
+      ...(legacyWriteOperationId ? { legacyWriteOperationId } : {}),
       filename: input.filename,
       contentType: input.mimeType,
       producerRunId: input.producerRunId,
