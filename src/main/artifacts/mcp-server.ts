@@ -24,6 +24,7 @@ import { fetchLocalRpc } from '../local-rpc-transport'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ArtifactRepository } from './repository'
 import { canReuseFileDigest, inlineDecodedSize } from '../bounded-file-io'
+import { normalizeArtifactFilename } from './storage-layout'
 
 const ARTIFACT_MCP_SERVER_NAME = 'open-science-artifacts'
 
@@ -392,7 +393,15 @@ const writeArtifactFileForCurrentRun = async (
     (invocation.requestId !== undefined
       ? `artifact-write-${createHash('sha256')
           .update(
-            JSON.stringify([projectId, appSessionId, context.artifactRunId, invocation.requestId])
+            // OpenCode's Desktop Tools proxy creates a fresh MCP client for each call, so
+            // transport request ids can repeat. Keep retries idempotent while separating files.
+            JSON.stringify([
+              projectId,
+              appSessionId,
+              context.artifactRunId,
+              invocation.requestId,
+              normalizeArtifactFilename(input.filename)
+            ])
           )
           .digest('hex')}`
       : `artifact-write-${randomUUID()}`)

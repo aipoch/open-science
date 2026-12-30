@@ -416,6 +416,55 @@ describe('complete Artifact save over the production local RPC', () => {
     }
   })
 
+  it('saves consecutive files when the MCP request id is reused', async () => {
+    const f = await setup()
+    const env = await f.environment()
+    const requestId = 'opencode-request-1'
+
+    const first = await writeArtifactFileForCurrentRun(
+      f.compatibilityRepository,
+      env,
+      { filename: 'first.txt', source: inlineSource('first') },
+      { requestId }
+    )
+    const second = await writeArtifactFileForCurrentRun(
+      f.compatibilityRepository,
+      env,
+      { filename: 'second.txt', source: inlineSource('second') },
+      { requestId }
+    )
+
+    expect(await f.client.artifactVersion.count()).toBe(2)
+    expect(await readFile(first.path, 'utf8')).toBe('first')
+    expect(await readFile(second.path, 'utf8')).toBe('second')
+    expect(first.name).toBe('first.txt')
+    expect(second.name).toBe('second.txt')
+  })
+
+  it('saves concurrent files when the MCP request id is reused', async () => {
+    const f = await setup()
+    const env = await f.environment()
+    const requestId = 'opencode-request-1'
+    const filenames = ['first.txt', 'second.txt', 'third.txt']
+
+    const results = await Promise.all(
+      filenames.map((filename) =>
+        writeArtifactFileForCurrentRun(
+          f.compatibilityRepository,
+          env,
+          { filename, source: inlineSource(filename) },
+          { requestId }
+        )
+      )
+    )
+
+    expect(await f.client.artifactVersion.count()).toBe(filenames.length)
+    for (const [index, result] of results.entries()) {
+      expect(result.name).toBe(filenames[index])
+      await expect(readFile(result.path, 'utf8')).resolves.toBe(filenames[index])
+    }
+  })
+
   it('replays after local source deletion and rejects changed inline content without touching a newer version', async () => {
     const f = await setup()
     const workspace = join(f.storageRoot, 'workspace')
