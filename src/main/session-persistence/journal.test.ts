@@ -67,6 +67,24 @@ afterEach(async () => {
 })
 
 describe('simple Session JSONL persistence', () => {
+  it.each([
+    { maxCacheEntries: 2 },
+    { maxCacheBytes: Buffer.byteLength(JSON.stringify(doc(1))) * 2 }
+  ])('keeps recently read Sessions when a journal fills the cache %j', async (limits) => {
+    const { root } = await fixture()
+    const store = new SessionJournalStore({ maxBytes: 1024 * 1024, ...limits })
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => join(root, name + '.json'))
+    await write(store, a, 1)
+    await write(store, b, 1)
+    const oldB = (await store.read(b))!.document
+    const recentA = (await store.read(a))!.document
+    await write(store, c, 1)
+    expect((await store.read(a))!.document).toBe(recentA)
+    expect((await store.read(b))!.document).not.toBe(oldB)
+    await write(fresh(), a, 2, 'new version')
+    expect((await store.read(a))!.document).toEqual(doc(2, 'new version'))
+  })
+
   it.each([false, true])(
     'rechecks cancellation at the physical publication boundary: %s',
     async (existing) => {

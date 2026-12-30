@@ -454,7 +454,12 @@ export class SessionJournalStore {
     // A prepared save already holds its source even when it exceeds the shared cache budget.
     if (preparedState?.fingerprint === fingerprint) return preparedState
     const cached = this.cache.get(path)
-    if (cached && cached.fingerprint === fingerprint) return cached
+    if (cached && cached.fingerprint === fingerprint) {
+      // Evict by last use. A busy Session should not lose its replay to a one-off read.
+      this.cache.delete(path)
+      this.cache.set(path, cached)
+      return cached
+    }
     this.invalidate(path)
     if (fingerprint === 'missing') {
       if ((await this.inspectOwned(path)).paths.length)

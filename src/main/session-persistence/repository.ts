@@ -454,6 +454,8 @@ class SessionRepository {
     }
     this.journal = new SessionJournalStore({
       maxBytes: this.dependencies.maxSessionBytes,
+      // Share a bounded cache across active conversations, including multi-day Sessions.
+      maxCacheBytes: 96 * 1024 * 1024,
       dependencies: {
         readFileWithinLimit: this.dependencies.readSessionFileWithinLimit,
         rename: this.dependencies.renameFile,
