@@ -172,6 +172,17 @@ type LinkedPdfContext = Readonly<{
 
 type PromptFileSource = 'current-upload' | 'history-upload' | 'file-reference'
 const log = createLogger('literature-reading-context')
+const PDF_OCR_INSPECTION_MAX_CHARS = 64 * 1024
+
+type PdfCoverage = NonNullable<Awaited<ReturnType<typeof extractPdfText>>['coverage']>
+
+const pdfCoverageRequiresOcr = (coverage: PdfCoverage | undefined): boolean =>
+  Boolean(
+    coverage &&
+    coverage.textPages.length === 0 &&
+    coverage.unavailablePages.length > 0 &&
+    (coverage.unverifiedPages?.length ?? 0) > 0
+  )
 
 const PDF_COLLECTION_INTENT =
   /这些|全部|所有|三篇|两篇|逐篇|对比|比较|共同|差异|\b(?:these|all|both|three|compare|comparison)\b|\bacross (?:the )?(?:papers|documents)\b/i
@@ -568,6 +579,20 @@ class AcpPromptContentOwner {
           snapshots,
           input.pdfPreparationScope
         )
+        if (
+          resolved.pdfOcrRequired &&
+          resolved.reference.source === 'upload' &&
+          resolved.reference.sourceFileId
+        ) {
+          const identity = uploadIdentityKey({
+            id: resolved.reference.sourceFileId,
+            ...(resolved.reference.versionId ? { versionId: resolved.reference.versionId } : {})
+          })
+          pdfOcrRequiredUploads.set(identity, {
+            id: resolved.reference.sourceFileId,
+            ...(resolved.reference.versionId ? { versionId: resolved.reference.versionId } : {})
+          })
+        }
         // Linked PDF context is read through the Literature MCP, so it must not also be
         // registered as a Notebook artifact input.
         if (
@@ -971,7 +996,7 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>
-  ): Promise<{ blocks: ContentBlock[]; reference: FileReference }> {
+  ): Promise<{ blocks: ContentBlock[]; reference: FileReference; pdfOcrRequired?: true }> {
     const resolvedReference = await this.options.fileReferenceResolver.resolve(
       {
         sessionId: input.appSessionId,
@@ -1025,6 +1050,7 @@ class AcpPromptContentOwner {
       }
     }
 
+    let pdfOcrRequired = false
     let prepared: { blocks: ContentBlock[]; reference: FileReference }
     try {
       const snapshot = resolvedReference.trustedLease
@@ -1082,7 +1108,13 @@ class AcpPromptContentOwner {
                 documentCount: Math.min(Math.max(reference.pdfContextDocumentCount ?? 1, 1), 3),
                 active: reference.pdfContextActive === true
               },
-          pdfPreparationScope
+          pdfPreparationScope,
+          undefined,
+          reference.source === 'upload'
+            ? () => {
+                pdfOcrRequired = true
+              }
+            : undefined
         ),
         reference: exactReference
       }
@@ -1091,7 +1123,10 @@ class AcpPromptContentOwner {
       throw error
     }
     await resolvedReference.trustedLease?.close()
-    return prepared
+    return {
+      ...prepared,
+      ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
+    }
   }
 
   private async readPromptFileBytes(descriptor: ResolvedPromptFile): Promise<Buffer> {
@@ -1282,6 +1317,15 @@ class AcpPromptContentOwner {
             'Element tools read existing caches only. Missing cached evidence does not prove absence; state the limitation. Prose can report what the authors say but cannot replace missing visual evidence. Library itemId and linked-PDF documentId are not interchangeable; Library-only PDFs are outside this element-tool scope.'
           ]
         : []
+      if (
+        onPdfOcrRequired &&
+        linkedPdfContext &&
+        linkedPdfContext.active &&
+        (pdfScope === 'full-document' || pdfScope === 'auto') &&
+        (await this.pdfNeedsOcrInspection(absolutePath))
+      ) {
+        onPdfOcrRequired?.()
+      }
       if (linkedPdfContext && pdfScope === 'full-document') {
         const collectionRequested = PDF_COLLECTION_INTENT.test(
           input.readingIntentText ?? input.text
@@ -1647,6 +1691,24 @@ class AcpPromptContentOwner {
     })
   }
 
+  private async pdfNeedsOcrInspection(filePath: string): Promise<boolean> {
+    if (!filePath) return false
+    try {
+      const extraction = await extractPdfText(filePath, undefined, {
+        ocr: true,
+        maxChars: PDF_OCR_INSPECTION_MAX_CHARS
+      })
+      return pdfCoverageRequiresOcr(extraction.coverage)
+    } catch (error) {
+      try {
+        log.debug('Linked PDF OCR inspection failed', errorLogFields(error))
+      } catch {
+        // Diagnostics must not change prompt preparation behavior.
+      }
+      return false
+    }
+  }
+
   private async createPdfContentBlock(
     name: string,
     filePath: string,
@@ -1661,21 +1723,14 @@ class AcpPromptContentOwner {
 
     try {
       // The generic attachment path does not run OCR, but asking the extractor to inspect page
-      // operators lets it distinguish an image-only PDF from an empty or malformed one. Keep the
-      // targeted reading call unchanged because it has its own page-specific extraction contract.
-      const { text, pageCount, truncated, coverage } = readingPosition
-        ? await extractPdfText(
-            filePath,
-            scope === 'current-page' ? readingPosition.pageNumber : undefined
-          )
-        : await extractPdfText(filePath, undefined, { ocr: true })
+      // operators lets it distinguish an image-only PDF from an empty or malformed one.
+      const { text, pageCount, truncated, coverage } = await extractPdfText(
+        filePath,
+        readingPosition && scope === 'current-page' ? readingPosition.pageNumber : undefined,
+        { ocr: true }
+      )
       if (!text) {
-        const ocrRequired = Boolean(
-          coverage &&
-          coverage.textPages.length === 0 &&
-          coverage.unavailablePages.length > 0 &&
-          (coverage.unverifiedPages?.length ?? 0) > 0
-        )
+        const ocrRequired = pdfCoverageRequiresOcr(coverage)
         const pageNumber = readingPosition
           ? Math.min(readingPosition.pageNumber, pageCount)
           : undefined
