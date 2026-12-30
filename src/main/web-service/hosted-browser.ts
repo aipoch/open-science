@@ -43,7 +43,7 @@ type Tab = {
   navigation?: HostedNavigation
   casting?: boolean
   startingCast?: Promise<void>
-  capturing?: boolean
+  capture?: symbol
   visible: boolean
   origin?: string
   stopped: boolean
@@ -337,6 +337,7 @@ export class HostedBrowsers {
   }
   private async cast(tab: Tab, visible: boolean): Promise<void> {
     tab.visible = visible
+    if (!visible) tab.capture = undefined
     if (tab.startingCast) await tab.startingCast
     if (!tab.cdp || tab.stopped || tab.visible !== visible || Boolean(tab.casting) === visible)
       return
@@ -361,13 +362,18 @@ export class HostedBrowsers {
     await tab.startingCast
   }
   private async frame(tab: Tab): Promise<void> {
-    if (!tab.cdp || !tab.visible || tab.stopped || tab.capturing) return
-    tab.capturing = true
+    if (!tab.cdp || !tab.visible || tab.stopped) return
+    if (!tab.child && tab.page?.url() === 'about:blank') return
+    // Each load and each new cast needs its own frame even if an earlier
+    // compositor request is still pending. Only send the latest result.
+    const capture = Symbol()
+    tab.capture = capture
     const link = tab.link
     try {
       const shot = await tab.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 86 })
       if (
         shot &&
+        tab.capture === capture &&
         link === tab.link &&
         connected(link) &&
         tab.visible &&
@@ -377,8 +383,6 @@ export class HostedBrowsers {
         link.socket.send(Buffer.from(shot.data, 'base64'))
     } catch (error) {
       if (!tab.stopped) log.debug('Browser snapshot interrupted', diagnosticErrorFields(error))
-    } finally {
-      tab.capturing = false
     }
   }
   private async open(tab: Tab, input: Attach): Promise<void> {
@@ -403,6 +407,8 @@ export class HostedBrowsers {
     })
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame()) return
+      // A previous compositor may never answer, or answer after the new load.
+      tab.capture = undefined
       // A redirect or browser-managed document may skip request routing. Never
       // publish it to the client if Chromium could not cancel the navigation.
       if (!browserAddress(frame.url()) && !(tab.child && frame.url() === 'about:blank')) {

@@ -221,16 +221,26 @@ it.each([
   '%s releases the host page after %s and preserves session cookies across idle shutdown',
   async (channel, reason) => {
     vi.useFakeTimers()
-    const shot = Promise.withResolvers<void>()
+    const shot = Promise.withResolvers<{ data: string }>()
+    const previous = { data: Buffer.from('old').toString('base64') }
+    const capture = vi
+      .fn()
+      .mockReturnValueOnce(shot.promise)
+      .mockResolvedValue({
+        data: Buffer.from('new').toString('base64')
+      })
     const cdp = Object.assign(new EventEmitter(), {
       send: async (command: string) => {
-        if (command === 'Page.captureScreenshot') return shot.promise
+        if (command === 'Page.captureScreenshot') return capture()
         return command === 'Page.getFrameTree'
           ? { frameTree: { frame: { id: 'main' } } }
           : undefined
       }
     })
+    const mainFrame = { url: () => 'https://paper.test/next' }
     const page = Object.assign(new EventEmitter(), {
+      mainFrame: () => mainFrame,
+      url: mainFrame.url,
       keyboard: { insertText: vi.fn() },
       context: () => profile,
       setViewportSize: vi.fn(),
@@ -268,9 +278,10 @@ it.each([
     })
     const service = new HostedBrowsers('test')
     const id = randomUUID()
-    const connect = (visible = true): EventEmitter => {
+    const connect = (visible = true): EventEmitter & { send: ReturnType<typeof vi.fn> } => {
       const socket = Object.assign(new EventEmitter(), {
         readyState: WebSocket.OPEN,
+        bufferedAmount: 0,
         send: vi.fn(),
         close: vi.fn()
       })
@@ -305,10 +316,21 @@ it.each([
       // ResizeObserver can request a visible tab before the first snapshot returns.
       first.emit('message', JSON.stringify({ type: 'visible', value: true }), false)
       first.emit('message', JSON.stringify({ type: 'text', text: '统计笔记' }), false)
+      expect(capture).toHaveBeenCalledOnce()
+      if (reason === 'disconnect') {
+        // The previous document's stalled capture cannot suppress the new one
+        // or overwrite it when the old compositor finally responds.
+        page.emit('framenavigated', mainFrame)
+        page.emit('load')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(first.send).toHaveBeenCalledWith(Buffer.from('new'))
+        shot.resolve(previous)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(first.send).not.toHaveBeenCalledWith(Buffer.from('old'))
+      }
       first.emit('close')
       await vi.advanceTimersByTimeAsync(14999)
       expect(page.keyboard.insertText).toHaveBeenCalledExactlyOnceWith('统计笔记')
-      shot.resolve()
       expect(page.close).not.toHaveBeenCalled()
       if (reason === 'close') {
         page.bringToFront.mockClear()
@@ -320,6 +342,12 @@ it.each([
         next.emit('message', JSON.stringify({ type: 'visible', value: true }), false)
         await vi.advanceTimersByTimeAsync(0)
         expect(page.bringToFront).toHaveBeenCalledOnce()
+        // The new socket must get a first frame even if the old capture never returned.
+        expect(next.send).toHaveBeenCalledWith(Buffer.from('new'))
+        expect(first.send).not.toHaveBeenCalledWith(Buffer.from('new'))
+        shot.resolve(previous)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(next.send).not.toHaveBeenCalledWith(Buffer.from('old'))
         next.emit('message', JSON.stringify({ type: 'close' }), false)
       } else await vi.advanceTimersByTimeAsync(1)
       expect(page.close).toHaveBeenCalledOnce()
