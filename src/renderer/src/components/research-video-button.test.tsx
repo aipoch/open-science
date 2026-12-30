@@ -26,11 +26,16 @@ const { openPreview, removePreview, openSession } = vi.hoisted(() => ({
 vi.mock('@/stores/navigation-store', () => ({
   useNavigationStore: { getState: () => ({ openSession }) }
 }))
-vi.mock('@/stores/preview-workbench-store', () => ({
-  usePreviewWorkbenchStore: {
-    getState: () => ({ items: [], upsertAndActivateItem: openPreview, removeItem: removePreview })
+vi.mock('@/stores/preview-workbench-store', async () => {
+  const { create } = await import('zustand')
+  return {
+    usePreviewWorkbenchStore: create(() => ({
+      items: [],
+      upsertAndActivateItem: openPreview,
+      removeItem: removePreview
+    }))
   }
-}))
+})
 let root: Root, container: HTMLDivElement
 let snapshot: LocalModelSnapshot
 let status: ResearchVideoPresentationStatus
