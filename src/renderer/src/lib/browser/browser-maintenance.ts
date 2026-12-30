@@ -76,18 +76,17 @@ export function subscribeMaintenance(handler: (target: string) => void): () => v
   }
 }
 
-export async function clearBrowserCache(ids: string[]): Promise<void> {
-  // Hosted Chromium clears its two profiles directly. Desktop also has a
-  // persistent partition for each application, even when no tabs are open.
-  const apps = isHostedBrowserClient() ? [] : ids
+export async function clearBrowserCache(apps: string[]): Promise<void> {
+  // Hosted maintenance may need a cold Chromium launch per inactive application.
+  const batch = isHostedBrowserClient() ? 12 : cacheBatchSize
   let start = 0
   do {
     const result = await browserData({
       type: 'data',
       action: 'cache',
-      apps: apps.slice(start, start + cacheBatchSize)
+      apps: apps.slice(start, start + batch)
     })
     if (result.error) throw Error('Browser cache cleanup failed')
-    start += cacheBatchSize
+    start += batch
   } while (start < apps.length)
 }

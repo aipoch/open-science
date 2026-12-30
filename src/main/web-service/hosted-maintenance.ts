@@ -4,7 +4,7 @@ import { applicationData, siteBytes } from '../browser-data'
 import type { BrowserDataRequest, BrowserDataResult } from '../../shared/browser-data'
 import { browserAddress } from '../../shared/browser-navigation'
 import { compactBrowserId } from '../../shared/source-preview'
-import type { HostedProfiles } from './hosted-profiles'
+import { applicationProfile, type HostedProfiles } from './hosted-profiles'
 
 export const hostedOrigin = (id: string): string =>
   'https://' +
@@ -96,7 +96,10 @@ export class HostedMaintenance {
     current: () => boolean
   ): Promise<BrowserDataResult> {
     if (input.action === 'downloads') throw Error('Downloads are managed by the Web client')
-    const profile = 'app' in input ? 'application:' + principal : principal
+    const profile = 'app' in input ? applicationProfile(principal, input.app) : principal
+    // A history entry from another device must not create an empty Chromium profile.
+    if ('app' in input && !(await this.profiles.exists(profile))) return { tabs: [], bytes: 0 }
+    if (!current()) throw Error('Browser maintenance was cancelled')
     this.maintaining.add(profile)
     try {
       const context = await this.profiles.context(profile)
@@ -106,19 +109,23 @@ export class HostedMaintenance {
         const cdp = await context.newCDPSession(page)
         if (input.action === 'cache') {
           await cdp.send('Network.clearBrowserCache')
-          const apps = 'application:' + principal
-          this.maintaining.add(apps)
-          try {
-            const app = await this.profiles.context(apps)
-            const probe = await app.newPage()
+          // Open persisted profiles sequentially to bound simultaneous browser launches.
+          for (const key of await this.profiles.applicationCaches(principal, input.apps)) {
+            if (!current()) throw Error('Browser maintenance was cancelled')
+            this.maintaining.add(key)
             try {
-              await (await app.newCDPSession(probe)).send('Network.clearBrowserCache')
+              const app = await this.profiles.context(key)
+              const probe = await app.newPage()
+              try {
+                if (!current()) throw Error('Browser maintenance was cancelled')
+                await (await app.newCDPSession(probe)).send('Network.clearBrowserCache')
+              } finally {
+                await probe.close().catch(() => undefined)
+              }
             } finally {
-              await probe.close().catch(() => undefined)
+              this.maintaining.delete(key)
+              this.release(key)
             }
-          } finally {
-            this.maintaining.delete(apps)
-            this.release(apps)
           }
           return { tabs: [] }
         }

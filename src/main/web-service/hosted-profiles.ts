@@ -8,6 +8,13 @@ import { compactBrowserId } from '../../shared/source-preview'
 
 const log = createLogger('web-service:hosted-profiles')
 
+export const applicationProfile = (principal: string, app: string): string =>
+  'application:' + app + ':' + principal
+
+// Also recognize the former shared application profile during remote revocation.
+const profileOwner = (profile: string): string =>
+  profile.replace(/^application:(?:[a-f0-9]{64}:)?/, '')
+
 const profilePath = (root: string, principal: string): string => {
   const id = createHash('sha256').update(principal).digest('hex')
   return process.platform === 'win32' && principal.startsWith('application:')
@@ -136,8 +143,33 @@ export class HostedProfiles {
   private readonly sessionCookies = new Map<string, Cookie[]>()
   private readonly idle = new Map<string, NodeJS.Timeout>()
   private readonly closing = new Map<string, Promise<void>>()
+  // Keep remote directories revocable after their idle Chromium process has exited.
+  private readonly remoteApplications = new Set<string>()
+  async exists(key: string): Promise<boolean> {
+    if (this.profiles.has(key)) return true
+    try {
+      return (await stat(profilePath(this.root, key))).isDirectory()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  }
+  async applicationCaches(principal: string, apps: string[]): Promise<Set<string>> {
+    const keys = new Set<string>()
+    for (const key of this.profiles.keys()) {
+      if (!this.idle.has(key) && key.startsWith('application:') && profileOwner(key) === principal)
+        keys.add(key)
+    }
+    for (const app of new Set(apps)) {
+      const key = applicationProfile(principal, app)
+      if (await this.exists(key)) keys.add(key)
+    }
+    return keys
+  }
   context(principal: string): Promise<BrowserContext> {
     if (this.closed) throw Error('Browser closed')
+    if (principal.startsWith('application:') && profileOwner(principal).startsWith('remote:'))
+      this.remoteApplications.add(principal)
     clearTimeout(this.idle.get(principal))
     this.idle.delete(principal)
     let profile = this.profiles.get(principal)
@@ -178,6 +210,7 @@ export class HostedProfiles {
 
   revoke(principalId?: string): void {
     const keys = new Set([
+      ...this.remoteApplications,
       ...this.sessionCookies.keys(),
       ...this.idle.keys(),
       ...this.closing.keys(),
@@ -188,12 +221,13 @@ export class HostedProfiles {
       keys.add('application:remote:' + principalId)
     }
     for (const principal of keys) {
-      const owner = principal.replace(/^application:/, '')
+      const owner = profileOwner(principal)
       if (!owner.startsWith('remote:') || (principalId && owner !== 'remote:' + principalId))
         continue
       clearTimeout(this.idle.get(principal))
       this.idle.delete(principal)
       this.sessionCookies.delete(principal)
+      this.remoteApplications.delete(principal)
       const profile = this.profiles.get(principal)
       this.profiles.delete(principal)
       const closing = Promise.allSettled([

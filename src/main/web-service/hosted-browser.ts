@@ -2,7 +2,7 @@ import { captureMedia } from './hosted-media'
 import { HostedApplicationResponses } from './hosted-application-responses'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type { BrowserEvent } from '../../shared/browser-event'
-import { HostedProfiles } from './hosted-profiles'
+import { applicationProfile, HostedProfiles } from './hosted-profiles'
 import { HostedMaintenance, clearSiteStorage, hostedOrigin } from './hosted-maintenance'
 import { HostedNavigation } from './hosted-navigation'
 import { dataRequest } from '../../shared/browser-data'
@@ -250,7 +250,7 @@ export class HostedBrowsers {
           key,
           client,
           principal,
-          profile: resource ? 'application:' + principal : principal,
+          profile: resource ? applicationProfile(principal, resource.application.id) : principal,
           resource,
           link,
           visible: input.visible ?? true,

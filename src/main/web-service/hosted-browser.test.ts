@@ -1,11 +1,13 @@
 import { createRequire } from 'node:module'
 import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HostedProfiles } from './hosted-profiles'
+import { applicationProfile, HostedProfiles } from './hosted-profiles'
+import { HostedMaintenance } from './hosted-maintenance'
 import { HostedNavigation } from './hosted-navigation'
 import { HostedApplicationResponses } from './hosted-application-responses'
 import { HostedBrowsers } from './hosted-browser'
@@ -287,39 +289,136 @@ it('allows site reload only for the committed GET, including back and failed nav
   expect((await navigation.snapshot())?.method).toBeUndefined()
 })
 
-it('closes both idle profiles after clearing the web and application caches', async () => {
-  vi.useFakeTimers()
-  const [web, app] = [0, 1].map(() => ({
-    pages: () => [],
-    route: vi.fn(),
-    newPage: async () => ({ close: vi.fn(async () => {}) }),
-    newCDPSession: async () => ({ send: vi.fn() }),
-    cookies: async () => [],
-    close: vi.fn()
-  }))
-  launch.mockResolvedValueOnce(web).mockResolvedValueOnce(app)
+it('uses the same isolated profile for each application across tabs and data operations', async () => {
+  vi.spyOn(HostedProfiles.prototype, 'exists').mockResolvedValue(true)
+  const context = vi
+    .spyOn(HostedProfiles.prototype, 'context')
+    .mockRejectedValue(new Error('offline'))
   const service = new HostedBrowsers('test')
-  try {
+  const first = 'a'.repeat(64),
+    second = 'b'.repeat(64)
+  const profileFor = async (
+    app: string,
+    principal: string,
+    action?: 'inspect' | 'clear'
+  ): Promise<string> => {
     const socket = Object.assign(new EventEmitter(), {
       readyState: WebSocket.OPEN,
       send: vi.fn(),
       close: vi.fn()
     })
+    const client = randomUUID(),
+      resourceId = randomUUID()
+    service.retain(
+      client,
+      {
+        id: resourceId,
+        application: { id: app, path: 'index.html' },
+        url: 'open-science-preview://' + resourceId + '/index.html',
+        size: 1,
+        version: 1,
+        mimeType: 'text/html'
+      },
+      principal
+    )
     service.connect(
       socket as unknown as WebSocket,
-      'local',
-      'client',
+      principal,
+      client,
       () => true,
       () => true
     )
-    socket.emit('message', JSON.stringify({ type: 'data', action: 'cache', apps: [] }), false)
-    await vi.waitFor(() => expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ tabs: [] })))
-    await vi.advanceTimersByTimeAsync(1000)
-    expect(app.close).toHaveBeenCalledOnce()
-    expect(web.close).toHaveBeenCalledOnce()
+    socket.emit(
+      'message',
+      JSON.stringify(
+        action
+          ? { type: 'data', action, app }
+          : { type: 'attach', id: randomUUID(), resourceId, width: 640, height: 480 }
+      ),
+      false
+    )
+    await vi.waitFor(() => expect(socket.close).toHaveBeenCalled())
+    return context.mock.calls.at(-1)![0]
+  }
+  try {
+    const a = await profileFor(first, 'local')
+    const b = await profileFor(second, 'local')
+    expect(a).not.toBe(b)
+    expect(await profileFor(first, 'local')).toBe(a)
+    expect(await profileFor(first, 'remote:paired')).not.toBe(a)
+    expect(await profileFor(first, 'local', 'inspect')).toBe(a)
+    expect(await profileFor(second, 'local', 'clear')).toBe(b)
   } finally {
     await service.close()
+  }
+})
+
+it('clears only the selected principal’s active and persisted application caches once', async () => {
+  vi.useFakeTimers()
+  const [web, first, second, remote] = Array.from({ length: 4 }, () => {
+    const send = vi.fn()
+    return {
+      send,
+      pages: () => [],
+      route: vi.fn(),
+      newPage: async () => ({ close: vi.fn(async () => {}) }),
+      newCDPSession: async () => ({ send }),
+      cookies: async () => [],
+      close: vi.fn()
+    }
+  })
+  const root = await fs.mkdtemp(join(tmpdir(), 'hosted-apps-'))
+  const profiles = new HostedProfiles(root)
+  const maintenance = new HostedMaintenance(
+    profiles,
+    (key) => profiles.scheduleClose(key),
+    () => 0
+  )
+  const a = 'a'.repeat(64),
+    b = 'b'.repeat(64)
+  const folders: string[] = []
+  launch.mockImplementation(async (path) => {
+    await fs.mkdir(path, { recursive: true })
+    folders.push(path)
+    return [first, remote, second, web, second][folders.length - 1]
+  })
+  try {
+    await expect(
+      maintenance.manage('local', { type: 'data', action: 'inspect', app: a }, () => true)
+    ).resolves.toEqual({ tabs: [], bytes: 0 })
+    expect(launch).not.toHaveBeenCalled()
+    await profiles.context(applicationProfile('local', a))
+    await profiles.context(applicationProfile('remote:paired', a))
+    const idle = applicationProfile('local', b)
+    await profiles.context(idle)
+    profiles.scheduleClose(idle)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(second.close).toHaveBeenCalledOnce()
+    await maintenance.manage(
+      'local',
+      { type: 'data', action: 'cache', apps: [b, b, 'c'.repeat(64)] },
+      () => true
+    )
+    for (const profile of [web, first, second])
+      expect(profile.send).toHaveBeenCalledExactlyOnceWith('Network.clearBrowserCache')
+    expect(remote.send).not.toHaveBeenCalled()
+    expect(new Set(folders).size).toBe(4)
+    expect(folders[4]).toBe(folders[2])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(web.close).toHaveBeenCalledOnce()
+    expect(first.close).toHaveBeenCalledOnce()
+    expect(second.close).toHaveBeenCalledTimes(2)
+    profiles.scheduleClose(applicationProfile('remote:paired', a))
+    await vi.advanceTimersByTimeAsync(1000)
+    profiles.revoke('paired')
+    await vi.waitFor(async () => {
+      await expect(fs.stat(folders[1])).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+    await expect(fs.stat(folders[0])).resolves.toBeDefined()
+  } finally {
+    await profiles.close()
     vi.useRealTimers()
+    await fs.rm(root, { recursive: true, force: true })
   }
 })
 
@@ -390,7 +489,6 @@ it('does not resurrect a remote profile revoked while launching', async () => {
 it.each([true, false])(
   'waits for a disconnected owner and rechecks the origin before clearing (released: %s)',
   async (released) => {
-    const { HostedMaintenance } = await import('./hosted-maintenance')
     const origin = 'https://journal.test'
     let closed = false
     const owner = {

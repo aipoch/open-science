@@ -1549,7 +1549,11 @@ for (const platform of ['Desktop', 'Web'] as const) {
         await expect(rowActions).toHaveCSS('opacity', '1')
         await rowActions.getByRole('button', { name: 'Select', exact: true }).hover()
         await expect(page.getByRole('tooltip')).toHaveText('Select')
-        await remove.hover()
+        // Move through Radix's hover grace area instead of jumping between adjacent triggers.
+        const button = (await remove.boundingBox())!
+        await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2, {
+          steps: 10
+        })
         await expect(page.getByRole('tooltip')).toHaveText('Delete')
 
         const clearSelected = settings.getByRole('button', { name: 'Clear selected' })

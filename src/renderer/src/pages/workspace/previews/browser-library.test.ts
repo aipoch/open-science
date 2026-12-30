@@ -313,6 +313,32 @@ it('batches cache maintenance without exceeding the IPC limit or skipping the on
   }
 })
 
+it('sends all application ids to the hosted cache cleaner in bounded batches', async () => {
+  const batches: string[][] = []
+  const ids = Array.from({ length: 25 }, (_, i) => i.toString(16).padStart(64, '0'))
+  class Socket {
+    onopen?: () => void
+    onmessage?: (event: { data: string }) => void
+    constructor() {
+      queueMicrotask(() => this.onopen?.())
+    }
+    send(value: string): void {
+      batches.push(JSON.parse(value).apps)
+      this.onmessage?.({ data: JSON.stringify({ tabs: [] }) })
+    }
+    close = vi.fn()
+  }
+  vi.stubGlobal('WebSocket', Socket)
+  document.documentElement.dataset.browserClient = 'web'
+  try {
+    await clearBrowserCache(ids)
+    expect(batches.flat()).toEqual(ids)
+    expect(batches.length).toBeGreaterThan(1)
+  } finally {
+    delete document.documentElement.dataset.browserClient
+  }
+})
+
 it('retries a failed visit on the same page after storage becomes writable', async () => {
   const item = tab('GET')
   const current = {
