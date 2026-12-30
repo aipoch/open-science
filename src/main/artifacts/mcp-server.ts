@@ -24,6 +24,7 @@ import { fetchLocalRpc } from '../local-rpc-transport'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ArtifactRepository } from './repository'
 import { canReuseFileDigest, inlineDecodedSize } from '../bounded-file-io'
+import { normalizeArtifactFilename } from './storage-layout'
 
 const ARTIFACT_MCP_SERVER_NAME = 'open-science-artifacts'
 
@@ -392,7 +393,16 @@ const writeArtifactFileForCurrentRun = async (
     (invocation.requestId !== undefined
       ? `artifact-write-${createHash('sha256')
           .update(
-            JSON.stringify([projectId, appSessionId, context.artifactRunId, invocation.requestId])
+            // Some MCP clients reuse one transport request id for every tool call in a parallel
+            // batch. Include the logical filename so those independent writes keep distinct
+            // idempotency keys while retries of the same filename remain replayable.
+            JSON.stringify([
+              projectId,
+              appSessionId,
+              context.artifactRunId,
+              invocation.requestId,
+              normalizeArtifactFilename(input.filename)
+            ])
           )
           .digest('hex')}`
       : `artifact-write-${randomUUID()}`)

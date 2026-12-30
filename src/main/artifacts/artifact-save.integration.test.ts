@@ -416,6 +416,43 @@ describe('complete Artifact save over the production local RPC', () => {
     }
   })
 
+  it('keeps concurrent files independent when MCP reuses one request id for a tool batch', async () => {
+    const f = await setup()
+    const workspace = join(f.storageRoot, 'workspace')
+    await mkdir(workspace)
+    const env = await f.environment({ allowedImportRoots: [workspace], workspaceCwd: workspace })
+    const calls = Array.from({ length: 5 }, (_, i) => ({
+      filename: `shared-request-${i}.txt`,
+      text: `shared request ${i}`
+    }))
+    await Promise.all(calls.map((call) => writeFile(join(workspace, call.filename), call.text)))
+
+    const requestId = 'shared-mcp-request'
+    const results = await Promise.all(
+      calls.map((call) =>
+        writeArtifactFileForCurrentRun(
+          f.compatibilityRepository,
+          env,
+          { filename: call.filename, source: { kind: 'localPath', path: call.filename } },
+          { requestId }
+        )
+      )
+    )
+
+    expect(await f.client.artifactVersion.count()).toBe(calls.length)
+    for (let i = 0; i < results.length; i++) {
+      expect(await readFile(results[i].path, 'utf8')).toBe(calls[i].text)
+    }
+    await expect(
+      writeArtifactFileForCurrentRun(
+        f.compatibilityRepository,
+        env,
+        { filename: calls[0].filename, source: { kind: 'localPath', path: calls[0].filename } },
+        { requestId }
+      )
+    ).resolves.toEqual(results[0])
+  })
+
   it('replays after local source deletion and rejects changed inline content without touching a newer version', async () => {
     const f = await setup()
     const workspace = join(f.storageRoot, 'workspace')
