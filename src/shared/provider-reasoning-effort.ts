@@ -107,9 +107,8 @@ export const resolveProviderReasoningEffortProfile = (
       const capability = resolveOfficialModelCatalog(provider).find(
         (entry) => entry.id === model
       )?.reasoningEffort
-      if (capability) return reasoningProfileFromCapability(capability)
       return provider.vendorId
-        ? resolveVendorModelReasoningEffort(provider.vendorId, model)
+        ? resolveVendorModelReasoningEffort(provider.vendorId, model, capability)
         : { supported: false }
     }
     case 'codex-shared':

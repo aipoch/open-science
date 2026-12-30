@@ -2,6 +2,7 @@ export { OFFICIAL_VENDORS } from './providers/data'
 export {
   isOfficialVendorId,
   getOfficialVendor,
+  getOfficialModel,
   resolveVendorBaseUrl,
   resolveVendorChatCompletionsBaseUrl,
   resolveVendorResponsesBaseUrl,

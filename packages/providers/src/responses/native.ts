@@ -1,3 +1,4 @@
+import type { ModelReasoningEffort } from '../protocols/types'
 import { resolveResponsesReasoningTransport } from '../protocols/reasoning'
 
 type JsonObject = Record<string, unknown>
@@ -136,7 +137,8 @@ export type NativeResponsesProjection = Readonly<{
 /** Binds the response decoder to the namespace declarations of one request. */
 export const prepareNativeResponsesRequest = (
   body: JsonObject,
-  vendorId?: string
+  vendorId?: string,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): NativeResponsesProjection => {
   const { request, aliases } = flattenNativeResponsesRequest(body)
   // Codex can send `none` even for an always-thinking model. Apply the same provider policy
@@ -147,7 +149,8 @@ export const prepareNativeResponsesRequest = (
       ...resolveResponsesReasoningTransport(
         vendorId,
         typeof request.model === 'string' ? request.model : undefined,
-        'none'
+        'none',
+        supportedEfforts
       ).reasoning
     }
   }

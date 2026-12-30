@@ -263,9 +263,13 @@ export const projectReasoningEffortIntent = (
 /** Project concrete provider values into the persisted five-intent product preference. */
 export function resolveVendorModelReasoningEffort(
   id: OfficialVendorId,
-  modelId: string | undefined
+  modelId: string | undefined,
+  capability = getVendorModelReasoningCapability(id, modelId)
 ): ReasoningEffortProfile {
-  return reasoningProfileFromCapability(getVendorModelReasoningCapability(id, modelId))
+  // MiniMax DeepSeek-Flash has a separate off switch in addition to all five effort levels.
+  return reasoningProfileFromCapability(capability, {
+    exact: id === 'minimax' && capability.supported && capability.values.length > INTENTS.length
+  })
 }
 
 export function reasoningProfileFromCapability(

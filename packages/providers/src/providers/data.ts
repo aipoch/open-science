@@ -1,5 +1,6 @@
 import {
   bearerCatalog,
+  minimaxCatalog,
   publicCatalog,
   anthropicCatalog,
   bailianCatalog,
@@ -14,6 +15,30 @@ const step5: OfficialModel = {
   maxOutputTokens: 65_536,
   reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
 }
+
+// https://platform.minimax.cn/docs/guides/text-models-matrix
+// https://platform.minimax.cn/docs/m-plan/opencode (512K = 524,288 tokens)
+// These are advertised ceilings, independent of the service's per-request defaults.
+const minimaxAdaptive = {
+  contextWindow: 1_000_000,
+  supportsReasoning: true,
+  reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+} as const
+const minimaxM4 = { ...minimaxAdaptive, maxOutputTokens: 262_144 }
+const minimaxM31 = { ...minimaxAdaptive, maxOutputTokens: 524_288 }
+const minimaxDeepSeekFlash = {
+  ...minimaxAdaptive,
+  maxOutputTokens: 393_216,
+  reasoningEffort: {
+    supported: true,
+    values: ['none', ...minimaxAdaptive.reasoningEffort.values]
+  }
+} as const
+
+// https://platform.minimax.cn/docs/faq/models
+// Retain historical API windows. M2.5/2.7 may route to M3.1 on a plan, but the model
+// list does not identify the plan or guarantee its output limits and vision capabilities.
+const minimaxM2 = { contextWindow: 204_800, supportsReasoning: true }
 
 // The shipped vendor set. Each entry owns its endpoint and catalog; model lists are intentionally
 // conservative so a vendor's unrelated model types do not appear in the composer.
@@ -693,7 +718,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'global',
         modelsListUrl: 'https://api.minimax.io/v1/models',
-        modelsList: bearerCatalog,
+        modelsList: minimaxCatalog,
         label: 'Global',
         baseUrl: 'https://api.minimax.io/anthropic',
         chatCompletionsBaseUrl: 'https://api.minimax.io/v1',
@@ -702,7 +727,7 @@ const definitions: readonly OfficialVendor[] = [
       {
         id: 'china',
         modelsListUrl: 'https://api.minimax.cn/v1/models',
-        modelsList: bearerCatalog,
+        modelsList: minimaxCatalog,
         label: 'China',
         baseUrl: 'https://api.minimaxi.com/anthropic',
         chatCompletionsBaseUrl: 'https://api.minimaxi.com/v1',
@@ -710,41 +735,39 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
-      // M4 and M3.1 always think and support five effort levels (default: max).
-      // https://platform.minimax.cn/docs/guides/text-generation
-      {
-        id: 'MiniMax-M4',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
-      },
-      {
-        id: 'MiniMax-M3.1-Flash',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
-      },
-      // MiniMax documents M3 reasoning as a binary thinking switch: none disables thinking and high
-      // enables Adaptive Thinking. Older M2 models remain conservative until documented otherwise.
+      { id: 'MiniMax-M4', ...minimaxM4 },
+      { id: 'MiniMax-M3.1-Flash', ...minimaxM31 },
       {
         id: 'MiniMax-M3',
         contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
+        supportsReasoning: true,
+        // M3 has a thinking switch, without adjustable depth.
         reasoningEffort: { supported: true, values: ['none', 'high'] }
       },
-      {
-        id: 'MiniMax-M3.1-Flash-Preview',
-        contextWindow: 1_000_000,
-        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
-      },
-      // MiniMax lists DeepSeek-Flash as a third-party model with the same 1M-token context.
-      // Keep the lowercase API id returned by existing MiniMax account catalogs.
-      // https://platform.minimax.io/docs/guides/text-generation
-      { id: 'deepseek-flash', contextWindow: 1_000_000 },
-      { id: 'MiniMax-M2.7', contextWindow: 204_800 },
-      { id: 'MiniMax-M2.5', contextWindow: 204_800 }
+      { id: 'MiniMax-M3.1-Flash-Preview', ...minimaxM31 },
+      // Keep the lowercase ID already offered to existing MiniMax accounts.
+      { id: 'deepseek-flash', ...minimaxDeepSeekFlash },
+      { id: 'MiniMax-M2.7', ...minimaxM2 },
+      { id: 'MiniMax-M2.5', ...minimaxM2 }
     ],
-    // M4, M3 and M3.1 are natively multimodal; older M2 models remain text-only.
+    discoveryOnlyModels: [
+      { id: 'DeepSeek-Flash', ...minimaxDeepSeekFlash },
+      { id: 'MiniMax-M4-Highspeed', ...minimaxM4 },
+      { id: 'MiniMax-Internal-Model', ...minimaxM4, apiEndpoint: ['messages', 'responses'] },
+      { id: 'MiniMax-M2.7-highspeed', ...minimaxM2 },
+      { id: 'MiniMax-M2.5-highspeed', ...minimaxM2 },
+      { id: 'MiniMax-M2.1', ...minimaxM2 },
+      { id: 'MiniMax-M2.1-highspeed', ...minimaxM2 },
+      { id: 'MiniMax-M2', ...minimaxM2 }
+    ],
     multimodal: {
       multimodalModels: [
         'MiniMax-M4',
+        'MiniMax-M4-Highspeed',
+        'MiniMax-Internal-Model',
+        'DeepSeek-Flash',
+        'deepseek-flash',
         'MiniMax-M3',
         'MiniMax-M3.1-Flash',
         'MiniMax-M3.1-Flash-Preview'

@@ -1,4 +1,9 @@
-import { getOfficialVendor, type OfficialVendorId } from '@aipoch/providers'
+import {
+  getOfficialModel,
+  getOfficialVendor,
+  type CatalogSnapshot,
+  type OfficialVendorId
+} from '@aipoch/providers'
 
 // Application defaults and compatibility for persisted/discovered model selections.
 export const getOfficialVendorModelIds = (
@@ -34,17 +39,22 @@ export const DEFAULT_OFFICIAL_MODEL_CONTEXT_WINDOW = 200_000
 
 export const resolveModelContextWindow = (
   vendorId: OfficialVendorId,
-  modelId: string | undefined
+  modelId: string | undefined,
+  snapshot?: CatalogSnapshot
 ): number | undefined => {
   if (!modelId) return undefined
 
   const vendor = getOfficialVendor(vendorId)
   if (!vendor) return undefined
 
-  const bundledModel = vendor.models.find((model) => model.id === modelId)
-  if (bundledModel) return bundledModel.contextWindow
-
-  return DEFAULT_OFFICIAL_MODEL_CONTEXT_WINDOW
+  // Replay can be pinned to a different model from the account default.
+  const discovered =
+    vendorId === 'minimax' ? snapshot?.models.find((model) => model.id === modelId) : undefined
+  return (
+    discovered?.contextWindow ??
+    getOfficialModel(vendorId, modelId)?.contextWindow ??
+    DEFAULT_OFFICIAL_MODEL_CONTEXT_WINDOW
+  )
 }
 
 export const resolveCustomModelContextWindow = (configured?: number): number =>

@@ -185,6 +185,23 @@ describe('native Responses compatibility', () => {
         model: 'MiniMax-M3.1-Flash',
         reasoning: { effort: 'none' }
       })
+      proxy.setTarget({
+        baseUrl: 'https://api.minimaxi.com/v1',
+        vendorId: 'minimax',
+        model: 'MiniMax-M4',
+        reasoningEfforts: ['none', 'high']
+      })
+      await send()
+      expect(JSON.parse(String(fetchImpl.mock.calls[3][1]?.body))).toMatchObject({
+        model: 'MiniMax-M4',
+        reasoning: { effort: 'none' }
+      })
+      proxy.setModelTarget({ model: 'MiniMax-M4-Highspeed' })
+      await send()
+      expect(JSON.parse(String(fetchImpl.mock.calls[4][1]?.body))).toMatchObject({
+        model: 'MiniMax-M4-Highspeed',
+        reasoning: { effort: 'low' }
+      })
     } finally {
       await proxy.close()
     }

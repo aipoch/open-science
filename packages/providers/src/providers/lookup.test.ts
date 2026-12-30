@@ -620,7 +620,36 @@ describe('provider registry', () => {
   it('offers MiniMax deepseek-flash with its 1M context', () => {
     expect(getVendorModelIds('minimax', 'global')).toContain('deepseek-flash')
     expect(getVendorModelContextWindow('minimax', 'deepseek-flash')).toBe(1_000_000)
+    expect(isVendorModelMultimodal('minimax', 'deepseek-flash')).toBe(true)
+    expect(getVendorModelReasoningCapability('minimax', 'deepseek-flash')).toEqual(
+      getVendorModelReasoningCapability('minimax', 'DeepSeek-Flash')
+    )
   })
+
+  it.each(['MiniMax-M4-Highspeed', 'MiniMax-Internal-Model', 'DeepSeek-Flash'])(
+    'looks up %s without suggesting it before discovery',
+    (model) => {
+      expect(getVendorModelIds('minimax')).not.toContain(model)
+      expect(getVendorModelContextWindow('minimax', model)).toBe(1_000_000)
+      expect(isVendorModelMultimodal('minimax', model)).toBe(true)
+      expect(resolveVendorModelApiEndpoints('minimax', model)).toEqual(
+        model === 'MiniMax-Internal-Model'
+          ? ['messages', 'responses']
+          : ['messages', 'chat-completions', 'responses']
+      )
+      expect(getVendorModelReasoningCapability('minimax', model)).toEqual({
+        supported: true,
+        values: [
+          ...(model === 'DeepSeek-Flash' ? ['none'] : []),
+          'low',
+          'medium',
+          'high',
+          'xhigh',
+          'max'
+        ]
+      })
+    }
+  )
 
   it('routes GLM to Z.AI overseas and BigModel in China, on both endpoints', () => {
     expect(vendorHasRegions('zhipu')).toBe(true)
@@ -819,11 +848,15 @@ describe('provider registry', () => {
     })
   })
 
-  it('ships only unsupported or two-to-five-choice static model profiles', () => {
+  it('keeps two to five static choices except MiniMax Flash’s separate off switch', () => {
     for (const vendor of OFFICIAL_VENDORS) {
-      for (const model of vendor.models) {
+      for (const model of [...vendor.models, ...(vendor.discoveryOnlyModels ?? [])]) {
         const profile = getVendorModelReasoningCapability(vendor.id, model.id)
         if (!profile.supported) continue
+        if (vendor.id === 'minimax' && ['DeepSeek-Flash', 'deepseek-flash'].includes(model.id)) {
+          expect(profile.values).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+          continue
+        }
 
         expect(new Set(profile.values).size).toBeGreaterThanOrEqual(2)
         expect(new Set(profile.values).size).toBeLessThanOrEqual(5)
@@ -833,7 +866,6 @@ describe('provider registry', () => {
 
   it('exposes a model-list URL only for vendors that provide one', () => {
     expect(resolveVendorModelsUrl('deepseek')).toBe('https://api.deepseek.com/v1/models')
-    // GLM/MiniMax don't expose a model-list endpoint yet, so refresh is hidden for them.
     expect(resolveVendorModelsUrl('zhipu')).toBeUndefined()
     expect(resolveVendorModelsUrl('minimax')).toBe('https://api.minimax.io/v1/models')
   })

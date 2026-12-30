@@ -68,7 +68,9 @@ export type OfficialModel = {
   readonly supportsAnonymousAccess?: boolean
   // Optional exact protocol override for mixed-protocol vendor catalogs. Absent means the model uses
   // the vendor-level endpoint set.
-  readonly apiEndpoint?: ModelProtocol
+  readonly apiEndpoint?: ModelProtocol | readonly ModelProtocol[]
+  // A model can reason without offering a configurable effort level.
+  readonly supportsReasoning?: boolean
   // Optional override for a model whose effort levels differ from the vendor default.
   readonly reasoningEffort?: ReasoningCapability
 }
@@ -97,6 +99,8 @@ export type OfficialVendor = {
   // Model ids offered in the composer once a key is stored. First entry is the default selection when
   // the vendor is first added.
   readonly models: readonly OfficialModel[]
+  // Exact presets for IDs returned by discovery or present in older snapshots. Never suggests them.
+  readonly discoveryOnlyModels?: readonly OfficialModel[]
   // Concrete supported reasoning values. Model entries may override the vendor capability.
   readonly reasoningEffort: ReasoningCapability
   // Models that accept native Responses API (/v1/responses) requests, for vendors where only a

@@ -4,6 +4,7 @@ import {
   type CloudflareGateway,
   type ManualProviderConnection,
   getOfficialVendor,
+  getOfficialModel,
   resolveVendorBaseUrl,
   resolveVendorModelCatalog,
   resolveVendorChatCompletionsBaseUrl,
@@ -16,7 +17,10 @@ import {
   type CatalogModel,
   type CatalogSnapshot
 } from '@aipoch/providers'
-import { getOfficialVendorModelIds } from './provider-model-policy'
+import {
+  DEFAULT_OFFICIAL_MODEL_CONTEXT_WINDOW,
+  getOfficialVendorModelIds
+} from './provider-model-policy'
 import { kiloModelSupportsAnonymousAccess } from './provider-url-policy'
 import type { ProviderModel } from './configured-provider-model'
 import { resolveReasoningEffortProfile } from './reasoning-effort'
@@ -148,7 +152,7 @@ export function resolveOfficialModelCatalog(source: OfficialCatalogSource): Cata
     .filter((id) => !/\[1m\]$/i.test(id))
     .filter((id) => !keylessKilo || kiloModelSupportsAnonymousAccess(live.get(id) ?? { id }))
     .map((id) => {
-      const bundled = vendor.models.find((model) => model.id === id)
+      const bundled = getOfficialModel(vendorId, id)
       const endpoints = resolveVendorModelApiEndpoints(vendorId, id)
       const routes: CatalogModel['routes'] = {}
       for (const endpoint of endpoints) {
@@ -164,21 +168,27 @@ export function resolveOfficialModelCatalog(source: OfficialCatalogSource): Cata
         if (base) routes[endpoint] = base
       }
       const cached = live.get(id)
-      const discoveredContextWindow =
-        vendorId === 'anthropic' && !bundled && cached?.contextWindow === undefined
-          ? ANTHROPIC_DISCOVERED_CONTEXT_WINDOWS.get(id)
-          : undefined
+      const contextWindow =
+        cached?.contextWindow ??
+        bundled?.contextWindow ??
+        (vendorId === 'minimax'
+          ? DEFAULT_OFFICIAL_MODEL_CONTEXT_WINDOW
+          : vendorId === 'anthropic'
+            ? ANTHROPIC_DISCOVERED_CONTEXT_WINDOWS.get(id)
+            : undefined)
+      const maxOutputTokens = cached?.maxOutputTokens ?? bundled?.maxOutputTokens
+      const supportsReasoning = cached?.supportsReasoning ?? bundled?.supportsReasoning
       return {
-        id,
-        ...(bundled
-          ? { contextWindow: bundled.contextWindow, maxOutputTokens: bundled.maxOutputTokens }
-          : {}),
-        supportsImageInput: isVendorModelMultimodal(vendorId, id),
-        reasoningEffort: getVendorModelReasoningCapability(vendorId, id),
         ...cached,
-        ...(discoveredContextWindow === undefined
-          ? {}
-          : { contextWindow: discoveredContextWindow }),
+        id,
+        ...(contextWindow !== undefined && { contextWindow }),
+        ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+        ...(supportsReasoning !== undefined && { supportsReasoning }),
+        supportsImageInput: cached?.supportsImageInput ?? isVendorModelMultimodal(vendorId, id),
+        reasoningEffort:
+          vendorId === 'minimax' && supportsReasoning === false
+            ? { supported: false }
+            : (cached?.reasoningEffort ?? getVendorModelReasoningCapability(vendorId, id)),
         routes: resolveSnapshotRoutes(cached?.routes, routes, discoveryOrigin)
       }
     })

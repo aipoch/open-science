@@ -1,4 +1,8 @@
 import { join } from 'node:path'
+import { createProvider } from '@aipoch/providers/client'
+import { buildConfiguredModelInventory } from '../../shared/configured-model-catalog'
+import { decodeModelCatalog } from '../../shared/provider-model-catalog-codec'
+import { resolveReasoningEffortControl } from '../../shared/reasoning-effort'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { describe, expect, it, vi } from 'vitest'
@@ -20,6 +24,147 @@ const { ProviderRuntimeProjectionOwner } = await import('./provider-runtime-proj
 const { encryptKey } = await import('./crypto')
 
 describe('ProviderRuntimeProjectionOwner', () => {
+  it.each([
+    ['china', 'https://api.minimax.cn/v1/models', 'https://api.minimaxi.com/v1'],
+    ['global', 'https://api.minimax.io/v1/models', 'https://api.minimax.io/v1']
+  ])(
+    'restores the MiniMax %s ID-only catalog without changing account routes or order',
+    async (region, source, route) => {
+      const ids = [
+        'DeepSeek-Flash',
+        'MiniMax-M4',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3',
+        'MiniMax-M2.7',
+        'MiniMax-M2.7-highspeed',
+        'MiniMax-M2.5',
+        'MiniMax-M2.5-highspeed',
+        'MiniMax-M2.1',
+        'MiniMax-M2.1-highspeed',
+        'MiniMax-M2'
+      ]
+      const { catalog } = await createProvider({
+        id: 'minimax',
+        region,
+        key: 'test',
+        fetch: async () => Response.json({ object: 'list', data: ids.map((id) => ({ id })) })
+      }).listModels()
+      const saved = { fetchedAt: 1, models: ids.map((id) => ({ id, source })) }
+      expect(catalog).toEqual(saved.models)
+      const owner = new ProviderRuntimeProjectionOwner()
+      const record: StoredProvider = {
+        id: 'account',
+        name: 'MiniMax',
+        type: 'official',
+        vendorId: 'minimax',
+        region,
+        modelCatalog: decodeModelCatalog(saved),
+        model: 'MiniMax-M4'
+      }
+      const view = owner.toProviderView(record)
+      expect(view.models).toEqual(ids)
+      expect(owner.resolveActiveModel(record)).toBe('MiniMax-M4')
+      const entries = buildConfiguredModelInventory({ providers: [view] })
+      const targets = owner.resolveRuntimeModelCatalog(
+        record,
+        getAgentFramework('open-science-agent')
+      )
+      expect(targets.map((t) => t.effectiveModel)).toEqual(ids)
+      for (const [index, id] of ids.entries()) {
+        const contextWindow = index < 4 ? 1_000_000 : 204_800
+        const supportsImageInput = index < 4
+        expect(entries[index].metadata).toMatchObject({
+          id,
+          contextWindow,
+          supportsImageInput,
+          supportsReasoning: true,
+          routes: { responses: route, 'chat-completions': route }
+        })
+        expect(targets[index].provider).toMatchObject({
+          model: id,
+          contextWindow,
+          supportsImageInput,
+          responsesBaseUrl: route
+        })
+        expect(targets[index].apiEndpoints).toEqual(['messages', 'chat-completions', 'responses'])
+        expect(targets[index].provider.maxOutputTokens).toBeUndefined()
+      }
+      expect(entries.slice(0, 4).map((entry) => entry.metadata?.maxOutputTokens)).toEqual([
+        393_216, 262_144, 524_288, 524_288
+      ])
+      expect(
+        resolveReasoningEffortControl('default', targets[0].reasoningEffortProfile).options.map(
+          (option) => option.value
+        )
+      ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+      expect(record.modelCatalog).toEqual(saved)
+    }
+  )
+
+  it('merges valid MiniMax discovery fields individually and keeps missing or invalid fields bundled', async () => {
+    const { catalog } = await createProvider({
+      id: 'minimax',
+      region: 'china',
+      key: 'test',
+      fetch: async () =>
+        Response.json({
+          data: [
+            {
+              id: 'DeepSeek-Flash',
+              context_window: 0,
+              context_length: 600_000,
+              max_output_tokens: 8192,
+              supports_image_input: false,
+              reasoning_levels: ['unrecognized'],
+              supported_reasoning_levels: ['medium', 'high']
+            },
+            {
+              id: 'MiniMax-M4',
+              context_window: 0,
+              max_output_tokens: -1,
+              supports_reasoning: false
+            },
+            { id: 'MiniMax-M3', reasoning_levels: ['unrecognized'] }
+          ]
+        })
+    }).listModels()
+    const record: StoredProvider = {
+      id: 'account',
+      name: 'MiniMax',
+      type: 'official',
+      vendorId: 'minimax',
+      modelCatalog: { fetchedAt: 1, models: catalog! }
+    }
+    const owner = new ProviderRuntimeProjectionOwner()
+    const targets = owner.resolveRuntimeModelCatalog(
+      record,
+      getAgentFramework('open-science-agent')
+    )
+    expect(targets[0].provider).toMatchObject({
+      model: 'DeepSeek-Flash',
+      contextWindow: 600_000,
+      supportsImageInput: false
+    })
+    const entries = buildConfiguredModelInventory({ providers: [owner.toProviderView(record)] })
+    expect(entries[0].metadata?.maxOutputTokens).toBe(8192)
+    expect(entries[1].metadata?.maxOutputTokens).toBe(262_144)
+    expect(targets[0].provider.maxOutputTokens).toBeUndefined()
+    expect(targets[0].reasoningEffortProfile).toMatchObject({
+      supported: true,
+      slots: ['medium', 'high', 'high', 'high', 'high']
+    })
+    expect(targets[1].provider).toMatchObject({
+      model: 'MiniMax-M4',
+      contextWindow: 1_000_000,
+      supportsImageInput: true
+    })
+    expect(targets[1].reasoningEffortProfile).toEqual({ supported: false })
+    expect(entries[2].metadata?.reasoningEffort).toEqual({
+      supported: true,
+      values: ['none', 'high']
+    })
+  })
+
   it.each([
     ['internal', 'hy4std', 'default-model'],
     ['external', 'default-model', 'hy4std']
@@ -227,6 +372,34 @@ describe('ProviderRuntimeProjectionOwner', () => {
     expect(target.apiEndpoints).toEqual(['responses'])
     expect(resolveResponsesBaseUrl(target.provider)).toBe('https://opencode.ai/inference/v1')
     expect(owner.toProviderView({ ...provider, vendorId: 'openai' }).models).toEqual([])
+  })
+
+  it('passes a discovered MiniMax thinking switch through the OpenCode model options', () => {
+    const owner = new ProviderRuntimeProjectionOwner()
+    const framework = getAgentFramework('opencode')
+    const model = 'MiniMax-M4'
+    const { provider } = owner.resolveRuntimeTarget(
+      {
+        id: 'minimax',
+        name: 'MiniMax',
+        type: 'official',
+        vendorId: 'minimax',
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [{ id: model, reasoningEffort: { supported: true, values: ['none', 'high'] } }]
+        }
+      },
+      { kind: 'required', model },
+      framework
+    )
+    const config = framework.prepareModelConfig(provider, {
+      storageRoot: 'profiles',
+      executablePath: 'opencode',
+      reasoningEffort: 'none'
+    })
+    const models = JSON.parse(config.env!.OPENCODE_CONFIG_CONTENT).provider['openai-compatible']
+      .models
+    expect(models[model].options).toEqual({ thinking: { type: 'disabled' } })
   })
 
   it('configures full context limits for discovered Anthropic models in OpenCode', () => {

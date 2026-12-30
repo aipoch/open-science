@@ -53,6 +53,7 @@ export async function capturePdfTranslationApiTarget(
       chatCompletionsBaseUrl: direct.chatCompletionsBaseUrl,
       apiEndpoints: direct.apiEndpoints,
       vendorId: direct.vendorId,
+      ...(direct.reasoningEfforts && { reasoningEfforts: direct.reasoningEfforts }),
       reasoningEffortTransport: direct.reasoningEffortTransport,
       maxOutputTokens: direct.maxOutputTokens
     },

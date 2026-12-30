@@ -7,6 +7,7 @@ import {
   getOfficialVendor,
   type CloudflareGateway,
   type ModelProtocol,
+  type ModelReasoningEffort,
   type OfficialVendorId,
   type CustomReasoningEffortTransport
 } from '@aipoch/providers'
@@ -64,6 +65,8 @@ export type ResolvedProvider = {
   // Whether the active model accepts image input. opencode strips image parts for a custom/registered
   // model whose config does not declare vision, so this is surfaced into its per-model capabilities.
   supportsImageInput?: boolean
+  // Effective effort values for model-specific wire overrides.
+  reasoningEfforts?: readonly ModelReasoningEffort[]
   // Explicit only for user-defined gateways; official providers use vendorId for transport mapping.
   reasoningEffortTransport?: CustomReasoningEffortTransport
   /** Main-owned runtime capability granted by the shared Agent & Notebook network rule. */
@@ -74,6 +77,8 @@ export type ResolvedProvider = {
 export const resolveProviderOutputLimit = (
   provider: Pick<ResolvedProvider, 'vendorId' | 'model' | 'maxOutputTokens'>
 ): number | undefined => {
+  // MiniMax publishes a capability ceiling. Keep the request default unless explicitly limited.
+  if (provider.vendorId === 'minimax') return provider.maxOutputTokens
   const published = provider.vendorId
     ? getOfficialVendor(provider.vendorId)?.models.find((entry) => entry.id === provider.model)
         ?.maxOutputTokens

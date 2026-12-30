@@ -245,7 +245,8 @@ const opencodeReasoningOptions = (
     provider.vendorId,
     provider.model,
     transportEffort,
-    provider.reasoningEffortTransport
+    provider.reasoningEffortTransport,
+    provider.reasoningEfforts
   )
 
   return {
