@@ -111,6 +111,7 @@ type NativeFollowUpPreparedContent = Readonly<{
   prompt: readonly ContentBlock[]
   uploads?: readonly UploadedAttachment[]
   unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  pdfOcrRequiredUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   notebookTurnInputs?: NativeFollowUpNotebookTurnInputs
   uploadReferences?: readonly UploadedAttachment[]
   close?: () => void
@@ -176,6 +177,7 @@ type NativeFollowUpTurnInputs = Readonly<{
 type NativeFollowUpMediaInput = Readonly<{
   content: string | ContentBlock[]
   unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  pdfOcrRequiredUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   turnInputs?: NativeFollowUpTurnInputs
   uploadReferences?: readonly UploadedAttachment[]
   projectId: string
@@ -225,6 +227,9 @@ const finalizeNativeFollowUpPreparedContent = async (
     ...(input.unreadableUploads?.length
       ? { unreadableUploads: Object.freeze([...input.unreadableUploads]) }
       : {}),
+    ...(input.pdfOcrRequiredUploads?.length
+      ? { pdfOcrRequiredUploads: Object.freeze([...input.pdfOcrRequiredUploads]) }
+      : {}),
     ...(input.uploadReferences ? { uploadReferences: input.uploadReferences } : {}),
     ...(input.close ? { close: input.close } : {}),
     ...(input.commitImageBudget ? { commitImageBudget: input.commitImageBudget } : {}),
@@ -260,6 +265,19 @@ const markUnreadableUploads = (
   return uploads.map((upload) =>
     identities.has(uploadIdentityKey(upload))
       ? { ...upload, imageUnreadable: true as const }
+      : upload
+  )
+}
+
+const markPdfOcrRequiredUploads = (
+  uploads: readonly PersistedUploadedAttachment[],
+  required: ReadonlyArray<Readonly<{ id: string; versionId?: string }>> | undefined
+): PersistedUploadedAttachment[] => {
+  if (!required?.length) return [...uploads]
+  const identities = new Set(required.map(uploadIdentityKey))
+  return uploads.map((upload) =>
+    identities.has(uploadIdentityKey(upload))
+      ? { ...upload, pdfOcrRequired: true as const }
       : upload
   )
 }
@@ -477,6 +495,7 @@ class AcpNativeFollowUpWorkflow {
     let prompt: readonly ContentBlock[]
     let preparedUploads: readonly UploadedAttachment[] | undefined
     let unreadableUploads: NativeFollowUpPreparedContent['unreadableUploads']
+    let pdfOcrRequiredUploads: NativeFollowUpPreparedContent['pdfOcrRequiredUploads']
     let uploadReferences: readonly UploadedAttachment[] | undefined
     let notebookTurnInputs: NativeFollowUpNotebookTurnInputs | undefined
     let preparedTurnInputs: NativeFollowUpPreparedTurnInputs | undefined
@@ -541,6 +560,7 @@ class AcpNativeFollowUpWorkflow {
         prompt = prepared.prompt
         preparedUploads = prepared.uploads
         unreadableUploads = prepared.unreadableUploads
+        pdfOcrRequiredUploads = prepared.pdfOcrRequiredUploads
         uploadReferences = prepared.uploadReferences
         notebookTurnInputs = prepared.notebookTurnInputs
         closePrepared = prepared.close
@@ -556,9 +576,9 @@ class AcpNativeFollowUpWorkflow {
       })
       return refusePrepared('dispatch-failed')
     }
-    const uploads = markUnreadableUploads(
-      persistableUploads(preparedUploads ?? attachments),
-      unreadableUploads
+    const uploads = markPdfOcrRequiredUploads(
+      markUnreadableUploads(persistableUploads(preparedUploads ?? attachments), unreadableUploads),
+      pdfOcrRequiredUploads
     )
     if (
       (prompt.length === 0 && !uploadReferences?.length) ||

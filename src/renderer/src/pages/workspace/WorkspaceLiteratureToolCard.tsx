@@ -1,4 +1,3 @@
-import { LocalOcrControl } from '@/components/local-ocr-control'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import {
   BookOpenText,
@@ -351,9 +350,6 @@ const WorkspaceLiteratureToolCard = ({
         </div>
       ) : null}
 
-      {summary.textCoverage?.some((coverage) => coverage.missing.length > 0) ? (
-        <LocalOcrControl compact />
-      ) : null}
       {summary.textCoverage?.map((coverage, index) => (
         <div key={index} className="space-y-1 text-[11px] text-muted-foreground">
           {coverage.name ? <p className="break-words">{coverage.name}</p> : null}

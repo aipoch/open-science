@@ -340,6 +340,7 @@ export const createPersistedUpload = (
   sha256: attachment.sha256 ?? attachment.checksum,
   ...(attachment.taskInput ? { taskInput: true as const } : {}),
   ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {}),
+  ...(attachment.pdfOcrRequired ? { pdfOcrRequired: true as const } : {}),
   ...(!attachment.versionId && attachment.sessionId === PENDING_UPLOAD_SESSION_ID && attachment.path
     ? { path: attachment.path }
     : {})

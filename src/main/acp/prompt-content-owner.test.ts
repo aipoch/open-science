@@ -814,7 +814,7 @@ describe('AcpPromptContentOwner', () => {
     })
 
     const pdf = contentBlocks(prepared.content).find((block) => block.type === 'resource')
-    expect(extractPdfText).toHaveBeenCalledWith(sourcePath, 2)
+    expect(extractPdfText).toHaveBeenCalledWith(sourcePath, 2, { ocr: true })
     expect(pdf).toMatchObject({
       type: 'resource',
       resource: {
@@ -824,6 +824,154 @@ describe('AcpPromptContentOwner', () => {
     if (pdf?.type === 'resource' && 'text' in pdf.resource) {
       expect(pdf.resource.text).toContain('--- Page 2 ---\nVisible page')
       expect(pdf.resource.text).toContain('--- Page 3 ---\nQuoted marker remains on page 2')
+    }
+  })
+
+  it('marks an image-only current PDF upload when OCR is unavailable', async () => {
+    const root = await createRoot()
+    const uploads = new UploadRepository(root)
+    const [staged] = await stageUploadFixtures(uploads, {
+      files: [{ name: 'scan.pdf', mimeType: 'application/pdf', content: '%PDF-1.4 fake' }]
+    })
+    vi.mocked(extractPdfText).mockResolvedValueOnce({
+      text: '',
+      pageCount: 1,
+      truncated: false,
+      coverage: {
+        textPages: [],
+        ocrPages: [],
+        unavailablePages: [1],
+        uncheckedPages: [],
+        unverifiedPages: [1]
+      }
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'default-project',
+      text: 'Read scan.pdf.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [staged!],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+    try {
+      expect(prepared.pdfOcrRequiredUploads).toEqual([{ id: staged!.id }])
+      expect(prepared.turnInputs?.uploads).toHaveLength(1)
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('marks raster PDFs that expose only numeric page labels as requiring OCR', async () => {
+    const root = await createRoot()
+    const uploads = new UploadRepository(root)
+    const [staged] = await stageUploadFixtures(uploads, {
+      files: [{ name: 'scan.pdf', mimeType: 'application/pdf', content: '%PDF-1.4 fake' }]
+    })
+    vi.mocked(extractPdfText).mockResolvedValueOnce({
+      text: '--- Page 1 ---\n1',
+      pageCount: 1,
+      truncated: false,
+      coverage: {
+        textPages: [1],
+        ocrPages: [],
+        unavailablePages: [1],
+        uncheckedPages: [],
+        unverifiedPages: [1]
+      }
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'default-project',
+      text: 'Read scan.pdf.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [staged!],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+    try {
+      expect(prepared.pdfOcrRequiredUploads).toEqual([{ id: staged!.id }])
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('marks an image-only linked PDF upload when the literature route is selected', async () => {
+    const root = await createRoot()
+    const sourcePath = join(root, 'scan.pdf')
+    await writeFile(sourcePath, '%PDF-1.4 fake')
+    vi.mocked(extractPdfText).mockResolvedValueOnce({
+      text: '',
+      pageCount: 3,
+      truncated: false,
+      coverage: {
+        textPages: [],
+        ocrPages: [],
+        unavailablePages: [1, 2, 3],
+        uncheckedPages: [],
+        unverifiedPages: [1, 2, 3]
+      }
+    })
+    const resolver = createManagedFileReferenceResolver({})
+    vi.spyOn(resolver, 'resolve').mockResolvedValue({
+      absolutePath: sourcePath,
+      uri: pathToFileURL(sourcePath).href,
+      name: 'scan.pdf',
+      mimeType: 'application/pdf',
+      size: 14,
+      allowSkillImportReference: false
+    })
+    const owner = new AcpPromptContentOwner({ fileReferenceResolver: resolver })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'project-1',
+      text: '请总结这个 PDF 的内容。',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [],
+      references: [
+        {
+          id: 'upload-scan',
+          sourceFileId: 'upload-scan',
+          name: 'scan.pdf',
+          source: 'upload',
+          path: createUploadVersionReference('version-scan', {
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            fileId: 'upload-scan'
+          }),
+          versionId: 'version-scan',
+          mimeType: 'application/pdf',
+          pdfContextDocumentId: 'binding-1',
+          pdfContextDocumentCount: 1,
+          pdfContextActive: true,
+          pdfReadingPosition: { pageNumber: 1, pageCount: 3 }
+        }
+      ],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+    try {
+      expect(prepared.pdfOcrRequiredUploads).toEqual([
+        { id: 'upload-scan', versionId: 'version-scan' }
+      ])
+    } finally {
+      prepared.close()
     }
   })
 

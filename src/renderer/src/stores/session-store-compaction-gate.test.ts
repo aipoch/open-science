@@ -5,7 +5,7 @@ import {
   projectCompactionFinished
 } from './session-store-run-terminal-helpers'
 import { createInitialSessionState, useSessionStore } from './session-store'
-import { copySnapshotMessage } from './session-store-message-graph-helpers'
+import { copySnapshotMessage, createPersistedUpload } from './session-store-message-graph-helpers'
 
 const sourceSession = (): ChatSession =>
   hydrateSession({
@@ -70,6 +70,20 @@ describe('compaction command gate', () => {
     expect(copied.usageOrigin).toEqual({ sessionId: 'session-1', messageId: source.id })
     copied.harnessTurn!.scope.generation = 'modified-copy'
     expect(source.harnessTurn.scope.generation).toBe('generation')
+  })
+  it('retains the OCR requirement marker when projecting an uploaded attachment', () => {
+    const upload = createPersistedUpload({
+      id: 'upload-1',
+      sessionId: 'session-1',
+      name: 'scan.pdf',
+      originalName: 'scan.pdf',
+      mimeType: 'application/pdf',
+      size: 128,
+      versionId: 'version-1',
+      pdfOcrRequired: true
+    })
+
+    expect(upload.pdfOcrRequired).toBe(true)
   })
   it('retains the Main terminal outcome and transcript across a failed control command', () => {
     const source = sourceSession()

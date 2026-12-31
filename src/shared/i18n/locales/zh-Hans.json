@@ -8088,7 +8088,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "图片内容需要对照原文核实。有文本不代表证据完整。",
     "Text recognition (OCR)": "文字识别（OCR）",
     "English_language": "英语",
-    "OCR languages": "OCR 语言",
     "OCR installed. Read the PDF again.": "OCR 已安装，请重新读取 PDF。",
     "Image support is not configured": "尚未配置图片支持",
     "Model request blocked": "模型请求已被拦截",
@@ -9850,6 +9849,13 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "从本周项目对话和任务中找出反复执行、步骤稳定且效果良好的工作。优先复用现有能力，否则创建并保存新的个人能力，并报告名称、适用场景和可复用指令。",
     "Every {{weekday}} at {{time}}": "每周{{weekday}} {{time}}",
     "Some files won't be included in this session package.": "此会话包不会包含部分文件。",
-    "To access this file’s contents, export a new session package with the file included.": "要访问此文件的内容，请导出一个包含此文件的新会话包。"
+    "To access this file’s contents, export a new session package with the file included.": "要访问此文件的内容，请导出一个包含此文件的新会话包。",
+    "OCR required": "需要 OCR",
+    "Install now": "立即安装",
+    "Image-only PDF": "纯图 PDF",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "在本地离线识别扫描件与纯图 PDF 中的文字内容，按需选择语言包。",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "安装本地 OCR 组件后即可提取并识别扫描件文字。",
+    "Select recognition languages": "选择识别语言",
+    "Selected OCR languages: {{count}}_other": "已选 {{count}} 项"
   }
 }

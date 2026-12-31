@@ -8088,7 +8088,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "圖片內容需要對照原文核實。有文字不代表證據完整。",
     "Text recognition (OCR)": "文字辨識（OCR）",
     "English_language": "英語",
-    "OCR languages": "OCR 語言",
     "OCR installed. Read the PDF again.": "OCR 已安裝，請重新讀取 PDF。",
     "Image support is not configured": "尚未設定圖片支援",
     "Model request blocked": "模型請求已遭封鎖",
@@ -9850,6 +9849,13 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "找出本週專案對話和工作中反覆出現、穩定且有效的工作。可行時重用現有能力，否則建立並儲存新的個人能力，然後回報其名稱、使用情境和可重複使用的指令。",
     "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}",
     "Some files won't be included in this session package.": "此工作階段套件不會包含部分檔案。",
-    "To access this file’s contents, export a new session package with the file included.": "要存取此檔案的內容，請匯出一個包含此檔案的新工作階段套件。"
+    "To access this file’s contents, export a new session package with the file included.": "要存取此檔案的內容，請匯出一個包含此檔案的新工作階段套件。",
+    "OCR required": "需要 OCR",
+    "Install now": "立即安裝",
+    "Image-only PDF": "純圖片 PDF",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "在本機離線辨識掃描文件與純圖片 PDF 中的文字內容，按需選擇語言套件。",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "安裝本機 OCR 元件後即可擷取並辨識掃描文件文字。",
+    "Select recognition languages": "選擇辨識語言",
+    "Selected OCR languages: {{count}}_other": "已選 {{count}} 項"
   }
 }

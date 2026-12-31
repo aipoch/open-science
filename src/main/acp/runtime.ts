@@ -1822,6 +1822,9 @@ class AcpRuntime {
       ...(prepared.unreadableUploads?.length
         ? { unreadableUploads: prepared.unreadableUploads }
         : {}),
+      ...(prepared.pdfOcrRequiredUploads?.length
+        ? { pdfOcrRequiredUploads: prepared.pdfOcrRequiredUploads }
+        : {}),
       ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',

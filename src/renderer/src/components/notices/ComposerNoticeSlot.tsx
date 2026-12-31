@@ -273,6 +273,7 @@ const ComposerFailureNoticeSlot = ({
         ? t('This turn was interrupted. Resume to continue.')
         : fallback
     }
+    if (raw.startsWith('Built-in Agent tool outcome is unknown:')) return fallback
     switch (raw) {
       case 'ACP connection closed':
       case 'Connection lost — Resume to reconnect and continue.':

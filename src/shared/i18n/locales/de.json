@@ -8257,7 +8257,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "Bildinhalte müssen am Original geprüft werden. Text auf einer Seite belegt keine vollständige Evidenz.",
     "Text recognition (OCR)": "Texterkennung (OCR)",
     "English_language": "Englisch",
-    "OCR languages": "OCR-Sprachen",
     "OCR installed. Read the PDF again.": "OCR installiert. Lesen Sie die PDF erneut.",
     "Image support is not configured": "Bildunterstützung ist nicht konfiguriert",
     "Model request blocked": "Modellanfrage blockiert",
@@ -10047,6 +10046,14 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Finden Sie wiederkehrende, stabile und wirksame Arbeit in den Projektkonversationen und Aufgaben dieser Woche. Verwenden Sie nach Möglichkeit eine vorhandene Fähigkeit, erstellen und speichern Sie andernfalls eine neue persönliche Fähigkeit, und nennen Sie anschließend deren Namen, Anwendungsfälle und einen wiederverwendbaren Befehl.",
     "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}",
     "Some files won't be included in this session package.": "Einige Dateien werden nicht in dieses Session-Paket aufgenommen.",
-    "To access this file’s contents, export a new session package with the file included.": "Um auf den Dateiinhalt zuzugreifen, exportieren Sie ein neues Session-Paket, das diese Datei enthält."
+    "To access this file’s contents, export a new session package with the file included.": "Um auf den Dateiinhalt zuzugreifen, exportieren Sie ein neues Session-Paket, das diese Datei enthält.",
+    "OCR required": "OCR erforderlich",
+    "Install now": "Jetzt installieren",
+    "Image-only PDF": "PDF nur mit Bildern",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "Scans und bildbasierte PDFs lokal offline erkennen. Sprachpakete nach Bedarf auswählen.",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "Installieren Sie die lokale OCR-Komponente, um Text aus gescannten Dokumenten zu extrahieren und zu erkennen.",
+    "Select recognition languages": "Erkennungssprachen auswählen",
+    "Selected OCR languages: {{count}}_one": "{{count}} OCR-Sprache ausgewählt",
+    "Selected OCR languages: {{count}}_other": "{{count}} OCR-Sprachen ausgewählt"
   }
 }

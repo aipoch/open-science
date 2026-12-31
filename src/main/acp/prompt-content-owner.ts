@@ -1,4 +1,6 @@
 import { extractPdfText } from '../uploads/pdf-text-extraction'
+import { createPdfOcrSession } from '../uploads/pdf-ocr'
+import type { LocalModelOwner } from '../local-models/owner'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { readFile, stat } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -85,6 +87,7 @@ type AcpPromptContentOwnerOptions = {
   fileReferenceResolver: FileReferenceResolver
   inlineImageBudgetBytes?: number
   createResourceSnapshotStore?: (scope: ResourceSnapshotScope) => TurnResourceSnapshotStore
+  ocrModels?: Pick<LocalModelOwner, 'acquireUse'>
 }
 
 type PrepareAcpPromptContentInput = {
@@ -129,6 +132,9 @@ type PreparedAcpPromptContent = {
   // Uploads whose image bytes could not be decoded. The runtime marks these exact Message
   // attachments (logical file and immutable Version) so the user sees which file to replace.
   unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  // Uploads whose PDF text extraction found image-only content without an OCR component. The
+  // runtime marks these exact Message attachments so the renderer can offer OCR installation.
+  pdfOcrRequiredUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   turnInputs?: AcpPromptTurnInputs
   close: () => void
 }
@@ -158,6 +164,7 @@ type PdfExtractionResult = {
   pageCount?: number
   extractedChars: number
   extractorTruncated: boolean
+  ocrRequired?: true
 }
 
 type LinkedPdfContext = Readonly<{
@@ -168,6 +175,16 @@ type LinkedPdfContext = Readonly<{
 
 type PromptFileSource = 'current-upload' | 'history-upload' | 'file-reference'
 const log = createLogger('literature-reading-context')
+const PDF_OCR_INSPECTION_MAX_CHARS = 64 * 1024
+
+type PdfCoverage = NonNullable<Awaited<ReturnType<typeof extractPdfText>>['coverage']>
+
+const pdfCoverageRequiresOcr = (coverage: PdfCoverage | undefined): boolean => {
+  if (!coverage || coverage.unavailablePages.length === 0) return false
+  if ((coverage.unverifiedPages?.length ?? 0) === 0) return false
+  const unavailable = new Set(coverage.unavailablePages)
+  return coverage.textPages.every((page) => unavailable.has(page))
+}
 
 const PDF_COLLECTION_INTENT =
   /这些|全部|所有|三篇|两篇|逐篇|对比|比较|共同|差异|\b(?:these|all|both|three|compare|comparison)\b|\bacross (?:the )?(?:papers|documents)\b/i
@@ -332,6 +349,7 @@ class AcpPromptContentOwner {
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
     const unreadableUploads = new Map<string, { id: string; versionId?: string }>()
+    const pdfOcrRequiredUploads = new Map<string, { id: string; versionId?: string }>()
 
     let content: string | ContentBlock[]
     if (
@@ -489,6 +507,13 @@ class AcpPromptContentOwner {
               ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})
             })
           }
+          if (resolved.pdfOcrRequired && index >= input.historyUploads.length) {
+            const identity = uploadIdentityKey(resolved.attachment)
+            pdfOcrRequiredUploads.set(identity, {
+              id: resolved.attachment.id,
+              ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})
+            })
+          }
           promptUploads[index] = resolved.attachment
           const versionId = resolved.attachment.versionId
           const source = versionId
@@ -556,6 +581,20 @@ class AcpPromptContentOwner {
           snapshots,
           input.pdfPreparationScope
         )
+        if (
+          resolved.pdfOcrRequired &&
+          resolved.reference.source === 'upload' &&
+          resolved.reference.sourceFileId
+        ) {
+          const identity = uploadIdentityKey({
+            id: resolved.reference.sourceFileId,
+            ...(resolved.reference.versionId ? { versionId: resolved.reference.versionId } : {})
+          })
+          pdfOcrRequiredUploads.set(identity, {
+            id: resolved.reference.sourceFileId,
+            ...(resolved.reference.versionId ? { versionId: resolved.reference.versionId } : {})
+          })
+        }
         // Linked PDF context is read through the Literature MCP, so it must not also be
         // registered as a Notebook artifact input.
         if (
@@ -594,6 +633,9 @@ class AcpPromptContentOwner {
         : {}),
       ...(imageSources.length > 0 ? { imageSources } : {}),
       ...(unreadableUploads.size > 0 ? { unreadableUploads: [...unreadableUploads.values()] } : {}),
+      ...(pdfOcrRequiredUploads.size > 0
+        ? { pdfOcrRequiredUploads: [...pdfOcrRequiredUploads.values()] }
+        : {}),
       ...(hasTurnInputs
         ? {
             turnInputs: {
@@ -738,7 +780,13 @@ class AcpPromptContentOwner {
     snapshots: TurnResourceSnapshotStore,
     nativeImage = false
   ): Promise<
-    { attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true } | undefined
+    | {
+        attachment: UploadedAttachment
+        blocks: ContentBlock[]
+        unreadableImage?: true
+        pdfOcrRequired?: true
+      }
+    | undefined
   > {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
     let unreadableImage = false
@@ -771,7 +819,9 @@ class AcpPromptContentOwner {
         attachment: UploadedAttachment
         blocks: ContentBlock[]
         unreadableImage?: true
+        pdfOcrRequired?: true
       }
+      let pdfOcrRequired = false
       try {
         if (attachment.taskInput && lease.logicalFile.sessionId !== attachment.sessionId) {
           throw new Error('Explicit Upload Version belongs to a different Session.')
@@ -869,9 +919,13 @@ class AcpPromptContentOwner {
             undefined,
             () => {
               unreadableImage = true
+            },
+            () => {
+              pdfOcrRequired = true
             }
           ),
-          ...(unreadableImage ? { unreadableImage: true as const } : {})
+          ...(unreadableImage ? { unreadableImage: true as const } : {}),
+          ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
         }
       } catch (error) {
         await lease.close().catch(() => undefined)
@@ -907,6 +961,7 @@ class AcpPromptContentOwner {
       }
     }
 
+    let pdfOcrRequired = false
     return {
       attachment,
       blocks: await this.buildFileContentBlocks(
@@ -927,9 +982,13 @@ class AcpPromptContentOwner {
         undefined,
         () => {
           unreadableImage = true
+        },
+        () => {
+          pdfOcrRequired = true
         }
       ),
-      ...(unreadableImage ? { unreadableImage: true as const } : {})
+      ...(unreadableImage ? { unreadableImage: true as const } : {}),
+      ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
     }
   }
 
@@ -939,7 +998,7 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>
-  ): Promise<{ blocks: ContentBlock[]; reference: FileReference }> {
+  ): Promise<{ blocks: ContentBlock[]; reference: FileReference; pdfOcrRequired?: true }> {
     const resolvedReference = await this.options.fileReferenceResolver.resolve(
       {
         sessionId: input.appSessionId,
@@ -993,6 +1052,7 @@ class AcpPromptContentOwner {
       }
     }
 
+    let pdfOcrRequired = false
     let prepared: { blocks: ContentBlock[]; reference: FileReference }
     try {
       const snapshot = resolvedReference.trustedLease
@@ -1050,7 +1110,13 @@ class AcpPromptContentOwner {
                 documentCount: Math.min(Math.max(reference.pdfContextDocumentCount ?? 1, 1), 3),
                 active: reference.pdfContextActive === true
               },
-          pdfPreparationScope
+          pdfPreparationScope,
+          undefined,
+          reference.source === 'upload'
+            ? () => {
+                pdfOcrRequired = true
+              }
+            : undefined
         ),
         reference: exactReference
       }
@@ -1059,7 +1125,10 @@ class AcpPromptContentOwner {
       throw error
     }
     await resolvedReference.trustedLease?.close()
-    return prepared
+    return {
+      ...prepared,
+      ...(pdfOcrRequired ? { pdfOcrRequired: true as const } : {})
+    }
   }
 
   private async readPromptFileBytes(descriptor: ResolvedPromptFile): Promise<Buffer> {
@@ -1080,7 +1149,8 @@ class AcpPromptContentOwner {
     pdfReadingPosition?: PdfReadingPosition,
     linkedPdfContext?: LinkedPdfContext,
     pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>,
-    onUnreadableImage?: () => void
+    onUnreadableImage?: () => void,
+    onPdfOcrRequired?: () => void
   ): Promise<ContentBlock[]> {
     const { absolutePath, uri, skillImportUri, name, mimeType, size, allowSkillImportReference } =
       descriptor
@@ -1249,6 +1319,15 @@ class AcpPromptContentOwner {
             'Element tools read existing caches only. Missing cached evidence does not prove absence; state the limitation. Prose can report what the authors say but cannot replace missing visual evidence. Library itemId and linked-PDF documentId are not interchangeable; Library-only PDFs are outside this element-tool scope.'
           ]
         : []
+      if (
+        onPdfOcrRequired &&
+        linkedPdfContext &&
+        linkedPdfContext.active &&
+        (pdfScope === 'full-document' || pdfScope === 'auto') &&
+        (await this.pdfNeedsOcrInspection(absolutePath))
+      ) {
+        onPdfOcrRequired?.()
+      }
       if (linkedPdfContext && pdfScope === 'full-document') {
         const collectionRequested = PDF_COLLECTION_INTENT.test(
           input.readingIntentText ?? input.text
@@ -1377,6 +1456,7 @@ class AcpPromptContentOwner {
         pdfReadingPosition,
         pdfScope
       )
+      if (extraction.ocrRequired) onPdfOcrRequired?.()
       const blocks = await this.admitTextResource(
         extraction.block,
         descriptor,
@@ -1613,6 +1693,27 @@ class AcpPromptContentOwner {
     })
   }
 
+  private async pdfNeedsOcrInspection(filePath: string): Promise<boolean> {
+    if (!filePath) return false
+    try {
+      const extraction = await extractPdfText(filePath, undefined, {
+        ocr: true,
+        maxChars: PDF_OCR_INSPECTION_MAX_CHARS,
+        ...(this.options.ocrModels
+          ? { createOcrSession: () => createPdfOcrSession(this.options.ocrModels) }
+          : {})
+      })
+      return pdfCoverageRequiresOcr(extraction.coverage)
+    } catch (error) {
+      try {
+        log.debug('Linked PDF OCR inspection failed', errorLogFields(error))
+      } catch {
+        // Diagnostics must not change prompt preparation behavior.
+      }
+      return false
+    }
+  }
+
   private async createPdfContentBlock(
     name: string,
     filePath: string,
@@ -1626,10 +1727,19 @@ class AcpPromptContentOwner {
     })
 
     try {
-      const { text, pageCount, truncated } = await extractPdfText(
+      // The generic attachment path uses the installed OCR component when available. Asking the
+      // extractor to inspect page operators also distinguishes image-only PDFs from empty files.
+      const { text, pageCount, truncated, coverage } = await extractPdfText(
         filePath,
-        scope === 'current-page' ? readingPosition?.pageNumber : undefined
+        readingPosition && scope === 'current-page' ? readingPosition.pageNumber : undefined,
+        {
+          ocr: true,
+          ...(this.options.ocrModels
+            ? { createOcrSession: () => createPdfOcrSession(this.options.ocrModels) }
+            : {})
+        }
       )
+      const ocrRequired = pdfCoverageRequiresOcr(coverage)
       if (!text) {
         const pageNumber = readingPosition
           ? Math.min(readingPosition.pageNumber, pageCount)
@@ -1644,7 +1754,8 @@ class AcpPromptContentOwner {
           status: 'no-selectable-text',
           pageCount,
           extractedChars: 0,
-          extractorTruncated: false
+          extractorTruncated: false,
+          ...(ocrRequired ? { ocrRequired: true as const } : {})
         }
       }
 
@@ -1657,7 +1768,8 @@ class AcpPromptContentOwner {
           status: 'extracted',
           pageCount,
           extractedChars: text.length,
-          extractorTruncated: truncated
+          extractorTruncated: truncated,
+          ...(ocrRequired ? { ocrRequired: true as const } : {})
         }
       }
 
@@ -1675,7 +1787,8 @@ class AcpPromptContentOwner {
         status: 'extracted',
         pageCount,
         extractedChars: text.length,
-        extractorTruncated: truncated
+        extractorTruncated: truncated,
+        ...(ocrRequired ? { ocrRequired: true as const } : {})
       }
     } catch (error) {
       return {

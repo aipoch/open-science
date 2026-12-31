@@ -116,6 +116,7 @@ import {
 import { copyMessageToClipboard } from './composer/message-clipboard'
 import { resolveSessionProviderId } from './error-report'
 import { FileTypeIcon } from './file-type-icon'
+import { PdfOcrRequiredIndicator } from '@/components/pdf-ocr-required-indicator'
 import { requestPdfReadingReveal } from './pdf-reading-reveal'
 import {
   FILE_MISSING_TAG_KEY,
@@ -228,6 +229,9 @@ type WorkspaceMessageItemProps = {
   // A trailing buffered reply can reserve the loading-row geometry it replaces. When another
   // live row remains below it, the message keeps only its natural text-line height.
   reserveLoadingRowHeight?: boolean
+  // Keep the OCR guidance with the assistant response so it remains visible after a long prompt
+  // has scrolled away.
+  pdfOcrRequired?: boolean
   // Whole-window find owns scroll positioning while it is open.
   skipScrollAnchorOnMount?: boolean
   disableScrollAnchor?: boolean
@@ -1207,30 +1211,34 @@ const MessageUploadAttachmentList = ({
           ? `${t('Preview uploaded attachment {{name}}', { name: attachmentName })}. ${t('Image could not be read')}`
           : t('Preview uploaded attachment {{name}}', { name: attachmentName })
         return (
-          <button
+          <div
             key={attachment.taskInput ? uploadIdentityKey(attachment) : attachment.id}
-            type="button"
-            className={uploadedAttachmentButtonClassName}
-            onClick={() => {
-              onPreviewUploadAttachment(attachment)
-            }}
-            aria-label={unreadableLabel}
-            title={attachment.imageUnreadable ? t('Image could not be read') : attachment.path}
+            className="inline-flex items-center gap-1.5"
           >
-            <FileTypeIcon
-              name={attachmentName}
-              mimeType={attachment.mimeType}
-              className="size-3.5"
-            />
-            <ExtensionPreservingFileName name={attachmentName} compact />
-            {attachment.imageUnreadable ? (
-              <TriangleAlert
-                className="size-3.5 shrink-0 text-status-warning-foreground"
-                strokeWidth={2}
-                aria-hidden="true"
+            <button
+              type="button"
+              className={uploadedAttachmentButtonClassName}
+              onClick={() => {
+                onPreviewUploadAttachment(attachment)
+              }}
+              aria-label={unreadableLabel}
+              title={attachment.imageUnreadable ? t('Image could not be read') : attachment.path}
+            >
+              <FileTypeIcon
+                name={attachmentName}
+                mimeType={attachment.mimeType}
+                className="size-3.5"
               />
-            ) : null}
-          </button>
+              <ExtensionPreservingFileName name={attachmentName} compact />
+              {attachment.imageUnreadable ? (
+                <TriangleAlert
+                  className="size-3.5 shrink-0 text-status-warning-foreground"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+              ) : null}
+            </button>
+          </div>
         )
       })}
     </div>
@@ -1532,6 +1540,7 @@ const WorkspaceMessageItemImpl = ({
   reserveLoadingRowHeight = true,
   skipScrollAnchorOnMount = false,
   disableScrollAnchor: suppressScrollAnchor = false,
+  pdfOcrRequired = false,
   reviewerCorrectionState = 'failed'
 }: WorkspaceMessageItemProps): React.JSX.Element => {
   const { t } = useTranslation()
@@ -2173,6 +2182,11 @@ const WorkspaceMessageItemImpl = ({
                 isAssistantPresenting && (reserveLoadingRowHeight ? 'min-h-14' : 'min-h-5')
               )}
             >
+              <PdfOcrRequiredIndicator
+                required={pdfOcrRequired}
+                display="notice"
+                className="mb-3 max-w-[56rem]"
+              />
               {liveMessageContent ? (
                 annotationPort || bookmarks.scoped ? (
                   <TextAnnotationSurface

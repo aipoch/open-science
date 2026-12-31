@@ -119,6 +119,7 @@ export const sanitizeUploadedAttachment = (
   if (sha256) sanitized.sha256 = sha256
   if (attachment.taskInput === true) sanitized.taskInput = true
   if (attachment.imageUnreadable === true) sanitized.imageUnreadable = true
+  if (attachment.pdfOcrRequired === true) sanitized.pdfOcrRequired = true
   const legacyPath = asString(attachment.path)
   if (!versionId && options.preserveLegacyPath && legacyPath) sanitized.path = legacyPath
 

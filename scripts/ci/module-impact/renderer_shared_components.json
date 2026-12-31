@@ -36,6 +36,8 @@
     "src/renderer/src/components/use-manual-update.ts",
     "src/renderer/src/components/local-ocr-control.tsx",
     "src/renderer/src/components/local-ocr-control.test.tsx",
+    "src/renderer/src/components/pdf-ocr-required-indicator.tsx",
+    "src/renderer/src/components/pdf-ocr-required-indicator.test.tsx",
     "src/renderer/src/components/language-icons.tsx",
     "src/renderer/src/pages/workspace/TeamPointsRow.tsx"
   ],
@@ -90,7 +92,8 @@
       "src/renderer/src/components/DeferredPresentationOwner.test.tsx",
       "src/renderer/src/components/FileDropZone.test.tsx",
       "src/renderer/src/components/ManualUpdate.test.tsx",
-      "src/renderer/src/components/local-ocr-control.test.tsx"
+      "src/renderer/src/components/local-ocr-control.test.tsx",
+      "src/renderer/src/components/pdf-ocr-required-indicator.test.tsx"
     ],
     "contract": [
       "src/main/host-layer-dependencies.architecture.test.ts",
