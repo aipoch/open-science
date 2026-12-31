@@ -16,6 +16,21 @@ import { hasAmbiguousCustomMcpCredentialNames } from '@aipoch/connector-mcp-clie
 
 export type CustomMcpFailureAvailability = 'unavailable' | 'unauthenticated'
 
+// JSON-RPC protocol errors (-32700..-32600) can only be produced by a response: the server
+// received, parsed and answered the request, so transport and authentication worked. They are
+// call-level failures (invalid arguments, unknown method, handler error), not availability
+// failures — arming the breaker would hide the server's actionable message behind a generic
+// `connector_unavailable` and block every later, correct call behind the backoff window. The
+// SDK's client-side transport failures use MCP-specific codes outside this range
+// (ConnectionClosed -32000, RequestTimeout -32001) and keep the `unavailable` classification;
+// implementation-defined server codes in -32000..-32099 are excluded because that range
+// collides with those client-side codes.
+export const isJsonRpcProtocolError = (error: unknown): error is Error & { code: number } => {
+  if (!(error instanceof Error)) return false
+  const code = (error as Error & { code?: unknown }).code
+  return typeof code === 'number' && code >= -32700 && code <= -32600
+}
+
 export const classifyCustomMcpFailure = (error: unknown): CustomMcpFailureAvailability => {
   // Tool result text belongs to the tool's business operation, not the transport's OAuth account.
   if (error instanceof McpToolCallError) return 'unavailable'

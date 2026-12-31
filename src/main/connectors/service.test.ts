@@ -6,6 +6,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ConnectorService } from './service'
 import { ParserEngine } from '@aipoch/connector-core'
 import { McpClientManager, McpToolCallError } from '@aipoch/connector-mcp-client'
+import { McpError } from '@modelcontextprotocol/sdk/types.js'
 import type { SpecialistView } from '../../shared/specialist'
 import type { CustomMcpServerConfig } from '@aipoch/connector-mcp-client'
 import * as connectorNetwork from '../network-fetch'
@@ -1969,6 +1970,76 @@ describe('ConnectorService', () => {
         'oauth-1',
         'unauthenticated'
       )
+    })
+
+    it('surfaces a JSON-RPC invalid-params error without arming the availability breaker', async () => {
+      const call = vi
+        .fn()
+        .mockRejectedValue(new McpError(-32602, 'limit: expected integer; minimum 1; maximum 50'))
+      const onCustomServerAvailabilityChanged = vi.fn()
+      const svc = new ConnectorService({
+        registry: builtinConnectorRegistry,
+        mcpClientManager: manager(call, ['lookup']),
+        getConnectors: () => ({
+          enabledIds: [],
+          autoAllowIds: [],
+          customMcpServers: [
+            {
+              id: 'srv-params',
+              name: 'params-server',
+              displayName: 'Params server',
+              transport: 'streamable_http',
+              url: 'https://mcp.example.test',
+              enabled: true
+            }
+          ]
+        }),
+        resolveApiKey: () => undefined,
+        onCustomServerAvailabilityChanged
+      })
+
+      // The server answered, so its own validation message must reach the caller unchanged
+      // enough to fix the arguments, and the Connector must stay available.
+      await expect(svc.call('params-server', 'lookup', { limit: 100 }, internal)).rejects.toThrow(
+        'connector_tool_error: The Connector rejected the call. MCP error -32602: limit: expected integer; minimum 1; maximum 50'
+      )
+      expect(onCustomServerAvailabilityChanged).not.toHaveBeenCalled()
+
+      // A rejected argument must not block the next, corrected call.
+      await expect(svc.call('params-server', 'lookup', { limit: 50 }, internal)).rejects.toThrow(
+        'connector_tool_error'
+      )
+      expect(call).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps transport failures on the availability breaker', async () => {
+      const call = vi.fn().mockRejectedValue(new McpError(-32000, 'Connection closed'))
+      const onCustomServerAvailabilityChanged = vi.fn()
+      const svc = new ConnectorService({
+        registry: builtinConnectorRegistry,
+        mcpClientManager: manager(call, ['lookup']),
+        getConnectors: () => ({
+          enabledIds: [],
+          autoAllowIds: [],
+          customMcpServers: [
+            {
+              id: 'srv-transport',
+              name: 'transport-server',
+              displayName: 'Transport server',
+              transport: 'streamable_http',
+              url: 'https://mcp.example.test',
+              enabled: true
+            }
+          ]
+        }),
+        resolveApiKey: () => undefined,
+        onCustomServerAvailabilityChanged
+      })
+
+      await expect(svc.call('transport-server', 'lookup', {}, internal)).rejects.toThrow(
+        'connector_unavailable'
+      )
+      expect(onCustomServerAvailabilityChanged).toHaveBeenCalledWith('srv-transport', 'unavailable')
     })
 
     it.each([
