@@ -37,9 +37,20 @@ test('flushes a large completed reply before releasing the queued message', asyn
   await sendButton.click()
   await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toHaveCount(1)
 
+  const firstRow = conversation.locator('[data-message-id]:has(.agent-markdown-root)').first()
+  const firstReply = firstRow.locator('.agent-markdown-root')
+
   const releaseFile = join(await app.createTestDirectory('queue-stream'), 'release')
   await textbox.fill(`${GATE_PROMPT} Release file: ${JSON.stringify(releaseFile)}`)
   await expect(sendButton).toBeEnabled()
+  const originalHeight = await firstRow.evaluate((row) => row.getBoundingClientRect().height)
+  // Changing an edge pseudo-class on #root invalidates descendant Markdown selectors
+  // throughout the transcript when the menu inserts focus guards and a portal.
+  const rootEdges = (): Promise<boolean[]> =>
+    page
+      .locator('#root')
+      .evaluate((root) => [root.matches(':first-child'), root.matches(':last-child')])
+  const idleEdges = await rootEdges()
   const idleSendBounds = await sendButton.boundingBox()
   const idleMenuBounds = await page.getByTestId('branch-send-menu-trigger').boundingBox()
   await sendButton.click()
@@ -70,6 +81,7 @@ test('flushes a large completed reply before releasing the queued message', asyn
   await options.focus()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('menuitem', { name: 'Cancel run', exact: true })).toBeVisible()
+  expect(await rootEdges()).toEqual(idleEdges)
   await page.screenshot({ path: testInfo.outputPath('running-draft-stop-menu.png') })
   await page.keyboard.press('Escape')
   await expect(options).toBeFocused()
@@ -111,6 +123,21 @@ test('flushes a large completed reply before releasing the queued message', asyn
   ).toEqual({ previousReplyComplete: true, observed: true })
   await expect(queueTrigger).toHaveCount(0)
   await expect(conversation.getByText(AGENT_REPLY, { exact: true }).last()).toBeVisible()
+
+  // Pausing follow to read must still let Chromium skip the far-offscreen warm-up reply.
+  const viewport = page.locator('[data-slot="message-scroller-viewport"]')
+  const scrollTop = (): Promise<number> => viewport.evaluate((element) => element.scrollTop)
+  const bottom = await scrollTop()
+  await viewport.hover()
+  await page.mouse.wheel(0, -160)
+  await expect.poll(scrollTop).toBeLessThan(bottom)
+  await expect
+    .poll(() =>
+      firstReply.evaluate((element) => element.checkVisibility({ contentVisibilityAuto: true }))
+    )
+    .toBe(false)
+  const skippedHeight = await firstRow.evaluate((row) => row.getBoundingClientRect().height)
+  expect(Math.abs(skippedHeight - originalHeight)).toBeLessThanOrEqual(2)
 })
 
 test('Send now defers to the main queue while a Side chat is running and injection is unavailable', async ({

@@ -1605,18 +1605,31 @@ const WorkspaceMessageItemImpl = ({
   const [isResendingEdit, setIsResendingEdit] = useState(false)
   // True while the destructive-resend confirmation dialog is open.
   const [isConfirmingEdit, setIsConfirmingEdit] = useState(false)
-  // content-visibility:auto uses contain-intrinsic-size 10rem until a size is remembered. A
-  // one-line streamed reply is ~44px; turning containment on at completion inflates it to 160px
-  // and pushes a live tool below it. Keep this row out of that path for the rest of the mount.
-  const skipContentVisibilityNow =
+  const rowRef = useRef<HTMLDivElement>(null)
+  const needsLiveLayout =
     message.status === 'streaming' ||
     isAssistantPresenting ||
-    // A reply held behind another message's presentation barrier may already be complete
-    // when it first mounts. It still needs measured geometry for live bottom-follow.
+    // A reply held behind the presentation barrier can already be complete on first paint.
     (presentsAssistantMessage && presentationAnimateOnMount === true) ||
     isEditing
-  const [skipContentVisibility, setSkipContentVisibility] = useState(skipContentVisibilityNow)
-  if (skipContentVisibilityNow && !skipContentVisibility) setSkipContentVisibility(true)
+  // Cold history can defer layout immediately. A live row must first replace the 10rem
+  // fallback with its settled content box, or a 44px reply can push the next tool down 116px.
+  const [intrinsicHeight, setIntrinsicHeight] = useState<number | 'pending' | undefined>(
+    needsLiveLayout ? 'pending' : undefined
+  )
+  if (needsLiveLayout && intrinsicHeight !== 'pending') setIntrinsicHeight('pending')
+  const measureRow = !needsLiveLayout && intrinsicHeight !== undefined
+  useLayoutEffect(() => {
+    const row = rowRef.current
+    if (!row || !measureRow || typeof ResizeObserver === 'undefined') return
+    // Observe only the outer box. Keep the fallback current across reflow and find mode,
+    // which temporarily forces visible layout and can clear the browser's remembered size.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height > 0) setIntrinsicHeight(entry.contentRect.height)
+    })
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [measureRow, message.id])
   const copyResetTimeoutRef = useRef<number | null>(null)
   const editButtonRef = useRef<HTMLButtonElement | null>(null)
   const editDocRef = useRef(editDoc)
@@ -1794,7 +1807,14 @@ const WorkspaceMessageItemImpl = ({
       <MessageScrollerItem
         key={message.id}
         messageId={message.id}
-        disableContainment={skipContentVisibilityNow || skipContentVisibility}
+        ref={rowRef}
+        disableContainment={intrinsicHeight === 'pending'}
+        data-measured-height={typeof intrinsicHeight === 'number' || undefined}
+        style={
+          typeof intrinsicHeight === 'number'
+            ? { containIntrinsicBlockSize: `auto ${intrinsicHeight}px` }
+            : undefined
+        }
         scrollAnchor={message.role === 'user' && !disableScrollAnchor}
         className="min-w-0"
       >

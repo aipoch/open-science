@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
-// Completing a streamed Agent row must not re-enable content-visibility. The 10rem intrinsic
-// fallback is taller than a one-line reply, and that height flash pushes a live tool below it.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { JSX, PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/stores/session-store'
 
+import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { WorkspaceMessageItem as MessageItem } from './WorkspaceMessageItem'
 
@@ -15,20 +13,13 @@ const WorkspaceMessageItem = (
   props: React.ComponentProps<typeof MessageItem>
 ): React.JSX.Element => (
   <TooltipProvider delayDuration={200}>
-    <MessageItem {...props} />
+    <MessageScrollerProvider>
+      <MessageItem {...props} />
+    </MessageScrollerProvider>
   </TooltipProvider>
 )
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-
-vi.mock('@/components/ui/message-scroller', () => ({
-  MessageScrollerItem: ({
-    children,
-    disableContainment
-  }: PropsWithChildren<{ disableContainment?: boolean }>): JSX.Element => (
-    <div data-disable-containment={disableContainment || undefined}>{children}</div>
-  )
-}))
 
 vi.mock('@/components/streamdown/AgentMarkdown', () => ({
   AgentMarkdown: ({ content }: { content: string }) => <div>{content}</div>,
@@ -83,8 +74,8 @@ const renderItem = async (
   })
 }
 
-const containmentDisabled = (): boolean =>
-  container.querySelector('[data-disable-containment]') !== null
+const row = (): HTMLElement => container.querySelector<HTMLElement>('[data-message-id]')!
+const containmentDisabled = (): boolean => !row().classList.contains('[content-visibility:auto]')
 
 beforeEach(() => {
   container = document.createElement('div')
@@ -94,18 +85,44 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount())
+  vi.unstubAllGlobals()
   container.remove()
   document.body.innerHTML = ''
   delete (window as unknown as { api?: unknown }).api
 })
 
 describe('WorkspaceMessageItem content-visibility containment', () => {
-  it('keeps containment disabled after a streamed one-line Agent reply completes', async () => {
-    await renderItem(createMessage({ status: 'streaming' }))
-    expect(containmentDisabled()).toBe(true)
-
-    await renderItem(createMessage({ status: 'complete' }))
-    expect(containmentDisabled()).toBe(true)
+  it('waits for a real height before containing a completed reply, including after a restart', async () => {
+    let resize: ((height: number) => void) | undefined
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element): void {
+          if (target !== row()) return
+          resize = (height) =>
+            this.callback(
+              [{ target, contentRect: { height } } as ResizeObserverEntry],
+              this as unknown as ResizeObserver
+            )
+        }
+        disconnect(): void {
+          resize = undefined
+        }
+      }
+    )
+    for (const height of [44, 113.5]) {
+      await renderItem(createMessage({ status: 'streaming' }))
+      expect(containmentDisabled()).toBe(true)
+      await renderItem(createMessage())
+      await act(async () => resize?.(0))
+      expect(containmentDisabled()).toBe(true)
+      await act(async () => resize?.(height))
+      expect(containmentDisabled()).toBe(false)
+      expect(row().style.containIntrinsicBlockSize).toBe(`auto ${height}px`)
+    }
+    await act(async () => resize?.(240))
+    expect(row().style.containIntrinsicBlockSize).toBe('auto 240px')
   })
 
   it('keeps a newly revealed completed reply out of intrinsic-size containment', async () => {

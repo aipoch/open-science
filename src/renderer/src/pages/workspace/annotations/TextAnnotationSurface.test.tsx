@@ -475,12 +475,18 @@ describe('TextAnnotationSurface highlight restoration', () => {
     const marker = (): HTMLElement | null =>
       container.querySelector('[data-text-annotation-edit]')?.parentElement ?? null
     expect(marker()?.style.left).toBe('90px')
-    rangeRight = 130
-    await act(async () => window.dispatchEvent(new Event('resize')))
-    expect(marker()?.style.left).toBe('130px')
-
     const surface = container.querySelector<HTMLElement>('[data-annotation-surface]')!
     const measure = vi.spyOn(surface, 'getBoundingClientRect')
+    const checkVisibility = vi.fn().mockReturnValue(false)
+    Object.defineProperty(surface, 'checkVisibility', { value: checkVisibility })
+    rangeRight = 130
+    await act(async () => window.dispatchEvent(new Event('resize')))
+    expect(measure).not.toHaveBeenCalled()
+
+    checkVisibility.mockReturnValue(true)
+    await act(async () => window.dispatchEvent(new Event('resize')))
+    expect(marker()?.style.left).toBe('130px')
+    measure.mockClear()
     await renderSurface([])
     expect(marker()).toBeNull()
     expect(measure).not.toHaveBeenCalled()

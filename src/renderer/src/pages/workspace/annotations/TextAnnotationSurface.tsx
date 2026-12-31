@@ -194,8 +194,10 @@ const TextAnnotationSurface = ({
     // Streaming replaces the text tree every frame. Marker geometry is stale
     // until the stream settles, so avoid layout reads while it is animating.
     if (isAnimatingRef.current) return
-    const surfaceRect = surfaceRef.current?.getBoundingClientRect()
-    if (!surfaceRect) return
+    const surface = surfaceRef.current
+    // A resize can reach a skipped row. Let the surface observer measure it on re-entry.
+    if (!surface || surface.checkVisibility?.({ contentVisibilityAuto: true }) === false) return
+    const surfaceRect = surface.getBoundingClientRect()
     setAnnotationControls(
       matchingAnnotations.flatMap((annotation) => {
         const range = draftHighlightRanges.get(annotation.id)
