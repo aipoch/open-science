@@ -28,7 +28,9 @@ vi.mock('./mermaid-runtime', () => {
   streamdownHarness.mermaidImports += 1
   return { mermaid: { name: 'mermaid' } }
 })
-vi.mock('streamdown', () => ({
+vi.mock('streamdown', async (importOriginal) => ({
+  parseMarkdownIntoBlocks: (await importOriginal<typeof import('streamdown')>())
+    .parseMarkdownIntoBlocks,
   Streamdown: ({
     children,
     animated,
@@ -419,158 +421,18 @@ describe('AgentMarkdown renderer recovery', () => {
     expect(streamdownHarness.blockComponent).toBe(AsyncStreamingBlock)
   })
 
-  it('reveals a buffered segment across frames without any caret at the visible tail', async () => {
+  it('reveals one whole paragraph without a caret, then applies a corrected tail', async () => {
     vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
     streamdownHarness.shouldThrow = false
-    const content = 'flow'.repeat(13)
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={content} isAnimating />)
-    })
+    const prefix = 'First paragraph.\n\n'
+    await act(async () => root.render(<AgentMarkdown content={prefix + 'draft'} isAnimating />))
     expect(streamdownHarness.caret).toBeUndefined()
     expect(streamdownHarness.animated).toBe(false)
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('')
-
-    await act(async () => vi.advanceTimersByTimeAsync(512))
-    const firstFrame = container.querySelector('[data-testid="rich-markdown"]')?.textContent ?? ''
-    expect(firstFrame).toBe('f')
-
-    for (let expectedLength = 2; expectedLength <= 12; expectedLength += 1) {
-      await act(async () => vi.advanceTimersByTimeAsync(16))
-      expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent?.length).toBe(
-        expectedLength
-      )
-    }
-
-    await act(async () => vi.advanceTimersByTimeAsync(900))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe(content)
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={content} />)
-    })
-    expect(streamdownHarness.caret).toBeUndefined()
-  })
-
-  it('drains a large backlog with catch-up frames instead of trailing seconds behind', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
-    streamdownHarness.shouldThrow = false
-    const content = 'y'.repeat(3000)
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={content} isAnimating />)
-    })
-    // Prebuffer, then the backlog (3000 > 600) drains at remaining/30 per frame.
-    await act(async () => vi.advanceTimersByTimeAsync(512))
-    await act(async () => vi.advanceTimersByTimeAsync(1000))
-    // Without catch-up, ~94 frames at <=3 graphemes would reveal under 300 graphemes.
-    expect(
-      container.querySelector('[data-testid="rich-markdown"]')?.textContent?.length ?? 0
-    ).toBeGreaterThan(2000)
-  })
-
-  it('keeps revealing while faster stream updates extend the target between frames', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
-    streamdownHarness.shouldThrow = false
-
-    await act(async () => {
-      root.render(<AgentMarkdown content="x" isAnimating />)
-    })
-
-    for (let length = 2; length <= 70; length += 1) {
-      await act(async () => vi.advanceTimersByTimeAsync(8))
-      await act(async () => {
-        root.render(<AgentMarkdown content={'x'.repeat(length)} isAnimating />)
-      })
-    }
-
-    const visible = container.querySelector('[data-testid="rich-markdown"]')?.textContent ?? ''
-    expect(visible.length).toBeGreaterThan(0)
-    expect(visible.length).toBeLessThan(70)
-    expect(streamdownHarness.caret).toBeUndefined()
-  })
-
-  it('prebuffers a small segment instead of exposing source jitter directly', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
-    streamdownHarness.shouldThrow = false
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={'x'.repeat(12)} isAnimating />)
-    })
-    await act(async () => vi.advanceTimersByTimeAsync(480))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('')
-    expect(streamdownHarness.caret).toBeUndefined()
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={'x'.repeat(40)} isAnimating />)
-    })
-    await act(async () => vi.advanceTimersByTimeAsync(32))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('x')
-  })
-
-  it('starts a slow stream after the bounded prebuffer delay', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
-    streamdownHarness.shouldThrow = false
-
-    await act(async () => {
-      root.render(<AgentMarkdown content={'x'.repeat(12)} isAnimating />)
-    })
-    await act(async () => vi.advanceTimersByTimeAsync(496))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('')
-
-    await act(async () => vi.advanceTimersByTimeAsync(16))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('x')
-  })
-
-  it('flushes a non-append correction that preserves the visible prefix', async () => {
-    vi.useFakeTimers()
-    vi.stubGlobal(
-      'requestAnimationFrame',
-      (callback: FrameRequestCallback) =>
-        setTimeout(() => callback(performance.now()), 16) as unknown as number
-    )
-    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
-    streamdownHarness.shouldThrow = false
-
-    await act(async () => {
-      root.render(<AgentMarkdown content="abcdef" isAnimating />)
-    })
-    await act(async () => vi.advanceTimersByTimeAsync(544))
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('abc')
-
-    await act(async () => {
-      root.render(<AgentMarkdown content="abcXYZ" isAnimating />)
-    })
-
-    expect(container.querySelector('[data-testid="rich-markdown"]')?.textContent).toBe('abcXYZ')
+    const markdown = container.querySelector('[data-testid="rich-markdown"]')
+    expect(markdown?.textContent).toBe('')
+    await act(async () => vi.advanceTimersByTimeAsync(200))
+    expect(markdown?.textContent).toBe(prefix)
+    await act(async () => root.render(<AgentMarkdown content={prefix + 'corrected'} isAnimating />))
+    expect(markdown?.textContent).toBe(prefix + 'corrected')
   })
 })

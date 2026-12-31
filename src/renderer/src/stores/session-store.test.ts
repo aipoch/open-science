@@ -1145,6 +1145,43 @@ describe('session store', () => {
     expect(after.sessions[0].messages).toBe(cleared.sessions[0].messages)
   })
 
+  it('keeps every delta when Main commits a chunk before its live event arrives', () => {
+    const sessionId = 'transport-session-1'
+    const store = useSessionStore.getState()
+    store.appendUserMessage({ sessionId, content: 'Stream a response' })
+    const chunks = ['A', 'B', 'C', 'D'].map((content) => ({
+      sessionId,
+      streamId: 'assistant-message-1',
+      eventId: content,
+      content
+    }))
+    store.appendAgentMessageChunks(chunks.slice(0, 2))
+    const {
+      sessions: [source],
+      streamingMessages
+    } = useSessionStore.getState()
+    const id = source.messages.at(-1)!.id
+    const ahead = toPersistedSession(source, {
+      [id]: { ...streamingMessages[id], content: 'ABC', eventIds: ['A', 'B', 'C'] }
+    })
+    store.applyDurableSessionProjection({
+      source,
+      session: { ...ahead, revision: (source.revision ?? 0) + 1 },
+      mode: 'runtime-transcript-authority'
+    })
+    store.appendAgentMessageChunks(chunks.slice(2))
+    // A later receipt that still stops at C must leave the local D intact.
+    store.applyDurableSessionProjection({
+      source: useSessionStore.getState().sessions[0],
+      session: { ...ahead, revision: (source.revision ?? 0) + 2 },
+      mode: 'runtime-transcript-authority'
+    })
+    expect(useSessionStore.getState().streamingMessages[id]).toMatchObject({
+      content: 'ABCD',
+      eventIds: ['A', 'B', 'C', 'D']
+    })
+  })
+
   it('materializes the streaming slice into the same terminal Message state as direct commits', () => {
     useSessionStore.getState().appendUserMessage({
       sessionId: 'transport-session-1',

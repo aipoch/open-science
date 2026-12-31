@@ -128,17 +128,11 @@ const SideChatAssistantMessage = ({
   const presentation = useSmoothStreamingContent(entry.text, sourceOpen, animateOnMount)
 
   useLayoutEffect(() => {
-    onPresentationChange(entry.id, presentation.isPresenting)
+    onPresentationChange(entry.id, presentation.isAnimating)
     return () => onPresentationChange(entry.id, false)
-  }, [entry.id, onPresentationChange, presentation.isPresenting])
+  }, [entry.id, onPresentationChange, presentation.isAnimating])
 
-  return (
-    <PresentedAgentMarkdown
-      content={presentation.content}
-      isAnimating={presentation.isPresenting}
-      sessionLinks
-    />
-  )
+  return <PresentedAgentMarkdown {...presentation} sessionLinks />
 }
 
 const SideChatUserMessage = ({ text }: { text: string }): React.JSX.Element => {

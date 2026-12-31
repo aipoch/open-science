@@ -50,7 +50,12 @@
     "src/renderer/src/components/streamdown/use-smooth-streaming-content.ts",
     "src/renderer/src/components/streamdown/table-data-runtime.ts",
     "src/renderer/src/components/streamdown/install-streamdown.lazy-table.test.ts",
-    "src/renderer/src/components/diff-viewer.tsx"
+    "src/renderer/src/components/diff-viewer.tsx",
+    "src/renderer/src/components/streamdown/AnimatedPresentationContainer.tsx",
+    "src/renderer/src/components/streamdown/message-presentation-blocks.test.ts",
+    "src/renderer/src/components/streamdown/message-presentation-blocks.ts",
+    "src/renderer/src/components/streamdown/use-animated-presentation-height.test.tsx",
+    "src/renderer/src/components/streamdown/use-animated-presentation-height.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/components/streamdown/AgentMarkdown.tsx",
@@ -138,7 +143,9 @@
       "src/renderer/src/components/streamdown/normalize-agent-markdown.test.ts",
       "src/renderer/src/components/streamdown/normalize-mermaid.parse.test.ts",
       "src/renderer/src/components/streamdown/use-smooth-streaming-content.test.tsx",
-      "src/renderer/src/components/streamdown/install-streamdown.lazy-table.test.ts"
+      "src/renderer/src/components/streamdown/install-streamdown.lazy-table.test.ts",
+      "src/renderer/src/components/streamdown/message-presentation-blocks.test.ts",
+      "src/renderer/src/components/streamdown/use-animated-presentation-height.test.tsx"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [

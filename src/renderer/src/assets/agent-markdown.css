@@ -1079,3 +1079,50 @@
     animation: none;
   }
 }
+
+@layer components {
+  .agent-markdown-presentation-shell[data-active='true'] {
+    overflow: hidden;
+    overflow-anchor: none;
+  }
+
+  .agent-markdown-presentation-mask {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 2;
+    /* Keep the gradient stable between adjacent reveals, then fade its opacity. */
+    height: 2rem;
+    max-height: max(0px, 100% - var(--reveal-start));
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      color-mix(in oklab, var(--bg-10) 0%, transparent),
+      color-mix(in oklab, var(--bg-10) 82%, transparent) 58%,
+      var(--bg-10)
+    );
+  }
+
+  @keyframes reveal-mask-fade {
+    to {
+      opacity: 0;
+    }
+  }
+
+  .agent-markdown-presentation-mask[data-fade='open'] {
+    animation: reveal-mask-fade 100ms linear 240ms forwards;
+  }
+
+  .agent-markdown-presentation-mask[data-fade='closed'] {
+    animation: reveal-mask-fade 50ms linear forwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .agent-markdown-presentation-mask {
+      display: none;
+    }
+
+    .agent-markdown-presentation-shell {
+      transition: none !important;
+    }
+  }
+}

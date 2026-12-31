@@ -1,3 +1,4 @@
+import type { RevealControl } from '@/components/streamdown/use-smooth-streaming-content'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 import { PresentedAgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import { SessionMessageLink } from '@/components/streamdown/SessionMessageLink'
@@ -40,6 +41,7 @@ import {
 type SessionMessageMarkdownProps = {
   content: string
   isAnimating?: boolean
+  reveal?: RevealControl
   artifacts: MessageArtifact[]
   workspaceCwd?: string
   notebookReference?: NotebookSessionReference
@@ -273,6 +275,7 @@ const SessionMessageMarkdown = memo(
   ({
     content,
     isAnimating = false,
+    reveal,
     artifacts,
     workspaceCwd,
     notebookReference,
@@ -409,6 +412,7 @@ const SessionMessageMarkdown = memo(
         <PresentedAgentMarkdown
           content={normalizedContent}
           isAnimating={isAnimating}
+          reveal={reveal}
           sessionLinks
           components={components}
         />

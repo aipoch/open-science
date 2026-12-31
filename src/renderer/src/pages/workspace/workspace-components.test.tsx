@@ -405,7 +405,6 @@ describe('conversation message scroller integration', () => {
     expect(workspaceMessageItemSource).toContain('disableScrollAnchor?: boolean')
     expect(workspaceMessageItemSource).toContain('messageId={message.id}')
     expect(workspaceMessageItemSource).toContain('<SessionMessageMarkdown')
-    expect(workspaceMessageItemSource).toContain('content={assistantPresentation.content}')
     expect(workspaceMessageItemSource).toContain('useSmoothStreamingContent(')
     expect(workspaceMessageItemSource).toContain('artifacts={artifacts}')
     expect(workspaceMessageItemSource).toContain('onPreviewArtifact={onPreviewArtifact}')
@@ -466,9 +465,7 @@ describe('conversation message scroller integration', () => {
     expect(workspaceMessageScrollerSource).toContain('bg-bg-10')
     expect(workspaceMessageScrollerSource).toContain('pb-[56px]')
     expect(workspaceMessageScrollerSource).toContain('bg-gradient-to-b from-bg-10 to-bg-10/0')
-    expect(workspaceAgentLoadingRowSource).toContain(
-      "cn(assistantMessageSurfaceClassName, 'px-0 py-2')"
-    )
+    expect(workspaceAgentLoadingRowSource).toContain('px-0 py-2')
     expect(workspaceAgentLoadingRowSource).not.toContain('rounded-2xl bg-bg-200')
   })
 
@@ -587,9 +584,7 @@ describe('conversation message scroller integration', () => {
     expect(workspaceMessageScrollerSource).toContain(
       "import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'"
     )
-    expect(workspaceMessageScrollerSource).toContain(
-      "import { WorkspaceAgentLoadingRow } from './WorkspaceAgentLoadingRow'"
-    )
+    expect(workspaceMessageScrollerSource).toContain("from './WorkspaceAgentLoadingRow'")
     expect(workspaceActivityGroupSource).toContain('const WorkspaceActivityGroup')
     const transcriptSurfaceSource = readFileSync(
       resolve(__dirname, 'WorkspaceTranscriptSurface.tsx'),
@@ -612,7 +607,6 @@ describe('conversation message scroller integration', () => {
     )
     expect(workspaceMessageItemSource).toContain('const WorkspaceMessageItem')
     expect(workspaceMessageItemSource).toContain('<SessionMessageMarkdown')
-    expect(workspaceMessageItemSource).toContain('content={assistantPresentation.content}')
     expect(workspaceAgentLoadingRowSource).toContain('const WorkspaceAgentLoadingRow')
     expect(workspaceAgentLoadingRowSource).toContain('thinking')
   })

@@ -865,7 +865,9 @@ describe('release-gate Subagent surfaces', () => {
       })
     })
 
-    expect(screen.getByRole('button', { name: 'Token usage for this response' })).toBeTruthy()
+    expect(
+      await screen.findByRole('button', { name: 'Token usage for this response' })
+    ).toBeTruthy()
     expect(screen.queryByText('Thinking')).toBeNull()
     expect(presentation.result.current.messages.at(-1)?.content).toBe(
       'Live child evidence and updated findings'

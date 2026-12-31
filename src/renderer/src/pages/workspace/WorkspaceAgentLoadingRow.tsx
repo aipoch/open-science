@@ -132,15 +132,21 @@ const WorkspaceAgentLoadingRow = ({
   sessionId,
   phase,
   agentStatus,
-  visiblePermissionPending
-}: WorkspaceAgentLoadingRowProps): React.JSX.Element => (
+  visiblePermissionPending,
+  compact = false
+}: WorkspaceAgentLoadingRowProps & { compact?: boolean }): React.JSX.Element => (
   <MessageScrollerItem
-    key={`${sessionId}-agent-loading`}
+    disableContainment={compact}
     messageId={`${sessionId}-agent-loading`}
     className="min-w-0"
   >
-    <div className="px-4 pb-1 pt-5 md:px-6">
-      <div className={cn(assistantMessageSurfaceClassName, 'px-0 py-2')}>
+    <div className={cn('px-4 pb-1 md:px-6', compact ? 'flow-root' : 'pt-5')}>
+      <div
+        className={cn(
+          assistantMessageSurfaceClassName,
+          compact ? 'mx-auto mt-3 min-h-6' : 'px-0 py-2'
+        )}
+      >
         <AgentLoadingIndicator
           sessionId={sessionId}
           phase={phase}

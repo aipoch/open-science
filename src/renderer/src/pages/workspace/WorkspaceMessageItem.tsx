@@ -225,9 +225,6 @@ type WorkspaceMessageItemProps = {
   onPresentationChange?: (messageId: string, presenting: boolean) => void
   presentationSourceOpen?: boolean
   presentationAnimateOnMount?: boolean
-  // A trailing buffered reply can reserve the loading-row geometry it replaces. When another
-  // live row remains below it, the message keeps only its natural text-line height.
-  reserveLoadingRowHeight?: boolean
   // Whole-window find owns scroll positioning while it is open.
   skipScrollAnchorOnMount?: boolean
   disableScrollAnchor?: boolean
@@ -1529,7 +1526,6 @@ const WorkspaceMessageItemImpl = ({
   onPresentationChange,
   presentationSourceOpen,
   presentationAnimateOnMount,
-  reserveLoadingRowHeight = true,
   skipScrollAnchorOnMount = false,
   disableScrollAnchor: suppressScrollAnchor = false,
   reviewerCorrectionState = 'failed'
@@ -1564,7 +1560,7 @@ const WorkspaceMessageItemImpl = ({
     assistantSourceOpen,
     shouldAnimateAssistant && assistantSourceOpen && (presentationAnimateOnMount ?? true)
   )
-  const isAssistantPresenting = presentsAssistantMessage && assistantPresentation.isPresenting
+  const isAssistantPresenting = presentsAssistantMessage && assistantPresentation.isAnimating
 
   // Keep later transcript items behind this message's visual buffer. Layout timing prevents a tool
   // boundary from painting once before the parent learns that this row is still presenting.
@@ -2165,14 +2161,7 @@ const WorkspaceMessageItemImpl = ({
               </div>
             )
           ) : (
-            <WorkspaceAssistantMessageSurface
-              className={cn(
-                'select-text overflow-visible',
-                // Reserve the tallest loading-row geometry only when this reply replaces that row.
-                // If Thinking or a live tool remains below, the buffered message stays at line height.
-                isAssistantPresenting && (reserveLoadingRowHeight ? 'min-h-14' : 'min-h-5')
-              )}
-            >
+            <WorkspaceAssistantMessageSurface className="select-text overflow-visible">
               {liveMessageContent ? (
                 annotationPort || bookmarks.scoped ? (
                   <TextAnnotationSurface
@@ -2189,8 +2178,7 @@ const WorkspaceMessageItemImpl = ({
                     isAnimating={isAssistantPresenting}
                   >
                     <SessionMessageMarkdown
-                      content={assistantPresentation.content}
-                      isAnimating={isAssistantPresenting}
+                      {...assistantPresentation}
                       artifacts={fileReferences}
                       workspaceCwd={workspaceCwd}
                       notebookReference={notebookReference}
@@ -2200,8 +2188,7 @@ const WorkspaceMessageItemImpl = ({
                   </TextAnnotationSurface>
                 ) : (
                   <SessionMessageMarkdown
-                    content={assistantPresentation.content}
-                    isAnimating={isAssistantPresenting}
+                    {...assistantPresentation}
                     artifacts={fileReferences}
                     workspaceCwd={workspaceCwd}
                     notebookReference={notebookReference}
@@ -2365,7 +2352,6 @@ const areWorkspaceMessageItemPropsEqual = (
   previous.onPresentationChange === next.onPresentationChange &&
   (previous.presentationSourceOpen ?? true) === (next.presentationSourceOpen ?? true) &&
   previous.presentationAnimateOnMount === next.presentationAnimateOnMount &&
-  (previous.reserveLoadingRowHeight ?? true) === (next.reserveLoadingRowHeight ?? true) &&
   (previous.disableScrollAnchor ?? false) === (next.disableScrollAnchor ?? false)
 
 const WorkspaceMessageItem = memo(WorkspaceMessageItemImpl, areWorkspaceMessageItemPropsEqual)

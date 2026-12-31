@@ -36,11 +36,11 @@ vi.mock('@/components/streamdown/AgentMarkdown', () => ({
 }))
 
 // Drive presentation from sourceOpen so completing a streamed row is not masked by the
-// real jitter buffer still reporting isPresenting in jsdom.
+// real jitter buffer still reporting isAnimating in jsdom.
 vi.mock('@/components/streamdown/use-smooth-streaming-content', () => ({
   useSmoothStreamingContent: (content: string, sourceOpen: boolean) => ({
     content,
-    isPresenting: sourceOpen
+    isAnimating: sourceOpen
   })
 }))
 

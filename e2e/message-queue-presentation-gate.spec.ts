@@ -17,7 +17,7 @@ const FOLLOW_UP = 'Follow-up after the reveal.'
 // The fake agent replies with this fixed text for any prompt without a journey route.
 const AGENT_REPLY = 'Deterministic reply: Summarize the deterministic fixture.'
 
-test('flushes a large completed reply before releasing the queued message', async ({
+test('follows the expanding edge of a large reply before releasing the queued message', async ({
   app
 }, testInfo) => {
   await app.completeOnboarding()
@@ -42,6 +42,26 @@ test('flushes a large completed reply before releasing the queued message', asyn
   await expect(sendButton).toBeEnabled()
   const idleSendBounds = await sendButton.boundingBox()
   const idleMenuBounds = await page.getByTestId('branch-send-menu-trigger').boundingBox()
+  // Subscribe before sending to catch even a short expansion.
+  const sawMask = conversation.evaluate(
+    (region) =>
+      new Promise<boolean>((resolve) => {
+        const observe = (event: Event): void => {
+          if (
+            !(event instanceof TransitionEvent) ||
+            event.propertyName !== 'height' ||
+            !(event.target instanceof HTMLElement) ||
+            !event.target.matches('[data-agent-markdown-presentation]')
+          )
+            return
+          const mask = event.target.querySelector('[data-agent-markdown-presentation-mask]')
+          region.removeEventListener('transitionstart', observe)
+          resolve(!!mask && mask.getBoundingClientRect().height > 0)
+        }
+        region.addEventListener('transitionstart', observe)
+        setTimeout(() => resolve(false), 10000)
+      })
+  )
   await sendButton.click()
 
   // Queue a follow-up while the gated turn is still streaming.
@@ -79,11 +99,39 @@ test('flushes a large completed reply before releasing the queued message', asyn
   const queueTrigger = page.getByTestId('composer-queue-trigger')
   await expect(queueTrigger).toBeVisible()
   await expect(conversation.getByText(FOLLOW_UP)).toHaveCount(0)
+  const presentationShell = conversation.locator(
+    '[data-agent-markdown-presentation=""][data-active="true"]'
+  )
+  await expect(presentationShell).toHaveCount(1)
+  await expect(presentationShell).toContainText('Queue gate lead-in chunk 3.')
+  expect(await sawMask).toBe(true)
+  // The source remains open until we write the release file.
+  await expect(presentationShell.locator('[data-agent-markdown-presentation-mask]')).toBeHidden()
+  await expect(presentationShell).toBeVisible()
+  await expect(stop).toBeVisible()
+  // Thinking and the completed turn's actions occupy the same line below the text.
+  const footerGap = await conversation.evaluate((region) => {
+    const previous = region.querySelector(
+      '[data-agent-markdown-presentation][data-active="false"]'
+    )!
+    const footer = region.querySelector('[data-slot="assistant-message-footer"]')!
+    return footer.getBoundingClientRect().top - previous.getBoundingClientRect().bottom
+  })
+  const thinkingGap = (): Promise<number | null | undefined> =>
+    presentationShell.evaluate((shell) => {
+      const indicator = shell
+        .closest('[data-slot="message-scroller-viewport"]')!
+        .querySelector('[data-testid="open-science-thinking-indicator"]')
+        ?.closest('[role="status"]')
+      return (
+        indicator && indicator.getBoundingClientRect().top - shell.getBoundingClientRect().bottom
+      )
+    })
+  expect(await thinkingGap()).toBeCloseTo(footerGap, 0)
   await page.screenshot({ path: testInfo.outputPath('queued-during-reveal.png') })
 
-  // A completed source now flushes a backlog over 600 graphemes. Observe the actual DOM at
-  // queue release: even without a long catch-up animation, the previous reply must be complete
-  // before the follow-up appears. Polling only the eventual text could miss a premature release.
+  // The final burst arrives in a single event. Check the DOM at queue release
+  // as well as during the reveal so a premature dispatch cannot pass.
   await conversation.evaluate((element, followUp) => {
     const state = { previousReplyComplete: false, observed: false }
     Object.assign(window, { __queueReleaseEvidence: state })
@@ -97,6 +145,27 @@ test('flushes a large completed reply before releasing the queued message', asyn
     observer.observe(element, { childList: true, characterData: true, subtree: true })
   }, FOLLOW_UP)
   await writeFile(releaseFile, '')
+
+  // While the burst is taller than the viewport, its unrevealed tail must
+  // stay clipped and the visible edge must not outrun the scroll position.
+  await expect
+    .poll(
+      () =>
+        presentationShell.evaluate((shell) => {
+          const viewport = shell.closest('[data-slot="message-scroller-viewport"]')!
+          const visible = shell.getBoundingClientRect().height
+          return (
+            visible > viewport.clientHeight &&
+            shell.firstElementChild!.getBoundingClientRect().height > visible + 100 &&
+            viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 20
+          )
+        }),
+      { timeout: 15000 }
+    )
+    .toBe(true)
+  await expect(conversation.getByText(FOLLOW_UP)).toHaveCount(0)
+  expect(await thinkingGap()).toBeCloseTo(footerGap, 0)
+  await page.screenshot({ path: testInfo.outputPath('burst-during-reveal.png') })
 
   await expect(conversation.getByText(FOLLOW_UP)).toBeVisible({ timeout: 30000 })
   expect(

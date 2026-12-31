@@ -1058,7 +1058,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
 
     await act(async () => vi.advanceTimersByTimeAsync(512))
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
-      'F'
+      ''
     )
 
     const tool = createActivity({
@@ -1075,16 +1075,12 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
         activities: [tool]
       })
     )
-    // Tool rows render in real time so their running state stays visible; only later
-    // text messages wait behind the pacing reply.
-    expect(
+    const toolRow = (): Element | null =>
       container.querySelector('[data-message-id="activity-group-tool-after-stream"]')
-    ).not.toBeNull()
-    expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
-      'F'
-    )
-
-    await act(async () => vi.advanceTimersByTimeAsync(96))
+    expect(toolRow()).not.toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(160))
+    await act(async () => vi.advanceTimersByTimeAsync(32))
+    expect(toolRow()).not.toBeNull()
     expect(container.textContent).toContain('Flow')
   })
 
@@ -1145,9 +1141,9 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     )
     expect(container.textContent).not.toContain('Completed')
     expect(container.textContent).not.toContain('Done')
-
-    await act(async () => vi.advanceTimersByTimeAsync(96))
+    await act(async () => vi.advanceTimersByTimeAsync(160))
     expect(container.textContent).toContain('Done')
+    await act(async () => vi.advanceTimersByTimeAsync(32))
     expect(container.textContent).toContain('Completed')
   })
 
@@ -1388,7 +1384,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     await render(sessionA)
     await act(async () => vi.advanceTimersByTimeAsync(512))
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
-      'R'
+      ''
     )
 
     await render(
@@ -1408,9 +1404,9 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
       reply.content
     )
-    await act(async () => vi.advanceTimersByTimeAsync(512))
+    await act(async () => vi.advanceTimersByTimeAsync(900))
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
-      `${reply.content} `
+      continuedReply.content
     )
   })
 
@@ -1530,20 +1526,20 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
         activities: [tool]
       })
     )
-    // The tool row renders in real time; the later assistant fragment is the only row
-    // still held behind the pacing one.
-    expect(
+    const toolRow = (): Element | null =>
       container.querySelector('[data-message-id="activity-group-tool-between-fragments"]')
-    ).not.toBeNull()
+    expect(toolRow()).not.toBeNull()
     expect(container.querySelectorAll('[data-testid="presented-agent-markdown"]')).toHaveLength(1)
     await act(async () => vi.advanceTimersByTimeAsync(160))
+    await act(async () => vi.advanceTimersByTimeAsync(32))
+    expect(toolRow()).not.toBeNull()
 
     const assistantSurfaces = container.querySelectorAll('[data-testid="presented-agent-markdown"]')
     expect(assistantSurfaces).toHaveLength(2)
     expect(assistantSurfaces[0]?.textContent).toBe(beforeTool.content)
     expect(assistantSurfaces[1]?.textContent).toBe('')
-    await act(async () => vi.advanceTimersByTimeAsync(512))
-    expect(assistantSurfaces[1]?.textContent).toBe('A')
+    await act(async () => vi.advanceTimersByTimeAsync(900))
+    expect(assistantSurfaces[1]?.textContent).toBe(afterTool.content)
   })
 
   it('does not replay a buffered assistant message after switching active branches', async () => {
@@ -1611,7 +1607,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     await render(sessionFromGraph(streamingGraphA))
     await act(async () => vi.advanceTimersByTimeAsync(512))
     expect(container.querySelector('[data-testid="presented-agent-markdown"]')?.textContent).toBe(
-      'R'
+      ''
     )
 
     expect(speech.mock.lastCall?.[0]).toBe(
