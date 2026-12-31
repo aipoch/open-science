@@ -193,7 +193,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Reviewed: annotation and literature tool contracts retain their strict inputs, mounted
         // server checks and single-use authorization after the latest handler changes.
         'literature/mcp-server.ts':
-          '74a612c6725760176ac34a1adbe2925470475e58a1007da83d787e26b9a9de79',
+          '108fb4cb0a9c78a9591a661a360044330a08f88d8e78d6864d64a7754e1e0393',
         // Reviewed: calls require a mounted route and current turn. Task edits are scoped to the
         // originating conversation, and unattended mutations are limited to the task's own trigger.
         'schedules/mcp.ts': '4c7322e66195808835ae282899a90c51777f79cf0ccf07ee7cdb6d2607b63f52',

@@ -43,11 +43,25 @@ const literatureError = (code: string, message: string): { code: string; message
 
 // A tool handler must settle with an MCP error result even when an unexpected application error
 // escapes. Throwing here leaves the Agent journal with a started invocation and surfaces the
-// internal "outcome is unknown" recovery message instead of a useful tool failure.
-const unexpectedLiteratureError = (operation: string): { code: string; message: string } => ({
-  code: 'LITERATURE_TOOL_FAILED',
-  message: `The ${operation} operation failed before it produced a result. Do not retry this call automatically; tell the user that the linked PDF could not be processed.`
-})
+// internal "outcome is unknown" recovery message instead of a useful tool failure. Keep a bounded,
+// path-redacted detail so callers retain actionable diagnostics such as invalid cursor guidance.
+const sanitizeUnexpectedLiteratureMessage = (message: string): string =>
+  message
+    .trim()
+    .replace(/(?:file|https?):\/\/[^\s)'"`]+/gi, '[redacted-url]')
+    .replace(/(?:[A-Za-z]:)?(?:\/|~\/)[^\s)'"`]+/g, '[redacted-path]')
+    .slice(0, 1_000)
+
+const unexpectedLiteratureError = (
+  operation: string,
+  detail?: string
+): { code: string; message: string } => {
+  const sanitizedDetail = detail ? sanitizeUnexpectedLiteratureMessage(detail) : ''
+  return {
+    code: 'LITERATURE_TOOL_FAILED',
+    message: `The ${operation} operation failed before it produced a result. Do not retry this call automatically; tell the user that the linked PDF could not be processed.${sanitizedDetail ? ` Details: ${sanitizedDetail}` : ''}`
+  }
+}
 
 const createPresentationBlock = (result: unknown): Record<string, unknown> | undefined => {
   const presentation = literatureReadPresentation(result)
@@ -134,7 +148,7 @@ const createLiteratureMcpServer = (handler: LiteratureMcpHandler): ModelContextP
           const result = {
             error: known
               ? literatureError(known[1], known[2])
-              : unexpectedLiteratureError('PDF reading')
+              : unexpectedLiteratureError('PDF reading', message)
           }
           return {
             isError: true,
@@ -171,7 +185,7 @@ const createLiteratureMcpServer = (handler: LiteratureMcpHandler): ModelContextP
           const result = {
             error: known
               ? literatureError(known[1], known[2])
-              : unexpectedLiteratureError('PDF element discovery')
+              : unexpectedLiteratureError('PDF element discovery', message)
           }
           return {
             isError: true,
