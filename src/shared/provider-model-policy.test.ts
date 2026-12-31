@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { resolveOfficialModelCatalog } from './provider-model-catalog'
 import {
   defaultVendorModel,
   getOfficialVendorModelIds,
@@ -94,4 +95,88 @@ it('preserves region discovery policy 2', () => {
   expect(getOfficialVendorModelIds('minimax', 'global', ['discovered-model'])).toEqual([
     'discovered-model'
   ])
+})
+
+it('keeps MiniMax discovery-only presets separate from suggestions and matches exact vendor and model ids', () => {
+  expect(getOfficialVendorModelIds('minimax')).toEqual([
+    'MiniMax-M4',
+    'MiniMax-M3.1-Flash',
+    'MiniMax-M3',
+    'MiniMax-M3.1-Flash-Preview',
+    'deepseek-flash',
+    'MiniMax-M2.7',
+    'MiniMax-M2.5'
+  ])
+  const fetchedModels = [
+    'MiniMax-M4-Highspeed',
+    'MiniMax-Internal-Model',
+    'MiniMax-M3.1-Flash-Preview',
+    'Deepseek-Flash'
+  ]
+  const models = resolveOfficialModelCatalog({ vendorId: 'minimax', fetchedModels })
+  expect(models.map((model) => model.id)).toEqual(fetchedModels)
+  for (const model of models.slice(0, 3)) {
+    expect(model).toMatchObject({
+      contextWindow: 1_000_000,
+      supportsImageInput: true,
+      maxOutputTokens: model.id === 'MiniMax-M3.1-Flash-Preview' ? 524_288 : 262_144,
+      reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+    })
+  }
+  expect(Object.keys(models[1].routes!)).toEqual(['messages', 'responses'])
+  expect(models[3]).toMatchObject({
+    contextWindow: 200_000,
+    supportsImageInput: false,
+    reasoningEffort: { supported: false }
+  })
+  expect(
+    resolveOfficialModelCatalog({ vendorId: 'kimi', fetchedModels: ['DeepSeek-Flash'] })[0]
+      .contextWindow
+  ).toBeUndefined()
+})
+
+it('does not let undefined snapshot fields erase MiniMax capabilities', () => {
+  const [model] = resolveOfficialModelCatalog({
+    vendorId: 'minimax',
+    modelCatalog: {
+      fetchedAt: 1,
+      models: [
+        {
+          id: 'MiniMax-M4',
+          contextWindow: undefined,
+          maxOutputTokens: undefined,
+          supportsImageInput: undefined,
+          reasoningEffort: undefined
+        }
+      ]
+    }
+  })
+  expect(model).toMatchObject({
+    contextWindow: 1_000_000,
+    maxOutputTokens: 262_144,
+    supportsImageInput: true,
+    reasoningEffort: { supported: true }
+  })
+})
+
+it('keeps the existing OpenAI effort profile for a legacy snapshot with no effort levels', () => {
+  const [model] = resolveOfficialModelCatalog({
+    vendorId: 'openai',
+    modelCatalog: { fetchedAt: 1, models: [{ id: 'gpt-6.2-sol', supportsReasoning: false }] }
+  })
+  expect(model.reasoningEffort).toEqual({
+    supported: true,
+    values: ['low', 'medium', 'high', 'xhigh', 'max']
+  })
+})
+
+it('keeps both MiniMax Flash ids distinct when their snapshot fields differ', () => {
+  const ids = ['deepseek-flash', 'DeepSeek-Flash']
+  const models = resolveOfficialModelCatalog({
+    vendorId: 'minimax',
+    modelCatalog: { fetchedAt: 1, models: [{ id: ids[0] }, { id: ids[1], contextWindow: 600_000 }] }
+  })
+  expect(models.map((model) => model.id)).toEqual(ids)
+  expect(models.map((model) => model.contextWindow)).toEqual([1_000_000, 600_000])
+  expect(models.map((model) => model.maxOutputTokens)).toEqual([393_216, 393_216])
 })

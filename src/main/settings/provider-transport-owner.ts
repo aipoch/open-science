@@ -1277,6 +1277,9 @@ class ProviderTransportOwner {
         ...this.healthObservation(candidate),
         baseUrl: team?.endpoint ?? targetBaseUrl,
         ...(!team ? this.providerHttpAccess(candidate.provider) : {}),
+        ...(candidate.provider.reasoningEfforts && {
+          reasoningEfforts: candidate.provider.reasoningEfforts
+        }),
         vendorId: candidate.provider.vendorId,
         key: candidate.provider.key,
         ...(candidate.provider.type === 'xai-subscription'

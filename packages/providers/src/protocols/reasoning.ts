@@ -7,12 +7,19 @@ import type {
 
 const isAlwaysThinkingMiniMaxModel = (
   vendorId: string | undefined,
-  model: string | undefined
+  model: string | undefined,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): boolean =>
   vendorId === 'minimax' &&
+  !supportedEfforts?.includes('none') &&
   (model === 'MiniMax-M4' ||
+    model === 'MiniMax-M4-Highspeed' ||
+    model === 'MiniMax-Internal-Model' ||
     model === 'MiniMax-M3.1-Flash' ||
     model === 'MiniMax-M3.1-Flash-Preview')
+
+const isMiniMaxFlash = (vendorId: string | undefined, model: string | undefined): boolean =>
+  vendorId === 'minimax' && (model === 'DeepSeek-Flash' || model === 'deepseek-flash')
 
 const canDisableClaudeThinking = (
   vendorId: string | undefined,
@@ -35,11 +42,14 @@ export function resolveCompactionReasoningEffort({
   lowestEffort?: ModelReasoningEffort
   catalogCapability?: ReasoningCapability
 }): ModelReasoningEffort | undefined {
+  // The native MiniMax Responses route receives the effective list after discovery.
+  if (vendorId === 'minimax' && (protocol === 'responses' || lowestEffort === 'none'))
+    return lowestEffort
   if (isAlwaysThinkingMiniMaxModel(vendorId, model)) return 'low'
   if (
     vendorId === 'deepseek' ||
     vendorId === 'xiaomimimo' ||
-    (vendorId === 'minimax' && protocol !== 'responses') ||
+    vendorId === 'minimax' ||
     (vendorId === 'openrouter' &&
       catalogCapability?.supported &&
       catalogCapability.values.includes('none')) ||
@@ -66,7 +76,8 @@ export const resolveChatReasoningTransport = (
   vendorId: string | undefined,
   model: string | undefined,
   effort: ModelReasoningEffort,
-  customTransport?: CustomReasoningEffortTransport
+  customTransport?: CustomReasoningEffortTransport,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): ChatReasoningTransport => {
   const transport = vendorId ?? customTransport
 
@@ -83,7 +94,7 @@ export const resolveChatReasoningTransport = (
   }
 
   if (transport === 'minimax') {
-    if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
+    if (isAlwaysThinkingMiniMaxModel(vendorId, model, supportedEfforts)) {
       // These models always think. Auxiliary callers requesting no thinking use the lowest tier;
       // sending `none` or disabled thinking would fail with HTTP 400.
       // https://platform.minimax.io/docs/api-reference/text-openai-api
@@ -92,6 +103,8 @@ export const resolveChatReasoningTransport = (
         thinking: { type: 'adaptive' }
       }
     }
+    if (isMiniMaxFlash(vendorId, model) && effort !== 'none')
+      return { reasoningEffort: effort, thinking: { type: 'adaptive' } }
     return { thinking: { type: effort === 'none' ? 'disabled' : 'adaptive' } }
   }
 
@@ -117,9 +130,10 @@ export const resolveMessagesReasoningTransport = (
   vendorId: string | undefined,
   model: string | undefined,
   effort: ModelReasoningEffort,
-  customTransport?: CustomReasoningEffortTransport
+  customTransport?: CustomReasoningEffortTransport,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): MessagesReasoningTransport => {
-  if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
+  if (isAlwaysThinkingMiniMaxModel(vendorId, model, supportedEfforts)) {
     return {
       thinking: { type: 'adaptive' },
       outputConfig: { effort: effort === 'none' ? 'low' : effort }
@@ -128,6 +142,8 @@ export const resolveMessagesReasoningTransport = (
   if (effort === 'none' || (effort === 'low' && canDisableClaudeThinking(vendorId, model))) {
     return { thinking: { type: 'disabled' } }
   }
+  if (isMiniMaxFlash(vendorId, model))
+    return { thinking: { type: 'adaptive' }, outputConfig: { effort } }
   return vendorId === 'minimax' || customTransport === 'minimax'
     ? { thinking: { type: 'adaptive' } }
     : { outputConfig: { effort } }
@@ -136,9 +152,13 @@ export const resolveMessagesReasoningTransport = (
 export const resolveResponsesReasoningTransport = (
   vendorId: string | undefined,
   model: string | undefined,
-  effort: ModelReasoningEffort
+  effort: ModelReasoningEffort,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): { reasoning: { effort: ModelReasoningEffort } } => ({
   reasoning: {
-    effort: effort === 'none' && isAlwaysThinkingMiniMaxModel(vendorId, model) ? 'low' : effort
+    effort:
+      effort === 'none' && isAlwaysThinkingMiniMaxModel(vendorId, model, supportedEfforts)
+        ? 'low'
+        : effort
   }
 })

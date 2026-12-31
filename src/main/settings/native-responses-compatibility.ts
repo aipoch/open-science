@@ -1,3 +1,4 @@
+import type { ModelReasoningEffort } from '@aipoch/providers'
 import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   prepareNativeResponsesRequest,
@@ -82,6 +83,7 @@ type NativeResponsesCompatibilityTarget = {
   resolveKey?: (forceRefresh?: boolean) => Promise<string>
   sanitizeRequest?: (body: JsonObject) => JsonObject
   vendorId?: string
+  reasoningEfforts?: readonly ModelReasoningEffort[]
   model?: string
   reviewerScope?: {
     namespacedTools: ResponsesNamespacedTool[]
@@ -682,7 +684,12 @@ export class NativeResponsesCompatibilityProxy {
   }
 
   setModelTarget(target: ResponsesModelTarget): void {
-    this.setTarget({ ...this.target, model: target.model })
+    this.setTarget({
+      ...this.target,
+      model: target.model,
+      ...(this.target.model !== target.model &&
+        this.target.reasoningEfforts && { reasoningEfforts: undefined })
+    })
   }
 
   async selectSkills(
@@ -936,7 +943,11 @@ export class NativeResponsesCompatibilityProxy {
         delete scopedBody.additional_tools
       }
       const routedBody = target.model ? { ...scopedBody, model: target.model } : scopedBody
-      const aliases = prepareNativeResponsesRequest(routedBody, target.vendorId)
+      const aliases = prepareNativeResponsesRequest(
+        routedBody,
+        target.vendorId,
+        target.reasoningEfforts
+      )
       const flattenedRequest = aliases.request
       const compatibilityRequest =
         Array.isArray(flattenedRequest.tools) &&

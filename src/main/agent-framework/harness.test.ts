@@ -1,8 +1,18 @@
-import { resolve } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import * as acp from '@agentclientprotocol/sdk'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { harnessFramework } from './harness'
 import * as runtimeMetadata from '../runtime-metadata'
-import { harnessConfigSchema, HARNESS_ACP_ARG } from '../harness-acp/config'
+import { createHarnessAcpAgent } from '../harness-acp/agent'
+import {
+  harnessConfigSchema,
+  HARNESS_ACP_ARG,
+  HARNESS_CONTEXT_BUDGET,
+  HARNESS_INSTRUCTIONS
+} from '../harness-acp/config'
+import { ProviderRuntimeProjectionOwner } from '../settings/provider-runtime-projection'
 import { isRuntimeHelper } from '../runtime-helper'
 import { isProviderUsableByFramework } from '../../shared/settings-runtime'
 import type { AgentSpawnInput } from './types'
@@ -151,6 +161,96 @@ describe('built-in Agent host boundary', () => {
     ).toBe(true)
   })
 })
+
+it.each([
+  ['china', 'DeepSeek-Flash', 1_000_000, undefined],
+  ['global', 'DeepSeek-Flash', 1_000_000, undefined],
+  ['china', 'MiniMax-M4', 1_000_000, 262_144],
+  ['global', 'unlisted-model', 200_000, undefined]
+] as const)(
+  'dispatches hi with the saved MiniMax %s catalog for %s and preserves the output policy',
+  async (region, model, expectedWindow, advertisedLimit) => {
+    const { provider } = new ProviderRuntimeProjectionOwner().resolveRuntimeTarget(
+      {
+        type: 'official',
+        vendorId: 'minimax',
+        id: 'saved',
+        name: 'MiniMax',
+        region,
+        model,
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            advertisedLimit ? { id: model, maxOutputTokens: advertisedLimit } : { id: model }
+          ]
+        }
+      },
+      { kind: 'configured' },
+      harnessFramework
+    )
+    const storageRoot = await mkdtemp(join(tmpdir(), 'minimax-harness-'))
+    onTestFinished(() => rm(storageRoot, { recursive: true, force: true }))
+    const config = harnessFramework.prepareModelConfig(
+      { ...provider, agentProviderId: `saved/${model}` },
+      {
+        storageRoot,
+        executablePath: join(storageRoot, 'main.cjs'),
+        responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' }
+      }
+    )
+    const events = [
+      { type: 'response.output_text.delta', delta: 'hello' },
+      {
+        type: 'response.completed',
+        response: { usage: { input_tokens: 35_000, output_tokens: 1 } }
+      }
+    ]
+    const transport = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' }
+      })
+    )
+    onTestFinished(() => {
+      transport.mockRestore()
+    })
+    const owner = createHarnessAcpAgent(config.args![1])
+    let usageWindow: number | undefined
+    const connection = acp
+      .client({ name: 'minimax-test' })
+      .onNotification(acp.methods.client.session.update, ({ params: { update } }) => {
+        if (update.sessionUpdate === 'usage_update') usageWindow = update.size
+      })
+      .connect(owner.app)
+    onTestFinished(async () => {
+      connection.close()
+      await owner.dispose()
+    })
+    const { agent } = connection
+    await agent.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: {}
+    })
+    await agent.request(acp.methods.agent.authenticate, config.authentication!)
+    const { sessionId } = await agent.request(acp.methods.agent.session.new, {
+      cwd: storageRoot,
+      mcpServers: [],
+      // Host instructions alone exceed the old 32K window, even with a two-character prompt.
+      _meta: { [HARNESS_INSTRUCTIONS]: 'x'.repeat(140_000) }
+    })
+    const result = await agent.request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [{ type: 'text', text: 'hi' }]
+    })
+    expect(result._meta).not.toHaveProperty(HARNESS_CONTEXT_BUDGET)
+    expect(result.stopReason).toBe('end_turn')
+    expect(usageWindow).toBe(expectedWindow)
+    expect(transport).toHaveBeenCalledOnce()
+    const body = JSON.parse(String(transport.mock.calls[0][1]?.body))
+    expect(body.model).toBe(model)
+    expect(body.input).toEqual([{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }])
+    expect(body).not.toHaveProperty('max_output_tokens')
+  }
+)
 
 it.each(['chat-completions', 'messages', 'responses'] as const)(
   'binds native %s to its loopback path',
@@ -311,25 +411,91 @@ it.each([
   }
 )
 
-it('uses the catalog output limit for an official Messages target projected as custom', () => {
-  const config = harnessFramework.prepareModelConfig(
-    {
-      type: 'custom',
-      vendorId: 'anthropic',
-      model: 'claude-opus-5-5',
-      agentProviderId: 'provider/model',
-      apiEndpoints: ['messages']
-    },
-    {
-      storageRoot: resolve('data'),
-      executablePath: resolve('main.cjs'),
-      responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' }
+it.each(['chat-completions', 'messages'] as const)(
+  'honors an explicit MiniMax none override for answers and compaction over %s',
+  (protocol) => {
+    const config = harnessFramework.prepareModelConfig(
+      {
+        type: 'custom',
+        vendorId: 'minimax',
+        model: 'MiniMax-M4',
+        apiEndpoints: [protocol],
+        agentProviderId: 'provider/m4'
+      },
+      {
+        storageRoot: resolve('data'),
+        executablePath: resolve('main.cjs'),
+        responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' },
+        reasoningEfforts: ['none', 'high'],
+        reasoningEffort: 'none'
+      }
+    )
+    const value = harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent'])
+    for (const params of [value.parameters, value.compactionParameters]) {
+      expect(params?.thinking).toEqual({ type: 'disabled' })
+      expect(params?.reasoning_effort).toBeUndefined()
+      expect(params?.output_config).toBeUndefined()
     }
-  )
-  expect(
-    harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent']).maxOutputTokens
-  ).toBe(128_000)
-})
+  }
+)
+
+it.each([
+  [undefined, undefined],
+  [['none', 'high'], 'none'],
+  [['medium', 'high'], 'medium']
+] as const)(
+  'honors the effective MiniMax Responses effort profile %j for compaction and answers',
+  (reasoningEfforts, effort) => {
+    const config = harnessFramework.prepareModelConfig(
+      {
+        type: 'custom',
+        vendorId: 'minimax',
+        model: 'MiniMax-M4',
+        apiEndpoints: ['responses'],
+        agentProviderId: 'provider/m4'
+      },
+      {
+        storageRoot: resolve('data'),
+        executablePath: resolve('main.cjs'),
+        responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' },
+        reasoningEfforts,
+        reasoningEffort: effort
+      }
+    )
+    const value = harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent'])
+    expect(value.parameters.reasoning).toEqual(effort && { effort })
+    expect(value.compactionParameters?.reasoning).toEqual(effort && { effort })
+  }
+)
+
+it.each([
+  ['anthropic', 'claude-opus-5-5', undefined, 128_000],
+  ['minimax', 'MiniMax-M4', undefined, undefined],
+  ['minimax', 'MiniMax-M4', 8192, 8192]
+] as const)(
+  'preserves the %s Messages output policy for %s with limit %s',
+  (vendorId, model, maxOutputTokens, expected) => {
+    const config = harnessFramework.prepareModelConfig(
+      {
+        type: 'custom',
+        vendorId,
+        model,
+        maxOutputTokens,
+        agentProviderId: 'provider/model',
+        apiEndpoints: ['messages']
+      },
+      {
+        storageRoot: resolve('data'),
+        executablePath: resolve('main.cjs'),
+        responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' }
+      }
+    )
+    expect(
+      harnessConfigSchema.parse(config.authentication?._meta?.['open-science-agent'])
+        .maxOutputTokens
+    ).toBe(expected)
+  }
+)
 
 it.each([
   ['anthropic', 'none', 'top-level'],

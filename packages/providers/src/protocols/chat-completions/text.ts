@@ -30,7 +30,8 @@ export const chatCompletionsTextCodec: TextCodec = {
           provider.vendorId,
           input.target.model,
           explicitEffort,
-          provider.reasoningEffortTransport
+          provider.reasoningEffortTransport,
+          provider.reasoningEfforts
         )
       : undefined
     const maxTokens = Math.min(

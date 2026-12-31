@@ -691,6 +691,41 @@ it.each([
   }
 )
 
+it.each([
+  ['chat-completions', 'DeepSeek-Flash', 'max', { reasoning_effort: 'max' }],
+  ['messages', 'DeepSeek-Flash', 'max', { output_config: { effort: 'max' } }],
+  ['chat-completions', 'deepseek-flash', 'max', { reasoning_effort: 'max' }],
+  ['messages', 'deepseek-flash', 'max', { output_config: { effort: 'max' } }],
+  ['messages', 'DeepSeek-Flash', 'none', { thinking: { type: 'disabled' } }],
+  ['messages', 'MiniMax-Internal-Model', 'none', { output_config: { effort: 'low' } }],
+  ['responses', 'MiniMax-M4-Highspeed', 'none', { reasoning: { effort: 'low' } }]
+] as const)(
+  'encodes %s thinking for discovered MiniMax %s / %s',
+  async (protocol, model, reasoningEffort, fields) => {
+    let body: unknown
+    await textRunner(async (_url, init) => {
+      body = JSON.parse(String(init?.body))
+      return Response.json({
+        ...completion,
+        ...responsesCompletion,
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'cell' }]
+      })
+    }).run({
+      ...request,
+      target: {
+        ...target,
+        model,
+        vendorId: 'minimax',
+        protocol,
+        url: protocolUrls[protocol],
+        reasoningEffort
+      }
+    })
+    expect(body).toMatchObject({ model, ...fields })
+  }
+)
+
 describe.each(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
   '%s direct text generation',
   (model) => {

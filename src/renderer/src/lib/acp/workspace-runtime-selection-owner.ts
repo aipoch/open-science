@@ -100,7 +100,7 @@ const useWorkspaceRuntimeSelectionOwner = (): {
         historyReplayDescriptor: {
           target: resolveHistoryReplayTarget(agentFrameworkId, provider, agentFramework),
           contextWindow: provider?.vendorId
-            ? resolveModelContextWindow(provider.vendorId, model)
+            ? resolveModelContextWindow(provider.vendorId, model, provider.modelCatalog)
             : provider?.contextWindow
         } satisfies HistoryReplayDescriptor
       }

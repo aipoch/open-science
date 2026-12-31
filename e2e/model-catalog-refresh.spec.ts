@@ -1,7 +1,133 @@
 import { expect, type Locator } from '@playwright/test'
 import { mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { submitPromptViaUi } from './fixtures/conversation'
 import { test } from './fixtures/electron-app'
+import { createProjectViaUi } from './fixtures/project'
 import { openSettingsPage } from './fixtures/settings-preferences'
+
+for (const [region, catalogHost, chatHost] of [
+  ['china', 'api.minimax.cn', 'api.minimaxi.com'],
+  ['global', 'api.minimax.io', 'api.minimax.io']
+] as const) {
+  test(`sends hi with the refreshed MiniMax DeepSeek-Flash window (${region})`, async ({
+    app
+  }, testInfo) => {
+    const models = [
+      'DeepSeek-Flash',
+      'MiniMax-M4',
+      'MiniMax-M3.1-Flash',
+      'MiniMax-M3',
+      'MiniMax-M2.7',
+      'MiniMax-M2.7-highspeed',
+      'MiniMax-M2.5',
+      'MiniMax-M2.5-highspeed',
+      'MiniMax-M2.1',
+      'MiniMax-M2.1-highspeed',
+      'MiniMax-M2'
+    ]
+    const turns: { model: string; hasOutputLimit: boolean }[] = []
+    const reply = 'Hello! How can I help with your research?'
+    const gateway = createServer(async (request, response) => {
+      const url = decodeURIComponent(request.url!.slice(1))
+      if (request.method === 'GET' && url === `https://${catalogHost}/v1/models`) {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ object: 'list', data: models.map((id) => ({ id })) }))
+        return
+      }
+      if (request.method !== 'POST' || url !== `https://${chatHost}/v1/responses`) {
+        response.writeHead(404).end()
+        return
+      }
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      if (!body.stream) {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ output: [] }))
+        return
+      }
+      turns.push({ model: body.model, hasOutputLimit: Object.hasOwn(body, 'max_output_tokens') })
+      const events = [
+        { type: 'response.output_text.delta', delta: reply },
+        {
+          type: 'response.completed',
+          response: { usage: { input_tokens: 30_000, output_tokens: 10 } }
+        }
+      ]
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''))
+    })
+    await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve))
+    try {
+      // The source fixture routes Node HTTP only. Settings, ACP and the built-in Agent run normally.
+      await app.routeMarketplaceRequests(
+        `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`
+      )
+      const page = await app.completeOnboarding()
+      await page.evaluate(async (region) => {
+        await window.api.settings.setSessionDetailsModel({ configuration: { mode: 'disabled' } })
+        const snapshot = await window.api.settings.upsertProvider({
+          type: 'official',
+          vendorId: 'minimax',
+          name: 'MiniMax',
+          key: 'synthetic-catalog-key',
+          region
+        })
+        const { id } = snapshot.providers.find((provider) => provider.vendorId === 'minimax')!
+        await window.api.settings.setActiveProvider({ id, model: 'MiniMax-M4' })
+      }, region)
+      const settings = await openSettingsPage(page, 'Model')
+      await settings
+        .locator('[data-slot="settings-list-row"]')
+        .filter({ hasText: 'MiniMax' })
+        .getByRole('button', { name: 'Edit', exact: true })
+        .click()
+      await settings.getByRole('button', { name: 'Refresh model list', exact: true }).click()
+      await expect(settings.getByText('DeepSeek-Flash', { exact: true })).toBeVisible()
+      await settings.screenshot({ path: testInfo.outputPath('refreshed.png') })
+      await settings.getByRole('button', { name: 'Close settings' }).click()
+
+      await createProjectViaUi(page, 'MiniMax model refresh')
+      const picker = page.getByRole('button', { name: 'Select model', exact: true })
+      await expect(picker).toContainText('MiniMax-M4')
+      await picker.click()
+      await page.getByTestId('model-row').hover()
+      await page.getByRole('menuitemradio', { name: 'DeepSeek-Flash', exact: true }).focus()
+      await page.keyboard.press('Enter')
+      await expect(picker).toContainText('DeepSeek-Flash')
+      await submitPromptViaUi(page, 'hi')
+      const result = page
+        .getByText(reply, { exact: true })
+        .or(page.locator('[data-slot="turn-outcome-notice"]'))
+      await expect(result).toBeVisible({ timeout: 60_000 })
+      expect(await result.innerText()).toBe(reply)
+      await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+      expect(turns).toEqual([{ model: 'DeepSeek-Flash', hasOutputLimit: false }])
+      await expect
+        .poll(() =>
+          page.evaluate(async () => {
+            const { sessions } = await window.api.sessions.loadAll()
+            const { contextUsageBySession } = await window.api.acp.getState()
+            return sessions.map(({ id, agentFrameworkId }) => ({
+              agentFrameworkId,
+              size: contextUsageBySession[id]?.size
+            }))
+          })
+        )
+        .toEqual([{ agentFrameworkId: 'open-science-agent', size: 1_000_000 }])
+      await page.getByRole('button', { name: /^Context used:/ }).click()
+      await expect(page.locator('[data-slot="context-usage-summary"]')).toContainText(
+        'Agent used 30k / 1M'
+      )
+      await page.screenshot({ path: testInfo.outputPath('response.png') })
+    } finally {
+      gateway.closeAllConnections()
+      await new Promise<void>((resolve) => gateway.close(() => resolve()))
+    }
+  })
+}
 
 test('limits image catalog refresh to official providers and saves custom model IDs', async ({
   app

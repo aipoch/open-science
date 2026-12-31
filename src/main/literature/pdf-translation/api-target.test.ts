@@ -120,6 +120,64 @@ it('executes an official API model admitted by the translation picker', async ()
   )
 })
 
+it.each(['chat-completions', 'messages', 'responses'] as const)(
+  'forwards the discovered MiniMax thinking switch to direct %s requests',
+  async (protocol) => {
+    const settings = setup()
+    const model = 'MiniMax-M4'
+    settings.getSettingsView.mockResolvedValue({
+      activeProviderId: 'api',
+      activeModel: model,
+      providers: [{ ...api, type: 'official', vendorId: 'minimax', models: [model] }]
+    } as SettingsSnapshot)
+    settings.resolveExplicitDirectProvider.mockResolvedValue({
+      providerId: 'api',
+      provider: {
+        type: 'custom',
+        vendorId: 'minimax',
+        model,
+        key: 'test-key',
+        baseUrl: 'https://example.invalid',
+        apiEndpoints: [protocol],
+        reasoningEfforts: ['none', 'high']
+      },
+      reasoningEffortProfile: { supported: true, slots: ['none', 'high', 'high', 'high', 'high'] }
+    })
+    const target = await capturePdfTranslationApiTarget(settings)
+    let body: unknown
+    const service = new ProviderTextGenerationService(async (_url, init) => {
+      body = JSON.parse(String(init?.body))
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'Cell' } }],
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'Cell' }],
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Cell' }]
+          }
+        ]
+      })
+    })
+    await service.run({
+      target,
+      systemPrompt: 'Translate.',
+      prompt: 'Cell',
+      signal: new AbortController().signal,
+      maxOutputTokens: 1024,
+      outputLimitBytes: 4096
+    })
+    expect(body).toMatchObject(
+      protocol === 'responses'
+        ? { reasoning: { effort: 'none' } }
+        : { thinking: { type: 'disabled' } }
+    )
+  }
+)
+
 it('projects only direct API configuration and rejects a stale subscription resolution', async () => {
   const settings = setup()
   settings.resolveExplicitDirectProvider.mockResolvedValue({

@@ -49,12 +49,21 @@ const at = (value: unknown, path: string): unknown =>
           : undefined,
       value
     )
-const fieldValue = (item: unknown, rule: CatalogField): unknown => {
+const isTokenCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+const isEffort = (value: unknown): value is ModelReasoningEffort =>
+  typeof value === 'string' && CATALOG_EFFORTS.includes(value as ModelReasoningEffort)
+
+const fieldValue = (
+  item: unknown,
+  rule: CatalogField,
+  validate?: (value: unknown) => boolean
+): unknown => {
   if (typeof rule === 'string') return at(item, rule)
   if ('anyOf' in rule) {
     for (const candidate of rule.anyOf) {
-      const value = fieldValue(item, candidate)
-      if (value !== undefined && value !== null) return value
+      const value = fieldValue(item, candidate, validate)
+      if (value !== undefined && value !== null && (!validate || validate(value))) return value
     }
     return undefined
   }
@@ -76,6 +85,14 @@ const fieldValue = (item: unknown, rule: CatalogField): unknown => {
 }
 const rawEffort = (entry: unknown): unknown =>
   typeof entry === 'string' ? entry : at(entry, 'effort')
+// Ignore malformed optional aliases so the next field or the MiniMax preset can apply.
+const minimaxAliasValidators: Record<string, (value: unknown) => boolean> = {
+  contextWindow: isTokenCount,
+  efforts: (value) =>
+    Array.isArray(value) &&
+    (value.length === 0 || value.some((entry) => isEffort(rawEffort(entry))))
+}
+
 const PROTOCOL_PATHS: Record<ModelProtocol, string> = {
   'chat-completions': '/chat/completions',
   responses: '/responses',
@@ -84,27 +101,26 @@ const PROTOCOL_PATHS: Record<ModelProtocol, string> = {
 const protocols = Object.keys(PROTOCOL_PATHS) as ModelProtocol[]
 
 /** Decode only declared fields; unknown capabilities remain unknown rather than invented defaults. */
-const describe = (item: unknown, id: string, fields: CatalogMapping = {}): CatalogModel => {
+const describe = (
+  item: unknown,
+  id: string,
+  fields: CatalogMapping = {},
+  vendorId?: string
+): CatalogModel => {
   const model: CatalogModel = { id }
   for (const [key, rule] of Object.entries(fields)) {
-    const value = fieldValue(item, rule)
+    const value = fieldValue(
+      item,
+      rule,
+      vendorId === 'minimax' ? minimaxAliasValidators[key] : undefined
+    )
     if (key === 'efforts') {
       if (Array.isArray(value)) {
-        const values = [
-          ...new Set(
-            value
-              .map(rawEffort)
-              .filter(
-                (v): v is ModelReasoningEffort =>
-                  typeof v === 'string' && CATALOG_EFFORTS.includes(v as ModelReasoningEffort)
-              )
-          )
-        ]
+        const values = [...new Set(value.map(rawEffort).filter(isEffort))]
         model.reasoningEffort = values.length ? { supported: true, values } : { supported: false }
       }
     } else if (['contextWindow', 'maxInputTokens', 'maxOutputTokens'].includes(key)) {
-      if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
-        Object.assign(model, { [key]: value })
+      if (isTokenCount(value)) Object.assign(model, { [key]: value })
     } else if (key.startsWith('supports')) {
       if (typeof value === 'boolean') Object.assign(model, { [key]: value })
     } else if (typeof value === 'string' && value.length <= 512)
@@ -327,7 +343,7 @@ export const listProviderModels = async (
           const outputs = at(item, 'architecture.output_modalities')
           if (!Array.isArray(outputs) || outputs.length !== 1 || outputs[0] !== 'text') continue
         }
-        const model = describe(item, id, options.fields)
+        const model = describe(item, id, options.fields, target.vendorId)
         if (kiloFree !== undefined) model.supportsAnonymousAccess = kiloFree
         model.source = root.toString()
         if (options.knownModelsOnly && !target.knownModelIds?.includes(id)) model.routes = {}

@@ -4,6 +4,20 @@ import type { CatalogRequestOptions } from '../protocols/catalog'
 export const bearerCatalog: CatalogRequestOptions = {
   auth: { header: 'authorization', prefix: 'Bearer ' }
 }
+// MiniMax normally lists IDs only. Accept explicit capabilities when supplied, leaving
+// absent fields for the exact bundled preset at read time.
+export const minimaxCatalog: CatalogRequestOptions = {
+  ...bearerCatalog,
+  fields: {
+    contextWindow: { anyOf: ['context_window', 'context_length'] },
+    maxInputTokens: 'max_input_tokens',
+    maxOutputTokens: 'max_output_tokens',
+    supportsImageInput: 'supports_image_input',
+    supportsReasoning: 'supports_reasoning',
+    efforts: { anyOf: ['reasoning_levels', 'supported_reasoning_levels'] },
+    lifecycle: 'lifecycle'
+  }
+}
 export const publicCatalog: CatalogRequestOptions = { auth: 'none' }
 export const anthropicCatalog: CatalogRequestOptions = {
   auth: { header: 'x-api-key' },

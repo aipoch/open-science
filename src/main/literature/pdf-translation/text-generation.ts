@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createProvider, ProviderTextGenerationError } from '@aipoch/providers/client'
 import type {
   ModelProtocol,
+  ModelReasoningEffort,
   OfficialVendorId,
   ResolvedReasoningEffort,
   CustomReasoningEffortTransport
@@ -19,6 +20,7 @@ export type ProviderTextGenerationConfiguration = Readonly<{
   chatCompletionsBaseUrl?: string
   apiEndpoints?: readonly ModelProtocol[]
   vendorId?: OfficialVendorId
+  reasoningEfforts?: readonly ModelReasoningEffort[]
   reasoningEffortTransport?: CustomReasoningEffortTransport
   maxOutputTokens?: number
 }>

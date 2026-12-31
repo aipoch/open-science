@@ -35,7 +35,7 @@ import {
 import { TEAM_PROVIDER_TYPE, teamModelWireId, readTeamModelCapabilities } from '../../shared/team'
 import { isModelBridgeSupported } from '../../shared/provider-bridge-policy'
 import {
-  reasoningProfileFromCapability,
+  resolveVendorModelReasoningEffort,
   type ReasoningEffortProfile
 } from '../../shared/reasoning-effort'
 
@@ -373,7 +373,11 @@ class ProviderRuntimeProjectionOwner {
           const effort = storedProvider.manualModels
             ? resolveProviderReasoningEffortProfile(storedProvider, descriptor.id)
             : descriptor.reasoningEffort
-              ? reasoningProfileFromCapability(descriptor.reasoningEffort)
+              ? resolveVendorModelReasoningEffort(
+                  vendorId,
+                  descriptor.id,
+                  descriptor.reasoningEffort
+                )
               : ({ supported: false } as const)
           return this.withFramework(
             this.providerTarget(storedProvider, descriptor.id, provider, effort),
@@ -566,7 +570,14 @@ class ProviderRuntimeProjectionOwner {
       responsesBaseUrl:
         routes?.responses ?? resolveVendorResponsesBaseUrl(vendorId, provider.region),
       maxInputTokens: descriptor?.maxInputTokens,
-      maxOutputTokens: descriptor?.maxOutputTokens,
+      ...(vendorId === 'minimax' &&
+        descriptor?.reasoningEffort?.supported && {
+          reasoningEfforts: descriptor.reasoningEffort.values
+        }),
+      // Both static and discovered MiniMax maxima describe capability. Passing one as a
+      // request limit would override the service default and inflate the Agent's reserve.
+      maxOutputTokens:
+        vendorId === 'minimax' ? provider.maxOutputTokens : descriptor?.maxOutputTokens,
       model,
       ...(modelAllowsAnonymousAccess !== undefined && { modelAllowsAnonymousAccess }),
       ...(contextWindow === undefined ? {} : { contextWindow }),

@@ -55,17 +55,20 @@ function traceEnvFile(executablePath: string): string | undefined {
 function reasoningParameters(
   protocol: ModelProtocol,
   provider: ResolvedProvider,
-  effort: ModelReasoningEffort | undefined
+  effort: ModelReasoningEffort | undefined,
+  supportedEfforts?: readonly ModelReasoningEffort[]
 ): Record<string, unknown> {
   if (!effort) return {}
   const { vendorId, model, reasoningEffortTransport } = provider
-  if (protocol === 'responses') return resolveResponsesReasoningTransport(vendorId, model, effort)
+  if (protocol === 'responses')
+    return resolveResponsesReasoningTransport(vendorId, model, effort, supportedEfforts)
   if (protocol === 'messages') {
     const { thinking, outputConfig } = resolveMessagesReasoningTransport(
       vendorId,
       model,
       effort,
-      reasoningEffortTransport
+      reasoningEffortTransport,
+      supportedEfforts
     )
     return {
       ...(thinking && { thinking }),
@@ -76,7 +79,8 @@ function reasoningParameters(
     vendorId,
     model,
     effort,
-    reasoningEffortTransport
+    reasoningEffortTransport,
+    supportedEfforts
   )
   return {
     ...(reasoningEffort && { reasoning_effort: reasoningEffort }),
@@ -142,8 +146,9 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
       ...(protocol === 'chat-completions' &&
         /(?:^|\/)minimax-/i.test(provider.model) && { reasoning_split: true })
     }
+    const { reasoningEfforts } = context
     const lowestEffort = MODEL_REASONING_EFFORTS.find((effort) =>
-      context.reasoningEfforts?.includes(effort)
+      reasoningEfforts?.includes(effort)
     )
     const compactionEffort = resolveCompactionReasoningEffort({
       protocol,
@@ -153,7 +158,12 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
       catalogCapability:
         provider.vendorId && getVendorModelReasoningCapability(provider.vendorId, provider.model)
     })
-    const compactionReasoning = reasoningParameters(protocol, provider, compactionEffort)
+    const compactionReasoning = reasoningParameters(
+      protocol,
+      provider,
+      compactionEffort,
+      reasoningEfforts
+    )
     const config = harnessConfigSchema.parse({
       protocol,
       promptCachePlacement: resolvePromptCachePlacement(
@@ -184,7 +194,7 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
         protocol === 'messages' ? resolveProviderOutputLimit(provider) : provider.maxOutputTokens,
       parameters: {
         ...baseParameters,
-        ...reasoningParameters(protocol, provider, context.reasoningEffort)
+        ...reasoningParameters(protocol, provider, context.reasoningEffort, reasoningEfforts)
       },
       ...(Object.keys(compactionReasoning).length > 0 && {
         compactionParameters: { ...baseParameters, ...compactionReasoning }

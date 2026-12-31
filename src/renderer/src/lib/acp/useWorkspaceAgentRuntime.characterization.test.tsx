@@ -761,6 +761,34 @@ describe('workspace Agent Runtime hook contract', () => {
     expect(runtime.sendPrompt).toHaveBeenCalledOnce()
   })
 
+  it('uses the refreshed MiniMax model window for workspace replay', async () => {
+    const model = 'DeepSeek-Flash'
+    useSettingsStore.setState({
+      agentFrameworkId: 'open-science-agent',
+      activeProviderId: 'minimax',
+      activeModel: model,
+      providers: [
+        {
+          id: 'minimax',
+          vendorId: 'minimax',
+          name: 'MiniMax',
+          type: 'official',
+          apiEndpoints: ['responses'],
+          models: [model],
+          model,
+          hasKey: true,
+          needsKey: false,
+          supportsImageInput: true,
+          modelCatalog: { fetchedAt: 1, models: [{ id: model, contextWindow: 640_000 }] }
+        }
+      ]
+    })
+    await render()
+    expect(
+      latest.resolveSessionRuntimeSelection('session-1').historyReplayDescriptor.contextWindow
+    ).toBe(640_000)
+  })
+
   describe.each([
     ['claude-code', 'claude-code', 'messages'],
     ['opencode', 'opencode', 'chat-completions'],

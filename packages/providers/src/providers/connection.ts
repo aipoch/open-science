@@ -30,6 +30,7 @@ export type TextGenerationConfiguration = Readonly<{
   responsesBaseUrl?: string
   apiEndpoints?: readonly ModelProtocol[]
   reasoningEffort?: ProviderTextGenerationTarget['reasoningEffort']
+  reasoningEfforts?: ProviderTextGenerationTarget['reasoningEfforts']
   reasoningEffortTransport?: ProviderTextGenerationTarget['reasoningEffortTransport']
   maxOutputTokens?: number
 }>
@@ -84,6 +85,7 @@ export function resolveTextConnection(
     model,
     vendorId: vendor?.id,
     reasoningEffort: configuration?.reasoningEffort,
+    reasoningEfforts: configuration?.reasoningEfforts,
     reasoningEffortTransport: configuration?.reasoningEffortTransport,
     maxOutputTokens: configuration?.maxOutputTokens,
     messagesApiKeyHeader: vendor

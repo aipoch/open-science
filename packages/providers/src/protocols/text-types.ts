@@ -10,6 +10,7 @@ export type ProviderTextGenerationTarget = Readonly<{
   vendorId?: string
   messagesApiKeyHeader?: boolean
   reasoningEffort?: ModelReasoningEffort | 'default'
+  reasoningEfforts?: readonly ModelReasoningEffort[]
   reasoningEffortTransport?: CustomReasoningEffortTransport
   maxOutputTokens?: number
 }>

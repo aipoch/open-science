@@ -1,5 +1,5 @@
 import { OFFICIAL_VENDORS } from './data'
-import type { OfficialVendorId, OfficialVendor } from './types'
+import type { OfficialModel, OfficialVendorId, OfficialVendor } from './types'
 import type { ModelProtocol } from '../protocols/types'
 import type { ReasoningCapability } from '../protocols/types'
 import type { CatalogRequestOptions } from '../protocols/catalog'
@@ -16,6 +16,18 @@ export const isOfficialVendorId = (value: unknown): value is OfficialVendorId =>
 export const getOfficialVendor = (id: OfficialVendorId): OfficialVendor | undefined =>
   VENDORS_BY_ID.get(id)
 
+// Capability lookup must never add a model to a vendor's suggestions or to an account snapshot.
+export const getOfficialModel = (
+  id: OfficialVendorId,
+  modelId: string | undefined
+): OfficialModel | undefined => {
+  const vendor = VENDORS_BY_ID.get(id)
+  return (
+    vendor?.models.find((model) => model.id === modelId) ??
+    vendor?.discoveryOnlyModels?.find((model) => model.id === modelId)
+  )
+}
+
 // Resolves the bundled, model-specific effort capability. Unknown/live-fetched model ids use the
 // vendor default; unknown vendors have no declared capability. This is intentionally synchronous and never consults the network.
 export const getVendorModelReasoningCapability = (
@@ -23,7 +35,7 @@ export const getVendorModelReasoningCapability = (
   modelId: string | undefined
 ): ReasoningCapability => {
   const vendor = VENDORS_BY_ID.get(id)
-  const model = vendor?.models.find((candidate) => candidate.id === modelId)
+  const model = getOfficialModel(id, modelId)
 
   return model?.reasoningEffort ?? vendor?.reasoningEffort ?? { supported: false }
 }
@@ -155,44 +167,29 @@ export const isVendorModelMultimodal = (
   return rule.multimodalModels?.includes(modelId) ?? false
 }
 
-// Whether a specific model from an official vendor accepts native Responses API (/v1/responses)
-// requests. A vendor that declares 'responses' in `apiEndpoints` serves it for its whole catalog, so
-// every model is Responses-capable. Vendors without that declaration may still list individual models
-// in `responsesModels`; those are the only ids that gain the Responses route. Returns false for an
-// unknown/absent vendor, an empty model id, or a vendor with no Responses support at all.
-export const isVendorModelResponsesSupported = (
-  vendorId: OfficialVendorId,
-  modelId: string | undefined
-): boolean => {
-  if (!modelId) return false
-
-  const vendor = VENDORS_BY_ID.get(vendorId)
-  if (!vendor) return false
-
-  const modelEndpoint = vendor.models.find(({ id }) => id === modelId)?.apiEndpoint
-  if (modelEndpoint) return modelEndpoint === 'responses'
-  if (vendor.apiEndpoints?.includes('responses')) return true
-  return vendor.responsesModels?.includes(modelId) ?? false
-}
-
-// Resolves the exact protocol set for one bundled model. Mixed-protocol gateways can override the
-// vendor default with one documented endpoint; legacy `responsesModels` catalogs keep their additive
-// Responses behavior.
+// Exact protocol overrides take precedence over the vendor's additive Responses allowlist.
 export const resolveVendorModelApiEndpoints = (
   vendorId: OfficialVendorId,
   modelId: string | undefined
 ): ModelProtocol[] => {
-  const modelEndpoint = VENDORS_BY_ID.get(vendorId)?.models.find(
-    ({ id }) => id === modelId
-  )?.apiEndpoint
-  if (modelEndpoint) return [modelEndpoint]
+  const override = getOfficialModel(vendorId, modelId)?.apiEndpoint
+  if (override) return typeof override === 'string' ? [override] : [...override]
 
-  const vendorEndpoints = resolveVendorApiEndpoints(vendorId)
-  return !vendorEndpoints.includes('responses') &&
-    isVendorModelResponsesSupported(vendorId, modelId)
-    ? [...vendorEndpoints, 'responses']
-    : vendorEndpoints
+  const endpoints = resolveVendorApiEndpoints(vendorId)
+  if (
+    modelId &&
+    !endpoints.includes('responses') &&
+    VENDORS_BY_ID.get(vendorId)?.responsesModels?.includes(modelId)
+  )
+    endpoints.push('responses')
+  return endpoints
 }
+
+export const isVendorModelResponsesSupported = (
+  vendorId: OfficialVendorId,
+  modelId: string | undefined
+): boolean =>
+  Boolean(modelId && resolveVendorModelApiEndpoints(vendorId, modelId).includes('responses'))
 
 /** Bundled model ids served by the chosen region, without application discovery policy. */
 export const getVendorModelIds = (id: OfficialVendorId, regionId?: string): string[] => {
@@ -206,8 +203,7 @@ export const getVendorModelIds = (id: OfficialVendorId, regionId?: string): stri
 export const getVendorModelContextWindow = (
   id: OfficialVendorId,
   modelId: string | undefined
-): number | undefined =>
-  VENDORS_BY_ID.get(id)?.models.find((model) => model.id === modelId)?.contextWindow
+): number | undefined => getOfficialModel(id, modelId)?.contextWindow
 
 /** Resolve the selected region explicitly; unsupported regions must not borrow another endpoint. */
 export const resolveVendorModelCatalog = (

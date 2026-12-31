@@ -31,7 +31,8 @@ export const messagesTextCodec: TextCodec = {
           provider.vendorId,
           provider.model,
           explicitEffort,
-          provider.reasoningEffortTransport
+          provider.reasoningEffortTransport,
+          provider.reasoningEfforts
         )
       : undefined
     const maxTokens = Math.min(

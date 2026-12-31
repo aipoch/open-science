@@ -63,7 +63,8 @@ export const resolveSessionHistoryReplayDescriptor = (
     contextWindow: provider?.vendorId
       ? resolveModelContextWindow(
           provider.vendorId,
-          session.agentModel ?? provider.model ?? provider.models[0]
+          session.agentModel ?? provider.model ?? provider.models[0],
+          provider.modelCatalog
         )
       : provider?.contextWindow
   }

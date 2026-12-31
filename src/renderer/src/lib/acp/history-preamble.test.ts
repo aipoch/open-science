@@ -432,6 +432,41 @@ describe('history replay target resolution', () => {
     ).toEqual({ target: 'codex-bridge', contextWindow: 100_000 })
   })
 
+  it.each([
+    ['DeepSeek-Flash', 1_000_000],
+    ['MiniMax-M4', 640_000],
+    ['new-model', 200_000]
+  ] as const)(
+    'replays the pinned MiniMax %s with the effective catalog window',
+    (agentModel, expected) => {
+      const record = {
+        id: 'saved',
+        type: 'official',
+        vendorId: 'minimax',
+        model: 'MiniMax-M4',
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            { id: 'DeepSeek-Flash' },
+            { id: 'MiniMax-M4', contextWindow: 640_000 },
+            { id: 'new-model' }
+          ]
+        }
+      } as ProviderView
+      expect(
+        resolveSessionHistoryReplayDescriptor(
+          {
+            agentFrameworkId: 'open-science-agent',
+            agentBackendId: 'open-science-agent:saved',
+            agentModel
+          },
+          [record],
+          []
+        ).contextWindow
+      ).toBe(expected)
+    }
+  )
+
   it('falls back to the conservative bridge policy when a persisted Codex provider is gone', () => {
     expect(
       resolveSessionHistoryReplayDescriptor(

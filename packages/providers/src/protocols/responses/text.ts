@@ -41,7 +41,8 @@ export const responsesTextCodec: TextCodec = {
         ? resolveResponsesReasoningTransport(
             input.target.vendorId,
             input.target.model,
-            explicitEffort
+            explicitEffort,
+            input.target.reasoningEfforts
           )
         : {})
     }
