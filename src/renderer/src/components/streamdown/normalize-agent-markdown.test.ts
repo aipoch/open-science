@@ -63,6 +63,23 @@ $$y = mx + b$$`)
     const input = String.raw`[Data \[A\] (1)](./data.csv)`
     expect(normalizeLatexDelimiters(input)).toBe(input)
   })
+
+  it('keeps repeated display equations separate from a following link and inline code', () => {
+    const formula = String.raw`x = \frac{a}{b} + \alpha + \beta`
+    const input = `\\[${formula}\\]\n`.repeat(5)
+    const expected = `$$${formula}$$\n`.repeat(5)
+    const suffix = '[Data \\[A\\]](./data.csv) and `\\(literal\\)`'
+    expect(normalizeLatexDelimiters(input)).toBe(expected)
+    expect(normalizeLatexDelimiters(input + suffix)).toBe(expected + suffix)
+  })
+
+  it('does not treat an earlier unfinished label as part of the next link', () => {
+    const link = String.raw`[escaped \] with \(literal\)](./data.csv)`
+    const normalize = createAgentMarkdownNormalizer()
+    const prefix = 'Notes [unfinished \\(x\\) '
+    expect(normalize(prefix)).toBe('Notes [unfinished $x$ ')
+    expect(normalize(prefix + link)).toBe('Notes [unfinished $x$ ' + link)
+  })
 })
 
 describe('normalizeAgentMarkdown', () => {

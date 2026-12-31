@@ -106,7 +106,9 @@ const replaceLatexDelimitersInProse = (markdown: string): string =>
 const replaceLatexDelimiters = (markdown: string): string => {
   let output = ''
   let proseStart = 0
-  for (const match of markdown.matchAll(/`+[^`]*`+|\[((?:\\.|[^\]])*)\]\([^)]*\)/g)) {
+  // A display opener (\[) is not a link. Consume escapes only as pairs, so a failed
+  // link match cannot backtrack through every combination of LaTeX commands.
+  for (const match of markdown.matchAll(/`+[^`]*`+|(?<!\\)\[(?:\\.|[^[\]\\])*\]\([^)]*\)/gs)) {
     output += replaceLatexDelimitersInProse(markdown.slice(proseStart, match.index)) + match[0]
     proseStart = match.index + match[0].length
   }
