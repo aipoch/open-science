@@ -175,10 +175,10 @@ describe('Auto operation completeness against real tool registrations', () => {
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: writes reopen the turn file and reuse context only for the same environment
-        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
+        // Reviewed: request IDs are scoped by filename and legacy retries require a matching
+        // filename. Tool inputs, turn-bound RPC authorization and allow-once remain unchanged.
         'artifacts/mcp-server.ts':
-          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
+          'da5f98649142fdda638c44180c9312265d670f31caefb37418b44fb4f48217a1',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
