@@ -499,8 +499,17 @@ it('waits for the access helper to close and rechecks protection after terminati
   await new Promise<void>((resolve) => setImmediate(resolve))
   expect(host.spawn).toHaveBeenCalledTimes(1)
   child.emit('close', null)
-  await expect(access).rejects.toThrow('Could not inspect R runtime access.')
+  await expect(access).rejects.toThrow('Windows runtime access check was terminated.')
   await expect(configured).resolves.toBe(true)
+})
+
+it('rejects oversized runtime access output without blocking the next check', async () => {
+  reply({ authorized: true, registered: true, extra: 'x'.repeat(64 * 1024) })
+  reply(false)
+  const access = getWindowsRuntimeAccess('host.exe', 'installation', 'owner-root', 'python.exe')
+  const configured = isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  await expect(access).rejects.toThrow('output exceeded its buffer limit')
+  await expect(configured).resolves.toBe(false)
 })
 
 it('does not serialize native reads across installations', async () => {

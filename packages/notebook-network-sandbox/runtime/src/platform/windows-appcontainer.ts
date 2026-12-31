@@ -387,6 +387,7 @@ const preflightWindowsFilesystem = async (
 // Both admission probes use the same native installation lock. A configuration
 // check with no receipt fails immediately if a runtime access read holds it.
 // Queue the probes, never their results: every launch needs a fresh decision.
+const admissionReadLimits = { timeout: 5_000, maxBuffer: 64 * 1024 } as const
 const pendingAdmissionReads = new Map<string, Promise<unknown>>()
 const queueWindowsAdmissionRead = async <T>(
   installationId: string,
@@ -418,10 +419,11 @@ const readWindowsProtectionConfigured = async (
   installationId: string,
   ownershipRoot: string
 ): Promise<boolean> => {
-  const result = await runCapture(hostPath, ['configured', installationId, ownershipRoot], {
-    timeout: 5_000,
-    maxBuffer: 64 * 1024
-  })
+  const result = await runCapture(
+    hostPath,
+    ['configured', installationId, ownershipRoot],
+    admissionReadLimits
+  )
   if (result.code !== 0) {
     throw new Error(
       result.stderr.trim() ||
@@ -664,13 +666,20 @@ const getWindowsRuntimeAccess = async (
   executable: string
 ): Promise<{ authorized: boolean; registered: boolean }> => {
   const status = await queueWindowsAdmissionRead(installationId, () =>
-    runCapture(hostPath, ['runtime-access-status', installationId, ownershipRoot, executable], {
-      timeout: 5_000,
-      maxBuffer: 64 * 1024
-    })
+    runCapture(
+      hostPath,
+      ['runtime-access-status', installationId, ownershipRoot, executable],
+      admissionReadLimits
+    )
   )
-  if (status.code !== 0)
-    throw new Error(status.stderr.trim() || 'Could not inspect R runtime access.')
+  if (status.code !== 0) {
+    throw new Error(
+      status.stderr.trim() ||
+        (status.code === null
+          ? 'Windows runtime access check was terminated. Retry the operation.'
+          : 'Could not inspect Windows runtime access.')
+    )
+  }
   const current: unknown = JSON.parse(status.stdout)
   if (
     !current ||
