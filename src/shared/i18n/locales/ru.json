@@ -8584,7 +8584,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "Сверьте содержимое изображений с оригиналом. Наличие текста не означает полноту доказательств.",
     "Text recognition (OCR)": "Распознавание текста (OCR)",
     "English_language": "Английский",
-    "OCR languages": "Языки OCR",
     "OCR installed. Read the PDF again.": "OCR установлен. Прочитайте PDF повторно.",
     "Image support is not configured": "Поддержка изображений не настроена",
     "Model request blocked": "Запрос к модели заблокирован",
@@ -10432,7 +10431,14 @@
     "Some files won't be included in this session package.": "Некоторые файлы не будут включены в этот пакет сеанса.",
     "To access this file’s contents, export a new session package with the file included.": "Чтобы получить доступ к содержимому файла, экспортируйте новый пакет сеанса, включив этот файл.",
     "OCR required": "Требуется OCR",
-    "Install OCR component to recognize image-only PDFs.": "Установите компонент OCR, чтобы распознавать PDF, состоящие только из изображений.",
-    "Install now": "Установить сейчас"
+    "Install now": "Установить сейчас",
+    "Image-only PDF": "PDF только с изображениями",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "Распознавайте отсканированные документы и PDF только с изображениями офлайн. Выбирайте нужные языковые пакеты.",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "Установите локальный компонент OCR, чтобы извлекать и распознавать текст из отсканированных документов.",
+    "Select recognition languages": "Выберите языки распознавания",
+    "Selected OCR languages: {{count}}_one": "Выбран язык OCR: {{count}}",
+    "Selected OCR languages: {{count}}_few": "Выбрано языка OCR: {{count}}",
+    "Selected OCR languages: {{count}}_many": "Выбрано языков OCR: {{count}}",
+    "Selected OCR languages: {{count}}_other": "Выбрано языков OCR: {{count}}"
   }
 }

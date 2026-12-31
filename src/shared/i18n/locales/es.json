@@ -8434,7 +8434,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "Verifique el contenido de las imágenes en el original. La presencia de texto no garantiza evidencia completa.",
     "Text recognition (OCR)": "Reconocimiento de texto (OCR)",
     "English_language": "Inglés",
-    "OCR languages": "Idiomas de OCR",
     "OCR installed. Read the PDF again.": "OCR instalado. Vuelva a leer el PDF.",
     "Image support is not configured": "La compatibilidad con imágenes no está configurada",
     "Model request blocked": "Solicitud al modelo bloqueada",
@@ -10254,7 +10253,13 @@
     "Some files won't be included in this session package.": "Algunos archivos no se incluirán en este paquete de sesión.",
     "To access this file’s contents, export a new session package with the file included.": "Para acceder al contenido de este archivo, exporta un nuevo paquete de sesión que lo incluya.",
     "OCR required": "Se requiere OCR",
-    "Install OCR component to recognize image-only PDFs.": "Instala el componente OCR para reconocer PDF que solo contienen imágenes.",
-    "Install now": "Instalar ahora"
+    "Install now": "Instalar ahora",
+    "Image-only PDF": "PDF solo de imágenes",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "Reconoce sin conexión documentos escaneados y PDF que solo contienen imágenes. Selecciona los paquetes de idiomas que necesites.",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "Instala el componente OCR local para extraer y reconocer el texto de documentos escaneados.",
+    "Select recognition languages": "Seleccionar idiomas de reconocimiento",
+    "Selected OCR languages: {{count}}_one": "{{count}} idioma OCR seleccionado",
+    "Selected OCR languages: {{count}}_many": "{{count}} idiomas OCR seleccionados",
+    "Selected OCR languages: {{count}}_other": "{{count}} idiomas OCR seleccionados"
   }
 }

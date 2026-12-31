@@ -869,6 +869,47 @@ describe('AcpPromptContentOwner', () => {
     }
   })
 
+  it('marks raster PDFs that expose only numeric page labels as requiring OCR', async () => {
+    const root = await createRoot()
+    const uploads = new UploadRepository(root)
+    const [staged] = await stageUploadFixtures(uploads, {
+      files: [{ name: 'scan.pdf', mimeType: 'application/pdf', content: '%PDF-1.4 fake' }]
+    })
+    vi.mocked(extractPdfText).mockResolvedValueOnce({
+      text: '--- Page 1 ---\n1',
+      pageCount: 1,
+      truncated: false,
+      coverage: {
+        textPages: [1],
+        ocrPages: [],
+        unavailablePages: [1],
+        uncheckedPages: [],
+        unverifiedPages: [1]
+      }
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'default-project',
+      text: 'Read scan.pdf.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: [staged!],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+    try {
+      expect(prepared.pdfOcrRequiredUploads).toEqual([{ id: staged!.id }])
+    } finally {
+      prepared.close()
+    }
+  })
+
   it('marks an image-only linked PDF upload when the literature route is selected', async () => {
     const root = await createRoot()
     const sourcePath = join(root, 'scan.pdf')

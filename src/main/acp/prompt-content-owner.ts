@@ -1,4 +1,6 @@
 import { extractPdfText } from '../uploads/pdf-text-extraction'
+import { createPdfOcrSession } from '../uploads/pdf-ocr'
+import type { LocalModelOwner } from '../local-models/owner'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { readFile, stat } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -85,6 +87,7 @@ type AcpPromptContentOwnerOptions = {
   fileReferenceResolver: FileReferenceResolver
   inlineImageBudgetBytes?: number
   createResourceSnapshotStore?: (scope: ResourceSnapshotScope) => TurnResourceSnapshotStore
+  ocrModels?: Pick<LocalModelOwner, 'acquireUse'>
 }
 
 type PrepareAcpPromptContentInput = {
@@ -176,13 +179,12 @@ const PDF_OCR_INSPECTION_MAX_CHARS = 64 * 1024
 
 type PdfCoverage = NonNullable<Awaited<ReturnType<typeof extractPdfText>>['coverage']>
 
-const pdfCoverageRequiresOcr = (coverage: PdfCoverage | undefined): boolean =>
-  Boolean(
-    coverage &&
-    coverage.textPages.length === 0 &&
-    coverage.unavailablePages.length > 0 &&
-    (coverage.unverifiedPages?.length ?? 0) > 0
-  )
+const pdfCoverageRequiresOcr = (coverage: PdfCoverage | undefined): boolean => {
+  if (!coverage || coverage.unavailablePages.length === 0) return false
+  if ((coverage.unverifiedPages?.length ?? 0) === 0) return false
+  const unavailable = new Set(coverage.unavailablePages)
+  return coverage.textPages.every((page) => unavailable.has(page))
+}
 
 const PDF_COLLECTION_INTENT =
   /这些|全部|所有|三篇|两篇|逐篇|对比|比较|共同|差异|\b(?:these|all|both|three|compare|comparison)\b|\bacross (?:the )?(?:papers|documents)\b/i
@@ -1696,7 +1698,10 @@ class AcpPromptContentOwner {
     try {
       const extraction = await extractPdfText(filePath, undefined, {
         ocr: true,
-        maxChars: PDF_OCR_INSPECTION_MAX_CHARS
+        maxChars: PDF_OCR_INSPECTION_MAX_CHARS,
+        ...(this.options.ocrModels
+          ? { createOcrSession: () => createPdfOcrSession(this.options.ocrModels) }
+          : {})
       })
       return pdfCoverageRequiresOcr(extraction.coverage)
     } catch (error) {
@@ -1722,15 +1727,20 @@ class AcpPromptContentOwner {
     })
 
     try {
-      // The generic attachment path does not run OCR, but asking the extractor to inspect page
-      // operators lets it distinguish an image-only PDF from an empty or malformed one.
+      // The generic attachment path uses the installed OCR component when available. Asking the
+      // extractor to inspect page operators also distinguishes image-only PDFs from empty files.
       const { text, pageCount, truncated, coverage } = await extractPdfText(
         filePath,
         readingPosition && scope === 'current-page' ? readingPosition.pageNumber : undefined,
-        { ocr: true }
+        {
+          ocr: true,
+          ...(this.options.ocrModels
+            ? { createOcrSession: () => createPdfOcrSession(this.options.ocrModels) }
+            : {})
+        }
       )
+      const ocrRequired = pdfCoverageRequiresOcr(coverage)
       if (!text) {
-        const ocrRequired = pdfCoverageRequiresOcr(coverage)
         const pageNumber = readingPosition
           ? Math.min(readingPosition.pageNumber, pageCount)
           : undefined
@@ -1758,7 +1768,8 @@ class AcpPromptContentOwner {
           status: 'extracted',
           pageCount,
           extractedChars: text.length,
-          extractorTruncated: truncated
+          extractorTruncated: truncated,
+          ...(ocrRequired ? { ocrRequired: true as const } : {})
         }
       }
 
@@ -1776,7 +1787,8 @@ class AcpPromptContentOwner {
         status: 'extracted',
         pageCount,
         extractedChars: text.length,
-        extractorTruncated: truncated
+        extractorTruncated: truncated,
+        ...(ocrRequired ? { ocrRequired: true as const } : {})
       }
     } catch (error) {
       return {

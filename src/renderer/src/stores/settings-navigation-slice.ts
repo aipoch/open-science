@@ -104,8 +104,7 @@ export const createSettingsNavigationSlice = ({
     openSettingsToClassification: () =>
       openTo({ panel: 'model', view: { kind: 'classification' } }),
     openSettingsToImageServices: () => openTo({ panel: 'model', view: { kind: 'image-services' } }),
-    openSettingsToLocalOcr: () =>
-      openTo({ panel: 'model', view: { kind: 'local-models', focus: 'ocr' } }),
+    openSettingsToLocalOcr: () => openTo({ panel: 'model', view: { kind: 'local-models' } }),
     openSettingsToOpenAlex: () =>
       openTo({ panel: 'credentials', view: { kind: 'service', serviceId: 'openalex' } }),
 

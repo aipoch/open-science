@@ -8434,7 +8434,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "Vérifiez le contenu des images dans la source. La présence de texte ne garantit pas des éléments probants complets.",
     "Text recognition (OCR)": "Reconnaissance de texte (OCR)",
     "English_language": "Anglais",
-    "OCR languages": "Langues OCR",
     "OCR installed. Read the PDF again.": "OCR installé. Relisez le PDF.",
     "Image support is not configured": "La prise en charge des images n’est pas configurée",
     "Model request blocked": "Requête au modèle bloquée",
@@ -10254,7 +10253,13 @@
     "Some files won't be included in this session package.": "Certains fichiers ne seront pas inclus dans ce paquet de session.",
     "To access this file’s contents, export a new session package with the file included.": "Pour accéder au contenu de ce fichier, exportez un nouveau paquet de session qui l’inclut.",
     "OCR required": "OCR requis",
-    "Install OCR component to recognize image-only PDFs.": "Installez le composant OCR pour reconnaître les PDF composés uniquement d’images.",
-    "Install now": "Installer maintenant"
+    "Install now": "Installer maintenant",
+    "Image-only PDF": "PDF composé uniquement d’images",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "Reconnaissez hors ligne les documents numérisés et les PDF composés uniquement d’images. Sélectionnez les packs de langues nécessaires.",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "Installez le composant OCR local pour extraire et reconnaître le texte des documents numérisés.",
+    "Select recognition languages": "Sélectionner les langues de reconnaissance",
+    "Selected OCR languages: {{count}}_one": "{{count}} langue OCR sélectionnée",
+    "Selected OCR languages: {{count}}_many": "{{count}} langues OCR sélectionnées",
+    "Selected OCR languages: {{count}}_other": "{{count}} langues OCR sélectionnées"
   }
 }

@@ -617,6 +617,7 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
       managedFileVersions: options.artifacts?.managedFileVersions,
       fileReferenceResolver,
       inlineImageBudgetBytes: options.inlineImageBudgetBytes,
+      ocrModels: options.ocrModels,
       ...(notebookInputStorageRoot
         ? {
             createResourceSnapshotStore: ({ appSessionId, projectId }) =>

@@ -8088,7 +8088,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "画像の内容を原文で確認してください。テキストがあっても証拠が完全とは限りません。",
     "Text recognition (OCR)": "文字認識（OCR）",
     "English_language": "英語",
-    "OCR languages": "OCR 言語",
     "OCR installed. Read the PDF again.": "OCR をインストールしました。PDF を再度読み込んでください。",
     "Image support is not configured": "画像入力が設定されていません",
     "Model request blocked": "モデルへのリクエストがブロックされました",
@@ -9852,7 +9851,11 @@
     "Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。",
     "To access this file’s contents, export a new session package with the file included.": "このファイルの内容にアクセスするには、このファイルを含む新しいセッションパッケージをエクスポートしてください。",
     "OCR required": "OCR が必要です",
-    "Install OCR component to recognize image-only PDFs.": "画像だけの PDF を認識するには OCR コンポーネントをインストールしてください。",
-    "Install now": "今すぐインストール"
+    "Install now": "今すぐインストール",
+    "Image-only PDF": "画像のみの PDF",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "スキャン文書や画像のみの PDF をオフラインで認識します。必要な言語パックを選択してください。",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "ローカル OCR コンポーネントをインストールして、スキャン文書のテキストを抽出・認識します。",
+    "Select recognition languages": "認識する言語を選択",
+    "Selected OCR languages: {{count}}_other": "OCR 言語を {{count}} 件選択"
   }
 }

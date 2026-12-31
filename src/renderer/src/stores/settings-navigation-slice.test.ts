@@ -140,7 +140,7 @@ describe('settings navigation slice', () => {
     [
       'local OCR',
       () => store.getState().openSettingsToLocalOcr(),
-      { panel: 'model', view: { kind: 'local-models', focus: 'ocr' } }
+      { panel: 'model', view: { kind: 'local-models' } }
     ]
   ] as const)('opens the exact %s route as one intent', (_label, open, route) => {
     open()

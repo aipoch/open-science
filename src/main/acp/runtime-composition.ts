@@ -229,6 +229,7 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
     messageId: string
   }) => Promise<ArtifactFile[]>
   literatureReader?: Pick<LiteratureDocumentReader, 'readCurrent' | 'searchAttachment'>
+  ocrModels?: Pick<import('../local-models/owner').LocalModelOwner, 'acquireUse'>
   pdfAnnotationAgent?: PdfAnnotationAgentTools
   pdfElementReader?: PdfElementTools
   literatureAttachments?: Pick<LiteratureAttachmentAuthority, 'resolveVersion'>
@@ -335,6 +336,7 @@ const createAcpRuntime = ({
   sandboxNetworkApprovalOwner,
   finalizeRuntimeArtifacts,
   literatureReader,
+  ocrModels,
   pdfElementReader,
   pdfAnnotationAgent,
   literatureAttachments,
@@ -692,6 +694,7 @@ const createAcpRuntime = ({
             : (defaultSelection = settingsService.captureActiveAgentBackendSelection())
       const runtimeOptions: AcpRuntimeOptions = {
         appVersion,
+        ...(ocrModels ? { ocrModels } : {}),
         trackTaskContinuation: (identity, send) =>
           runtimeCoordinator.trackTaskContinuation(identity, send),
         auxiliaryUsage,

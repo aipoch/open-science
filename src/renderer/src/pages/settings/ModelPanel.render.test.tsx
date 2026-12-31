@@ -177,14 +177,14 @@ describe('model settings A tabs', () => {
     expect(container.querySelectorAll('[data-slot="local-model-card"]')).toHaveLength(3)
     expect(api.getSnapshot).not.toHaveBeenCalledWith('video-export')
   })
-  it('highlights the OCR card when local settings are opened for OCR installation', async () => {
-    await act(async () => root.render(<Harness view={{ kind: 'local-models', focus: 'ocr' }} />))
+  it('keeps the OCR card in its normal style when local settings are opened', async () => {
+    await act(async () => root.render(<Harness view={{ kind: 'local-models' }} />))
 
     const ocrCard = [...container.querySelectorAll('[data-slot="local-model-card"]')].find((card) =>
       card.textContent?.includes('Text recognition (OCR)')
     )
-    expect(ocrCard?.getAttribute('data-ocr-focus')).toBe('true')
-    expect(ocrCard?.className).toContain('ring-2')
+    expect(ocrCard?.className).toContain('border-border')
+    expect(ocrCard?.className).not.toContain('ring-2')
   })
   it('installs, cancels and removes retained partial files only after confirmation', async () => {
     await act(async () => root.render(<Harness />))

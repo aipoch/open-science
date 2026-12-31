@@ -27,7 +27,7 @@ it('shows the OCR warning only while the component is unavailable and opens loca
   )
 
   const button = await waitFor(() => screen.getByRole('button'))
-  expect(button.getAttribute('aria-label')).toContain('Install OCR component')
+  expect(button.getAttribute('aria-label')).toContain('Install the local OCR component')
   fireEvent.click(button)
   expect(openSettingsToLocalOcr).toHaveBeenCalledExactlyOnceWith()
 })
@@ -45,6 +45,10 @@ it('offers a visible install action without requiring a tooltip', async () => {
 
   const install = await waitFor(() => screen.getByRole('button', { name: 'Install now' }))
   expect(screen.getByText('OCR required')).toBeTruthy()
+  const notice = screen.getByRole('status')
+  expect(notice.getAttribute('data-slot')).toBe('pdf-ocr-required-notice')
+  expect(notice.className).toContain('px-3')
+  expect(notice.closest('[data-alert-level]')?.className).toContain('w-full')
   fireEvent.click(install)
   expect(openSettingsToLocalOcr).toHaveBeenCalledExactlyOnceWith()
 })

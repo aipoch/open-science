@@ -57,6 +57,7 @@ import type { PlanServiceDependencies } from '../session-plan/plan-service'
 import type { PrepareSessionReading } from '../session-replay/session-reading'
 import type { SkillImportRpcConnection } from '../skills/mcp-server'
 import type { UploadRepository } from '../uploads/repository'
+import type { LocalModelOwner } from '../local-models/owner'
 import type { ContextUsageTracker } from './context-usage-tracker'
 import type { ImageInputCompatibilityPort } from './image-input-compatibility-port'
 import type { AgentMcpHttpHost } from './mcp-http-host'
@@ -130,6 +131,7 @@ export type AcpRuntimeOptions = {
   artifacts?: AcpRuntimeArtifactOptions
   runtimeSessions?: RuntimeSessionOwner
   uploads?: AcpRuntimeUploadOptions
+  ocrModels?: Pick<LocalModelOwner, 'acquireUse'>
   authorizedDirectories?: Pick<AuthorizedDirectoriesDelivery, 'prepare'>
   // Resolves a granted local root and its current access level for linked-folder file references.
   grantedRoots?: {

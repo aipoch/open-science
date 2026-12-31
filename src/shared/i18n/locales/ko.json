@@ -8086,7 +8086,6 @@
     "Image content needs source verification. Pages with text do not establish complete evidence.": "이미지 내용을 원문과 대조하세요. 텍스트가 있어도 근거가 완전하다는 뜻은 아닙니다.",
     "Text recognition (OCR)": "문자 인식(OCR)",
     "English_language": "영어",
-    "OCR languages": "OCR 언어",
     "OCR installed. Read the PDF again.": "OCR이 설치되었습니다. PDF를 다시 읽으세요.",
     "Image support is not configured": "이미지 지원이 설정되지 않았습니다",
     "Model request blocked": "모델 요청이 차단됨",
@@ -9850,7 +9849,11 @@
     "Some files won't be included in this session package.": "이 세션 패키지에 포함되지 않는 파일이 있습니다.",
     "To access this file’s contents, export a new session package with the file included.": "이 파일의 내용에 액세스하려면 이 파일을 포함한 새 세션 패키지를 내보내세요.",
     "OCR required": "OCR 필요",
-    "Install OCR component to recognize image-only PDFs.": "이미지만 포함된 PDF를 인식하려면 OCR 구성 요소를 설치하세요.",
-    "Install now": "지금 설치"
+    "Install now": "지금 설치",
+    "Image-only PDF": "이미지 전용 PDF",
+    "Recognize scanned documents and image-only PDFs offline. Select language packs as needed.": "스캔 문서와 이미지만 포함된 PDF의 텍스트를 오프라인에서 인식합니다. 필요한 언어 팩을 선택하세요.",
+    "Install the local OCR component to extract and recognize text from scanned documents.": "스캔 문서의 텍스트를 추출하고 인식하려면 로컬 OCR 구성 요소를 설치하세요.",
+    "Select recognition languages": "인식 언어 선택",
+    "Selected OCR languages: {{count}}_other": "OCR 언어 {{count}}개 선택됨"
   }
 }

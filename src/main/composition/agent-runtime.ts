@@ -18,6 +18,7 @@ import { AgentPdfAcquisition } from '../literature/agent-pdf-acquisition'
 import { LiteratureAttachmentAuthority } from '../literature/attachment-authority'
 import { LiteratureCatalog } from '../literature/catalog'
 import { LiteratureDocumentReader } from '../literature/document-reader'
+import type { LocalModelOwner } from '../local-models/owner'
 import { PdfElementAgentReader } from '../literature/pdf-structure/agent-reader'
 import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
@@ -69,6 +70,7 @@ export async function composeAgentRuntime({
   pdfAnnotationAgent,
   pdfElementReader,
   literatureDocumentReader,
+  ocrModels,
   mainPromptSideChatRelay,
   backendTeardownOwnedByCoordinator,
   notebookService,
@@ -120,6 +122,7 @@ export async function composeAgentRuntime({
   pdfAnnotationAgent: PdfAnnotationAgentTools
   pdfElementReader: PdfElementAgentReader
   literatureDocumentReader: LiteratureDocumentReader
+  ocrModels: Pick<LocalModelOwner, 'acquireUse'>
   mainPromptSideChatRelay: ReturnType<typeof createMainPromptSideChatRelay>
   backendTeardownOwnedByCoordinator: { current: boolean }
   schedules?: import('../schedules/mcp').ScheduleMcp
@@ -227,6 +230,7 @@ export async function composeAgentRuntime({
         return handlers.finalizeRunArtifacts(request)
       },
       literatureReader: literatureDocumentReader,
+      ocrModels,
       pdfElementReader,
       pdfAnnotationAgent,
       literatureAttachments: literatureAttachmentAuthority,
