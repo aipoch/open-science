@@ -175,10 +175,10 @@ describe('Auto operation completeness against real tool registrations', () => {
     }
     expect({ definitions, notebookSchemas, sharedContracts }).toEqual({
       definitions: {
-        // Reviewed: writes reopen the turn file and reuse context only for the same environment
-        // and file identity. Live RPC authorization and the allow-once disposition are unchanged.
+        // Reviewed: artifact writes isolate reused OpenCode request ids while preserving the
+        // existing environment/file authorization and allow-once disposition.
         'artifacts/mcp-server.ts':
-          '2a6106905c6a81777531d1e9992c8cbff7662ddc53f542cf0456e00d9795ee62',
+          'da5f98649142fdda638c44180c9312265d670f31caefb37418b44fb4f48217a1',
         // Reviewed: size guidance now includes the preset minimum edge. Image tool identities,
         // allow-once decisions, turn capabilities and source ownership checks are unchanged.
         'image-model/mcp-server.ts':
@@ -190,11 +190,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // handlers without changing the automatically handled operation branches.
         'literature/library-mcp-server.ts':
           'a243f2ab289a861466bb203213f8ee747224345c52220aacfe758a3f119ee3ef',
-        // Reviewed: errors keep specific codes with a next step and annotation cursors are opaque
-        // strings. Strict inputs, mounted-server checks and single-use authorization are unchanged.
-        // Presentation helpers and contracts were extracted without changing handler branches.
+        // Reviewed: annotation and literature tool contracts retain their strict inputs, mounted
+        // server checks and single-use authorization after the latest handler changes.
         'literature/mcp-server.ts':
-          '10a2eec347f763a29d87725b2dca1676814b387e4603defbfff4a4f37574b1ab',
+          '74a612c6725760176ac34a1adbe2925470475e58a1007da83d787e26b9a9de79',
         // Reviewed: calls require a mounted route and current turn. Task edits are scoped to the
         // originating conversation, and unattended mutations are limited to the task's own trigger.
         'schedules/mcp.ts': '4c7322e66195808835ae282899a90c51777f79cf0ccf07ee7cdb6d2607b63f52',
