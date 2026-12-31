@@ -1239,6 +1239,9 @@ const MessageUploadAttachmentList = ({
           </div>
         )
       })}
+      {attachments.some((attachment) => attachment.pdfOcrRequired === true) ? (
+        <PdfOcrRequiredIndicator required display="notice" className="basis-full" />
+      ) : null}
     </div>
   )
 }

@@ -352,7 +352,7 @@ const WorkspaceLiteratureToolCard = ({
       ) : null}
 
       {summary.textCoverage?.some((coverage) => coverage.missing.length > 0) ? (
-        <PdfOcrRequiredIndicator required />
+        <PdfOcrRequiredIndicator required display="notice" />
       ) : null}
       {summary.textCoverage?.map((coverage, index) => (
         <div key={index} className="space-y-1 text-[11px] text-muted-foreground">

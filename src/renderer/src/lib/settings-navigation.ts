@@ -103,7 +103,7 @@ export type ModelView =
   | SpeechServicesView
   | ImageServicesView
   | { kind: 'list'; recoveryProviderId?: string; recoveryModel?: string }
-  | { kind: 'local-models'; focus?: 'research-narration' }
+  | { kind: 'local-models'; focus?: 'research-narration' | 'ocr' }
   // Without a provider kind the Add provider picker is shown; picking one opens the seeded form.
   | { kind: 'create'; providerKindKey?: string }
   | { kind: 'edit'; providerId: string }

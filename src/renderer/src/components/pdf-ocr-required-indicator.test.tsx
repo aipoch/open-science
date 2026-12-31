@@ -11,9 +11,9 @@ afterEach(() => {
   delete (window as unknown as { api?: unknown }).api
 })
 
-it('shows the OCR warning only while the component is unavailable and opens Model settings', async () => {
-  const openSettingsToPanel = vi.fn()
-  useSettingsStore.setState({ openSettingsToPanel })
+it('shows the OCR warning only while the component is unavailable and opens local OCR settings', async () => {
+  const openSettingsToLocalOcr = vi.fn()
+  useSettingsStore.setState({ openSettingsToLocalOcr })
   window.api = {
     localModels: {
       getSnapshot: vi.fn().mockResolvedValue({ availability: 'notInstalled' })
@@ -29,7 +29,24 @@ it('shows the OCR warning only while the component is unavailable and opens Mode
   const button = await waitFor(() => screen.getByRole('button'))
   expect(button.getAttribute('aria-label')).toContain('Install OCR component')
   fireEvent.click(button)
-  expect(openSettingsToPanel).toHaveBeenCalledExactlyOnceWith('model')
+  expect(openSettingsToLocalOcr).toHaveBeenCalledExactlyOnceWith()
+})
+
+it('offers a visible install action without requiring a tooltip', async () => {
+  const openSettingsToLocalOcr = vi.fn()
+  useSettingsStore.setState({ openSettingsToLocalOcr })
+  window.api = {
+    localModels: {
+      getSnapshot: vi.fn().mockResolvedValue({ availability: 'notInstalled' })
+    }
+  } as never
+
+  render(<PdfOcrRequiredIndicator required display="notice" />)
+
+  const install = await waitFor(() => screen.getByRole('button', { name: 'Install now' }))
+  expect(screen.getByText('OCR required')).toBeTruthy()
+  fireEvent.click(install)
+  expect(openSettingsToLocalOcr).toHaveBeenCalledExactlyOnceWith()
 })
 
 it('does not render after OCR is ready', async () => {

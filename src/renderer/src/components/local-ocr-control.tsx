@@ -9,6 +9,7 @@ import { localModelDownloadProgress } from '../../../shared/local-models'
 import { Button } from './ui/button'
 import { Alert } from '@/components/ui/alert'
 import { DownloadProgressLine } from './DownloadProgressLine'
+import { cn } from '@/lib/utils'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
 
@@ -39,9 +40,11 @@ const languageLabel = (
 }
 
 export function LocalOcrControl({
-  compact = false
+  compact = false,
+  focusOnOpen = false
 }: {
   compact?: boolean
+  focusOnOpen?: boolean
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<LocalModelSnapshot>()
@@ -49,6 +52,7 @@ export function LocalOcrControl({
   const [pending, setPending] = useState(false)
   const mutationRevision = useRef(0)
   const mutationPending = useRef(false)
+  const cardRef = useRef<HTMLDivElement>(null)
   const [installedHere, setInstalledHere] = useState(false)
   useEffect(() => {
     let live = true
@@ -75,6 +79,13 @@ export function LocalOcrControl({
       clearTimeout(timer)
     }
   }, [])
+  useEffect(() => {
+    if (!focusOnOpen || compact) return undefined
+    const timer = window.setTimeout(() => {
+      cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [compact, focusOnOpen])
   const run = async (action: 'install' | 'cancel' | 'remove'): Promise<void> => {
     if (mutationPending.current) return
     mutationPending.current = true
@@ -126,8 +137,15 @@ export function LocalOcrControl({
     return null
   return (
     <div
+      ref={cardRef}
       data-slot="local-model-card"
-      className={compact ? 'space-y-2' : 'space-y-3 rounded-xl border border-border bg-card p-4'}
+      data-ocr-focus={focusOnOpen ? 'true' : undefined}
+      className={cn(
+        compact ? 'space-y-2' : 'space-y-3 rounded-xl border border-border bg-card p-4',
+        focusOnOpen &&
+          !compact &&
+          'bg-status-warning-surface/30 ring-2 ring-status-warning-foreground/50 ring-offset-2 ring-offset-background'
+      )}
     >
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">

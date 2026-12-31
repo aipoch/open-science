@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18next } from '@/i18n'
 import type { LocalModelCapability, LocalModelSnapshot } from '../../../../shared/local-models'
-import { ModelPanel } from './ModelPanel'
+import { ModelPanel, type ModelView } from './ModelPanel'
 
 let container: HTMLDivElement
 let root: Root
@@ -26,10 +26,16 @@ const api = {
   ),
   remove: vi.fn(async () => (snapshot = { ...snapshot, hasFiles: false }))
 }
-const Harness = ({ initialLocal = true }: { initialLocal?: boolean }): React.JSX.Element => {
+const Harness = ({
+  initialLocal = true,
+  view
+}: {
+  initialLocal?: boolean
+  view?: ModelView
+}): React.JSX.Element => {
   const [local, setLocal] = useState(initialLocal)
   return (
-    <ModelPanel local={local} onChange={setLocal}>
+    <ModelPanel local={local} view={view} onChange={setLocal}>
       <div data-testid="providers" />
     </ModelPanel>
   )
@@ -170,6 +176,15 @@ describe('model settings A tabs', () => {
     expect(container.textContent).toContain('Installing it does not change the selected voice.')
     expect(container.querySelectorAll('[data-slot="local-model-card"]')).toHaveLength(3)
     expect(api.getSnapshot).not.toHaveBeenCalledWith('video-export')
+  })
+  it('highlights the OCR card when local settings are opened for OCR installation', async () => {
+    await act(async () => root.render(<Harness view={{ kind: 'local-models', focus: 'ocr' }} />))
+
+    const ocrCard = [...container.querySelectorAll('[data-slot="local-model-card"]')].find((card) =>
+      card.textContent?.includes('Text recognition (OCR)')
+    )
+    expect(ocrCard?.getAttribute('data-ocr-focus')).toBe('true')
+    expect(ocrCard?.className).toContain('ring-2')
   })
   it('installs, cancels and removes retained partial files only after confirmation', async () => {
     await act(async () => root.render(<Harness />))
