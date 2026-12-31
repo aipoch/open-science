@@ -139,6 +139,61 @@ describe('ScenarioModelList', () => {
     }
   )
 
+  it('shows local languages in the default selector and only inheritance or external voices in scenarios', async () => {
+    const getSnapshot = vi.fn(async () => ({
+      availability: 'notInstalled',
+      recommendedRevision: 'v11'
+    }))
+    vi.stubGlobal('api', {
+      settings: {
+        ...window.api.settings,
+        getSpeechModels: async () => ({
+          services: [],
+          defaultLocalLanguage: 'zh',
+          availableLocalLanguages: ['en', 'zh', 'ja', 'es', 'fr']
+        })
+      },
+      localModels: { getSnapshot }
+    })
+    const root = renderList(vi.fn())
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(getSnapshot).toHaveBeenCalledWith('kokoro-zh')
+    expect(document.body.textContent).toContain('Manage local model')
+    expect(document.body.textContent).toContain('Install before first use.')
+    expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain('Chinese')
+    expect(document.querySelector('[aria-label="AI answer voice"]')?.textContent).toContain(
+      'Same as default voice'
+    )
+    expect(document.querySelector('[aria-label="Research film voice"]')?.textContent).toContain(
+      'Same as default voice'
+    )
+    expect(document.body.textContent).not.toContain('Test voice')
+    act(() => root.unmount())
+  })
+
+  it('does not suggest an API key or the basic bundle for an unavailable local language', async () => {
+    const getSnapshot = vi.fn()
+    vi.stubGlobal('api', {
+      settings: {
+        ...window.api.settings,
+        getSpeechModels: async () => ({
+          services: [],
+          defaultLocalLanguage: 'unavailable',
+          availableLocalLanguages: ['en']
+        })
+      },
+      localModels: { getSnapshot }
+    })
+    const root = renderList(vi.fn())
+    await act(async () => rowButton('Text to speech')!.click())
+    expect(document.querySelector('[aria-label="Default voice"]')?.textContent).toContain(
+      'Unavailable'
+    )
+    expect(document.body.textContent).not.toContain('Check the speech service and API key')
+    expect(getSnapshot).not.toHaveBeenCalled()
+    act(() => root.unmount())
+  })
+
   it('does not fall back to Kokoro when an external binding is missing', async () => {
     const getSnapshot = vi.fn()
     vi.stubGlobal('api', {

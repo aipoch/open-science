@@ -742,3 +742,23 @@ describe('dictation model CDN preference', () => {
     }
   )
 })
+
+it.each(['research-narration', 'kokoro-zh-quantized'])(
+  'uses one immutable source for derived %s files, never an original graph',
+  async (namespace) => {
+    const file = namespace === 'research-narration' ? 'espeak-ng.bin.gz' : 'model_zh_uint8.onnx'
+    const fixture = { ...asset, file, url: researchNarrationCdnUrl({ ...asset, file }) }
+    expect(localModelDownloadSources(fixture, namespace)).toEqual([fixture.url])
+    const download = vi.fn<typeof resilientDownload>().mockResolvedValue('done')
+    await downloadLocalModelAsset(fixture, 'unused', { namespace }, { download })
+    expect(download).toHaveBeenCalledExactlyOnceWith(
+      fixture.url,
+      'unused',
+      expect.objectContaining({
+        expectedSize: fixture.size,
+        expectedSha256: fixture.sha256,
+        maxRetries: 1
+      })
+    )
+  }
+)

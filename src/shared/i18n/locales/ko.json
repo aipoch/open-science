@@ -8300,12 +8300,13 @@
     "Discard retained changes…": "보관된 변경 사항 삭제…",
     "Discard retained changes for “{{title}}” and reload its saved version? This cannot be undone.": "“{{title}}”의 보관된 변경 사항을 삭제하고 저장된 버전을 다시 불러오시겠습니까? 이 작업은 되돌릴 수 없습니다.",
     "Could not reload the saved conversation. Retained changes were kept. Please try again.": "저장된 대화를 다시 불러오지 못했습니다. 변경 사항은 보관되어 있습니다. 다시 시도하세요.",
+    "Basic voices": "기본 음성",
+    "Chinese voice": "중국어 음성",
     "Local speech model (Kokoro)": "로컬 음성 모델(Kokoro)",
     "Render video (MP4)": "동영상 렌더링 (MP4)",
     "Save shareable HTML": "공유용 HTML 저장",
     "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "공유하는 HTML에는 이 분기의 대화, CSV 파일 전체, 포함된 미디어 및 실행 가능한 앱 코드가 들어갈 수 있습니다.",
     "Exporting MP4…": "MP4 내보내는 중…",
-    "Only needed for local English narration. Installing it does not change the selected voice.": "로컬에서 영어 내레이션을 생성할 때만 필요합니다. 설치해도 선택한 음성은 바뀌지 않습니다.",
     "Preparing research materials…": "연구 자료 준비 중…",
     "Loading narration engine…": "내레이션 엔진 로드 중…",
     "Generating narration…": "내레이션 생성 중…",
@@ -8941,7 +8942,6 @@
     "Image generation": "이미지 생성",
     "Image generation model": "이미지 생성 모델",
     "Text to speech": "음성 합성",
-    "Local Kokoro · English": "로컬 Kokoro · 영어",
     "Speech services": "음성 서비스",
     "Add speech service": "음성 서비스 추가",
     "Edit speech service": "음성 서비스 수정",
@@ -9900,6 +9900,8 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "이번 주 프로젝트 대화와 작업에서 반복적이고 안정적이며 효과적인 업무를 찾으세요. 가능하면 기존 기능을 재사용하고, 그렇지 않으면 새로운 개인 기능을 만들어 저장한 뒤 이름, 사용 사례와 재사용 가능한 명령을 보고하세요.",
     "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}",
     "Some files won't be included in this session package.": "이 세션 패키지에 포함되지 않는 파일이 있습니다.",
-    "To access this file’s contents, export a new session package with the file included.": "이 파일의 내용에 액세스하려면 이 파일을 포함한 새 세션 패키지를 내보내세요."
+    "To access this file’s contents, export a new session package with the file included.": "이 파일의 내용에 액세스하려면 이 파일을 포함한 새 세션 패키지를 내보내세요.",
+    "Local Kokoro": "로컬 Kokoro",
+    "Installing the local model does not change the selected voice.": "로컬 모델을 설치해도 선택한 음성은 변경되지 않습니다."
   }
 }

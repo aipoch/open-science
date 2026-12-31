@@ -8,6 +8,7 @@ import { Worker, type WorkerOptions } from 'node:worker_threads'
 import { availableParallelism, totalmem } from 'node:os'
 import type { VideoSpec } from './timeline.js'
 import { assertEnglishVideoSpec, usesPackagedSignoff } from './narration-language.js'
+import { kokoroLanguage, type KokoroVoice } from '@aipoch/speech/contracts'
 import type { SpeechSynthesizer } from '@aipoch/speech'
 import type { RemoteSpeechConfig } from './remote-speech.js'
 import {
@@ -26,8 +27,12 @@ import {
 export { ResearchVideoSpeechCleanupError } from './speech-client.js'
 
 export type NarrationInput =
-  | { modelDirectory: string; speech?: undefined }
-  | { modelDirectory?: string; speech: RemoteSpeechConfig }
+  | {
+      modelDirectory: string
+      speech?: undefined
+      localVoice?: KokoroVoice
+    }
+  | { modelDirectory?: string; speech: RemoteSpeechConfig; localVoice?: never }
 
 export type ResearchVideoGenerationInput = NarrationInput & {
   languagePlan?: VideoSpec['languagePlan']
@@ -55,6 +60,8 @@ export type ResearchVideoSpeechInput = {
   modelDirectory: string
   runtimeDirectory: string
   threads: number
+  speed?: number
+  voice?: KokoroVoice
 }
 export type ResearchVideoSpeechResult = {
   kind: 'speech-result'
@@ -129,7 +136,11 @@ export const createResearchVideoGenerator = (options: {
     onProgress?: (progress: ResearchVideoStep) => void
   ): Promise<ResearchVideoGenerationResult> => {
     signal.throwIfAborted()
-    if ((input.languagePlan?.spoken ?? 'en') !== (input.speech?.language ?? 'en'))
+    const spoken = input.languagePlan?.spoken ?? 'en'
+    const expected = input.speech
+      ? (input.speech.language ?? 'en')
+      : kokoroLanguage(input.localVoice ?? 'af_heart')
+    if (spoken !== expected || (input.speech && input.localVoice))
       throw new Error('Narration language does not match the speech target.')
     // Remote synthesis runs in this (host-owned) process so the injected transport governs
     // every request; fail fast on a malformed config before allocating scratch space.
@@ -156,8 +167,10 @@ export const createResearchVideoGenerator = (options: {
     let stopping = false
     let speech: ReturnType<typeof ownSpeechProcess> | undefined
     const speechConcurrency =
-      input.speechConcurrency ??
-      (availableParallelism() >= 4 && totalmem() >= 16 * 1024 ** 3 ? 2 : 1)
+      input.localVoice === 'zm_009'
+        ? 1
+        : (input.speechConcurrency ??
+          (availableParallelism() >= 4 && totalmem() >= 16 * 1024 ** 3 ? 2 : 1))
     let idleTimer: ReturnType<typeof setTimeout> | undefined
     let removeAbortListener = (): void => {}
     const buildExit = Promise.withResolvers<void>()
@@ -237,7 +250,7 @@ export const createResearchVideoGenerator = (options: {
           retainNarration: input.retainNarration,
           ...(remote
             ? { speechIdentity: remote.identity }
-            : { modelDirectory: input.modelDirectory }),
+            : { modelDirectory: input.modelDirectory, localVoice: input.localVoice }),
           speechConcurrency,
           outputDirectory: join(temporaryDirectory, 'output'),
           temporaryDirectory
@@ -323,13 +336,14 @@ export const createResearchVideoGenerator = (options: {
                 ...value,
                 input: {
                   kind: 'speech',
-                  ...(input.mode === 'scene-video' && { alignWords: true }),
+                  ...(input.mode === 'scene-video' && spoken === 'en' && { alignWords: true }),
                   modelDirectory: input.modelDirectory,
                   runtimeDirectory: join(temporaryDirectory, `runtime-${value.lane}`),
                   threads: Math.max(
                     1,
                     Math.floor(Math.min(4, availableParallelism()) / speechConcurrency)
-                  )
+                  ),
+                  voice: input.localVoice
                 }
               })
             } catch (error) {

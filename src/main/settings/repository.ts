@@ -1597,6 +1597,7 @@ class SettingsRepository {
       StoredSettings,
       | 'speechServices'
       | 'speechRevision'
+      | 'speechDefaultLocalLanguage'
       | 'speechDefaultBinding'
       | 'speechAssistantBinding'
       | 'speechFilmBinding'
@@ -1605,6 +1606,7 @@ class SettingsRepository {
     return this.mutate((current) => {
       const next = { ...current }
       delete next.speechServices
+      delete next.speechDefaultLocalLanguage
       delete next.filmSpeech
       delete next.speechDefaultBinding
       delete next.speechAssistantBinding

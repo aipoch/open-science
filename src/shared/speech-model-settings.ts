@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import {
+  localSpeechLanguageSchema,
+  type LocalSpeechLanguage,
   speechModels,
   validCloudVoice,
   speechLanguageSchema,
@@ -24,6 +26,14 @@ const voiceId = z
   .regex(/^[^\p{Cc}]+$/u)
   .refine((value) => !/^data:/i.test(value))
 export type { SpeechVendorId }
+
+export {
+  localSpeechLanguages,
+  localSpeechLanguageSchema,
+  localKokoroVoice,
+  type LocalSpeechLanguage
+} from '@aipoch/speech/contracts'
+
 export function hasDuplicateSpeechChoices(
   choices: readonly { modelId: string; voiceId: string; language: string }[]
 ): boolean {
@@ -114,6 +124,11 @@ const draft = z.strictObject({
 export const speechMutationSchema = z.discriminatedUnion('kind', [
   draft.extend({ kind: z.literal('save') }),
   z.strictObject({
+    kind: z.literal('set-default-local-language'),
+    language: localSpeechLanguageSchema,
+    revision: z.string().max(64)
+  }),
+  z.strictObject({
     kind: z.literal('bind'),
     binding: speechBindingSchema.optional(),
     target: speechBindingTargetSchema.optional(),
@@ -128,6 +143,8 @@ export type SpeechMutation = z.infer<typeof speechMutationSchema>
 export type SpeechTest = z.infer<typeof speechTestSchema>
 export type SpeechSnapshot = {
   revision: string
+  defaultLocalLanguage?: LocalSpeechLanguage | 'unavailable'
+  availableLocalLanguages?: readonly LocalSpeechLanguage[]
   services: Array<SpeechServiceRecord & { maskedKey?: string; configured: boolean }>
   // Explicit null keeps a local default stable across JSON IPC serialization.
   defaultBinding?: SpeechBinding | null

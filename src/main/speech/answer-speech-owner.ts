@@ -1,6 +1,8 @@
+import { kokoroIdentity } from '@aipoch/speech/kokoro'
+import { localKokoroVoice, kokoroWeightsFile, type KokoroVoice } from '@aipoch/speech/contracts'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, availableParallelism } from 'node:os'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { dirname, join } from 'node:path'
 import {
@@ -30,8 +32,8 @@ import {
   type SpeechSegmentRequest,
   type SpeechSegmentResult
 } from '../../shared/speech-answer'
-import { extractSpeakableAnswer, splitSpeakableAnswer } from './answer-text'
-import type { SpeechModelOwner } from '../settings/speech-model-owner'
+import { extractSpeakableAnswer, splitSpeakableAnswer, splitChineseAnswer } from './answer-text'
+import type { FilmSpeechTarget, SpeechModelOwner } from '../settings/speech-model-owner'
 
 type SpeechProviderKind = 'local' | 'external'
 
@@ -84,6 +86,7 @@ type ActivePcmRead = {
   initializing: Promise<void>
   rejectInitialization: (error: unknown) => void
   supported?: boolean
+  fallbackKey?: string
   sequence: number
   busy: boolean
   timer?: NodeJS.Timeout
@@ -105,9 +108,32 @@ const MAX_ANSWER_SPEECH_CACHE_ENTRIES = 3
 const MAX_ANSWER_SPEECH_CACHE_BYTES = 16 * 1024 * 1024
 const ANSWER_SPEECH_CACHE_TTL_MS = 10 * 60_000
 const ANSWER_SPEECH_PIPELINE_VERSION = 'answer-speech-v1'
-const LOCAL_SPEECH_IDENTITY = 'kokoro-js-1.2.1/af_heart/q8/speed-1'
+const FALLBACK_IDLE_MS = 30_000
 // Even an 8 MiB, 8 kHz PCM16 segment plays in less than nine minutes.
 const PULL_IDLE_MS = 10 * 60_000
+
+const localAnswerSpeechSpeed = (voice: KokoroVoice): number => (voice === 'zm_009' ? 1.1 : 1)
+
+// The PCM probe and WAV continuation are separate calls. Keep only an opaque
+// binding on the caller lease, never the service credentials or the answer.
+const fallbackKey = (
+  target: Exclude<FilmSpeechTarget, { kind: 'unavailable' }>,
+  messageId: string,
+  text: string
+): string => {
+  const voice =
+    target.kind === 'external'
+      ? [target.revision, remoteSpeechIdentity(target.speech)]
+      : [
+          kokoroIdentity(
+            localAnswerSpeechSpeed(target.voice ?? localKokoroVoice(target.language ?? 'en')),
+            target.voice ?? localKokoroVoice(target.language ?? 'en')
+          )
+        ]
+  return createHash('sha256')
+    .update(JSON.stringify([target.kind, voice, messageId, text]))
+    .digest('hex')
+}
 
 const pcm16ToWavBase64 = (chunks: readonly Uint8Array[], sampleRate: number): string => {
   const pcm = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
@@ -125,15 +151,20 @@ const reportAnswerSpeechMetric: AnswerSpeechMetricReporter = (metric) => {
 
 const createLocalSynthesizer = async (
   models: Pick<LocalModelOwner, 'acquireUse'>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  voice: KokoroVoice,
+  revision: string | undefined
 ): Promise<{ synthesizer: SpeechSynthesizer; close: () => Promise<void> }> => {
   signal.throwIfAborted()
+  const speed = localAnswerSpeechSpeed(voice)
   const lease = await models.acquireUse()
   let temporaryDirectory: string | undefined
   let child: ReturnType<typeof forkSpeechProcess> | undefined
   try {
     signal.throwIfAborted()
-    const model = lease.assets.find((asset) => asset.file === 'model_quantized.onnx')
+    if (revision !== lease.revision)
+      throw new Error('Local speech model changed. Retry reading aloud.')
+    const model = lease.assets.find((asset) => asset.file === kokoroWeightsFile(voice))
     if (!model)
       throw new Error('Install or update Research narration in Settings before reading aloud.')
     const scratchPath = await mkdtemp(join(tmpdir(), `open-science-answer-${process.pid}-`))
@@ -175,14 +206,16 @@ const createLocalSynthesizer = async (
           text,
           input: {
             kind: 'speech',
+            voice,
             modelDirectory,
             runtimeDirectory: runtimePath,
-            threads: 1
+            threads: voice === 'zm_009' ? Math.min(4, availableParallelism()) : 1,
+            speed
           }
         })
       })
     const synthesizer: SpeechSynthesizer = {
-      identity: LOCAL_SPEECH_IDENTITY,
+      identity: kokoroIdentity(speed, voice),
       synthesize
     }
     const close = (): Promise<void> =>
@@ -224,8 +257,8 @@ export class AnswerSpeechOwner {
   private readonly active = new Map<object, ActiveRead>()
   private readonly activePcm = new Map<object, ActivePcmRead>()
   private readonly draining = new Set<Promise<unknown>>()
-  // A Web cancellation can arrive before its first HTTP pull.
-  private readonly cancelled = new WeakMap<object, Set<string>>()
+  // Cancelled or consumed fallback requests cannot start again on this lease.
+  private readonly blockedStarts = new WeakMap<object, Set<string>>()
   private readonly cache = new Map<string, AnswerSpeechCacheEntry>()
   private cacheBytes = 0
   private closed = false
@@ -234,7 +267,8 @@ export class AnswerSpeechOwner {
     private readonly speechModels: Pick<SpeechModelOwner, 'resolve'>,
     private readonly localModels: Pick<LocalModelOwner, 'acquireUse' | 'getSnapshot'>,
     private readonly transport: typeof fetch,
-    private readonly reportMetric: AnswerSpeechMetricReporter = reportAnswerSpeechMetric
+    private readonly reportMetric: AnswerSpeechMetricReporter = reportAnswerSpeechMetric,
+    private readonly chineseModels?: Pick<LocalModelOwner, 'acquireUse' | 'getSnapshot'>
   ) {}
 
   private report(metric: AnswerSpeechMetric): void {
@@ -303,7 +337,8 @@ export class AnswerSpeechOwner {
     content: string,
     signal: AbortSignal,
     metrics: SpeechGenerationContext,
-    startedAt: number
+    startedAt: number,
+    handoff?: { key: string; messageId: string }
   ): AsyncGenerator<string, string> {
     let providerKind: SpeechProviderKind | undefined
     let cacheHit = false
@@ -313,22 +348,40 @@ export class AnswerSpeechOwner {
       const text = extractSpeakableAnswer(content)
       if (!text || text.length > MAX_SPEAKABLE_ANSWER_CHARS)
         throw new Error('Invalid answer length for speech.')
-      const segments = splitSpeakableAnswer(text)
-      if (segments.length > MAX_SPEECH_ANSWER_SEGMENTS)
-        throw new Error('The answer has too many speech segments.')
-      segmentCount = segments.length
       const target = await this.speechModels.resolve('assistant')
       signal.throwIfAborted()
       if (target.kind !== 'external' && target.kind !== 'local')
         throw new Error('The selected speech service is unavailable.')
+      if (handoff && handoff.key !== fallbackKey(target, handoff.messageId, text))
+        throw new Error('Speech target or answer changed. Retry reading aloud.')
       providerKind = target.kind === 'external' ? 'external' : 'local'
+      const language = target.kind === 'local' ? (target.language ?? 'en') : 'en'
+      const voice =
+        target.kind === 'local' && target.voice ? target.voice : localKokoroVoice(language)
+      const models = voice === 'zm_009' ? this.chineseModels : this.localModels
+      const segments =
+        voice === 'zm_009'
+          ? splitChineseAnswer(text, MAX_SPEECH_ANSWER_SEGMENTS)
+          : splitSpeakableAnswer(text)
+      if (segments.length > MAX_SPEECH_ANSWER_SEGMENTS)
+        throw new Error('The answer has too many speech segments.')
+      segmentCount = segments.length
       metrics.providerKind = providerKind
       metrics.segmentCount = segmentCount
       metrics.cacheHit = false
+      const installed = target.kind === 'local' ? await models?.getSnapshot() : undefined
+      signal.throwIfAborted()
+      if (
+        target.kind === 'local' &&
+        (!installed?.installedRevision ||
+          (voice === 'zm_009' && (installed.availability !== 'ready' || installed.error)) ||
+          (voice !== 'af_heart' && installed.updateAvailable))
+      )
+        throw new Error('Install or update local speech before reading aloud.')
       const speechIdentity =
         target.kind === 'external'
           ? remoteSpeechIdentity(target.speech)
-          : `${LOCAL_SPEECH_IDENTITY}/${(await this.localModels.getSnapshot()).installedRevision ?? 'unavailable'}`
+          : `${kokoroIdentity(1, voice)}/${language}/${installed?.installedRevision}`
       const key = this.cacheKey(text, speechIdentity)
       const cached = this.getCached(key)
       if (cached) {
@@ -373,7 +426,7 @@ export class AnswerSpeechOwner {
             maxResponseBytes: 16 * 1024 * 1024
           })
         } else if (target.kind === 'local') {
-          local = await createLocalSynthesizer(this.localModels, signal)
+          local = await createLocalSynthesizer(models!, signal, voice, installed?.installedRevision)
           synthesizer = local.synthesizer
         } else {
           throw new Error('The selected speech service is unavailable.')
@@ -461,15 +514,23 @@ export class AnswerSpeechOwner {
     signal.throwIfAborted()
     let current = this.active.get(client)
     if ('content' in request) {
+      const previousPcm = this.activePcm.get(client)
+      const continuing = previousPcm?.id === request.requestId
       if (
         current?.id === request.requestId ||
-        this.activePcm.get(client)?.id === request.requestId ||
-        this.cancelled.get(client)?.has(request.requestId)
+        (continuing && (previousPcm.busy || !previousPcm.fallbackKey)) ||
+        this.blockedStarts.get(client)?.has(request.requestId)
       )
         throw new Error('Speech request already used.')
       if (current) this.cancel(client, current.id)
-      const previousPcm = this.activePcm.get(client)
-      if (previousPcm) this.cancel(client, previousPcm.id)
+      const handoff =
+        continuing && previousPcm.fallbackKey
+          ? { key: previousPcm.fallbackKey, messageId: request.messageId }
+          : undefined
+      if (continuing) {
+        this.detachPcm(client, previousPcm)
+        this.blockStart(client, request.requestId)
+      } else if (previousPcm) this.cancel(client, previousPcm.id)
       const controller = new AbortController()
       const startedAt = Date.now()
       const metrics: SpeechGenerationContext = {
@@ -486,7 +547,8 @@ export class AnswerSpeechOwner {
           request.content,
           controller.signal,
           metrics,
-          startedAt
+          startedAt,
+          handoff
         ),
         sequence: 0,
         busy: false,
@@ -578,7 +640,7 @@ export class AnswerSpeechOwner {
       if (
         current?.id === request.requestId ||
         previous?.id === request.requestId ||
-        this.cancelled.get(client)?.has(request.requestId)
+        this.blockedStarts.get(client)?.has(request.requestId)
       )
         throw new Error('Speech request already used.')
       if (previous) this.cancel(client, previous.id)
@@ -586,9 +648,6 @@ export class AnswerSpeechOwner {
       const text = extractSpeakableAnswer(request.content)
       if (!text || text.length > MAX_SPEAKABLE_ANSWER_CHARS)
         throw new Error('Invalid answer length for speech.')
-      const segments = splitSpeakableAnswer(text)
-      if (segments.length > MAX_SPEECH_ANSWER_SEGMENTS)
-        throw new Error('The answer has too many speech segments.')
       const controller = new AbortController()
       let resolveInit!: () => void
       let rejectInit!: (error: unknown) => void
@@ -604,7 +663,7 @@ export class AnswerSpeechOwner {
         initializing,
         rejectInitialization: rejectInit,
         startedAt: performance.now(),
-        segmentCount: segments.length,
+        segmentCount: 0,
         totalAudioBytes: 0,
         sequence: 0,
         busy: true,
@@ -623,13 +682,19 @@ export class AnswerSpeechOwner {
             target.kind !== 'external' ||
             (target.speech.style !== 'bailian' && target.speech.style !== 'volcengine')
           ) {
+            read.fallbackKey = fallbackKey(target, read.messageId, text)
             read.supported = false
             resolveInit()
             return
           }
+          const segments = splitSpeakableAnswer(text)
+          if (segments.length > MAX_SPEECH_ANSWER_SEGMENTS)
+            throw new Error('The answer has too many speech segments.')
+          read.segmentCount = segments.length
           read.provider = target.speech.style
           const key = this.cacheKey(text, remoteSpeechIdentity(target.speech))
           if (this.getCached(key)) {
+            read.fallbackKey = fallbackKey(target, read.messageId, text)
             read.supported = false
             resolveInit()
             return
@@ -724,7 +789,12 @@ export class AnswerSpeechOwner {
       }
       if (read.supported === false) {
         if (request.sequence !== 0) throw new Error('Speech PCM stream is unavailable.')
-        this.detachPcm(client, read)
+        // Keep this id reserved until its first WAV pull or cancellation. The
+        // probe's own signal can expire as soon as its IPC response is returned.
+        read.detach()
+        read.detach = () => undefined
+        read.timer = setTimeout(() => this.cancel(client, read.id), FALLBACK_IDLE_MS)
+        read.timer.unref()
         return {
           supported: false,
           requestId: read.id,
@@ -829,16 +899,20 @@ export class AnswerSpeechOwner {
     if (this.active.get(client) === read) this.active.delete(client)
   }
 
-  cancel(client: object, requestId: string): void {
-    const ids = this.cancelled.get(client) ?? new Set<string>()
+  private blockStart(client: object, requestId: string): void {
+    const ids = this.blockedStarts.get(client) ?? new Set<string>()
     ids.add(requestId)
     if (ids.size > 32) ids.delete(ids.values().next().value!)
-    this.cancelled.set(client, ids)
+    this.blockedStarts.set(client, ids)
+  }
+
+  cancel(client: object, requestId: string): void {
+    this.blockStart(client, requestId)
     const read = this.active.get(client)
     const pcm = this.activePcm.get(client)
     if (read?.id !== requestId && pcm?.id !== requestId) return
     if (pcm?.id === requestId) {
-      if (!pcm.failed) this.reportPcm(pcm, 'cancelled')
+      if (!pcm.failed && pcm.supported !== false) this.reportPcm(pcm, 'cancelled')
       pcm.controller.abort()
       pcm.rejectInitialization(new Error('Speech PCM request cancelled.'))
       if (pcm.stream) this.drainPcm(client, pcm)

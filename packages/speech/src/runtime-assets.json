@@ -13,9 +13,40 @@
     "version": "1.2.1",
     "path": "voices/af_heart.bin",
     "file": "runtime-kokoro-js-voices-af_heart.bin",
-    "url": "https://unpkg.com/kokoro-js@1.2.1/voices/af_heart.bin",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/af_heart.bin",
     "size": 522240,
-    "sha256": "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b"
+    "sha256": "d583ccff3cdca2f7fae535cb998ac07e9fcb90f09737b9a41fa2734ec44a8f0b",
+    "language": "en"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "1.2.1",
+    "path": "voices/jf_alpha.bin",
+    "file": "runtime-kokoro-js-voices-jf_alpha.bin",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/jf_alpha.bin",
+    "size": 522240,
+    "sha256": "56b479360aad9f367aeb8cef908f9201cf48b4555e488c5f4590c9dfcd978bb6",
+    "language": "ja"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "1.2.1",
+    "path": "voices/ef_dora.bin",
+    "file": "runtime-kokoro-js-voices-ef_dora.bin",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/ef_dora.bin",
+    "size": 522240,
+    "sha256": "f66ec66bd295acb18372e37008533a9a3228483ccd294e7538d5d9294ac9a532",
+    "language": "es"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "1.2.1",
+    "path": "voices/ff_siwis.bin",
+    "file": "runtime-kokoro-js-voices-ff_siwis.bin",
+    "url": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices/ff_siwis.bin",
+    "size": 522240,
+    "sha256": "a35f5675ad08948e326ae75fd0ea16ba5d0042e4f76b5f3d1df77d0a48c54861",
+    "language": "fr"
   },
   {
     "package": "kokoro-js",
@@ -424,5 +455,45 @@
     "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.21.0/ThirdPartyNotices.txt",
     "size": 316114,
     "sha256": "8c06e8cff286a4a117b3b246a4c7da68428a144af757823db50e3d6520941ec6"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "89cf3b2acc1f9b334e023e55c3c1b4de3b514b66",
+    "path": "lexicons/ja/license.txt",
+    "file": "kokoro-ja-license.txt",
+    "url": "https://huggingface.co/ExNihilus/mecab-ipadic-utf8/resolve/89cf3b2acc1f9b334e023e55c3c1b4de3b514b66/COPYING",
+    "size": 3792,
+    "sha256": "0cc49a2743d845a9f3ea44ec3d7a6acc0aa8f0380772020310f3389713c45cbc",
+    "language": "ja"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "89cf3b2acc1f9b334e023e55c3c1b4de3b514b66",
+    "path": "lexicons/ja/notice.txt",
+    "file": "kokoro-ja-notice.txt",
+    "url": "https://huggingface.co/ExNihilus/mecab-ipadic-utf8/resolve/89cf3b2acc1f9b334e023e55c3c1b4de3b514b66/NOTICE.md",
+    "size": 802,
+    "sha256": "9259ba807988d1b834787a4d55168f1469aa7e2f4488e0d8a0ccef1c350bdb1d",
+    "language": "ja"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "89cf3b2acc1f9b334e023e55c3c1b4de3b514b66",
+    "path": "lexicons/ja/lexicon.bin.gz",
+    "file": "kokoro-ja-lexicon.bin.gz",
+    "url": "https://huggingface.co/ExNihilus/mecab-ipadic-utf8/resolve/89cf3b2acc1f9b334e023e55c3c1b4de3b514b66/lexicon.tsv.gz",
+    "size": 4072966,
+    "sha256": "20079b18e30dc5409395c36ac3d66733e57761440295484c538ed2d2157b16a8",
+    "language": "ja"
+  },
+  {
+    "package": "kokoro-js",
+    "version": "4ccf7fd4581d75f75ef188b821c5fb23dc1311b4",
+    "path": "lexicons/fr/lexicon.bin.gz",
+    "file": "kokoro-fr-lexicon.bin.gz",
+    "url": "https://huggingface.co/smile-forge/kokoro-lexicons-fr-de/resolve/4ccf7fd4581d75f75ef188b821c5fb23dc1311b4/fr.tsv.gz",
+    "size": 1351039,
+    "sha256": "62b275e07d554d0ba39a3f1c4222acf429bf86cdfb0bfb037d4e710c57b0a25d",
+    "language": "fr"
   }
 ]

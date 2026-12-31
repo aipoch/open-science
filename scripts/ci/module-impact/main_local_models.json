@@ -1,6 +1,7 @@
 {
   "ownerPaths": [
     "src/main/local-models/catalog.ts",
+    "src/main/local-models/chinese-narration.ts",
     "src/main/local-models/download-sources.ts",
     "src/main/local-models/download.test.ts",
     "src/main/local-models/download.ts",

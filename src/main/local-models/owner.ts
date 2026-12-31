@@ -4,7 +4,11 @@ import { constants, createReadStream, type BigIntStats } from 'node:fs'
 import { copyFile, link, lstat, mkdir, readdir, rename, rmdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { LOCAL_MODEL_NOT_INSTALLED, type LocalModelSnapshot } from '../../shared/local-models'
+import {
+  compatibleEnglishNarration,
+  LOCAL_MODEL_NOT_INSTALLED,
+  type LocalModelSnapshot
+} from '../../shared/local-models'
 import {
   DownloadChecksumError,
   isResumeMetadataTempPath,
@@ -25,6 +29,8 @@ type Dependencies = {
   // Known receipts can outlive engine compatibility. They authorize cleanup, not execution.
   recognizedRevisions?: readonly LocalModelRevision[]
   requireRecommendedRevision?: boolean
+  // Only the other narration pack's active, catalogued runtime is eligible.
+  reuseNarrationRuntime?: readonly LocalModelRevision[]
   download?: typeof resilientDownload
 }
 class IncompatibleReceiptError extends Error {}
@@ -63,8 +69,11 @@ export const createLocalModelOwner = (
     }
   }
   const speech = namespace === 'speech-recognition' || namespace === 'speech-recognition-whisper'
+  const chinese = namespace === 'kokoro-zh-quantized'
   const repairable = (error: unknown): boolean =>
-    error instanceof DownloadChecksumError || (speech && error instanceof CorruptModelReceiptError)
+    error instanceof DownloadChecksumError ||
+    ((speech || chinese || namespace === 'research-narration') &&
+      error instanceof CorruptModelReceiptError)
   const root = dependencies.dataRoot ?? resolveDataRoot
   const acquire = dependencies.acquireWriter ?? acquireDataRootWriter
   const download = dependencies.download
@@ -89,10 +98,14 @@ export const createLocalModelOwner = (
   let reclaiming: Promise<void> | undefined
   const currentSnapshot = (): LocalModelSnapshot => ({ ...snapshot, inUse: uses.size > 0 })
 
-  const directory = async (parts: string[], create = false): Promise<string | undefined> => {
+  const directory = async (
+    parts: string[],
+    create = false,
+    scope = namespace
+  ): Promise<string | undefined> => {
     let path = root()
     if (create) await mkdir(path, { recursive: true })
-    for (const part of ['models', namespace, ...parts]) {
+    for (const part of ['models', scope, ...parts]) {
       path = join(path, part)
       if (create)
         await mkdir(path).catch((error: NodeJS.ErrnoException) => {
@@ -132,7 +145,7 @@ export const createLocalModelOwner = (
       if (!s?.ino || !s.ctimeNs || !s.mtimeNs) return undefined
       return `${path}:${asset.sha256}:${s.dev}:${s.ino}:${s.size}:${s.ctimeNs}:${s.mtimeNs}`
     }
-    const cacheable = installedWeight && speech && asset.file.endsWith('.onnx')
+    const cacheable = installedWeight && (speech || chinese) && asset.file.endsWith('.onnx')
     const before = cacheable ? stamp(info) : undefined
     if (before && verifiedWeights.get(asset.file) === before) return true
     const hash = createHash('sha256')
@@ -144,10 +157,11 @@ export const createLocalModelOwner = (
     }
     return true
   }
-  const readReceipt = async (): Promise<
-    { revision: LocalModelRevision; installAttemptId?: string } | undefined
-  > => {
-    const base = await directory([])
+  const readReceipt = async (
+    scope = namespace,
+    catalog = revisions
+  ): Promise<{ revision: LocalModelRevision; installAttemptId?: string } | undefined> => {
+    const base = await directory([], false, scope)
     if (!base || !(await regularFile(join(base, 'active.json')))) return undefined
     const text = await readFileWithinLimit(join(base, 'active.json'), 4096)
     let receipt: unknown
@@ -164,7 +178,7 @@ export const createLocalModelOwner = (
       !('revision' in receipt)
     )
       throw new IncompatibleReceiptError()
-    const revision = revisions.find((entry) => entry.revision === receipt.revision)
+    const revision = catalog.find((entry) => entry.revision === receipt.revision)
     if (!revision) throw new IncompatibleReceiptError()
     return {
       revision,
@@ -221,10 +235,18 @@ export const createLocalModelOwner = (
   ): Promise<string[] | undefined> => {
     const folder = await directory([parent, revision.revision])
     if (!folder) return
-    const owned = new Set(
-      revision.assets.flatMap((asset) =>
-        ['', '.part', '.part.meta'].map((suffix) => asset.file + suffix)
+    // Old development packages may still contain these files. Recognize them only for
+    // cleanup on uninstall or supersession, never as downloads or required assets.
+    const filesForCleanup = revision.assets.map((asset) => asset.file)
+    if (namespace === 'research-narration' && /^kokoro-node-v[35]-/.test(revision.revision)) {
+      filesForCleanup.push(
+        'runtime-kokoro-js-voices-zm_yunyang.bin',
+        'kokoro-zh-lexicon.txt',
+        'kokoro-zh-license.txt'
       )
+    }
+    const owned = new Set(
+      filesForCleanup.flatMap((file) => ['', '.part', '.part.meta'].map((suffix) => file + suffix))
     )
     const entries = await readdir(folder).catch((error: unknown) => {
       ignoreMissing(error)
@@ -234,7 +256,7 @@ export const createLocalModelOwner = (
     for (const entry of entries) {
       if (
         !owned.has(entry) &&
-        !revision.assets.some((asset) => isResumeMetadataTempPath(asset.file, entry))
+        !filesForCleanup.some((file) => isResumeMetadataTempPath(file, entry))
       )
         continue
       const path = join(folder, entry)
@@ -312,12 +334,32 @@ export const createLocalModelOwner = (
       reclaiming = undefined
     })
   }
+  const peerRuntime = async (): Promise<
+    { folder: string; revision: LocalModelRevision } | undefined
+  > => {
+    const peer = chinese
+      ? 'research-narration'
+      : namespace === 'research-narration'
+        ? 'kokoro-zh-quantized'
+        : undefined
+    if (!peer || !dependencies.reuseNarrationRuntime) return
+    try {
+      const active = await readReceipt(peer, dependencies.reuseNarrationRuntime)
+      if (!active || !/^[a-z0-9-]+$/.test(active.revision.revision)) return
+      const folder = await directory(['revisions', active.revision.revision], false, peer)
+      if (folder) return { folder, revision: active.revision }
+    } catch {
+      /* A missing, unsafe or unreadable peer must never prevent an independent install. */
+    }
+    return undefined
+  }
   // Another catalog revision may already hold a byte-identical asset. Its file is re-hashed (names
   // are never trusted) and hardlinked, or copied where links are unsupported, instead of downloaded.
   // An old revision in use is only read here, and its files keep their names until reclamation.
   const reuseInstalledAsset = async (
     asset: LocalModelRevision['assets'][number],
-    target: string
+    target: string,
+    peer: Awaited<ReturnType<typeof peerRuntime>>
   ): Promise<boolean> => {
     // A speech engine is platform-specific; only carry forward same-name model weights.
     if (speech && !asset.file.endsWith('.onnx')) return false
@@ -352,6 +394,33 @@ export const createLocalModelOwner = (
         }
       }
       return true
+    }
+    // Never hard-link across separately removable packs. A concurrent uninstall can
+    // invalidate the source, in which case we use the verified network fallback.
+    if (
+      peer &&
+      asset.file.startsWith('runtime-onnx') &&
+      peer.revision.assets.some(
+        (candidate) =>
+          candidate.file === asset.file &&
+          candidate.sha256 === asset.sha256 &&
+          candidate.size === asset.size
+      )
+    ) {
+      const source = join(peer.folder, asset.file)
+      try {
+        if (!(await validAsset(source, asset))) return false
+      } catch {
+        return false
+      }
+      if (await regularFile(target)) await unlink(target)
+      try {
+        await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+        if (await validAsset(target, asset)) return true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
+      }
+      await unlink(target).catch(ignoreMissing)
     }
     return false
   }
@@ -450,17 +519,24 @@ export const createLocalModelOwner = (
         // A failed old reader must not overwrite download state, even if publication finished
         // before its verification failed. A pending use prevents any new install from starting.
         if (!managementAtAcquisition) {
-          if (speech) applyInstalled(undefined)
+          if (speech || chinese) applyInstalled(undefined)
           fail(error)
         }
         throw error
       }
       if (closed) throw new Error('Local model owner is closed.')
       if (!installed) {
-        if (speech && !managementAtAcquisition) applyInstalled(undefined)
+        if ((speech || chinese) && !managementAtAcquisition) applyInstalled(undefined)
         throw new Error(LOCAL_MODEL_NOT_INSTALLED)
       }
-      if (dependencies.requireRecommendedRevision && installed.revision !== recommended.revision)
+      if (
+        dependencies.requireRecommendedRevision &&
+        installed.revision !== recommended.revision &&
+        !(
+          namespace === 'research-narration' &&
+          compatibleEnglishNarration(installed.revision, recommended.revision)
+        )
+      )
         throw new Error(
           speech
             ? 'Update the speech engine before recording.'
@@ -540,23 +616,33 @@ export const createLocalModelOwner = (
         }
         const staging = (await directory(['staging', recommended.revision], true))!
         const destination = (await directory(['revisions', recommended.revision], true))!
+        const peer = await peerRuntime()
         const staged: LocalModelRevision['assets'][number][] = []
         const missingAssets: LocalModelRevision['assets'][number][] = []
         snapshot = { ...snapshot, hasFiles: true }
         for (const asset of recommended.assets) {
           if (controller.signal.aborted) return
           // A broken receipt or an interrupted publish can leave complete speech assets in place.
-          if (speech && (await validAsset(join(destination, asset.file), asset))) {
+          if (
+            (speech || chinese || namespace === 'research-narration') &&
+            (await validAsset(join(destination, asset.file), asset))
+          ) {
             continue
           }
           const target = join(staging, asset.file)
           for (const suffix of ['', '.part', '.part.meta']) await regularFile(target + suffix)
-          if (!(await validAsset(target, asset)) && !(await reuseInstalledAsset(asset, target)))
+          if (
+            !(await validAsset(target, asset)) &&
+            !(await reuseInstalledAsset(asset, target, peer))
+          )
             missingAssets.push(asset)
           staged.push(asset)
         }
         const missingBytes = missingAssets.reduce((sum, asset) => sum + asset.size, 0)
-        const total = speech ? missingBytes : bytes(recommended)
+        const total =
+          speech || chinese || namespace === 'research-narration'
+            ? missingBytes
+            : bytes(recommended)
         let completed = total - missingBytes
         snapshot = { ...snapshot, downloadBytes: total, transferredBytes: completed }
         for (const asset of missingAssets) {
@@ -763,12 +849,14 @@ export const createLocalModelApi = (
   narration?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>,
   videoExport?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>,
   speech?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>,
-  whisper?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>
+  whisper?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>,
+  chinese?: Pick<LocalModelOwner, 'getSnapshot' | 'install' | 'cancel' | 'remove'>
 ): LocalModelApi => {
   const owner = (capability?: LocalModelCapability): typeof tables => {
     if (capability === undefined || capability === 'pdf-tables') return tables
     if (capability === 'pdf-translation') return translation
     if (capability === 'ocr' && ocr) return ocr
+    if (capability === 'kokoro-zh' && chinese) return chinese
     if (capability === 'research-narration' && narration) return narration
     if (capability === 'video-export' && videoExport) return videoExport
     if (capability === 'speech-recognition-whisper' && whisper) return whisper

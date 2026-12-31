@@ -8473,12 +8473,13 @@
     "Discard retained changes…": "Aufbewahrte Änderungen verwerfen…",
     "Discard retained changes for “{{title}}” and reload its saved version? This cannot be undone.": "Aufbewahrte Änderungen für „{{title}}“ verwerfen und die gespeicherte Version neu laden? Dies kann nicht rückgängig gemacht werden.",
     "Could not reload the saved conversation. Retained changes were kept. Please try again.": "Die gespeicherte Konversation konnte nicht neu geladen werden. Die Änderungen bleiben erhalten. Versuchen Sie es erneut.",
+    "Basic voices": "Basisstimmen",
+    "Chinese voice": "Chinesische Stimme",
     "Local speech model (Kokoro)": "Lokales Sprachmodell (Kokoro)",
     "Render video (MP4)": "Video rendern (MP4)",
     "Save shareable HTML": "HTML zum Teilen speichern",
     "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "Die geteilte HTML-Datei kann die Konversation in diesem Branch, vollständige CSV-Dateien, eingebettete Medien und ausführbaren App-Code enthalten.",
     "Exporting MP4…": "MP4 wird exportiert…",
-    "Only needed for local English narration. Installing it does not change the selected voice.": "Nur für die lokale englische Sprachausgabe erforderlich. Die Installation ändert die ausgewählte Stimme nicht.",
     "Preparing research materials…": "Forschungsmaterialien werden vorbereitet…",
     "Loading narration engine…": "Sprecher-Engine wird geladen…",
     "Generating narration…": "Sprechertext wird erzeugt…",
@@ -9122,7 +9123,6 @@
     "Image generation": "Bilderzeugung",
     "Image generation model": "Modell zur Bilderzeugung",
     "Text to speech": "Sprachsynthese",
-    "Local Kokoro · English": "Lokales Kokoro · Englisch",
     "Speech services": "Sprachdienste",
     "Add speech service": "Sprachdienst hinzufügen",
     "Edit speech service": "Sprachdienst bearbeiten",
@@ -10100,6 +10100,8 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "Finden Sie wiederkehrende, stabile und wirksame Arbeit in den Projektkonversationen und Aufgaben dieser Woche. Verwenden Sie nach Möglichkeit eine vorhandene Fähigkeit, erstellen und speichern Sie andernfalls eine neue persönliche Fähigkeit, und nennen Sie anschließend deren Namen, Anwendungsfälle und einen wiederverwendbaren Befehl.",
     "Every {{weekday}} at {{time}}": "Jeden {{weekday}} um {{time}}",
     "Some files won't be included in this session package.": "Einige Dateien werden nicht in dieses Session-Paket aufgenommen.",
-    "To access this file’s contents, export a new session package with the file included.": "Um auf den Dateiinhalt zuzugreifen, exportieren Sie ein neues Session-Paket, das diese Datei enthält."
+    "To access this file’s contents, export a new session package with the file included.": "Um auf den Dateiinhalt zuzugreifen, exportieren Sie ein neues Session-Paket, das diese Datei enthält.",
+    "Local Kokoro": "Lokales Kokoro",
+    "Installing the local model does not change the selected voice.": "Die Installation des lokalen Modells ändert die ausgewählte Stimme nicht."
   }
 }

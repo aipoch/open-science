@@ -8302,12 +8302,13 @@
     "Discard retained changes…": "保持された変更を破棄…",
     "Discard retained changes for “{{title}}” and reload its saved version? This cannot be undone.": "「{{title}}」の保持された変更を破棄し、保存済みのバージョンを再読み込みしますか？この操作は元に戻せません。",
     "Could not reload the saved conversation. Retained changes were kept. Please try again.": "保存済みの会話を再読み込みできませんでした。変更は保持されています。もう一度お試しください。",
+    "Basic voices": "基本音声",
+    "Chinese voice": "中国語音声",
     "Local speech model (Kokoro)": "ローカル音声モデル（Kokoro）",
     "Render video (MP4)": "動画をレンダリング (MP4)",
     "Save shareable HTML": "共有用 HTML を保存",
     "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "共有する HTML には、この分岐の会話、CSV ファイルの全内容、埋め込みメディア、実行可能なアプリコードが含まれる場合があります。",
     "Exporting MP4…": "MP4 をエクスポート中…",
-    "Only needed for local English narration. Installing it does not change the selected voice.": "ローカルで英語のナレーションを生成する場合にのみ必要です。インストールしても選択中の音声は変わりません。",
     "Preparing research materials…": "研究資料を準備中…",
     "Loading narration engine…": "ナレーションエンジンを読み込み中…",
     "Generating narration…": "ナレーションを生成中…",
@@ -8943,7 +8944,6 @@
     "Image generation": "画像生成",
     "Image generation model": "画像生成モデル",
     "Text to speech": "音声合成",
-    "Local Kokoro · English": "ローカルの Kokoro · 英語",
     "Speech services": "音声サービス",
     "Add speech service": "音声サービスを追加",
     "Edit speech service": "音声サービスを編集",
@@ -9902,6 +9902,8 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "今週のプロジェクトの会話とタスクから、繰り返し行われ安定して効果的な作業を見つけてください。可能なら既存の機能を再利用し、そうでなければ新しい個人用機能を作成して保存し、その名前、用途、再利用できるコマンドを報告してください。",
     "Every {{weekday}} at {{time}}": "{{weekday}}の{{time}}",
     "Some files won't be included in this session package.": "このセッションパッケージには含まれないファイルがあります。",
-    "To access this file’s contents, export a new session package with the file included.": "このファイルの内容にアクセスするには、このファイルを含む新しいセッションパッケージをエクスポートしてください。"
+    "To access this file’s contents, export a new session package with the file included.": "このファイルの内容にアクセスするには、このファイルを含む新しいセッションパッケージをエクスポートしてください。",
+    "Local Kokoro": "ローカル Kokoro",
+    "Installing the local model does not change the selected voice.": "ローカルモデルをインストールしても、選択中の音声は変わりません。"
   }
 }

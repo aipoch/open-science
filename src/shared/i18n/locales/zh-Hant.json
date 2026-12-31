@@ -8302,12 +8302,13 @@
     "Discard retained changes…": "捨棄保留的變更…",
     "Discard retained changes for “{{title}}” and reload its saved version? This cannot be undone.": "要捨棄「{{title}}」的保留變更並重新載入已儲存的版本嗎？此操作無法復原。",
     "Could not reload the saved conversation. Retained changes were kept. Please try again.": "無法重新載入已儲存的對話。保留的變更仍在，請重試。",
+    "Basic voices": "基本語音",
+    "Chinese voice": "中文語音",
     "Local speech model (Kokoro)": "本機語音模型（Kokoro）",
     "Render video (MP4)": "算繪影片 (MP4)",
     "Save shareable HTML": "儲存可分享的 HTML",
     "Shared HTML can include the conversation on this branch, entire CSV files, embedded media, and runnable app code.": "分享的 HTML 可能包含目前分支的對話、完整的 CSV 檔案、嵌入的媒體和可執行的應用程式碼。",
     "Exporting MP4…": "正在匯出 MP4…",
-    "Only needed for local English narration. Installing it does not change the selected voice.": "只有在本機產生英文旁白時才需要。安裝後不會變更目前選用的音色。",
     "Preparing research materials…": "正在準備研究素材…",
     "Loading narration engine…": "正在載入旁白引擎…",
     "Generating narration…": "正在產生旁白…",
@@ -8943,7 +8944,6 @@
     "Image generation": "影像生成",
     "Image generation model": "生圖模型",
     "Text to speech": "語音合成",
-    "Local Kokoro · English": "本機 Kokoro · 英語",
     "Speech services": "語音服務",
     "Add speech service": "新增語音服務",
     "Edit speech service": "編輯語音服務",
@@ -9902,6 +9902,8 @@
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "找出本週專案對話和工作中反覆出現、穩定且有效的工作。可行時重用現有能力，否則建立並儲存新的個人能力，然後回報其名稱、使用情境和可重複使用的指令。",
     "Every {{weekday}} at {{time}}": "每週{{weekday}} {{time}}",
     "Some files won't be included in this session package.": "此工作階段套件不會包含部分檔案。",
-    "To access this file’s contents, export a new session package with the file included.": "要存取此檔案的內容，請匯出一個包含此檔案的新工作階段套件。"
+    "To access this file’s contents, export a new session package with the file included.": "要存取此檔案的內容，請匯出一個包含此檔案的新工作階段套件。",
+    "Local Kokoro": "本機 Kokoro",
+    "Installing the local model does not change the selected voice.": "安裝本機模型不會變更目前選用的語音。"
   }
 }

@@ -7,6 +7,7 @@ import { encodeWav } from '@aipoch/speech'
 import { forkSpeechProcess } from '@aipoch/research-film'
 import {
   MAX_SPEECH_SEGMENT_BYTES,
+  speechSegmentRequestSchema,
   type SpeechPcmChunkRequest,
   type SpeechPcmChunkResult,
   type SpeechSegmentRequest
@@ -344,6 +345,65 @@ describe('answer speech cache and metrics', () => {
     expect(getSnapshot).toHaveBeenCalledTimes(2)
     expect(acquireUse).toHaveBeenCalledTimes(2)
     expect(forkSpeechProcess).toHaveBeenCalledTimes(2)
+    await owner.close()
+  })
+
+  it('binds the actual worker voice to the local cache identity and rejects renderer voice overrides', async () => {
+    const messages: { text: string; input: { voice: string } }[] = []
+    vi.mocked(forkSpeechProcess).mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), {
+        kill: (): boolean => child.emit('exit', 0),
+        send: (message: (typeof messages)[number]): void => {
+          messages.push(message)
+          child.emit('message', {
+            kind: 'speech-result',
+            lane: 0,
+            audio: { sampleRate: 24000, samples: Float32Array.of(0.1) }
+          })
+        }
+      })
+      return child as never
+    })
+    const net = vi.fn()
+    let language: 'es' | 'ja' = 'es'
+    let revision = 'current'
+    const release = vi.fn()
+    const resolve = vi.fn(async () => ({ kind: 'local' as const, language }))
+    const owner = new AnswerSpeechOwner(
+      { resolve },
+      {
+        acquireUse: async () => ({
+          revision,
+          assets: [
+            {
+              file: 'model_quantized.onnx',
+              path: '/fixture/model_quantized.onnx',
+              size: 1,
+              sha256: 'test'
+            }
+          ],
+          release
+        }),
+        getSnapshot: async () => ({ installedRevision: 'current' }) as never
+      },
+      net
+    )
+    const repeat = (): ReturnType<typeof pullAll> => pullAll(owner, client, request('AI'))
+    await repeat()
+    await repeat()
+    language = 'ja'
+    await repeat()
+    language = 'es'
+    await repeat()
+    expect(messages.map((m) => m.input.voice)).toEqual(['ef_dora', 'jf_alpha'])
+    expect(
+      speechSegmentRequestSchema.safeParse({ ...request('content'), localPreviewLanguage: 'zh' })
+        .success
+    ).toBe(false)
+    revision = 'changed'
+    await expect(pullAll(owner, client, request('new content'))).rejects.toThrow('changed')
+    expect(release).toHaveBeenCalledTimes(3)
+    expect(net).not.toHaveBeenCalled()
     await owner.close()
   })
 
@@ -802,4 +862,132 @@ describe('Kokoro ownership', () => {
       expect(existsSync(directory)).toBe(false)
     }
   )
+})
+
+it('uses the dedicated Mandarin lease, reuses only complete audio and rejects replay after removal', async () => {
+  const messages: { input: { voice: string; threads: number; speed?: number }; text: string }[] = []
+  vi.mocked(forkSpeechProcess).mockImplementation(() => {
+    const child = Object.assign(new EventEmitter(), {
+      kill: () => child.emit('exit', 0),
+      send(message: (typeof messages)[number]) {
+        messages.push(message)
+        child.emit('message', {
+          kind: 'speech-result',
+          lane: 0,
+          audio: { sampleRate: 24000, samples: Float32Array.of(0.15) }
+        })
+      }
+    })
+    return child as never
+  })
+  const base = { getSnapshot: vi.fn(), acquireUse: vi.fn() }
+  const transport = vi.fn(),
+    release = vi.fn()
+  const chinese = {
+    getSnapshot: vi.fn(async () => ({ availability: 'ready', installedRevision: 'v11' }) as never),
+    acquireUse: vi.fn(async () => ({
+      revision: 'v11',
+      release,
+      assets: [
+        { file: 'model_zh_uint8.onnx', path: '/zh/model_zh_uint8.onnx', size: 123, sha256: 'test' }
+      ]
+    }))
+  }
+  const owner = new AnswerSpeechOwner(
+    { resolve: async () => ({ kind: 'local', language: 'zh', voice: 'zm_009' }) },
+    base,
+    transport,
+    undefined,
+    chinese
+  )
+  try {
+    const text = '以下是本次实验的主要结论，研究结果表明差异显著。'
+    const first = request(text)
+    await expect(owner.readPcmChunk(client, first, signal)).resolves.toMatchObject({
+      supported: false
+    })
+    await pullAll(owner, client, first)
+    await pullAll(owner, client, request(text))
+    expect(messages.map((m) => m.text)).toEqual([
+      '以下是本次实验的主要结论，',
+      '研究结果表明差异显著。'
+    ])
+    expect(
+      messages.every(
+        (m) =>
+          m.input.voice === 'zm_009' &&
+          m.input.threads >= 1 &&
+          m.input.threads <= 4 &&
+          m.input.speed === 1.1
+      )
+    ).toBe(true)
+    expect(chinese.acquireUse).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    chinese.getSnapshot.mockResolvedValueOnce({ availability: 'notInstalled' } as never)
+    await expect(pullAll(owner, client, request(text))).rejects.toThrow('Install')
+    expect(base.getSnapshot).not.toHaveBeenCalled()
+    expect(transport).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
+
+describe('PCM to segment handoff', () => {
+  it('expires a probe without allowing a delayed WAV request to switch targets', async () => {
+    vi.useFakeTimers()
+    const { owner, resolve, transport } = remote()
+    const first = request('guarded')
+    resolve.mockResolvedValueOnce({ kind: 'local', language: 'zh', voice: 'zm_009' })
+    await owner.readPcmChunk(client, first, signal)
+    await vi.advanceTimersByTimeAsync(30001)
+    await expect(owner.readSegment(client, first, signal)).rejects.toThrow('already used')
+    expect(transport).not.toHaveBeenCalled()
+    await owner.close()
+  })
+  it.each([
+    'local',
+    'different endpoint',
+    'changed revision',
+    'different text',
+    'different message'
+  ])('rejects %s changes before sending any text', async (change) => {
+    const { owner, resolve, transport } = remote()
+    const target = await resolve()
+    const first = request('Private test text')
+    resolve.mockResolvedValueOnce(
+      change === 'local' ? { kind: 'local', language: 'zh', voice: 'zm_009' } : target
+    )
+    expect((await owner.readPcmChunk(client, first, signal)).supported).toBe(false)
+    if (change === 'different endpoint')
+      resolve.mockResolvedValueOnce({
+        ...target,
+        speech: { ...target.speech, endpoint: 'https://other.test/v1/audio/speech' }
+      })
+    if (change === 'changed revision')
+      resolve.mockResolvedValueOnce({ ...target, revision: 'updated' })
+    const pull = { ...first }
+    if (change === 'different text') pull.content = 'other'
+    if (change === 'different message') pull.messageId = 'other'
+    await expect(owner.readSegment(client, pull, signal)).rejects.toThrow(/changed/)
+    expect(transport).not.toHaveBeenCalled()
+    await expect(owner.readSegment(client, first, signal)).rejects.toThrow()
+    expect(transport).not.toHaveBeenCalled()
+    await owner.close()
+  })
+  it('permits one matching fallback and rejects stale probes after cancellation or replacement', async () => {
+    const { owner, transport } = remote()
+    const old = request('old'),
+      first = request('first'),
+      last = request('last')
+    await owner.readPcmChunk(client, old, signal)
+    await owner.readPcmChunk(client, first, signal)
+    await expect(owner.readSegment(client, old, signal)).rejects.toThrow()
+    await expect(owner.readSegment(client, first, signal)).resolves.toMatchObject({ isLast: true })
+    await expect(owner.readSegment(client, first, signal)).rejects.toThrow('already used')
+    await owner.readPcmChunk(client, last, signal)
+    owner.cancel(client, last.requestId)
+    await expect(owner.readSegment(client, last, signal)).rejects.toThrow()
+    expect(transport).toHaveBeenCalledOnce()
+    await owner.close()
+  })
 })

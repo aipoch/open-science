@@ -4,6 +4,54 @@ export const speechLanguages = ['en', 'zh', 'ja', 'fr', 'es', 'de', 'ko', 'ru'] 
 export const speechLanguageSchema = z.enum(speechLanguages)
 export type SpeechLanguage = z.infer<typeof speechLanguageSchema>
 
+export const localSpeechLanguages = ['en', 'zh', 'ja', 'es', 'fr'] as const
+export const localSpeechLanguageSchema = z.enum(localSpeechLanguages)
+export type LocalSpeechLanguage = z.infer<typeof localSpeechLanguageSchema>
+
+export const localKokoroVoices = {
+  en: 'af_heart',
+  zh: 'zm_009',
+  ja: 'jf_alpha',
+  es: 'ef_dora',
+  fr: 'ff_siwis'
+} as const satisfies Record<LocalSpeechLanguage, string>
+export type KokoroVoice = (typeof localKokoroVoices)[LocalSpeechLanguage]
+export const chineseKokoroRevision = 'kokoro-zh-v11-uint8-r1'
+export const kokoroWeightsFile = (voice: KokoroVoice): string =>
+  voice === 'zm_009' ? 'model_zh_uint8.onnx' : 'model_quantized.onnx'
+export const kokoroLanguage = (voice: KokoroVoice): LocalSpeechLanguage | undefined =>
+  localSpeechLanguages.find((code) => localKokoroVoices[code] === voice)
+
+export const localKokoroVoice = (language: LocalSpeechLanguage): KokoroVoice =>
+  localKokoroVoices[language]
+
+// Keep caption text intact. Expand only unambiguous references for the English voice,
+// not arbitrary Han text (a character in a title is not necessarily a surname).
+const citationSurnames: Record<string, string> = {
+  王: 'Wang',
+  李: 'Li',
+  张: 'Zhang',
+  張: 'Zhang',
+  刘: 'Liu',
+  劉: 'Liu',
+  陈: 'Chen',
+  陳: 'Chen',
+  杨: 'Yang',
+  楊: 'Yang',
+  赵: 'Zhao',
+  趙: 'Zhao',
+  黄: 'Huang',
+  黃: 'Huang',
+  周: 'Zhou',
+  吴: 'Wu',
+  吳: 'Wu'
+}
+export const englishKokoroReferences = (text: string): string =>
+  text
+    .replace(/(?<!\p{L})[图圖]\s*(?=\d)/gu, 'Figure ')
+    .replace(/(?<!\p{L})表\s*(?=\d)/gu, 'Table ')
+    .replace(/(?<!\p{L})\p{Script=Han}(?=\s+et al\b)/giu, (name) => citationSurnames[name] ?? name)
+
 export const miniMaxSpeech = {
   id: 'minimax',
   label: 'MiniMax',

@@ -34,7 +34,13 @@ vi.mock('@aipoch/diagnostics/node', async (original) => ({
   createLogger: () => ({ info: mocks.log, warn: mocks.log })
 }))
 vi.mock('../storage-root', () => ({ resolveDataRoot: () => mocks.root }))
-vi.mock('../runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))
+vi.mock('../runtime-metadata', () => {
+  const metadata = (): { version: string; packaged: boolean } => ({
+    version: 'test',
+    packaged: true
+  })
+  return { runtimeMetadata: metadata, runtimeMetadataIfConfigured: metadata }
+})
 vi.mock('../local-models/owner', () => ({
   createLocalModelOwner: ({ namespace }: { namespace: string }) => ({
     getSnapshot: async () => ({ availability: 'notInstalled' }),

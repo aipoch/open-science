@@ -1,4 +1,6 @@
 import { localModelErrorDescription } from '@/lib/local-model-error'
+import { filmLanguageName } from '@/lib/film-language'
+import { useSpeechModels } from './use-speech-models'
 import { SpeechServicesPanel } from './SpeechModelSettings'
 import { ImageServicesPanel } from './ImageModelSettings'
 import { LocalNarrationControl } from '@/components/local-narration-control'
@@ -9,7 +11,7 @@ import { useEffect, useId, useState, type ReactNode } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import { Tabs } from 'radix-ui'
-import { Brain, Cpu, Download, Table2, Trash2 } from 'lucide-react'
+import { AudioLines, Brain, Cpu, Download, Table2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Alert } from '@/components/ui/alert'
@@ -30,6 +32,45 @@ import {
 import { SettingsSection } from './SettingsLayout'
 
 const size = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MiB`
+
+function NarrationModels({ focus }: { focus: boolean }): React.JSX.Element {
+  const { t, i18n } = useTranslation()
+  const { snapshot, available, notice } = useSpeechModels()
+  if (available && !snapshot && !notice) return <p role="status">{t('Loading…')}</p>
+  const languages = snapshot?.availableLocalLanguages
+  if (!languages?.includes('zh')) return <LocalNarrationControl focusOnOpen={focus} />
+
+  const focusChinese = snapshot?.defaultLocalLanguage === 'zh' && !snapshot.defaultBinding
+  const basicLanguages = new Intl.ListFormat(i18n.language).format(
+    languages
+      .filter((language) => language !== 'zh')
+      .map((language) => filmLanguageName(language, t))
+  )
+  return (
+    <div
+      data-slot="local-model-card"
+      className="divide-y divide-border rounded-xl border border-border bg-card px-4"
+    >
+      <h3 className="flex items-center gap-2 py-3 text-sm font-semibold">
+        <AudioLines className="size-5 shrink-0 text-primary" aria-hidden="true" />
+        {t('Local speech model (Kokoro)')}
+      </h3>
+      <LocalNarrationControl
+        capability="research-narration"
+        row={{ label: t('Basic voices'), description: basicLanguages }}
+        focusOnOpen={focus && !focusChinese}
+      />
+      <LocalNarrationControl
+        capability="kokoro-zh"
+        row={{ label: t('Chinese voice') }}
+        focusOnOpen={focus && focusChinese}
+      />
+      <p className="py-3 text-sm text-muted-foreground">
+        {t('Installing the local model does not change the selected voice.')}
+      </p>
+    </div>
+  )
+}
 
 const LocalModelsPanel = ({ focusNarration }: { focusNarration: boolean }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -240,7 +281,7 @@ const LocalModelsPanel = ({ focusNarration }: { focusNarration: boolean }): Reac
           </div>
         )}
         <LocalOcrControl />
-        <LocalNarrationControl focusOnOpen={focusNarration} />
+        <NarrationModels focus={focusNarration} />
         {window.api.localModels?.transcribe && (
           <LocalNarrationControl capability="speech-recognition" />
         )}

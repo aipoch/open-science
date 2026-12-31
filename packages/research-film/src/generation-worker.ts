@@ -45,7 +45,8 @@ if ('kind' in input && input.kind === 'speech') {
     input.runtimeDirectory,
     input.threads,
     input.alignWords,
-    input.alignWords ? 1.2 : 1
+    input.speed ?? (input.alignWords ? 1.2 : 1),
+    input.voice
   )
   void narrator.catch(fail)
   parentPort?.on(
@@ -91,9 +92,16 @@ if ('kind' in input && input.kind === 'speech') {
   const synthesizers: SpeechSynthesizer[] = Array.from(
     { length: generation.speechConcurrency ?? 1 },
     (_, lane) => ({
-      proportionalTiming: Boolean(generation.speechIdentity),
+      proportionalTiming:
+        Boolean(generation.speechIdentity) || (generation.languagePlan?.spoken ?? 'en') !== 'en',
       identity:
-        generation.speechIdentity ?? kokoroIdentity(generation.mode === 'scene-video' ? 1.2 : 1),
+        generation.speechIdentity ??
+        kokoroIdentity(
+          generation.mode === 'scene-video' && (generation.languagePlan?.spoken ?? 'en') === 'en'
+            ? 1.2
+            : 1,
+          generation.localVoice ?? 'af_heart'
+        ),
       measureDuration(text) {
         return new Promise((resolve) => {
           pendingDurations.set(lane, resolve)

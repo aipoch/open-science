@@ -1,3 +1,5 @@
+import { chineseKokoroRevision } from '@aipoch/speech/contracts'
+import { mandarinAssets, romanceAssets } from '@aipoch/speech/kokoro'
 import type { ModelRevision } from './ports.js'
 import { narrationRuntimeAssets } from './runtime.js'
 
@@ -40,18 +42,48 @@ const WEIGHTS: readonly ModelRevision[] = [
 const target = `${process.platform}/${process.arch}`
 const targets = ['darwin/arm64', 'darwin/x64', 'linux/arm64', 'linux/x64', 'win32/x64']
 if (!targets.includes(target)) throw new Error(`Research narration is not supported on ${target}`)
-export const RESEARCH_NARRATION_MODELS: readonly ModelRevision[] = [
-  ...[target, ...targets.filter((entry) => entry !== target)].map((entry) => ({
-    revision: `kokoro-node-v2-${entry.replace('/', '-')}`,
+const platforms = [target, ...targets.filter((entry) => entry !== target)]
+type Asset = ModelRevision['assets'][number]
+type CdnUrl = (asset: Pick<Asset, 'file' | 'sha256'>) => string
+const bundleAssets = (
+  items: readonly (Omit<Asset, 'url'> & { upstream: string | null })[],
+  cdn: CdnUrl
+): Asset[] => items.map(({ upstream, ...asset }) => ({ ...asset, url: upstream ?? cdn(asset) }))
+
+const basicRevisions = (version: 2 | 3 | 5, extra: readonly Asset[] = []): ModelRevision[] =>
+  platforms.map((entry) => ({
+    revision: `kokoro-node-v${version}-${entry.replace('/', '-')}`,
     assets: [
       ...WEIGHTS[0].assets,
-      ...narrationRuntimeAssets(entry).map(({ file, url, size, sha256 }) => ({
-        file,
-        url,
-        size,
-        sha256
-      }))
+      ...narrationRuntimeAssets(entry)
+        .filter((a) =>
+          version === 2
+            ? !a.language || a.language === 'en'
+            : version !== 5 || a.file !== 'kokoro-fr-lexicon.bin.gz'
+        )
+        .map(({ file, url, size, sha256 }) => ({ file, url, size, sha256 })),
+      ...extra
     ]
-  })),
-  ...WEIGHTS
+  }))
+
+export const ENGLISH_NARRATION_MODELS: readonly ModelRevision[] = [...basicRevisions(2), ...WEIGHTS]
+export const RESEARCH_NARRATION_MODELS: readonly ModelRevision[] = [
+  ...basicRevisions(3),
+  ...ENGLISH_NARRATION_MODELS
 ]
+// v4 was used by an incompatible development build. Never reinterpret those receipts.
+export function multilingualNarrationRevisions(cdn: CdnUrl): readonly ModelRevision[] {
+  return [...basicRevisions(5, bundleAssets(romanceAssets, cdn)), ...RESEARCH_NARRATION_MODELS]
+}
+
+export function mandarinRevisions(cdn: CdnUrl): readonly ModelRevision[] {
+  return platforms.map((entry) => ({
+    revision: `${chineseKokoroRevision}-${entry.replace('/', '-')}`,
+    assets: [
+      ...bundleAssets(mandarinAssets, cdn),
+      ...narrationRuntimeAssets(entry)
+        .filter((a) => a.package.startsWith('onnxruntime-'))
+        .map(({ file, url, size, sha256 }) => ({ file, url, size, sha256 }))
+    ]
+  }))
+}

@@ -1,3 +1,4 @@
+import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ vi.mock('./crypto', async (original) => ({
   encryptKey: (v: string) => 'enc:' + Buffer.from(v).toString('base64'),
   tryDecryptKey: (ref: string) => Buffer.from(ref.slice(4), 'base64').toString()
 }))
+configureTestRuntimeMetadata()
 let dir: string
 let repo: SettingsRepository
 const service = {
@@ -70,6 +72,30 @@ it.each(['', 'pt-BR'])(
     })
   }
 )
+it('stores the local Kokoro language as the shared default', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+  const owner = new SpeechModelOwner(repo)
+  const before = await owner.snapshot()
+  expect(before.defaultLocalLanguage).toBeUndefined()
+  expect(await owner.resolve('assistant')).toEqual({
+    kind: 'local',
+    language: 'en',
+    voice: 'af_heart'
+  })
+  const after = await owner.mutate({
+    kind: 'set-default-local-language',
+    language: 'zh',
+    revision: before.revision
+  })
+  expect(after.defaultLocalLanguage).toBe('zh')
+  expect(await owner.resolve('assistant')).toMatchObject({
+    kind: 'local',
+    language: 'zh',
+    voice: 'zm_009'
+  })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'local', language: 'zh' })
+})
+
 it('reads old choices as English and distinguishes languages on the same voice', async () => {
   const legacy = {
     ...service,
@@ -115,8 +141,8 @@ it('preserves legacy film-only consent across unrelated settings writes, migrati
   await repo.setLocalePreference('en')
   const owner = new SpeechModelOwner(new SettingsRepository(dir))
   expect(await owner.snapshot()).toMatchObject({ defaultBinding: null, filmBinding: binding })
-  expect(await owner.selection('assistant')).toEqual({ kind: 'local' })
-  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.selection('assistant')).toEqual({ kind: 'local', language: 'en' })
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local' })
   expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
   const updated = await owner.mutate({ ...save, revision: saved.revision, key: 'keep' })
   const stored = JSON.parse(await readFile(path, 'utf8'))
@@ -124,8 +150,9 @@ it('preserves legacy film-only consent across unrelated settings writes, migrati
   expect(stored).not.toHaveProperty('filmSpeech')
   expect(stored).not.toHaveProperty('speechDefaultBinding')
   await owner.mutate({ kind: 'bind', target: 'film', revision: updated.revision })
-  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toEqual({
-    kind: 'local'
+  expect(await new SpeechModelOwner(new SettingsRepository(dir)).resolve('film')).toMatchObject({
+    kind: 'local',
+    language: 'en'
   })
 })
 
@@ -179,8 +206,8 @@ it('never posts answers with film-only consent, even without Kokoro, until the u
   expect(await models.resolve('film')).toMatchObject({ kind: 'external' })
   await models.mutate({ kind: 'remove', id: service.id, revision: disabled.revision })
   const reopened = new SpeechModelOwner(new SettingsRepository(dir))
-  expect(await reopened.resolve('film')).toEqual({ kind: 'local' })
-  expect(await reopened.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await reopened.resolve('film')).toMatchObject({ kind: 'local', language: 'en' })
+  expect(await reopened.resolve('assistant')).toMatchObject({ kind: 'local' })
   await owner.close()
 })
 
@@ -199,8 +226,8 @@ it('does not restore a mirrored legacy alias when clearing an explicit shared vo
   expect((await owner.snapshot()).filmBinding).toBeUndefined()
   expect(await owner.resolve('assistant')).toMatchObject({ kind: 'external' })
   await owner.mutate({ kind: 'bind', target: 'default', revision: saved.revision })
-  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
-  expect(await owner.resolve('film')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'local', language: 'en' })
 })
 
 it('keeps AI answer and research film bindings independent with a shared default', async () => {
@@ -246,7 +273,7 @@ it('does not promote a film-only override into the default or AI answer binding'
   })
 
   expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
-  expect(await owner.resolve('assistant')).toEqual({ kind: 'local' })
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local' })
   expect((await owner.snapshot()).defaultBinding).toBeNull()
 })
 it('only interprets the legacy alias as a film override on old snapshots', () => {
@@ -279,15 +306,19 @@ const save = {
   key: { replace: 'private-credential' }
 } as const
 beforeEach(async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_CDN_PREVIEW', undefined)
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', undefined)
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ES_FR_DIR', undefined)
   dir = await mkdtemp(join(tmpdir(), 'speech-test-'))
   repo = new SettingsRepository(dir)
 })
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await rm(dir, { recursive: true, force: true })
 })
 it('requires explicit binding and isolates revisions, destinations and credentials', async () => {
   const owner = new SpeechModelOwner(repo)
-  expect(await owner.resolve()).toEqual({ kind: 'local' })
+  expect(await owner.resolve()).toMatchObject({ kind: 'local', language: 'en' })
   const saved = await owner.mutate(save)
   expect(saved.binding).toBeUndefined()
   expect(JSON.stringify(saved)).not.toMatch(/keyRef|private-credential/)
@@ -630,4 +661,218 @@ it.each([
   'https://example.org/#test'
 ])('rejects unsafe or ambiguous base %s', (url) => {
   expect(speechBaseUrl.safeParse(url).success).toBe(false)
+})
+
+it('keeps the shared local default across restart and downgrade', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const cloud = await owner.mutate({
+    kind: 'bind',
+    target: 'default',
+    binding,
+    revision: saved.revision
+  })
+  const local = await owner.mutate({
+    kind: 'set-default-local-language',
+    language: 'zh',
+    revision: cloud.revision
+  })
+  expect(local.defaultBinding).toBeNull()
+  expect(local.defaultLocalLanguage).toBe('zh')
+  await repo.setLocalePreference('en')
+  const fresh = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await fresh.resolve('assistant')).toEqual({
+    kind: 'local',
+    language: 'zh',
+    voice: 'zm_009'
+  })
+  expect(await fresh.resolve('film')).toMatchObject({ kind: 'local', language: 'zh' })
+  const path = join(dir, 'settings.json')
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  expect(stored).not.toHaveProperty('speechDefaultBinding')
+  expect(stored.speechDefaultLocalLanguage).toBe('zh')
+  expect(stored).not.toHaveProperty('speechAssistantBinding')
+  stored.speechDefaultLocalLanguage = 'unsupported'
+  await writeFile(path, JSON.stringify(stored))
+  expect(await fresh.resolve('assistant')).toEqual({ kind: 'unavailable' })
+  await fresh.mutate({ kind: 'bind', target: 'assistant', binding, revision: local.revision })
+  expect(await fresh.resolve('assistant')).toMatchObject({ kind: 'external' })
+})
+it('migrates a previous non-English preference only for local answers', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+  const path = join(dir, 'settings.json')
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate(save)
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  await writeFile(path, JSON.stringify({ ...stored, speechLocalLanguage: 'zh' }))
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local', voice: 'zm_009' })
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...stored,
+      speechRevision: saved.revision,
+      speechDefaultBinding: binding,
+      speechLocalLanguage: 'zh'
+    })
+  )
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'external' })
+})
+
+it.each([{}, { speechChineseModel: 'v1.1' }])(
+  'migrates stored Mandarin preferences without activating a service: %j',
+  async (extra) => {
+    const path = join(dir, 'settings.json')
+    await writeFile(
+      path,
+      JSON.stringify({ version: 2, providers: [], speechDefaultLocalLanguage: 'zh', ...extra })
+    )
+    const owner = new SpeechModelOwner(repo)
+    expect((await owner.snapshot()).availableLocalLanguages).not.toContain('zh')
+    expect(await owner.resolve('assistant')).toEqual({ kind: 'unavailable' })
+    expect(await owner.selection('film')).toEqual({ kind: 'unavailable' })
+    await repo.setLocalePreference('en')
+    const stored = JSON.parse(await readFile(path, 'utf8'))
+    expect(stored.speechDefaultLocalLanguage).toBe('zh')
+    expect(stored).not.toHaveProperty('speechChineseModel')
+    vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+    const fresh = new SpeechModelOwner(new SettingsRepository(dir))
+    for (const scope of ['assistant', 'film'] as const) {
+      expect(await fresh.resolve(scope)).toEqual({ kind: 'local', language: 'zh', voice: 'zm_009' })
+      expect(await fresh.selection(scope)).toMatchObject({
+        kind: 'local',
+        language: 'zh',
+        identity: expect.stringContaining('zm_009')
+      })
+    }
+  }
+)
+
+it('does not promote a legacy film default over a local answer override', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+  const owner = new SpeechModelOwner(repo)
+  await owner.mutate(save)
+  const path = join(dir, 'settings.json')
+  const prev = JSON.parse(await readFile(path, 'utf8'))
+  await writeFile(
+    path,
+    JSON.stringify({ ...prev, speechLocalAnswer: { language: 'zh', defaultBinding: binding } })
+  )
+  await repo.setLocalePreference('en')
+  expect(await owner.resolve('assistant')).toMatchObject({ kind: 'local', voice: 'zm_009' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+})
+
+it.each(['remove', 'change'] as const)(
+  'never redirects answers to another service on override %s',
+  async (action) => {
+    const owner = new SpeechModelOwner(repo)
+    const first = await owner.mutate(save)
+    const other = { ...service, id: randomUUID(), name: 'Other', baseUrl: 'https://example.org/v1' }
+    const second = await owner.mutate({ ...save, service: other, revision: first.revision })
+    const def = await owner.mutate({
+      kind: 'bind',
+      target: 'default',
+      binding: { ...binding, serviceId: other.id },
+      revision: second.revision
+    })
+    const override = await owner.mutate({
+      kind: 'bind',
+      target: 'assistant',
+      binding,
+      revision: def.revision
+    })
+    await owner.mutate(
+      action === 'remove'
+        ? { kind: 'remove', id: service.id, revision: override.revision }
+        : {
+            ...save,
+            service: { ...service, baseUrl: 'https://moved.test' },
+            revision: override.revision
+          }
+    )
+    expect(await owner.resolve('assistant')).toEqual({ kind: 'unavailable' })
+    expect(await owner.resolve('film')).toMatchObject({
+      kind: 'external',
+      speech: { endpoint: 'https://example.org/v1/audio/speech' }
+    })
+  }
+)
+
+it('does not inherit a cloud voice from a malformed override after a settings rewrite', async () => {
+  const owner = new SpeechModelOwner(repo)
+  await owner.mutate(save)
+  const path = join(dir, 'settings.json')
+  const prev = JSON.parse(await readFile(path, 'utf8'))
+  await writeFile(
+    path,
+    JSON.stringify({
+      ...prev,
+      speechDefaultBinding: binding,
+      speechAssistantBinding: { serviceId: 'invalid' }
+    })
+  )
+  await repo.setLocalePreference('en')
+  expect(await owner.resolve('assistant')).toEqual({ kind: 'unavailable' })
+  expect(await owner.resolve('film')).toMatchObject({ kind: 'external' })
+})
+
+it.each([
+  ['es', 'ef_dora'],
+  ['fr', 'ff_siwis']
+] as const)(
+  'keeps the %s voice, cache and film selection consistent when a local pronunciation pack is enabled',
+  async (language, voice) => {
+    const owner = new SpeechModelOwner(repo)
+    await owner.mutate({ kind: 'set-default-local-language', language, revision: 'initial' })
+    const previous = await owner.selection('film')
+    vi.stubEnv('OPEN_SCIENCE_KOKORO_ES_FR_DIR', dir)
+    const selected = await owner.selection('film')
+    expect(selected).toMatchObject({
+      kind: 'local',
+      language,
+      identity: expect.stringContaining('espeak')
+    })
+    expect(selected).not.toEqual(previous)
+    expect(await owner.selection('assistant')).toEqual(selected)
+    for (const scope of ['film', 'assistant'] as const)
+      expect(await owner.resolve(scope)).toEqual({ kind: 'local', language, voice })
+    vi.stubEnv('OPEN_SCIENCE_HOST_PACKAGED', '1')
+    expect(await owner.selection('film')).toEqual(previous)
+  }
+)
+
+it('selects managed Mandarin without a staging path when previewing the CDN catalog', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_CDN_PREVIEW', '1')
+  const owner = new SpeechModelOwner(repo)
+  const saved = await owner.mutate({
+    kind: 'set-default-local-language',
+    language: 'zh',
+    revision: 'initial'
+  })
+  expect(saved.availableLocalLanguages).toContain('zh')
+  for (const scope of ['assistant', 'film'] as const)
+    expect(await owner.resolve(scope)).toEqual({ kind: 'local', language: 'zh', voice: 'zm_009' })
+})
+
+it('keeps legacy film consent separate when migrating an old Mandarin language preference', async () => {
+  vi.stubEnv('OPEN_SCIENCE_KOKORO_ZH_DIR', dir)
+  await new SpeechModelOwner(repo).mutate(save)
+  const path = join(dir, 'settings.json')
+  const stored = JSON.parse(await readFile(path, 'utf8'))
+  await writeFile(
+    path,
+    JSON.stringify({ ...stored, speechLocalLanguage: 'zh', filmSpeech: binding })
+  )
+  await repo.setLocalePreference('en')
+  const owner = new SpeechModelOwner(new SettingsRepository(dir))
+  expect(await owner.resolve('assistant')).toEqual({
+    kind: 'local',
+    language: 'zh',
+    voice: 'zm_009'
+  })
+  expect(await owner.resolve('film')).toMatchObject({
+    kind: 'external',
+    speech: { voice: 'voice-b' }
+  })
 })

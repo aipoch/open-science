@@ -1269,7 +1269,7 @@ export async function generateResearchFilm(
           outputDirectory: join(options.directory, 'output'),
           ...(options.speech
             ? { speech: options.speech, speechConcurrency: 1 as const }
-            : { modelDirectory: options.modelDirectory }),
+            : { modelDirectory: options.modelDirectory, localVoice: options.localVoice }),
           provenance: {
             ...options.source.provenance,
             kind: 'session-source-snapshot',

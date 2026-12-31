@@ -6,6 +6,7 @@ export type LocalModelCapability =
   | 'pdf-translation'
   | 'ocr'
   | 'research-narration'
+  | 'kokoro-zh'
   | 'video-export'
   | 'speech-recognition'
   | 'speech-recognition-whisper'
@@ -91,6 +92,17 @@ export type LocalModelSnapshot = Readonly<{
   }>[]
   selectedOcrLanguages?: readonly OcrLanguage[]
 }>
+
+// Older same-platform bundles keep the same English weights and voice during upgrades.
+export const compatibleEnglishNarration = (
+  installed: string | undefined,
+  recommended: string
+): boolean =>
+  !!installed &&
+  ((/^kokoro-node-v[35]-/.test(recommended) &&
+    installed === recommended.replace(/^kokoro-node-v[35]-/, 'kokoro-node-v2-')) ||
+    (recommended.startsWith('kokoro-node-v5-') &&
+      installed === recommended.replace('kokoro-node-v5-', 'kokoro-node-v3-')))
 
 export const localModelDownloadProgress = (snapshot: LocalModelSnapshot): DownloadProgress =>
   snapshot.downloadProgress ?? {

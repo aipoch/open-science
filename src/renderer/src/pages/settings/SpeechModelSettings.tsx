@@ -45,7 +45,9 @@ import {
   type SpeechBindingTarget,
   type SpeechVendorId,
   type SpeechServiceRecord as SpeechService,
-  type SpeechSnapshot
+  type SpeechSnapshot,
+  type LocalSpeechLanguage,
+  localSpeechLanguageSchema
 } from '../../../../shared/speech-model-settings'
 import { SettingsFormFooter, SettingsListAddAction, SettingsIconAction } from './SettingsLayout'
 import { useSpeechPreview } from './SpeechServiceTest'
@@ -71,10 +73,13 @@ export function SpeechSelector({
   const { t } = useTranslation()
   const { snapshot, run, busy, notice, choiceLabel } = state
   const optionKey = (binding?: SpeechBinding): string =>
-    binding ? `${binding.serviceId}:${binding.choiceId}` : 'local'
+    binding ? `${binding.serviceId}:${binding.choiceId}` : 'local:en'
   const defaultBinding = snapshot?.defaultBinding ?? undefined
   const filmBinding = resolveSpeechFilmOverride(snapshot)
-  const assistantBinding = snapshot?.assistantBinding ?? defaultBinding
+  const defaultLocalLanguage = snapshot?.defaultLocalLanguage ?? 'en'
+  const assistantBinding = snapshot?.assistantBinding
+  const localLabel = (language: LocalSpeechLanguage): string =>
+    `${t('Local Kokoro')} · ${filmLanguageName(language, t)}`
   const options =
     snapshot?.services.flatMap((s) =>
       s.choices.map((c) => ({
@@ -87,23 +92,45 @@ export function SpeechSelector({
           !speechLanguageSchema.safeParse(c.language).success
       }))
     ) ?? []
-  const selectOptions = (
-    includeSameAsDefault: boolean
-  ): Array<{
+  const externalOptions: Array<{
     id: string
     label: string
     binding?: SpeechBinding
     disabled?: boolean
-  }> => [
-    ...(includeSameAsDefault
-      ? [{ id: 'default', label: t('Same as default voice'), binding: undefined }]
-      : [{ id: 'local', label: t('Local Kokoro · English'), binding: undefined }]),
-    ...options
+  }> = options
+  const languages: LocalSpeechLanguage[] = snapshot?.availableLocalLanguages
+    ? [...snapshot.availableLocalLanguages]
+    : ['en']
+  const defaultOptions = [
+    ...(defaultLocalLanguage === 'unavailable'
+      ? [{ id: 'local:unavailable', label: t('Unavailable'), binding: undefined, disabled: true }]
+      : []),
+    ...languages.map((language) => ({
+      id: `local:${language}`,
+      label: localLabel(language),
+      binding: undefined,
+      disabled: false
+    })),
+    ...externalOptions
+  ]
+  const scenarioOptions = [
+    { id: 'default', label: t('Same as default voice'), binding: undefined, disabled: false },
+    ...externalOptions
   ]
   const saveBinding = (target: SpeechBindingTarget, value: string): void => {
     if (!snapshot) return
+    if (target === 'default' && value.startsWith('local:')) {
+      const language = localSpeechLanguageSchema.safeParse(value.slice(6))
+      if (language.success)
+        void run({
+          kind: 'set-default-local-language',
+          language: language.data,
+          revision: snapshot.revision
+        })
+      return
+    }
     const option = options.find((o) => o.id === value)
-    if (value !== 'default' && value !== 'local' && (!option || option.disabled)) return
+    if (value !== 'default' && (!option || option.disabled)) return
     void run({
       kind: 'bind',
       target,
@@ -111,11 +138,14 @@ export function SpeechSelector({
       binding: option?.binding
     })
   }
-  const value = optionKey(defaultBinding)
+  const value = defaultBinding ? optionKey(defaultBinding) : `local:${defaultLocalLanguage}`
   const filmValue = filmBinding ? optionKey(filmBinding) : 'default'
-  const assistantValue = snapshot?.assistantBinding ? optionKey(assistantBinding) : 'default'
-  const local = !!snapshot && !defaultBinding
-  const model = useVoiceModelSnapshot(active && local ? 'research-narration' : undefined)
+  const assistantValue = assistantBinding ? optionKey(assistantBinding) : 'default'
+  const local = !!snapshot && !defaultBinding && defaultLocalLanguage !== 'unavailable'
+  const chinese = defaultLocalLanguage === 'zh'
+  const model = useVoiceModelSnapshot(
+    active && local ? (chinese ? 'kokoro-zh' : 'research-narration') : undefined
+  )
   const status = narrationStatus(t, model.snapshot, model.failed)
   return (
     <div className="space-y-3 py-3">
@@ -143,7 +173,7 @@ export function SpeechSelector({
             )}
           </SelectTrigger>
           <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-            {selectOptions(false).map((o) => (
+            {defaultOptions.map((o) => (
               <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                 <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
               </SelectItem>
@@ -172,7 +202,7 @@ export function SpeechSelector({
             {t('Manage local model')} <ArrowRight aria-hidden="true" />
           </Button>
         </div>
-      ) : snapshot && !notice ? (
+      ) : defaultBinding && !notice ? (
         state.externalAvailable ? (
           <p className="text-xs text-muted-foreground">
             {t(
@@ -201,14 +231,16 @@ export function SpeechSelector({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-                {selectOptions(true).map((o) => (
+                {scenarioOptions.map((o) => (
                   <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                     <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {assistantBinding && (
+            {(assistantBinding
+              ? options.some((o) => o.id === assistantValue && !o.disabled)
+              : state.externalAvailable) && (
               <p className="text-xs text-muted-foreground">
                 {t(
                   'Reading aloud sends the AI answer text to the selected speech service and may incur charges.'
@@ -227,7 +259,7 @@ export function SpeechSelector({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-w-[var(--radix-select-content-available-width)]">
-                {selectOptions(true).map((o) => (
+                {scenarioOptions.map((o) => (
                   <SelectItem key={o.id} disabled={o.disabled ?? false} value={o.id}>
                     <span className="min-w-0 [overflow-wrap:anywhere]">{o.label}</span>
                   </SelectItem>

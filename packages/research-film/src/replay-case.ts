@@ -3,6 +3,7 @@ import type { ResearchVideoSessionSource } from './source.js'
 import type { VideoSpec } from './timeline.js'
 import {
   assertEnglishNarrationText,
+  assertMandarinTrack,
   requireCaptionTranslation,
   validateFilmLine,
   narrationUnits,
@@ -105,6 +106,11 @@ export function parseReplayCase(
   if (indices.size !== evidence.events.length)
     throw new Error('Duplicate replay evidence identity.')
   let previous = -1
+  assertMandarinTrack(
+    source.languagePlan,
+    options,
+    spec.scenes.map((scene) => scene.narration)
+  )
   const scenes = new Set<string>()
   const used = new Set<string>()
   for (const [sceneIndex, scene] of spec.scenes.entries()) {

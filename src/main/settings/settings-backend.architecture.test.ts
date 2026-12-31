@@ -729,6 +729,7 @@ describe('Settings backend ownership architecture', () => {
       'showNotificationContent',
       'speechAssistantBinding',
       'speechDefaultBinding',
+      'speechDefaultLocalLanguage',
       'speechFilmBinding',
       'speechRevision',
       'speechServices',

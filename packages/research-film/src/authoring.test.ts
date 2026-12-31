@@ -1433,3 +1433,12 @@ it('requires chart primitives for evidence cited across a shared helper’s scen
     expect.anything()
   )
 })
+
+it('accepts local English figure and author references without changing other language guards', () => {
+  const validate = (spoken: 'en' | 'es'): void =>
+    validateFilmLine('See 图 2 in 王 et al. (2023).', undefined, { spoken }, 'body', {
+      localKokoro: true
+    })
+  expect(() => validate('en')).not.toThrow()
+  expect(() => validate('es')).toThrow(/language/)
+})

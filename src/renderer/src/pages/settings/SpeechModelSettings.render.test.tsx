@@ -123,7 +123,7 @@ it('requires valid unique choices and protects the last model', () => {
 it('plays an ephemeral sample and saves a keyless service separately from binding', async () => {
   fireEvent.click(screen.getByText('Test voice'))
   await screen.findByLabelText('Preview')
-  expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce()
+  await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledOnce())
   expect(test).toHaveBeenCalledOnce()
   expect(save).not.toHaveBeenCalled()
   fireEvent.change(screen.getByLabelText('Voice ID'), { target: { value: 'second' } })

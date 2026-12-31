@@ -1,4 +1,8 @@
-import { speechBindingSchema, speechServiceRecordSchema } from '../../shared/speech-model-settings'
+import {
+  localSpeechLanguageSchema,
+  speechBindingSchema,
+  speechServiceRecordSchema
+} from '../../shared/speech-model-settings'
 import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
@@ -711,6 +715,7 @@ export const sanitizeSpeechSettings = (
   | 'speechServices'
   | 'filmSpeech'
   | 'speechRevision'
+  | 'speechDefaultLocalLanguage'
   | 'speechDefaultBinding'
   | 'speechAssistantBinding'
   | 'speechFilmBinding'
@@ -722,22 +727,69 @@ export const sanitizeSpeechSettings = (
   }
   // Older builds only authorized film narration. Some development builds also
   // mirrored an explicit shared default into filmSpeech; never revive that mirror.
-  const legacyFilm = ['speechDefaultBinding', 'speechAssistantBinding', 'speechFilmBinding'].some(
-    (field) => Object.hasOwn(value, field)
-  )
+  const legacyFilm = [
+    'speechDefaultBinding',
+    'speechAssistantBinding',
+    'speechFilmBinding',
+    'speechLocalAnswer',
+    'speechDefaultLocalLanguage'
+  ].some((field) => Object.hasOwn(value, field))
     ? undefined
     : speechBindingSchema.safeParse(value.filmSpeech).data
   const defaultBinding = speechBindingSchema.safeParse(value.speechDefaultBinding).data
   const assistantBinding = speechBindingSchema.safeParse(value.speechAssistantBinding).data
   const filmBinding = speechBindingSchema.safeParse(value.speechFilmBinding).data
   const revision = z.uuid().safeParse(value.speechRevision).data
+  // The first development build persisted an English preference even when inheriting a voice.
+  const oldLanguage = localSpeechLanguageSchema.safeParse(value.speechLocalLanguage).data
+  const local = value.speechLocalAnswer
+  const legacyLanguage = Object.hasOwn(value, 'speechLocalAnswer')
+    ? (localSpeechLanguageSchema.safeParse(isRecord(local) ? local.language : undefined).data ??
+      'unavailable')
+    : !assistantBinding && !defaultBinding && oldLanguage !== 'en'
+      ? oldLanguage
+      : undefined
+  const nestedDefault = isRecord(local)
+    ? speechBindingSchema.safeParse(local.defaultBinding).data
+    : undefined
+  const storedDefaultLocalLanguage = localSpeechLanguageSchema
+    .or(z.literal('unavailable'))
+    .safeParse(value.speechDefaultLocalLanguage).data
+  const defaultLocalLanguage =
+    storedDefaultLocalLanguage ??
+    (Object.hasOwn(value, 'speechDefaultLocalLanguage') ? 'unavailable' : legacyLanguage)
+  // A former local answer override never authorizes sending answers to its nested cloud default.
+  const localOverride = Object.hasOwn(value, 'speechLocalAnswer')
+  // An unreadable override is not consent to inherit a cloud default. Keep any existing
+  // authorization scoped to the unaffected consumer until a new default is selected.
+  const invalidAnswer = value.speechAssistantBinding != null && !assistantBinding
+  const invalidFilm = value.speechFilmBinding != null && !filmBinding
+  const splitDefault = !defaultLocalLanguage && defaultBinding && (invalidAnswer || invalidFilm)
+  const assistant =
+    assistantBinding ?? (splitDefault && !invalidAnswer ? defaultBinding : undefined)
+  // Writing a migrated local preference makes the next read ignore the old filmSpeech
+  // alias. Migrate both together, keeping cloud consent scoped to films.
+  const film =
+    filmBinding ??
+    (defaultLocalLanguage ? legacyFilm : undefined) ??
+    (!invalidFilm && localOverride
+      ? nestedDefault
+      : splitDefault && !invalidFilm
+        ? defaultBinding
+        : undefined)
   return {
     ...(services?.length ? { speechServices: services } : {}),
     ...(revision && { speechRevision: revision }),
-    ...(legacyFilm && { filmSpeech: legacyFilm }),
-    ...(defaultBinding && { speechDefaultBinding: defaultBinding }),
-    ...(assistantBinding && { speechAssistantBinding: assistantBinding }),
-    ...(filmBinding && { speechFilmBinding: filmBinding })
+    ...(legacyFilm && !defaultLocalLanguage && { filmSpeech: legacyFilm }),
+    ...(splitDefault
+      ? { speechDefaultLocalLanguage: 'unavailable' as const }
+      : defaultBinding && !localOverride && !defaultLocalLanguage
+        ? { speechDefaultBinding: defaultBinding }
+        : defaultLocalLanguage
+          ? { speechDefaultLocalLanguage: defaultLocalLanguage }
+          : {}),
+    ...(!localOverride && assistant && { speechAssistantBinding: assistant }),
+    ...(film && { speechFilmBinding: film })
   }
 }
 

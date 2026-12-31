@@ -2,6 +2,7 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { within } from '@testing-library/react'
 import { i18next } from '@/i18n'
 import type { LocalModelCapability, LocalModelSnapshot } from '../../../../shared/local-models'
 import { ModelPanel } from './ModelPanel'
@@ -167,7 +168,9 @@ describe('model settings A tabs', () => {
     expect(await api.getSnapshot.mock.results[0]?.value).toEqual(snapshot)
     expect(container.textContent).toContain('PDF figures and tables')
     expect(container.textContent).toContain('Local speech model (Kokoro)')
-    expect(container.textContent).toContain('Installing it does not change the selected voice.')
+    expect(container.textContent).toContain(
+      'Installing the local model does not change the selected voice.'
+    )
     expect(container.querySelectorAll('[data-slot="local-model-card"]')).toHaveLength(3)
     expect(api.getSnapshot).not.toHaveBeenCalledWith('video-export')
   })
@@ -239,4 +242,132 @@ describe('model settings A tabs', () => {
     ).not.toContain('Update')
     expect(api.install).not.toHaveBeenCalled()
   })
+})
+
+describe('Kokoro voice packages', () => {
+  const renderPacks = async (language: 'zh' | 'en' = 'zh', focus = false): Promise<void> => {
+    vi.stubGlobal('api', {
+      localModels: api,
+      settings: {
+        getSpeechModels: async () => ({
+          services: [],
+          defaultLocalLanguage: language,
+          availableLocalLanguages: ['en', 'zh', 'ja', 'es', 'fr']
+        })
+      }
+    })
+    await act(async () =>
+      root.render(
+        <ModelPanel
+          local
+          view={{ kind: 'local-models', focus: focus ? 'research-narration' : undefined }}
+          onChange={vi.fn()}
+        >
+          {null}
+        </ModelPanel>
+      )
+    )
+  }
+  const pack = (name: string): HTMLElement => within(container).getByRole('group', { name })
+
+  it('shows both installation states in one card with one shared note and no automatic action', async () => {
+    ocrSnapshot = {
+      ...snapshot,
+      availability: 'ready',
+      installedRevision: 'v1',
+      installedBytes: 140 * 1024 ** 2,
+      hasFiles: true
+    }
+    await renderPacks()
+    const basic = pack('Basic voices'),
+      chinese = pack('Chinese voice')
+    const card = basic.closest('[data-slot="local-model-card"]')!
+    expect(chinese.closest('[data-slot="local-model-card"]')).toBe(card)
+    expect(card.querySelectorAll('h3')).toHaveLength(1)
+    expect(
+      within(container).getAllByText(
+        'Installing the local model does not change the selected voice.'
+      )
+    ).toHaveLength(1)
+    expect(basic.textContent).toContain('English, Japanese, Spanish, and French')
+    expect(basic.textContent).toContain('140.0 MiB')
+    expect(within(basic).getByRole('status').textContent).toBe('Installed')
+    expect(within(chinese).getByRole('status').textContent).toBe('Not installed')
+    expect(card.querySelectorAll('button')).toHaveLength(2)
+    expect(api.install).not.toHaveBeenCalled()
+    expect(api.remove).not.toHaveBeenCalled()
+    await act(async () => within(chinese).getByRole('button', { name: 'Install' }).click())
+    expect(api.install).toHaveBeenCalledExactlyOnceWith('kokoro-zh')
+    expect(within(chinese).getByRole('progressbar')).toBeDefined()
+    expect(within(basic).queryByRole('progressbar')).toBeNull()
+    await act(async () => within(chinese).getByRole('button', { name: 'Cancel download' }).click())
+    expect(api.cancel).toHaveBeenCalledExactlyOnceWith('kokoro-zh')
+    await act(async () => within(basic).getByRole('button', { name: 'Uninstall' }).click())
+    expect(api.remove).toHaveBeenCalledExactlyOnceWith('research-narration')
+  })
+
+  it('offers cleanup for cancelled downloads and uninstall for failed updates on the correct package', async () => {
+    ocrSnapshot = {
+      ...snapshot,
+      availability: 'ready',
+      installedRevision: 'old',
+      hasFiles: true,
+      updateAvailable: true,
+      error: 'download'
+    }
+    snapshot = { ...snapshot, availability: 'notInstalled', hasFiles: true }
+    await renderPacks()
+    const basic = within(pack('Basic voices')),
+      chinese = within(pack('Chinese voice'))
+    expect(basic.getByRole('button', { name: 'Retry' })).toBeDefined()
+    expect(chinese.getByRole('button', { name: 'Install' })).toBeDefined()
+    await act(async () => chinese.getByRole('button', { name: 'Remove' }).click())
+    await act(async () => basic.getByRole('button', { name: 'Uninstall' }).click())
+    expect(api.remove.mock.calls).toEqual([['kokoro-zh'], ['research-narration']])
+    expect(api.install).not.toHaveBeenCalled()
+  })
+
+  it('keeps a download error on its own row and never cancels another download', async () => {
+    ocrSnapshot = { ...snapshot, availability: 'installing', transferredBytes: 50 }
+    snapshot = { ...snapshot, availability: 'error', error: 'integrity' }
+    await renderPacks('en')
+    const basic = pack('Basic voices'),
+      chinese = pack('Chinese voice')
+    expect(within(basic).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50')
+    expect(basic.textContent).not.toContain('Model verification failed')
+    expect(chinese.textContent).toContain('Model verification failed')
+    await act(async () => within(chinese).getByRole('button', { name: 'Retry' }).click())
+    expect(api.install).toHaveBeenCalledExactlyOnceWith('kokoro-zh')
+    expect(api.cancel).not.toHaveBeenCalled()
+    await act(async () => within(basic).getByRole('button', { name: 'Cancel download' }).click())
+    expect(api.cancel).toHaveBeenCalledExactlyOnceWith('research-narration')
+    expect(within(chinese).getByRole('button', { name: 'Cancel download' })).toBeDefined()
+  })
+
+  it.each([
+    ['zh', 'Chinese voice'],
+    ['en', 'Basic voices']
+  ] as const)(
+    'focuses only the %s default when opened from speech settings',
+    async (language, expected) => {
+      vi.useFakeTimers()
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe = vi.fn()
+          disconnect = vi.fn()
+        }
+      )
+      await renderPacks(language, true)
+      const target = pack(expected)
+      target.scrollIntoView = vi.fn()
+      await act(async () => vi.advanceTimersByTimeAsync(32))
+      expect(document.activeElement).toBe(target)
+      expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
+      expect(
+        container.querySelectorAll('[data-slot="local-narration-row"][tabindex]')
+      ).toHaveLength(1)
+      expect(api.install).not.toHaveBeenCalled()
+    }
+  )
 })

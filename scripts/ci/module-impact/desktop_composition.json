@@ -499,6 +499,7 @@
       "src/main/host-layer-dependencies.architecture.test.ts"
     ],
     "consumer": [
+      "src/main/settings/speech-model-owner.test.ts",
       "src/main/compute/compute-job-operation-repository.test.ts",
       "test/config/electron.vite.config.test.ts",
       "scripts/electron-vite-config.test.ts",

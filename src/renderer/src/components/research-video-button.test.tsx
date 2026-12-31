@@ -1150,3 +1150,22 @@ it('clears a recovered dialog readiness read without clearing a generation failu
   await act(async () => vi.advanceTimersByTimeAsync(5_000))
   expect(document.body.textContent).toContain('Generation request failed')
 })
+
+it('requires consent for the dedicated voice package and pins its identity to generation', async () => {
+  const identity = 'kokoro-zh-v11-uint8-r1/zm_009/g2p-2/speed-1'
+  status = {
+    narration: { kind: 'local', language: 'zh', identity },
+    languagePlan: { spoken: 'zh' }
+  }
+  snapshot = { ...snapshot, availability: 'notInstalled', installedRevision: undefined }
+  await click('Generate research film')
+  await click('Start generation')
+  expect(api.localModels.getSnapshot).toHaveBeenCalledWith('kokoro-zh')
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+  await click('Install and generate')
+  expect(api.researchVideo.start).toHaveBeenCalledWith({
+    ...request,
+    installNarration: true,
+    expectedLocalVoice: identity
+  })
+})
