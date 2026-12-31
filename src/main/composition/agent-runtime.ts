@@ -78,6 +78,7 @@ export async function composeAgentRuntime({
   literaturePdfAcquisition,
   taskNotifications,
   conversationSkillImporter,
+  sessionSecrets,
   credentialRequestBroker,
   skillImportApprovalBroker,
   computeIpcModule,
@@ -130,6 +131,10 @@ export async function composeAgentRuntime({
   literaturePdfAcquisition: AgentPdfAcquisition
   taskNotifications: TaskNotificationService
   conversationSkillImporter: import('../skills/conversation-import').ConversationSkillImporter
+  sessionSecrets?: Pick<
+    import('../session-secrets').SessionSecretRequestBroker,
+    'hasPending' | 'delivery'
+  >
   credentialRequestBroker: import('../connectors/credential-request-broker').CredentialRequestBroker
   skillImportApprovalBroker: import('../skills/conversation-import').SkillImportApprovalBroker
   computeIpcModule: ReturnType<typeof createComputeIpcModule>
@@ -234,8 +239,10 @@ export async function composeAgentRuntime({
       literaturePdfAcquisition,
       delegatedWork: delegatedWork.root,
       sideChatRelays: mainPromptSideChatRelay,
+      sessionCredentials: sessionSecrets?.delivery,
       hasPendingCredentialRequest: (sessionId) =>
-        credentialRequestBroker.hasPendingForSession(sessionId),
+        credentialRequestBroker.hasPendingForSession(sessionId) ||
+        Boolean(sessionSecrets?.hasPending(sessionId)),
       imageInputCompatibility,
       memory: memoryService,
       classifySkills: settingsService.classification.selectSkills,

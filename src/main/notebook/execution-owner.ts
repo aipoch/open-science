@@ -1,3 +1,4 @@
+import { withSessionEnvironment, sessionEnvironmentResolver } from './session-environment'
 import { notebookExecutionIntent, notebookExecutionCredential } from './execution-intent'
 import { createHash } from 'node:crypto'
 import { resourceActivity } from '../resource-diagnostics/activity'
@@ -729,7 +730,7 @@ class NotebookExecutionOwner {
           return this.executeDataCellDurable(
             session,
             cell,
-            executionRequest,
+            withSessionEnvironment(executionRequest, sessionEnvironmentResolver(request)),
             runId,
             submissionIdentity,
             submissionFingerprint,
@@ -988,6 +989,7 @@ class NotebookExecutionOwner {
                   reachedExecutor = true
                   let executionResult = await session
                     .execute({
+                      resolveSessionEnv: sessionEnvironmentResolver(request),
                       executionAdmission,
                       runId,
                       kernelEpochId,
@@ -1531,6 +1533,7 @@ class NotebookExecutionOwner {
               reachedExecutor = true
               return session
                 .execute({
+                  resolveSessionEnv: sessionEnvironmentResolver(request),
                   executionAdmission,
                   runId,
                   kernelEpochId,
@@ -1849,6 +1852,7 @@ class NotebookExecutionOwner {
         // Recheck admission after async lookup - shutdown or revocation could have happened
         this.assertShellAdmissionAvailable(session)
         const shellProcessRequest = {
+          resolveSessionEnv: sessionEnvironmentResolver(request),
           executionAdmission: guardNotebookExecutionAdmission(
             notebookExecutionAdmission(request),
             lifecycleSignal,

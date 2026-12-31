@@ -413,6 +413,8 @@ const composeAcpRuntimePromptOwners = (
     await verifyAttachedNotebookConnection()
   }
   const contextCompactionWorkflow = new AcpContextCompactionWorkflow({
+    invalidateSessionCredentials: (sessionId) =>
+      options.sessionCredentials?.invalidateSession(sessionId),
     sessions: { activeSession, currentFramework },
     interactions: base.sessionInteractions,
     context: base.contextUsageTracker,
@@ -504,6 +506,8 @@ const composeAcpRuntimePromptOwners = (
     permission: session.permissionContext,
     environment: {
       authorizedDirectories: options.authorizedDirectories,
+      prepareSessionCredentials: (context, scope) =>
+        options.sessionCredentials?.prepare(context, scope),
       connection: () => base.connectionResources.connection,
       connectionGeneration: () => base.connectionResources.epoch,
       backend: () => base.backendGeneration.current,

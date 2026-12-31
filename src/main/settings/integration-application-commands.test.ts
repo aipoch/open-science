@@ -80,6 +80,7 @@ const expectedConnectorChannels = [
 ] as const
 
 const expectedApprovalChannels = [
+  'settings:session-secrets',
   'connectors:credential-respond',
   'connectors:credential-replay-pending',
   'connectors:approval-respond',
@@ -184,7 +185,7 @@ describe('Settings integration application commands', () => {
     }
     expect(skillMethod('startSkillMarketplaceBatch')).toHaveBeenCalledWith(request)
   })
-  it('defines the exact 45-command Skill, Connector, and approval inventory', () => {
+  it('defines the exact 46-command Skill, Connector, and approval inventory', () => {
     const groups = [
       settingsSkillApplicationCommandGroup,
       settingsConnectorApplicationCommandGroup,
@@ -218,7 +219,7 @@ describe('Settings integration application commands', () => {
     expect(settingsApprovalApplicationCommandGroup.commands.map((command) => command.name)).toEqual(
       expectedApprovalChannels
     )
-    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(46)
+    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(47)
     expect(router.dispatcher.commandNames()).toEqual([...expectedChannels].sort())
     expect(settingsChannels).toEqual(
       expect.arrayContaining([
@@ -227,11 +228,12 @@ describe('Settings integration application commands', () => {
         ...expectedApprovalChannels
       ])
     )
-    expect(integrationContracts).toHaveLength(45)
+    expect(integrationContracts).toHaveLength(46)
     expect(
       integrationContracts
         ?.filter(
           (contract) =>
+            contract.channel !== 'settings:session-secrets' &&
             contract.channel !== 'settings:export-skill' &&
             contract.channel !== 'settings:organization-skill' &&
             contract.channel !== 'settings:select-custom-server-template' &&

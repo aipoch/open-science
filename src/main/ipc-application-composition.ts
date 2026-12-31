@@ -1,3 +1,5 @@
+import { SessionSecretRequestBroker, SessionSecretVault } from './session-secrets'
+import { desktopInteraction } from './desktop-interaction'
 import { createSessionJobHistoryReader } from './compute/job-repository'
 import { readImportedComputeJobs, readImportedFilm } from './session-package/stored-origin'
 import { createFilmFileAccess } from './research-video/stored-presentation'
@@ -141,6 +143,7 @@ export type IpcRegistrationOptions = {
     clientId: string,
     state: import('../shared/office-preview').OfficePreviewRuntimeState
   ) => void
+  canRequestSessionSecret?: () => boolean
   canRequestCredential?: () => boolean
   reportMarketplaceProgress?: (
     clientId: string,
@@ -247,6 +250,7 @@ export const createApplicationModules = async (
     systemLanguageTags,
     reportUploadProgress,
     reportOfficePreviewState,
+    canRequestSessionSecret,
     canRequestCredential,
     reportMarketplaceProgress,
     reportReproducibilityCheck,
@@ -384,6 +388,23 @@ export const createApplicationModules = async (
     ...managedFiles,
     getDelegatedWorkRef: () => delegation.delegatedWorkRef,
     composition
+  })
+  const sessionSecrets = new SessionSecretRequestBroker(
+    new SessionSecretVault(sessionAuthority.configRoot),
+    canRequestSessionSecret ??
+      (() => !headless && desktopInteraction('Session credential').hasWindow()),
+    () => applicationEvents.publish('session-secrets:changed', undefined)
+  )
+  await modules.add(undefined, () => {
+    const unsubscribe = applicationEvents.subscribe((event) => {
+      if (event.channel === 'session:deleted') sessionSecrets.clearSession(event.payload)
+      if (event.channel === 'project:deleted') sessionSecrets.clearProject(event.payload.projectId)
+    })
+    const dispose = (): void => {
+      unsubscribe()
+      sessionSecrets.dispose()
+    }
+    return { name: 'session-secrets', capability: undefined, rollback: dispose, dispose }
   })
   // Both packaged probes launch through the real sandbox. Managed files must have
   // installed the folder grant repository before the sandbox can check its revision.
@@ -654,6 +675,7 @@ export const createApplicationModules = async (
     mainEntryPath
   })
   const notebookBridge = await composeNotebookBridge({
+    sessionSecrets,
     restrictedInferencePool,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -679,7 +701,8 @@ export const createApplicationModules = async (
     createConnectorApprovalElectronSurface(
       connectors.approvalBroker,
       connectors.credentialRequestBroker,
-      connectors.skillImportApprovalBroker
+      connectors.skillImportApprovalBroker,
+      sessionSecrets
     )
   )
   const connectorRecovery = composeConnectorRecovery({
@@ -709,6 +732,7 @@ export const createApplicationModules = async (
     publishScheduleChange
   )
   const agentRuntime = await composeAgentRuntime({
+    sessionSecrets,
     readForkAttachments: (scope) =>
       sessionPackages.sessionPackageService.packageAttachments.readForkIndex(scope),
     schedules: new ScheduleMcp(schedules),
@@ -1029,6 +1053,7 @@ export const createApplicationModules = async (
     }
   }))
   const commandDependencies = composeCommandDependencies({
+    sessionSecrets,
     schedules,
     imageTasks,
     localeOwner,

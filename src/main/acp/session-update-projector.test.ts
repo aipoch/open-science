@@ -22,6 +22,7 @@ type TestRouting = Readonly<{
 type RecordedEffect = Readonly<Record<string, unknown> & { kind: string }>
 
 type TestProjector = Readonly<{
+  invalidateSessionCredentials: ReturnType<typeof vi.fn>
   beginGeneration: (root?: string) => void
   clearGeneration: () => void
   clearSession: (sessionId: string) => void
@@ -58,7 +59,9 @@ const createProjector = (
   const record = (effect: RecordedEffect): void => {
     effects.push(Object.freeze(effect))
   }
+  const invalidateSessionCredentials = vi.fn()
   const owner = new AcpSessionUpdateProjector({
+    invalidateSessionCredentials,
     separateProviderNotices,
     webToolOperationFor,
     registry: {
@@ -117,6 +120,7 @@ const createProjector = (
     reportToolFailure: (effect) => record(effect)
   })
   return {
+    invalidateSessionCredentials,
     beginGeneration: (root?: string) => owner.beginGeneration(root),
     clearGeneration: () => owner.clearGeneration(),
     clearSession: (sessionId: string) => owner.clearSession(sessionId),
@@ -1195,6 +1199,7 @@ describe('AcpSessionUpdateProjector', () => {
         mcpServerNames: []
       })
 
+      expect(projector.invalidateSessionCredentials).toHaveBeenCalledWith('session-1')
       expect(effects).toMatchObject([
         { kind: 'context-observation' },
         { kind: 'provider-compaction-completed', sessionId: 'session-1' },
@@ -1218,6 +1223,7 @@ describe('AcpSessionUpdateProjector', () => {
           mcpServerNames: []
         })
       ).not.toContainEqual(expect.objectContaining({ kind: 'provider-compaction-completed' }))
+      expect(projector.invalidateSessionCredentials).toHaveBeenCalledTimes(1)
     }
   )
 

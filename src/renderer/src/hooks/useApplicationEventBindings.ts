@@ -1,3 +1,4 @@
+import { bindSessionSecrets } from '@/stores/session-secrets'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -355,6 +356,8 @@ const useApplicationEventBindings = ({
       removeRequest()
     }
   }, [dismissConnectorApproval, enqueueConnectorApproval])
+
+  useEffect(bindSessionSecrets, [])
 
   useEffect(() => {
     const removeRequest =

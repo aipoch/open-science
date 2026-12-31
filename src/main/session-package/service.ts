@@ -911,13 +911,16 @@ function* inspectShareable(value: unknown, location: string): Generator<number> 
     yield 1
     for (const [index, [key, item]] of Object.entries(value).entries()) {
       const child = `${location}[entry ${index}]`
-      if (typeof item === 'string' && isPrivatePackageField(key, item))
+      if (
+        (typeof item === 'string' || typeof item === 'number') &&
+        isPrivatePackageField(key, item)
+      )
         throw new PackageSensitiveContentError(
           child,
           'field',
           buildSensitiveContentEvidence(
             `${key}: ${item}`,
-            { offset: key.length + 2, length: item.length, rule: 'field', label: key },
+            { offset: key.length + 2, length: String(item).length, rule: 'field', label: key },
             child
           )
         )

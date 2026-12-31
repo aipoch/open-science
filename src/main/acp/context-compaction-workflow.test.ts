@@ -73,6 +73,7 @@ const frameworkManaged = {
 } satisfies AgentFramework
 
 const createHarness = (input?: {
+  invalidateSessionCredentials?: (sessionId: string) => void
   framework?: AgentFramework
   session?: FakeSession
   cancelCompaction?: (sessionId: string) => Promise<void>
@@ -107,6 +108,7 @@ const createHarness = (input?: {
   const emitState = vi.fn()
   const cancelCompaction = vi.fn(input?.cancelCompaction ?? (async () => undefined))
   const workflow = new AcpContextCompactionWorkflow({
+    invalidateSessionCredentials: input?.invalidateSessionCredentials,
     sessions: {
       activeSession: (sessionId) => (sessionId === 'app-session' ? activeSession : undefined),
       currentFramework: () => framework
@@ -200,7 +202,8 @@ describe('AcpContextCompactionWorkflow', () => {
   it('runs a manual native control turn without projecting its hidden output', async () => {
     const hidden = notification('Compacting conversation history')
     const session = fakeSession([update(hidden), stop('end_turn')])
-    const harness = createHarness({ session })
+    const invalidateSessionCredentials = vi.fn()
+    const harness = createHarness({ session, invalidateSessionCredentials })
     harness.context.reconcileProviderUsage('app-session', { used: 180_000, size: 200_000 })
     const checkpointSession = vi.spyOn(harness.context, 'checkpointSession')
     const resetAfterCompaction = vi.spyOn(harness.context, 'resetAfterCompaction')
@@ -219,6 +222,7 @@ describe('AcpContextCompactionWorkflow', () => {
       200_000
     )
     expect(harness.promptContent.resetSession).toHaveBeenCalledWith('app-session')
+    expect(invalidateSessionCredentials).toHaveBeenCalledWith('app-session')
     expect(
       harness.events.map(({ kind, status, compactionReason }) => ({
         kind,

@@ -97,6 +97,7 @@ export type ApplicationEventMap = {
   'memory:changed': MemoryChangedEvent
   'connectors:approval-request': ConnectorApprovalRequest
   'connectors:approval-settled': string
+  'session-secrets:changed': undefined
   'connectors:credential-request': ConnectorCredentialRequest
   'connectors:credential-settled': string
   'skills:conversation-import-request': ConversationSkillImportApprovalRequest

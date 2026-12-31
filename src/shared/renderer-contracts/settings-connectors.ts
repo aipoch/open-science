@@ -1,3 +1,4 @@
+import type { SecretCommand, SecretSnapshot } from '../session-secrets'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type {
   GitHubTokenStatus,
@@ -38,6 +39,7 @@ import {
   callable,
   LOCAL,
   ELECTRON,
+  ELECTRON_EVENT,
   type AcpListener,
   type RemoveListener,
   EVENT,
@@ -156,6 +158,14 @@ export const settingsRespondConnectorApprovalContracts = {
   'settings.respondConnectorApproval': callable<
     (request: RespondApprovalRequest) => Promise<void>
   >()('settings', ['connectors:approval-respond']),
+  'settings.sessionSecrets': callable<(command: SecretCommand) => Promise<SecretSnapshot>>()(
+    'settings',
+    ['settings:session-secrets', ELECTRON],
+    { optionalMember: true }
+  ),
+  'settings.onSessionSecretsChanged': callable<
+    (listener: AcpListener<undefined>) => RemoveListener
+  >()('settings', ['session-secrets:changed', ELECTRON_EVENT], { optionalMember: true }),
   'settings.respondConnectorCredentialRequest': callable<
     (request: RespondConnectorCredentialRequest) => Promise<void>
   >()('settings', ['connectors:credential-respond', LOCAL_METHOD], { optionalMember: true })

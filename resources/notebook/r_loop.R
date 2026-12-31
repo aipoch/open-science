@@ -1709,6 +1709,11 @@ base::local({
         {
           code <- if (n > 0L) rawToChar(acc, multiple = FALSE) else ""
           req <- list(req_id = req_id, code = code, operation = operation)
+          if (identical(operation, "execute_scoped")) {
+            payload <- jsonlite::fromJSON(code, simplifyVector = FALSE)
+            req$code <- payload$code
+            req$scoped <- payload$sessionEnv
+          }
           state$current_req <- req
           req
         },
@@ -1783,7 +1788,15 @@ base::local({
                 result <- if (identical(req$operation, "inspect_namespace")) {
                   list(namespace = inspect_namespace(identical(req$code, "private")))
                 } else {
-                  run(req)
+                  if (is.null(req$scoped)) run(req) else (function() {
+                    previous <- Sys.getenv(names(req$scoped), unset = NA_character_, names = TRUE)
+                    on.exit({
+                      Sys.unsetenv(names(previous))
+                      if (any(!is.na(previous))) do.call(Sys.setenv, as.list(previous[!is.na(previous)]))
+                    })
+                    do.call(Sys.setenv, req$scoped)
+                    run(req)
+                  })()
                 }
                 result$req_id <- req$req_id
                 result

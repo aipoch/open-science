@@ -96,6 +96,7 @@ export function composeCommandDependencies({
   researchCatalog,
   taskNotifications,
   notificationDelivery,
+  sessionSecrets,
   connectors,
   researchSources,
   computeServices,
@@ -148,6 +149,7 @@ export function composeCommandDependencies({
   researchCatalog: Awaited<ReturnType<typeof composeResearchCatalog>>
   taskNotifications: TaskNotificationService
   notificationDelivery: import('../notifications/desktop-delivery').DesktopNotificationDelivery
+  sessionSecrets?: Pick<import('../session-secrets').SessionSecretRequestBroker, 'command'>
   connectors: Awaited<ReturnType<typeof composeConnectors>>
   researchSources: ReturnType<typeof composeResearchSources>
   computeServices: ReturnType<typeof composeComputeServices>
@@ -250,6 +252,7 @@ export function composeCommandDependencies({
       connectors: settingsEffects.settingsWorkflows.connectors,
       snapshotCommits: settingsBootstrap.settingsSnapshotCommits,
       connectorApprovals: connectors.approvalBroker,
+      sessionSecrets,
       connectorCredentials: connectors.credentialRequestBroker,
       skillImportApprovals: connectors.skillImportApprovalBroker
     },

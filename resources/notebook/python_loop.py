@@ -1099,7 +1099,18 @@ def main():
                 response = {"namespace": _inspect_namespace(request.get("include_private") is True)}
             else:
                 install_protected_paths_policy(request.get("protected_dirs", []))
-                response = _run(request.get("code", ""), request.get("python_random_state"))
+                scoped = request.pop("session_env", {})
+                previous = {name: os.environ.get(name) for name in scoped}
+                try:
+                    os.environ.update(scoped)
+                    response = _run(request.get("code", ""), request.get("python_random_state"))
+                finally:
+                    for name, original in previous.items():
+                        if original is None:
+                            os.environ.pop(name, None)
+                        else:
+                            os.environ[name] = original
+                    scoped.clear()
             response["req_id"] = req_id
             _protocol_out.write(json.dumps(response, separators=(",", ":")) + "\n")
             _protocol_out.flush()

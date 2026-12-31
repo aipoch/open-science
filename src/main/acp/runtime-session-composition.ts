@@ -503,6 +503,8 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
     permission: permissionContext
   })
   const sessionUpdateProjector = new AcpSessionUpdateProjector({
+    invalidateSessionCredentials: (sessionId) =>
+      options.sessionCredentials?.invalidateSession(sessionId),
     webToolOperationFor: (sessionId, identity) =>
       base.sessionCapabilities.webToolOperationFor(sessionId, identity),
     separateProviderNotices: options.separateProviderNotices,

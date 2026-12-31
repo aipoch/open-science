@@ -52,7 +52,8 @@
     "src/shared/team.test.ts",
     "src/shared/provider-network-authorization.test.ts",
     "src/shared/provider-network-authorization.ts",
-    "src/shared/provider-url-policy-http.test.ts"
+    "src/shared/provider-url-policy-http.test.ts",
+    "src/shared/session-secrets.ts"
   ],
   "interfacePaths": [
     "src/shared/send-attempt-diagnostics.ts",

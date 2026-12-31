@@ -1,3 +1,4 @@
+import { withSessionEnvironment, type ResolveSessionEnvironment } from './session-environment'
 import { z } from 'zod'
 
 import {
@@ -378,7 +379,8 @@ const toExecuteNotebookCodeRequest = (
 const resolveNotebookLocalRpcHandler = (
   capability: NotebookLocalRpcCapability,
   method: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  resolveSessionEnv?: ResolveSessionEnvironment
 ): NotebookLocalRpcHandler => {
   assertSessionParams(params)
 
@@ -409,14 +411,18 @@ const resolveNotebookLocalRpcHandler = (
         const runtimeRequest = toExecuteNotebookCodeRequest(parsed)
         return runtimeRequest.background
           ? capability.executeBackground(runtimeRequest, signal)
-          : capability.execute(runtimeRequest, signal)
+          : capability.execute(withSessionEnvironment(runtimeRequest, resolveSessionEnv), signal)
       }
     case 'executeControl':
       return (request, signal, onExecutionSettled) => {
         const parsed = parseNotebookLocalRpcRequest('executeControl', request)
         return parsed.background
           ? capability.executeControlBackground(parsed, signal)
-          : capability.executeControl(parsed, signal, onExecutionSettled)
+          : capability.executeControl(
+              withSessionEnvironment(parsed, resolveSessionEnv),
+              signal,
+              onExecutionSettled
+            )
       }
     case 'getBackgroundRun':
       return (request) =>
@@ -434,7 +440,11 @@ const resolveNotebookLocalRpcHandler = (
         const parsed = parseNotebookLocalRpcRequest('executeShell', request)
         return parsed.background
           ? capability.executeShellBackground(parsed, signal)
-          : capability.executeShell(parsed, signal, onStopFailure)
+          : capability.executeShell(
+              withSessionEnvironment(parsed, resolveSessionEnv),
+              signal,
+              onStopFailure
+            )
       }
     case 'requestNetworkAccess':
       return (request, signal) =>

@@ -967,6 +967,7 @@ async function main(): Promise<void> {
               )
             )
       },
+      canRequestSessionSecret: () => Boolean(desktop?.hasActiveDocuments()),
       canRequestCredential: () =>
         Boolean(
           desktop?.hasActiveDocuments() ||

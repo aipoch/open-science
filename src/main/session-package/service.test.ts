@@ -1,3 +1,5 @@
+import { createNodeSecureStorageCipher } from '../credential-identity/node-cipher'
+import { SessionSecretVault } from '../session-secrets'
 import { createReproductionRecipes } from '@aipoch/reproducibility'
 import { reproductionRecipes } from '../artifacts/reproducibility-host'
 import { parseArtifactExecutionSnapshot } from '../artifacts/provenance-execution-snapshot-decoder'
@@ -135,6 +137,61 @@ async function createPackageSession(title: string): Promise<{
   })
   return { source, scope, service }
 }
+
+it('keeps session grants out of the archive and never transfers them to a fork', async () => {
+  const { source, scope, service } = await createPackageSession('Session scope')
+  const cipher = createNodeSecureStorageCipher(
+    { backend: 'mac-keychain', appName: 'Test', exists: true },
+    source.storageRoot,
+    {
+      readPassword: () => Buffer.from('test-only'),
+      unprotect: () => {
+        throw Error()
+      }
+    }
+  )
+  const vault = new SessionSecretVault(source.storageRoot, cipher)
+  const value = 'demo-test-only-8173'
+  const envVar = 'DEMO_API_TOKEN'
+  try {
+    vault.save(
+      {
+        ...scope,
+        id: 'id',
+        purpose: 'Test a local service',
+        envVar,
+        persistent: true,
+        sourceMessageId: 'source'
+      },
+      value
+    )
+    const [{ ciphertextBase64 }] = JSON.parse(
+      await readFile(join(source.storageRoot, 'session-secrets/grants.json'), 'utf8')
+    )
+    const archive = join(source.storageRoot, 'clean.science')
+    const onSensitiveContent = vi.fn()
+    await service.exportTo(scope, archive, { onSensitiveContent })
+    expect(onSensitiveContent).not.toHaveBeenCalled()
+    const expanded = join(source.storageRoot, 'expanded')
+    await readPackageArchive(archive, expanded)
+    for (const entry of await fsPromises.readdir(expanded, {
+      recursive: true,
+      withFileTypes: true
+    })) {
+      if (!entry.isFile()) continue
+      const data = await readFile(join(entry.parentPath, entry.name))
+      expect(data.includes(value) || data.includes(ciphertextBase64)).toBe(false)
+    }
+    const imported = await service.importFrom(archive)
+    const fork = await service.fork(imported)
+    expect(vault.read(fork, envVar)).toBeUndefined()
+    expect(vault.read(imported, envVar)).toBeUndefined()
+    expect(vault.read(scope, envVar)).toBe(value)
+  } finally {
+    cipher.dispose()
+    await service.close()
+  }
+})
 
 const legacyUploadKey = 'uploads/project-1/session-1/file/versions/version/content'
 const copyKey = 'notebooks/project-1/session-1/data/inputs/_-abc.csv'
@@ -7273,7 +7330,7 @@ it('checks exported attachment content for sensitive data before publishing the 
     baseRevision: 0,
     categories: [],
     files: [],
-    introduction: 'password=synthetic-private-value'
+    introduction: 'password=Y6wV3qP9bR2sT8nD'
   })
   const destination = join(source.storageRoot, 'blocked.science')
   await expect(exporter.exportTo(identity, destination)).rejects.toThrow(

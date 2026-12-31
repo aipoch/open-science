@@ -24,6 +24,7 @@ import { SkillImportApprovalBroker } from '../skills/conversation-import'
 import { createConnectorApprovalElectronSurface } from './connector-approvals'
 
 const channels = [
+  'settings:session-secrets',
   'connectors:approval-respond',
   'connectors:approval-replay',
   'connectors:approval-replay-pending',

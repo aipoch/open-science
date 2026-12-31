@@ -1,3 +1,5 @@
+import type { ResolveSessionEnvironment } from './session-environment'
+import { type SessionSecretRequestBroker, validSecretSelection } from '../session-secrets'
 import type { PackageTurnState } from './package-turn-state'
 import { resolveEnvName } from '@aipoch/environment'
 import { normalizeKernelEnvironment } from './kernel-process-lifecycle.windows-posix'
@@ -27,7 +29,7 @@ import {
 } from '../image-model/contract'
 import { z } from 'zod'
 import { NotebookExecutionAdmissionError } from './execution-admission'
-import { executionRecoveryContext } from './execution-recovery'
+import { executionRecoveryContext, sessionCredentialNotice } from './execution-recovery'
 import { markTrustedNotebookBindingPermissionPrompts } from './runtime-binding-admission'
 
 import { computeProbeSnapshot, type ComputeHost, type ComputeHostDetails } from '@aipoch/compute'
@@ -173,6 +175,7 @@ type NotebookLocalRpcServerOptions = {
   host?: string
   requestBytes?: number
   now?: () => number
+  sessionSecrets?: Pick<SessionSecretRequestBroker, 'request' | 'availableGrants' | 'select'>
   authorizedDirectories?: () => Promise<AuthorizedDirectoriesSnapshot>
   onSessionReleased?: (sessionId: string) => void
   isHostSkillsAvailable?: (sessionId: string) => boolean
@@ -738,6 +741,7 @@ const CONTROL_RPC_METHODS = new Set([
 ])
 const MEMORY_RPC_METHODS = new Set(['memoryListCategories', 'memorySearch', 'memoryRemember'])
 const NOTEBOOK_EXECUTION_METHODS = new Set([
+  'requestSessionSecret',
   'beginCodeCell',
   'execute',
   'runCell',
@@ -766,6 +770,7 @@ const WSL_SETUP_RPC_METHODS = new Set([
 ])
 
 const RPC_METHODS = new Set<string>([
+  'requestSessionSecret',
   ...NOTEBOOK_LOCAL_RPC_METHODS,
   ...CONTROL_RPC_METHODS,
   ...ARTIFACT_RPC_METHODS,
@@ -826,6 +831,7 @@ const notebookExecutionInputFingerprint = (
       JSON.stringify([
         method,
         executable,
+        input?.requiredEnvVars ?? [],
         timeoutMs,
         method === 'execute' && typeof input?.language === 'string'
           ? input.language.toLowerCase()
@@ -868,6 +874,7 @@ const closeRequestAfterResponse = (request: IncomingMessage, response: ServerRes
 // Hosts an authenticated app-local bridge between MCP stdio tools and the runtime service. The wire
 // protocol is HTTP/JSON; Windows carries it over a named pipe instead of loopback TCP.
 class NotebookLocalRpcServer {
+  private readonly sessionSecrets: NotebookLocalRpcServerOptions['sessionSecrets']
   private readonly authorizedDirectories: NotebookLocalRpcServerOptions['authorizedDirectories']
   private readonly token: string
   private readonly host: string
@@ -978,6 +985,7 @@ class NotebookLocalRpcServer {
     private readonly service: NotebookLocalRpcCapability,
     options: NotebookLocalRpcServerOptions = {}
   ) {
+    this.sessionSecrets = options.sessionSecrets
     this.authorizedDirectories = options.authorizedDirectories
     this.token = options.token ?? randomUUID()
     this.host = options.host ?? '127.0.0.1'
@@ -3101,7 +3109,14 @@ class NotebookLocalRpcServer {
             !sessionBinding.delegatedNotebook &&
             sessionBinding.delegatedWorkRole !== 'delegate' &&
             params.background !== true &&
-            ['execute', 'runCell', 'executeControl', 'executeShell', 'restart'].includes(method)
+            [
+              'execute',
+              'runCell',
+              'executeControl',
+              'executeShell',
+              'restart',
+              'requestSessionSecret'
+            ].includes(method)
           ) {
             const sessionId =
               this.sessionAliases.get(sessionBinding.sessionId) ?? sessionBinding.sessionId
@@ -3657,6 +3672,61 @@ class NotebookLocalRpcServer {
         writeJson(response, 200, { result, ...terminationMetadata() })
         return
       }
+      const names = resolvedParams.requiredEnvVars
+      delete resolvedParams.requiredEnvVars
+      const { sessionSecrets } = this
+      let resolveSessionEnv: ResolveSessionEnvironment | undefined
+      const execution =
+        method === 'execute' || method === 'executeControl' || method === 'executeShell'
+      const credentialScope =
+        authenticatedBinding?.projectId &&
+        !authenticatedBinding.allowedMethods &&
+        !authenticatedBinding.isControl &&
+        !authenticatedBinding.delegatedNotebook &&
+        authenticatedBinding.delegatedWorkRole === 'main' &&
+        initialSessionId &&
+        resolvedParams.sessionId === initialSessionId &&
+        initialTurn &&
+        initialTurn.projectId === authenticatedBinding.projectId &&
+        this.activeArtifactTurnBindings.get(initialSessionId) === initialTurn &&
+        resolvedParams.background !== true
+          ? { projectId: authenticatedBinding.projectId, sessionId: initialSessionId }
+          : undefined
+      const availableNames = (): string[] =>
+        credentialScope &&
+        !dispatchSignal.aborted &&
+        this.activeArtifactTurnBindings.get(credentialScope.sessionId) === initialTurn
+          ? (sessionSecrets?.availableGrants(credentialScope).map((g) => g.envVar) ?? [])
+          : []
+      if (method === 'requestSessionSecret' || names !== undefined) {
+        if (!credentialScope || !initialTurn)
+          throw new RpcHttpError(
+            403,
+            'Session credentials require an active foreground Agent turn.'
+          )
+        if (method === 'requestSessionSecret') {
+          const result = sessionSecrets
+            ? await sessionSecrets.request(
+                credentialScope,
+                initialTurn.provenanceContext.promptMessageId,
+                resolvedParams,
+                dispatchSignal
+              )
+            : { status: 'requires-user', reason: 'approval-surface-unavailable' }
+          writeJson(response, 200, { result })
+          return
+        }
+        if (!execution) throw new RpcHttpError(400, 'Invalid credential execution target.')
+        const available = availableNames()
+        if (!validSecretSelection(names) || names.some((name) => !available.includes(name))) {
+          writeJson(response, 400, {
+            error: 'Session credential unavailable. Check requiredEnvVars before execution.',
+            ...terminationMetadata()
+          })
+          return
+        }
+        if (names.length) resolveSessionEnv = sessionSecrets?.select(credentialScope, names)
+      }
       const packageTurn =
         authenticatedBinding &&
         !authenticatedBinding.delegatedNotebook &&
@@ -3720,7 +3790,9 @@ class NotebookLocalRpcServer {
                     : method === 'executeShell'
                       ? recordStopFailure
                       : undefined,
-                  artifactCapability
+                  artifactCapability,
+                  undefined,
+                  resolveSessionEnv
                 )
               )
             : await this.dispatch(
@@ -3768,7 +3840,21 @@ class NotebookLocalRpcServer {
             : undefined
         packageTurn.refusedPackageLanguages.set(resolvedParams.language, environment)
       }
-      writeJson(response, 200, { result, ...terminationMetadata() })
+      // Hints travel only with this authenticated RPC reply, never with a stored Run.
+      const credentialNotice =
+        execution && credentialScope
+          ? sessionCredentialNotice(
+              result,
+              resolvedParams[method === 'executeShell' ? 'command' : 'code'],
+              Array.isArray(names) ? names : [],
+              availableNames()
+            )
+          : undefined
+      writeJson(response, 200, {
+        result,
+        ...(credentialNotice ? { credentialNotice } : {}),
+        ...terminationMetadata()
+      })
     } catch (error) {
       recordStopFailure(error)
       // A captured control completion belongs to the approved handoff, not to this legacy RPC
@@ -4015,7 +4101,8 @@ class NotebookLocalRpcServer {
     onArtifactMetadataBytes?: (bytes: number) => void,
     onExecutionSettled?: (error?: unknown) => void,
     artifactCapability?: ArtifactRpcCapability,
-    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt']
+    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt'],
+    resolveSessionEnv?: ResolveSessionEnvironment
   ): Promise<unknown> {
     if (WSL_SETUP_RPC_METHODS.has(method)) {
       if (!this.wslSetup || !this.wslSetupSessions) {
@@ -5057,7 +5144,7 @@ class NotebookLocalRpcServer {
       }
     }
     const handler = parseRpcParams(() =>
-      resolveNotebookLocalRpcHandler(this.service, method, trustedParams)
+      resolveNotebookLocalRpcHandler(this.service, method, trustedParams, resolveSessionEnv)
     )
 
     const projectId =

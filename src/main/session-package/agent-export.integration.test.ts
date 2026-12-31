@@ -313,7 +313,7 @@ async function withPackageService(
               {
                 id: 'synthetic-message',
                 role: 'user',
-                content: 'Authorization: Bearer synthetic-private-value',
+                content: 'Authorization: Bearer Y6wV3qP9bR2sT8nD',
                 status: 'complete',
                 eventIds: [],
                 createdAt: 1,
@@ -1665,7 +1665,7 @@ it('relays a specific user export approval between CLI JSON and MCP stdio', asyn
       expect(content(attempt).error).toMatchObject({
         sensitiveExportReview: observed.result.sensitiveExportReview
       })
-      expect(JSON.stringify([attempt, observed])).not.toContain('synthetic-private-value')
+      expect(JSON.stringify([attempt, observed])).not.toContain('Y6wV3qP9bR2sT8nD')
       await expect(lstat(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' })
 
       const decision = approvalFor(observed.result)
@@ -1737,7 +1737,7 @@ it('relays a specific user export approval between CLI JSON and MCP stdio', asyn
       await flushLogs()
       const logs = await readFile(getLogFilePath()!, 'utf8')
       expect(logs).toContain('session-package.export')
-      expect(logs).not.toContain('synthetic-private-value')
+      expect(logs).not.toContain('Y6wV3qP9bR2sT8nD')
     },
     { sensitive: true, captureLogs: true }
   )
@@ -1913,7 +1913,7 @@ it('publishes the reviewed archive only after native confirmation and retains th
         retryable: false
       })
       const { operationId } = content(attempt).error as { operationId: string }
-      expect(JSON.stringify(attempt)).not.toContain('synthetic-private-value')
+      expect(JSON.stringify(attempt)).not.toContain('Y6wV3qP9bR2sT8nD')
       const observed = JSON.parse((await callCli('get_package_operation', { operationId })).stdout)
       expect(observed.result).toMatchObject({
         operationId,

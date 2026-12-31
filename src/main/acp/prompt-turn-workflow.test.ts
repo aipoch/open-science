@@ -151,6 +151,7 @@ const createHarness = (
   input: {
     connection?: () => ClientConnection
     resolveProjectTracing?: (projectId: string) => Promise<boolean>
+    prepareSessionCredentials?: AcpPromptTurnWorkflowOptions['environment']['prepareSessionCredentials']
     authorizedDirectories?: AcpPromptTurnWorkflowOptions['environment']['authorizedDirectories']
     serialization?: AcpPromptTurnWorkflowOptions['serialization']
     planPause?: Partial<AcpPromptTurnWorkflowOptions['plan']>
@@ -361,6 +362,7 @@ const createHarness = (
       connection: input.connection,
       artifactPublicationPrompt: input.artifactPublicationPrompt,
       authorizedDirectories: input.authorizedDirectories,
+      prepareSessionCredentials: input.prepareSessionCredentials,
       backend: () => runtimeBackend,
       tooling: () => ({ artifacts: true, notebook: true, skillImport: true }),
       bridgeSkillsAvailable: () => true,
@@ -1915,6 +1917,31 @@ it('does not dispatch after cancellation is accepted during framework preparatio
     await run
     harness.owner.supersedeAll()
   }
+})
+
+it('acknowledges a credential snapshot only when the foreground prompt is accepted', async () => {
+  const commit = vi.fn()
+  const text = 'credential metadata'
+  let cancelled = true
+  const harness = createHarness({
+    prepareSessionCredentials: () => ({ text, commit }),
+    finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
+    execute: async (input) => {
+      if (cancelled) return { kind: 'not-dispatched' }
+      await input.onAccepted()
+      input.captureStop({ stopReason: 'end_turn' })
+      return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
+    }
+  })
+  const send = async (): Promise<string | undefined> => {
+    await harness.workflow.run(request(), { kind: 'user' })
+    return harness.preparation.mock.calls.at(-1)?.[0].sessionCredentials
+  }
+  expect(await send()).toBe(text)
+  expect(commit).not.toHaveBeenCalled()
+  cancelled = false
+  expect(await send()).toBe(text)
+  expect(commit).toHaveBeenCalledTimes(1)
 })
 
 describe('local access block delivery', () => {

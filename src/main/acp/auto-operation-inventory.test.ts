@@ -66,6 +66,7 @@ const notebookOperations: Record<string, 'inner_authorization' | 'legacy' | 'ope
   repl_execute: 'legacy',
   bash_execute: 'legacy',
   request_network_access: 'inner_authorization',
+  request_session_secret: 'inner_authorization',
   notebook_state: 'legacy',
   list_authorized_directories: 'legacy',
   list_notebook_runtimes: 'legacy',
@@ -232,6 +233,8 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
         // and environment listing retain their existing RPC methods and Auto classifications.
+        // The credential tool requests a desktop decision. It accepts no secret value and cannot
+        // run code. Foreground execution still checks each selected name against live grants.
         // Reviewed: the managed route forwards a per-call proof through internal metadata.
         // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
         // Reviewed: missing or incomplete receipts and ambiguous 5xx responses require lookup.
@@ -241,7 +244,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Reviewed: foreground Shell exit receipts are classified after dispatch. bash_execute
         // still requires the legacy permission decision before the RPC can run.
         'notebook/mcp-server.ts':
-          '6be6c1ff9acb569315c7b4099ee816fc71d15a5c8bde565b0e84c0e313b9f491',
+          '53671e59ed5f7a03cf0fea8bdb3067af56f43cc4f0eaacc15a676f5c77e7a79c',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
@@ -261,10 +264,12 @@ describe('Auto operation completeness against real tool registrations', () => {
         ask_user_question: '7c4a9484087130798fec4a767b43804bed689aceceaa250db53ef79d6c09f003',
         background_run: '4198921bb3f61261431524f7e57c92d8713bfe5db49c360a30b66b3cc4e027fd',
         manage_environments: '15d33c6e75c14aaddad62bc062f714238ae7c87ab08976d77efd1f77e8641675',
-        request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf'
+        request_network_access: '019beadbad4627d5ad4dc2c1bfbf5cc3f777ecf5382df20291952cadbba3eeaf',
+        // Reviewed: hostHint is optional display text. The broker still requires desktop approval.
+        request_session_secret: '71fe9be8a7fddc5d94ea3de865c1020472cb257a0e6c18eecfc3edc71e0b25f4'
       },
       sharedContracts: {
-        notebookInputs: 'ada85438216b9416c66ce1ec43d40473bb1c76f51e37c775b5f9f7ed15e9baad',
+        notebookInputs: '6a7f0bb0e3358cb96f01bcf3d715fda652f639181cca828d092a3eef8a4af933',
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
         planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',

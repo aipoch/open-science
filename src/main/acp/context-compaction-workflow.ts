@@ -37,6 +37,7 @@ type AcpContextCompactionWorkflowOptions = Readonly<{
     ContextUsageTracker,
     'checkpointSession' | 'resetAfterCompaction' | 'restoreSession' | 'usage'
   >
+  invalidateSessionCredentials?: (sessionId: string) => void
   promptContent: Pick<AcpPromptContentOwner, 'resetSession'>
   contextEstimateInput: (sessionId: string) => SessionEstimateInput
   selectedContextWindow: (sessionId: string) => number | undefined
@@ -322,6 +323,7 @@ class AcpContextCompactionWorkflow {
                   this.options.selectedContextWindow(sessionId)
                 )
                 this.options.promptContent.resetSession(sessionId)
+                this.options.invalidateSessionCredentials?.(sessionId)
                 this.publishEvent({
                   kind: 'compaction',
                   compactionReason: reason,

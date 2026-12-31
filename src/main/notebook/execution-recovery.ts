@@ -1,3 +1,4 @@
+import { isRecord } from '../value-guards'
 import {
   isNotebookMemoryRejectionCode,
   type NotebookExecutionRecovery
@@ -73,4 +74,28 @@ export const executionRecoveryContext = (
     retryAfter,
     guidance: `${effects} ${prerequisite}`
   }
+}
+
+export function sessionCredentialNotice(
+  result: unknown,
+  source: unknown,
+  selected: readonly string[],
+  available: readonly string[]
+): string | undefined {
+  if (
+    !available.length ||
+    !isRecord(result) ||
+    result.status === 'cancelled' ||
+    result.status === 'denied' ||
+    result.status === 'rejected'
+  )
+    return
+  if (typeof source !== 'string') return
+  const names = available.filter(
+    (name) =>
+      !selected.includes(name) && new RegExp(`(?<![A-Z0-9_])${name}(?![A-Z0-9_])`).test(source)
+  )
+  return names.length
+    ? `Granted session variables (select as needed via requiredEnvVars): ${JSON.stringify(names)}`
+    : undefined
 }
