@@ -384,27 +384,34 @@ const preflightWindowsFilesystem = async (
   }
 }
 
-const pendingConfigurationReads = new Map<string, Promise<boolean>>()
-
-const isWindowsProtectionConfigured = async (
-  hostPath: string,
+// Both admission probes use the same native installation lock. A configuration
+// check with no receipt fails immediately if a runtime access read holds it.
+// Queue the probes, never their results: every launch needs a fresh decision.
+const admissionReadLimits = { timeout: 5_000, maxBuffer: 64 * 1024 } as const
+const pendingAdmissionReads = new Map<string, Promise<unknown>>()
+const queueWindowsAdmissionRead = async <T>(
   installationId: string,
-  ownershipRoot: string
-): Promise<boolean> => {
-  // Confirming an absent receipt takes a nonblocking, installation-wide native lock.
-  // Queue just these reads so parallel kernel launches each get a fresh admission decision.
-  const read = (): Promise<boolean> =>
-    readWindowsProtectionConfigured(hostPath, installationId, ownershipRoot)
-  const previous = pendingConfigurationReads.get(installationId)
+  read: () => Promise<T>
+): Promise<T> => {
+  const previous = pendingAdmissionReads.get(installationId)
   const pending = previous ? previous.then(read, read) : read()
-  pendingConfigurationReads.set(installationId, pending)
+  pendingAdmissionReads.set(installationId, pending)
   try {
     return await pending
   } finally {
-    if (pendingConfigurationReads.get(installationId) === pending)
-      pendingConfigurationReads.delete(installationId)
+    if (pendingAdmissionReads.get(installationId) === pending)
+      pendingAdmissionReads.delete(installationId)
   }
 }
+
+const isWindowsProtectionConfigured = (
+  hostPath: string,
+  installationId: string,
+  ownershipRoot: string
+): Promise<boolean> =>
+  queueWindowsAdmissionRead(installationId, () =>
+    readWindowsProtectionConfigured(hostPath, installationId, ownershipRoot)
+  )
 
 // A partial or unreadable receipt is not permission to launch outside AppContainer.
 const readWindowsProtectionConfigured = async (
@@ -412,10 +419,11 @@ const readWindowsProtectionConfigured = async (
   installationId: string,
   ownershipRoot: string
 ): Promise<boolean> => {
-  const result = await runCapture(hostPath, ['configured', installationId, ownershipRoot], {
-    timeout: 5_000,
-    maxBuffer: 64 * 1024
-  })
+  const result = await runCapture(
+    hostPath,
+    ['configured', installationId, ownershipRoot],
+    admissionReadLimits
+  )
   if (result.code !== 0) {
     throw new Error(
       result.stderr.trim() ||
@@ -657,14 +665,21 @@ const getWindowsRuntimeAccess = async (
   ownershipRoot: string,
   executable: string
 ): Promise<{ authorized: boolean; registered: boolean }> => {
-  const status = await runCapture(hostPath, [
-    'runtime-access-status',
-    installationId,
-    ownershipRoot,
-    executable
-  ])
-  if (status.code !== 0)
-    throw new Error(status.stderr.trim() || 'Could not inspect R runtime access.')
+  const status = await queueWindowsAdmissionRead(installationId, () =>
+    runCapture(
+      hostPath,
+      ['runtime-access-status', installationId, ownershipRoot, executable],
+      admissionReadLimits
+    )
+  )
+  if (status.code !== 0) {
+    throw new Error(
+      status.stderr.trim() ||
+        (status.code === null
+          ? 'Windows runtime access check was terminated. Retry the operation.'
+          : 'Could not inspect Windows runtime access.')
+    )
+  }
   const current: unknown = JSON.parse(status.stdout)
   if (
     !current ||

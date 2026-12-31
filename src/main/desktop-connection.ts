@@ -97,7 +97,7 @@ export async function connectToDesktopEndpoint(
   signal?.throwIfAborted()
   const socket = new WebSocket('ws://localhost/desktop', {
     createConnection: () => connect(endpoint.path),
-    handshakeTimeout: 5_000,
+    handshakeTimeout: 30_000,
     maxPayload: MAX_MESSAGE_BYTES,
     perMessageDeflate: false,
     headers: {

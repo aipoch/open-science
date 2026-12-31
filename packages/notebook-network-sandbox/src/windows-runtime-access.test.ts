@@ -55,7 +55,7 @@ it.each([true, false])(
     expect(host.spawn).toHaveBeenCalledExactlyOnceWith(
       'host.exe',
       ['runtime-access-status', 'installation', 'owner-root', 'Rscript.exe'],
-      expect.objectContaining({ windowsHide: true })
+      expect.objectContaining({ windowsHide: true, timeout: 5_000 })
     )
   }
 )
@@ -463,6 +463,65 @@ it('checks protection again for a queued kernel after the previous read failed',
   const [first, second] = await Promise.allSettled([read(), read()])
   expect(first).toMatchObject({ status: 'rejected', reason: new Error('pending owned operation') })
   expect(second).toEqual({ status: 'fulfilled', value: true })
+})
+
+it('orders runtime access and protection reads for parallel kernel launches', async () => {
+  const access = { authorized: false, registered: false }
+  reply(access)
+  reply(false)
+  reply(null, 1)
+  reply(true)
+  const inspect = (): Promise<typeof access> =>
+    getWindowsRuntimeAccess('host.exe', 'installation', 'owner-root', 'python.exe')
+  const configured = (): Promise<boolean> =>
+    isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  const pending = Promise.allSettled([inspect(), configured(), inspect(), configured()])
+  // The native lock is held until the helper closes, not just until spawn returns.
+  expect(host.spawn).toHaveBeenCalledTimes(1)
+  expect(await pending).toEqual([
+    { status: 'fulfilled', value: access },
+    { status: 'fulfilled', value: false },
+    { status: 'rejected', reason: new Error('pending owned operation') },
+    { status: 'fulfilled', value: true }
+  ])
+})
+
+it('waits for the access helper to close and rechecks protection after termination', async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough()
+  })
+  host.spawn.mockImplementationOnce(() => child)
+  reply(true)
+  const access = getWindowsRuntimeAccess('host.exe', 'installation', 'owner-root', 'python.exe')
+  const configured = isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  child.stdout.end()
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  expect(host.spawn).toHaveBeenCalledTimes(1)
+  child.emit('close', null)
+  await expect(access).rejects.toThrow('Windows runtime access check was terminated.')
+  await expect(configured).resolves.toBe(true)
+})
+
+it('rejects oversized runtime access output without blocking the next check', async () => {
+  reply({ authorized: true, registered: true, extra: 'x'.repeat(64 * 1024) })
+  reply(false)
+  const access = getWindowsRuntimeAccess('host.exe', 'installation', 'owner-root', 'python.exe')
+  const configured = isWindowsProtectionConfigured('host.exe', 'installation', 'owner-root')
+  await expect(access).rejects.toThrow('output exceeded its buffer limit')
+  await expect(configured).resolves.toBe(false)
+})
+
+it('does not serialize native reads across installations', async () => {
+  const access = { authorized: false, registered: false }
+  reply(access)
+  reply(true)
+  const pending = Promise.all([
+    getWindowsRuntimeAccess('host.exe', 'one', 'owner-one', 'python.exe'),
+    isWindowsProtectionConfigured('host.exe', 'two', 'owner-two')
+  ])
+  expect(host.spawn).toHaveBeenCalledTimes(2)
+  await expect(pending).resolves.toEqual([access, true])
 })
 
 it('retains configured protection without requiring a readiness probe', async () => {

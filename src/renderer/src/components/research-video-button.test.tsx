@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useSettingsStore } from '@/stores/settings-store'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { i18next } from '@/i18n'
 import type { LocalModelSnapshot } from '../../../shared/local-models'
 import type {
@@ -94,10 +95,23 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', closing: false })
   container.remove()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+it('pauses film polls while disconnected and reads each mode once after reconnecting', async () => {
+  api.researchVideo.status.mockClear()
+  await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected' }))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(90_000)
+  })
+  expect(api.researchVideo.status).not.toHaveBeenCalled()
+  await act(async () => useDesktopRuntimeRecoveryStore.setState({ phase: 'connected' }))
+  expect(api.researchVideo.status).toHaveBeenCalledTimes(3)
+  expect(api.researchVideo.start).not.toHaveBeenCalled()
+})
+
 it('chooses a mode before starting without a chat or fork API, and supports cancellation', async () => {
   expect(api.researchVideo.start).not.toHaveBeenCalled()
   await click('Generate research film')

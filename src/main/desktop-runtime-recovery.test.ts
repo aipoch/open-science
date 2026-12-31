@@ -31,6 +31,78 @@ afterEach(() => {
   vi.mocked(isRuntimeProcessAlive).mockReturnValue(true)
 })
 describe('same-backend desktop recovery', () => {
+  it('recovers the last lost event projection once the cooldown expires', async () => {
+    vi.useFakeTimers()
+    const first = client()
+    const second = client()
+    const third = client()
+    const connect = vi.fn().mockResolvedValueOnce(second).mockResolvedValueOnce(third)
+    const recovery = createDesktopRuntimeRecovery({
+      client: first,
+      connect,
+      automatic: true,
+      activate: async (_candidate, _signal, announce) => announce(),
+      onState: vi.fn()
+    })
+    recovery.projectionLost(first)
+    expect(first.close).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(recovery.state().phase).toBe('connected')
+    recovery.projectionLost(first)
+    recovery.projectionLost(second)
+    recovery.projectionLost(second)
+    await vi.advanceTimersByTimeAsync(59_749)
+    expect(second.close).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(251)
+    expect(second.close).toHaveBeenCalledOnce()
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(recovery.state().phase).toBe('connected')
+  })
+
+  it('respects close ownership and cancels a delayed projection repair after a real disconnect', async () => {
+    vi.useFakeTimers()
+    const first = client()
+    const second = client()
+    const third = client()
+    const connect = vi.fn().mockResolvedValueOnce(second).mockResolvedValueOnce(third)
+    const recovery = createDesktopRuntimeRecovery({
+      client: first,
+      connect,
+      automatic: true,
+      activate: async (_candidate, _signal, announce) => announce(),
+      onState: vi.fn()
+    })
+    recovery.setClosing(true)
+    recovery.projectionLost(first)
+    expect(first.close).not.toHaveBeenCalled()
+    recovery.setClosing(false)
+    expect(first.close).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(250)
+    recovery.projectionLost(second)
+    recovery.disconnect(second)
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(second.close).not.toHaveBeenCalled()
+    expect(third.close).not.toHaveBeenCalled()
+    expect(connect).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a candidate that loses event projection during reconciliation', async () => {
+    const first = client()
+    const second = client()
+    const recovery = createDesktopRuntimeRecovery({
+      client: first,
+      connect: async () => second,
+      activate: async (candidate, _signal, announce) => {
+        announce()
+        recovery.projectionLost(candidate)
+      },
+      onState: vi.fn()
+    })
+    recovery.disconnect(first)
+    expect((await recovery.reconnect()).phase).toBe('disconnected')
+    expect(second.close).toHaveBeenCalledOnce()
+  })
+
   it('discovers a slow replacement and synchronizes it without repeating the launch', async () => {
     vi.useFakeTimers()
     const original = client()

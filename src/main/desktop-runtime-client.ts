@@ -81,7 +81,7 @@ const MAX_UNSETTLED_NATIVE_HANDLERS = 64
 const MAX_SOCKET_BYTES = 16 * 1024 * 1024
 
 export type DesktopDeliveryFailure = {
-  kind: 'event' | 'startup' | 'document' | 'upload'
+  kind: 'event' | 'session-projection' | 'startup' | 'document' | 'upload'
   clientId?: string
 }
 type DisconnectReason =
@@ -298,7 +298,7 @@ export async function connectDesktopRuntime(options: {
   }
   const timer = setTimeout(
     () => fail(new Error('Desktop runtime bootstrap timed out.'), 'bootstrap-timeout'),
-    5_000
+    30_000
   )
   timer.unref()
   const send = (message: unknown, onSent?: () => void, retryable = false): void => {
@@ -519,7 +519,7 @@ export async function connectDesktopRuntime(options: {
     load: (request) => invokePayload(eventPayloadClient, 'sessions:load-one', [request]),
     deliver: (event) => deliver({ kind: 'event' }, () => options.onEvent(event)),
     onFailure: () =>
-      deliver({ kind: 'event' }, () => {
+      deliver({ kind: 'session-projection' }, () => {
         throw new Error('Session event projection requires reload.')
       })
   })
@@ -970,7 +970,7 @@ export async function connectDesktopRuntime(options: {
         })
         const timer = setTimeout(
           () => fail(new Error('Desktop control refresh timed out.'), 'bootstrap-timeout'),
-          5000
+          30_000
         )
         refreshing = { promise, resolve, reject, timer }
         try {
