@@ -93,6 +93,9 @@ import type {
 } from '../pdf-annotations'
 
 import {
+  BROWSER_DATA_CHANNEL,
+  BROWSER_EVENT_CHANNEL,
+  type BrowserGuestEvent,
   SOURCE_PREVIEW_CONTEXT_MENU_CHANNEL,
   SOURCE_PREVIEW_NAVIGATION_BLOCKED_CHANNEL
 } from '../source-preview'
@@ -239,12 +242,21 @@ export const previewDeleteContracts = {
   )
 } as const
 
+import { type BrowserDataRequest, type BrowserDataResult } from '../browser-data'
 export const sourcePreviewOnNavigationBlockedContracts = {
+  'sourcePreview.data': callable<(request: BrowserDataRequest) => Promise<BrowserDataResult>>()(
+    'source-preview',
+    [BROWSER_DATA_CHANNEL, ELECTRON],
+    { optionalRoot: true }
+  ),
   'sourcePreview.onNavigationBlocked': callable<
     (listener: (request: SourcePreviewNavigationBlocked) => void) => RemoveListener
   >()('source-preview', [SOURCE_PREVIEW_NAVIGATION_BLOCKED_CHANNEL, ELECTRON_EVENT], {
     optionalRoot: true
   }),
+  'sourcePreview.onBrowserEvent': callable<
+    (listener: (request: BrowserGuestEvent) => void) => RemoveListener
+  >()('source-preview', [BROWSER_EVENT_CHANNEL, ELECTRON_EVENT], { optionalRoot: true }),
   'sourcePreview.onContextMenu': callable<
     (listener: (request: SourcePreviewContextMenuRequest) => void) => RemoveListener
   >()('source-preview', [SOURCE_PREVIEW_CONTEXT_MENU_CHANNEL, ELECTRON_EVENT], {

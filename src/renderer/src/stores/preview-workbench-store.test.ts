@@ -1420,3 +1420,174 @@ describe('preview workbench store', () => {
     expect(state.items.map((item) => item.id)).toEqual([planArtifactFileItem.id])
   })
 })
+
+describe('browser tab ownership', () => {
+  beforeEach(() => {
+    usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+    previewLeaveGuards.clear()
+  })
+  it.each(['POST', 'unknown'] as const)('does not reuse a %s result as a GET', (method) => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const item = {
+      type: 'source',
+      sessionId: 's',
+      title: 'Paper',
+      url: 'https://a.org/',
+      id: 'result'
+    } as const
+    store.upsertAndActivateItem(item)
+    const tab = usePreviewWorkbenchStore.getState().items[0].browser!
+    store.commitBrowserDocument(item.id, tab.generation, {
+      document: { kind: 'web', url: item.url, method }
+    })
+    store.upsertAndActivateItem(item)
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+  })
+  it('reuses the committed page only, and explicitly duplicates a URL without sharing navigation', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const source = {
+      type: 'source',
+      sessionId: '__sources__',
+      title: 'Paper',
+      url: 'https://a.org/',
+      id: 'a'
+    } as const
+    store.upsertAndActivateItem(source)
+    store.upsertAndActivateItem({ ...source, id: 'b' })
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(1)
+    store.commitBrowserDocument(
+      'a',
+      usePreviewWorkbenchStore.getState().items[0].browser!.generation,
+      { document: { kind: 'web', method: 'GET', url: 'https://a.org/results' } }
+    )
+    store.upsertAndActivateItem(source)
+    const changed = usePreviewWorkbenchStore.getState()
+    expect(changed.items).toHaveLength(2)
+    expect(changed.activeItemId).not.toBe('a')
+    store.upsertAndActivateItem({ ...source, url: 'https://a.org/results' })
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('a')
+    store.openNewBrowserTab(source)
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(3)
+  })
+  it('reuses HTML attachments only within their owning imported session', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const file = {
+      type: 'file',
+      format: 'html',
+      source: 'packageAttachment',
+      id: 'one',
+      sessionId: 'a',
+      path: 'att_intro:' + 'b'.repeat(64),
+      name: 'intro.html',
+      title: 'Study'
+    } as const
+    store.upsertAndActivateItem(file)
+    store.upsertAndActivateItem({ ...file, id: 'two', sessionId: 'b' })
+    store.upsertAndActivateItem({ ...file, id: 'three' })
+    expect(usePreviewWorkbenchStore.getState().items.map((i) => i.id)).toEqual(['one', 'two'])
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('one')
+  })
+
+  it('reactivates the logical head while its guest reads a resolved immutable version', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const html = {
+      type: 'file',
+      format: 'html',
+      projectId: 'research',
+      sessionId: 's',
+      title: 'lesson.html',
+      name: 'lesson.html',
+      path: '/lesson.html',
+      id: 'lesson',
+      source: 'upload',
+      managedFileId: 'notes'
+    } as const
+    store.openNewBrowserTab(html)
+    // Reopening a closed file must still use its canonical upload key for
+    // startup reconciliation. A second live instance needs a different ID.
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(html.id)
+    const tab = usePreviewWorkbenchStore.getState().items[0].browser!
+    if (tab.entry.kind !== 'file') throw Error()
+    store.commitBrowserDocument(html.id, tab.generation, {
+      document: { ...tab.entry, version: 'v2' }
+    })
+    store.upsertAndActivateItem(html)
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(1)
+    store.upsertAndActivateItem({ ...html, selectedVersionId: 'v1' })
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+    store.upsertAndActivateItem({ ...html, selectedVersionId: 'v2' })
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('lesson')
+    expect(usePreviewWorkbenchStore.getState().items).toHaveLength(2)
+  })
+  it('keeps two versions and same-named files distinct even if the caller reuses the file ID', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject('research')
+    const html = {
+      type: 'file',
+      format: 'html',
+      projectId: 'research',
+      sessionId: 's',
+      title: 'a.html',
+      name: 'a.html',
+      path: '/a.html',
+      id: 'a',
+      selectedVersionId: '1',
+      managedFileId: 'course'
+    } as const
+    store.upsertAndActivateItem(html)
+    store.upsertAndActivateItem({ ...html, selectedVersionId: '2' })
+    store.upsertAndActivateItem({ ...html, managedFileId: 'other' })
+    store.upsertAndActivateItem(html)
+    const state = usePreviewWorkbenchStore.getState()
+    expect(state.items).toHaveLength(3)
+    expect(state.activeItemId).toBe('a')
+  })
+})
+
+it('drops late navigation after the same file ID was closed and reopened', () => {
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  const state = usePreviewWorkbenchStore.getState()
+  state.activateProject('research')
+  const file = {
+    type: 'file',
+    format: 'html',
+    sessionId: 's',
+    title: 'a.html',
+    name: 'a.html',
+    path: '/a.html',
+    id: 'lesson'
+  } as const
+  state.upsertAndActivateItem(file)
+  const old = usePreviewWorkbenchStore.getState().items[0].browser!
+  state.removeItem(file.id)
+  state.upsertAndActivateItem(file)
+  const reopened = usePreviewWorkbenchStore.getState().items[0].browser!
+  state.commitBrowserDocument(file.id, old.generation, { document: old.entry })
+  expect(usePreviewWorkbenchStore.getState().items[0].browser).toBe(reopened)
+})
+
+it('returns to the opener instead of an unrelated adjacent tab when closing a linked page', () => {
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  const state = usePreviewWorkbenchStore.getState()
+  state.activateProject('linked')
+  const page = {
+    type: 'source',
+    sessionId: 's',
+    projectId: 'linked',
+    title: 'Starting point',
+    url: 'https://course.test/',
+    id: 'course'
+  } as const
+  state.upsertAndActivateItem(page)
+  state.upsertAndActivateItem({ ...page, id: 'other', url: 'https://other.test/' })
+  state.activateItem('course')
+  state.openLinkedBrowserTab({ ...page, url: 'https://article.test/' }, 'course')
+  const child = usePreviewWorkbenchStore.getState().activeItemId!
+  expect(child).not.toBe('course')
+  expect(state.removeItem(child)).toBe(true)
+  expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('course')
+})

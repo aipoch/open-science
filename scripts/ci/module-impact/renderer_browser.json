@@ -1,0 +1,49 @@
+{
+  "ownerPaths": [
+    "src/renderer/src/components/browser/browser-controls.test.tsx",
+    "src/renderer/src/lib/browser/blob-to-base64.ts",
+    "src/renderer/src/components/browser/BrowserFailure.tsx",
+    "src/renderer/src/components/browser/BrowserNavigation.tsx",
+    "src/renderer/src/components/browser/BrowserSurface.tsx",
+    "src/renderer/src/components/browser/DesktopBrowser.tsx",
+    "src/renderer/src/components/browser/HostedBrowser.tsx",
+    "src/renderer/src/components/browser/browser-file-context.ts",
+    "src/renderer/src/lib/browser/browser-maintenance.ts",
+    "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx",
+    "src/renderer/src/components/browser/hosted-downloads.ts",
+    "src/renderer/src/components/browser/use-browser-visits.ts",
+    "src/renderer/src/components/browser/use-browser-controls.ts",
+    "src/renderer/src/components/browser/use-browser-branches.ts"
+  ],
+  "interfacePaths": [
+    "src/renderer/src/components/browser/BrowserSurface.tsx",
+    "src/renderer/src/components/browser/browser-file-context.ts",
+    "src/renderer/src/lib/browser/browser-maintenance.ts"
+  ],
+  "consumerModules": [
+    "workspace_previews",
+    "research_video",
+    "settings_application_presentation",
+    "workspace_preview_composition"
+  ],
+  "testFiles": {
+    "owner": [
+      "src/renderer/src/components/browser/browser-controls.test.tsx",
+      "src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx",
+      "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx"
+    ],
+    "contract": [
+      "src/main/host-layer-dependencies.architecture.test.ts",
+      "src/main/source-preview-webview.test.ts",
+      "src/shared/browser-navigation.test.ts"
+    ],
+    "consumer": [
+      "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
+      "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
+      "src/renderer/src/pages/workspace/PreviewFileSurface.freshness.test.tsx"
+    ]
+  },
+  "capabilityOverlays": ["e2e_regressions", "windows_sensitive"],
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "The browser spans workspace previews, Film, Electron guests and hosted Chromium. Validate the complete application until these runtime boundaries are reviewed."
+}

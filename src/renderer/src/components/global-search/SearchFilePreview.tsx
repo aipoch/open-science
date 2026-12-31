@@ -48,7 +48,8 @@ export const SearchFilePreview = ({
           <div className="search-file-preview relative min-h-64" data-format={item.format}>
             <SearchContentHighlight query={query} className="contents">
               <PreviewInitialPosition value={contentMatch}>
-                {contentMatch &&
+                {item.format !== 'html' &&
+                contentMatch &&
                 (contentMatch.offset > 0 || !['markdown', 'text', 'code'].includes(item.format)) ? (
                   <TextPreviewRenderer item={item} presentation="search" />
                 ) : (

@@ -9,7 +9,7 @@ import {
   createPermissionGrantRegistry,
   type PermissionGrantRegistry
 } from '../permission-grants/registry'
-import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { registerDatabaseFixture } from '../database/migrated-database.test-support'
 import {
   AcpPermissionBroker,
   ConversationPermissionGrantStore,
@@ -32,6 +32,8 @@ import {
 import type { SessionPermissionRuntimeContext } from '../../shared/session-persistence'
 
 type EmittedPermissionRequest = Parameters<ConstructorParameters<typeof AcpPermissionBroker>[0]>[0]
+
+const openDatabase = registerDatabaseFixture()
 
 const permissionRoutes: PermissionPolicyContext[] = [
   { profile: 'ask', frameworkId: 'claude-code', modelRoute: 'claude-anthropic' },
@@ -2813,9 +2815,8 @@ describe('ACP permission broker', () => {
 
   it('offers durable grant scopes for native and WSL2-bound notebook Shell capabilities', async () => {
     const storageRoot = await mkdtemp(join(tmpdir(), 'open-science-wsl2-permission-'))
-    const client = createProjectDbClient(storageRoot)
+    const client = await openDatabase(storageRoot)
     try {
-      await migrateApplicationDatabase(client)
       await client.project.create({ data: { id: 'project-1', name: 'Project one' } })
       let grantId = 0
       const registry = await createPermissionGrantRegistry({
@@ -3348,12 +3349,11 @@ describe('ACP permission broker', () => {
 
 it('reuses registered file grants for provider metadata aliases on every framework route', async () => {
   const root = await mkdtemp(join(tmpdir(), 'permission-file-aliases-'))
-  const client = createProjectDbClient(root)
+  const client = await openDatabase(root)
   const emit = vi.fn()
   const logging = vi.spyOn(mainLogger, 'createLogger')
   let broker: AcpPermissionBroker | undefined
   try {
-    await migrateApplicationDatabase(client)
     const registry = await createPermissionGrantRegistry({ getClient: async () => client })
     broker = new AcpPermissionBroker(emit, undefined, registry)
     for (const operation of ['read', 'write', 'edit', 'notebook_edit', 'delete', 'move']) {

@@ -1,3 +1,4 @@
+import { startBrowserLibrary } from '@/lib/browser/browser-library'
 import { ApplicationStartup } from '@/components/ApplicationStartup'
 import { DesktopRuntimeRecovery } from '@/components/desktop-runtime-recovery'
 import { saveRuntimeDiagnostics } from '@/components/save-runtime-diagnostics'
@@ -44,6 +45,8 @@ installRendererFailureDiagnostics({
 })
 
 // Apply the saved theme to <html> before the first paint so dark mode doesn't flash light on startup.
+const stopBrowserLibrary = startBrowserLibrary()
+import.meta.hot?.dispose(stopBrowserLibrary)
 applyTheme(resolveInitialTheme())
 const preparingInterfaceScale = applyInterfaceScale(resolveInterfaceScale()).catch(() => undefined)
 // Install the shortcut subscription even when Settings has not been opened yet.

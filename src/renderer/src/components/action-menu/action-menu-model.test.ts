@@ -132,24 +132,31 @@ describe('resolveActionMenuEntries', () => {
   })
 })
 
-it('resolves submenu children through the same visibility and permission bindings', () => {
-  const entries = resolveActionMenuEntries(
-    {
-      identityKey: 'session',
-      catalog,
-      recipe: [
-        { kind: 'submenu', labelKey: 'Export', icon: Download, actions: ['copy', 'download'] }
-      ],
-      bindings: { copy: { execute, hidden: true }, download: { execute, disabled: true } }
-    },
-    { kind: 'message', text: '', locked: false }
-  )
-  expect(entries).toEqual([
-    expect.objectContaining({
-      kind: 'action',
-      action: 'download',
-      disabled: true,
-      submenu: { labelKey: 'Export', icon: Download }
-    })
-  ])
-})
+it.each(['submenu', 'row'] as const)(
+  'resolves %s children through the same visibility and permission bindings',
+  (kind) => {
+    const entries = resolveActionMenuEntries(
+      {
+        identityKey: 'session',
+        catalog,
+        recipe: [
+          kind === 'row'
+            ? { kind, actions: ['copy', 'download'] }
+            : { kind, labelKey: 'Export', icon: Download, actions: ['copy', 'download'] }
+        ],
+        bindings: { copy: { execute, hidden: true }, download: { execute, disabled: true } }
+      },
+      { kind: 'message', text: '', locked: false }
+    )
+    expect(entries).toEqual([
+      expect.objectContaining({
+        kind: 'action',
+        action: 'download',
+        disabled: true,
+        ...(kind === 'row'
+          ? { row: ['copy', 'download'] }
+          : { submenu: { labelKey: 'Export', icon: Download } })
+      })
+    ])
+  }
+)

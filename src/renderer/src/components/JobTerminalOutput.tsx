@@ -1,3 +1,6 @@
+import { openBrowserLink } from '@/lib/browser/browser-library'
+import { createSourcePreviewItem } from '@/lib/source-preview'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { useTranslation } from 'react-i18next'
 
 // Dark terminal output box for job stdout/stderr (design.md §6 JobTerminalOutput).
@@ -55,7 +58,31 @@ export function JobTerminalOutput({
         minHeight: '80px'
       }}
     >
-      {content}
+      {content.split(/(https?:\/\/[^\s<>"'`]+)/gi).map((text, index) => {
+        if (index % 2 === 0) return text
+        const item = createSourcePreviewItem({ href: text })
+        if (!item) return text
+        return (
+          <a
+            key={index}
+            className="underline"
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => {
+              event.preventDefault()
+              openBrowserLink(
+                item,
+                usePreviewWorkbenchStore.getState(),
+                event.ctrlKey || event.metaKey,
+                !event.shiftKey
+              )
+            }}
+          >
+            {text}
+          </a>
+        )
+      })}
     </pre>
   )
 }

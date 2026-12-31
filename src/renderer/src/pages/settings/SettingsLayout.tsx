@@ -331,7 +331,7 @@ type SettingsIconActionProps = Omit<
   label: string
   icon: LucideIcon
   danger?: boolean
-  tooltip?: string
+  tooltip?: string | false
 }
 
 // Keeps compact settings actions consistent and gives every icon-only control a visible name.
@@ -342,27 +342,31 @@ const SettingsIconAction = ({
   tooltip,
   className,
   ...props
-}: SettingsIconActionProps): React.JSX.Element => (
-  <Tooltip>
-    <TooltipTrigger asChild>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={label}
-        className={cn(
-          'shrink-0 text-muted-foreground',
-          danger && 'hover:bg-destructive/10 hover:text-destructive',
-          className
-        )}
-        {...props}
-      >
-        <Icon className="size-3.5" strokeWidth={2} aria-hidden="true" />
-      </Button>
-    </TooltipTrigger>
-    <TooltipContent>{tooltip ?? label}</TooltipContent>
-  </Tooltip>
-)
+}: SettingsIconActionProps): React.JSX.Element => {
+  const button = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      className={cn(
+        'shrink-0 text-muted-foreground',
+        danger && 'hover:bg-destructive/10 hover:text-destructive',
+        className
+      )}
+      {...props}
+    >
+      <Icon className="size-3.5" strokeWidth={2} aria-hidden="true" />
+    </Button>
+  )
+  if (tooltip === false) return button
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent>{tooltip ?? label}</TooltipContent>
+    </Tooltip>
+  )
+}
 
 export {
   SettingsField,

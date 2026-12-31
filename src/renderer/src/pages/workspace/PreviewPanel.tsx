@@ -63,6 +63,7 @@ import {
   type PreviewTabActionDeps
 } from './preview-tab-actions'
 import { PreviewFileContent } from './previews/PreviewFileContent'
+import { BrowserPaneContext } from '@/components/browser/browser-file-context'
 import { SourceWebPreview } from './previews/SourceWebPreview'
 import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
@@ -368,27 +369,42 @@ const PreviewTab = ({
       ? state.sessions.find((session) => session.id === tab.sessionId)?.title
       : undefined
   )
+  const browser = usePreviewWorkbenchStore(
+    (state) => state.items.find((item) => item.id === tab.id)?.browser
+  )
+  const current = browser?.current
+  const webTitle =
+    current?.document.kind === 'web'
+      ? current.title &&
+        current.title !== current.document.url &&
+        !current.title.startsWith((URL.parse(current.document.url)?.host ?? '') + '/')
+        ? current.title
+        : tab.type === 'source' && tab.url
+          ? tab.title
+          : current.document.url
+      : undefined
   const tabTitle = isGuide
     ? guideSource
       ? t('Session package guide · {{title}}', { title: guideSource })
       : t('Session package guide')
-    : tab.type === 'tool' && tab.toolKind === 'side-chat'
-      ? t('Side chat')
-      : tab.type === 'tool' && tab.toolKind === 'schedule'
-        ? t('Schedule')
-        : tab.type === 'tool' && tab.toolKind === 'library'
-          ? t('Library')
-          : tab.type === 'tool' && tab.toolKind === 'files'
-            ? t('Files')
-            : artifactSessionId
-              ? t('Artifacts · {{title}}', {
-                  title:
-                    artifactSessionTitle ||
-                    t('Session {{id}}', { id: artifactSessionId.slice(0, 8) })
-                })
-              : tab.type === 'tool' && tab.toolKind === 'marketplace'
-                ? t('Resource center')
-                : tab.title
+    : (webTitle ??
+      (tab.type === 'tool' && tab.toolKind === 'side-chat'
+        ? t('Side chat')
+        : tab.type === 'tool' && tab.toolKind === 'schedule'
+          ? t('Schedule')
+          : tab.type === 'tool' && tab.toolKind === 'library'
+            ? t('Library')
+            : tab.type === 'tool' && tab.toolKind === 'files'
+              ? t('Files')
+              : artifactSessionId
+                ? t('Artifacts · {{title}}', {
+                    title:
+                      artifactSessionTitle ||
+                      t('Session {{id}}', { id: artifactSessionId.slice(0, 8) })
+                  })
+                : tab.type === 'tool' && tab.toolKind === 'marketplace'
+                  ? t('Resource center')
+                  : tab.title))
 
   return (
     <div
@@ -400,7 +416,16 @@ const PreviewTab = ({
       )}
     >
       <PreviewTabActionTarget
-        item={tab}
+        item={
+          current && current.document.kind !== 'file' && tab.type === 'file'
+            ? {
+                ...tab,
+                type: 'source',
+                url: current.document.kind === 'web' ? current.document.url : '',
+                title: tabTitle
+              }
+            : tab
+        }
         tabCount={tabCount}
         pdfPageCount={pdfPageCount}
         retryPendingKeys={retryPendingKeys}
@@ -443,9 +468,11 @@ const PreviewTab = ({
             event.preventDefault()
           }}
           onKeyDown={onKeyDown}
-          title={tabTitle}
+          title={webTitle ? tabTitle + ' · ' + tab.title : tabTitle}
         >
-          {tab.type === 'file' ? (
+          {webTitle ? (
+            <Globe2 className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : tab.type === 'file' ? (
             <FileTypeIcon name={tab.name} mimeType={tab.mimeType} />
           ) : tab.type === 'source' ? (
             <Globe2
@@ -470,7 +497,7 @@ const PreviewTab = ({
           ) : tab.toolKind === 'notebook' || tab.toolKind === 'library' ? (
             <BookOpen className="size-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
           ) : null}
-          {tab.type === 'file' ? (
+          {tab.type === 'file' && !webTitle ? (
             <ExtensionPreservingFileName name={tab.name} />
           ) : (
             <span className="min-w-0 truncate">{tabTitle}</span>
@@ -750,7 +777,8 @@ const ExpandablePreviewPanel = ({
         <div
           aria-hidden="true"
           data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          className={`${dialogOverlayClassName} cursor-default`}
+          style={{ zIndex: parentLayer + 19 }}
           onClick={onRestore}
         />
       ) : null}
@@ -764,11 +792,12 @@ const ExpandablePreviewPanel = ({
         id={expanded ? undefined : getPreviewPanelId(item.id)}
         aria-labelledby={expanded ? undefined : getPreviewTabId(item.id)}
         tabIndex={-1}
+        style={expanded ? { zIndex: parentLayer + 20 } : undefined}
         data-state={expanded ? 'open' : undefined}
         className={
           expanded
             ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+                'box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
             : previewCardClassName
         }
@@ -841,8 +870,6 @@ const PreviewFilePanel = ({
             imageEditPresentation={isFullScreenOpen ? 'expanded-panel' : 'panel'}
             onPdfPageCountChange={reportPdfPageCount}
             // Floating controls inherit the expanded surface layer through portals.
-            tooltipClassName={isFullScreenOpen ? 'z-[70]' : undefined}
-            actionMenuContentClassName={isFullScreenOpen ? 'z-[70]' : undefined}
             onClose={isFullScreenOpen ? () => closeFullScreen(true) : () => onClose(item.id)}
             onOpenFullScreen={isFullScreenOpen ? undefined : openFullScreen}
             // The floating surface covers the conversation panel, so a View in context navigation
@@ -902,7 +929,8 @@ const PreviewToolPanel = ({
         <div
           aria-hidden="true"
           data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          className={`${dialogOverlayClassName} cursor-default`}
+          style={{ zIndex: parentLayer + 19 }}
           onClick={closeExpanded}
         />
       ) : null}
@@ -916,11 +944,12 @@ const PreviewToolPanel = ({
         aria-labelledby={isExpanded ? undefined : getPreviewTabId(item.id)}
         tabIndex={-1}
         hidden={!isActive && !isExpanded}
+        style={isExpanded ? { zIndex: parentLayer + 20 } : undefined}
         data-state={isExpanded ? 'open' : undefined}
         className={
           isExpanded
             ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+                'box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
               )
             : item.toolKind === 'package-guide'
               ? previewCardClassName
@@ -1239,8 +1268,7 @@ const PreviewPanelSurface = ({
                 : item.id === activeItemId && panelState === 'open'
             const renderContent = (): React.JSX.Element => {
               // Tool panels render at this map position whether active or not, so React keeps the
-              // subtree mounted across tab switches. File panels re-create on activation anyway
-              // (contentKey encodes path+mtime), so an inactive one collapses to an empty region.
+              // subtree mounted across tab switches.
               if (item.type === 'tool') {
                 const panel = (
                   <PreviewToolPanel
@@ -1262,6 +1290,7 @@ const PreviewPanelSurface = ({
               }
 
               if (item.type === 'source') {
+                if (item.restored && !item.browser?.current && !isActivePanel) return <></>
                 // Source frames stay mounted while their tabs exist so browser and failure state survive
                 // tab switches. Removing the item still unmounts the whole subtree and releases the page.
                 return (
@@ -1274,7 +1303,10 @@ const PreviewPanelSurface = ({
                 )
               }
 
-              return isActivePanel && item.type === 'file' ? (
+              // Only keep visited HTML alive. Merely restoring a list of files
+              // must not execute each inactive document.
+              return item.type === 'file' &&
+                (isActivePanel || (item.format === 'html' && item.browser?.current)) ? (
                 <PreviewFilePanel
                   key={item.id}
                   item={item}
@@ -1312,7 +1344,9 @@ const PreviewPanelSurface = ({
                 target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
               >
                 <PreviewPdfOwnerContext.Provider value={ports.pdfOwner}>
-                  {renderContent()}
+                  <BrowserPaneContext.Provider value={!!presentation}>
+                    {renderContent()}
+                  </BrowserPaneContext.Provider>
                 </PreviewPdfOwnerContext.Provider>
               </PaneContentHost>
             )

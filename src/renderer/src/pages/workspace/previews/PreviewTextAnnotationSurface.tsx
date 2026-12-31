@@ -44,6 +44,7 @@ import {
   quoteOccurrenceForRange,
   reconcileTextAnnotationRanges,
   retargetTextAnnotationRange,
+  sourceRangeText,
   textAnnotationAnchorForRange
 } from '../annotations/text-annotation-range'
 import {
@@ -803,7 +804,9 @@ export const PreviewTextAnnotationSurface = ({
     // PDF.js visually separates lines with layout/BRs. Selection.toString() inserts
     // line breaks that Range.toString() and the DOM text index do not contain.
     const quote = (
-      pdfEvidenceSource || pdfBookmarkSource ? range.toString() : selected.toString()
+      pdfEvidenceSource || pdfBookmarkSource
+        ? range.toString()
+        : (sourceRangeText(surface, range) ?? selected.toString())
     ).trim()
     if (!quote) {
       clearDraft()

@@ -154,6 +154,7 @@ type PrepareOptions<T extends BusinessImage> = {
   onCount?: (count: number) => void
   signal: AbortSignal
   businessImage: (src: string) => Promise<T | undefined>
+  browser?: boolean
   maxNodes?: number
   maxDepth?: number
   complexityError?: () => Error
@@ -372,6 +373,15 @@ export async function prepareIntroduction<T extends BusinessImage>(
     const value = (name: string): string => node.attrs.find((a) => a.name === name)?.value ?? ''
     const tag = node.tagName
     const sheet = tag === 'link' && value('rel').toLowerCase().split(/\s+/).includes('stylesheet')
+    // Standalone browser notes retain normal navigation and remote media. Only
+    // package image candidates belong to the attachment resolver.
+    if (options.browser && !resources) {
+      if (tag === 'img' && attrs.src && !/^(?:[a-z][\w+.-]*:|\/\/)/i.test(value('src').trim())) {
+        changes.push({ ...attrs.src, image: value('src') })
+        if (attrs.srcset) changes.push(attrs.srcset)
+      }
+      continue
+    }
     if (tag === 'base' || (tag === 'meta' && attrs['http-equiv']) || (tag === 'link' && !sheet)) {
       changes.push(loc)
       continue

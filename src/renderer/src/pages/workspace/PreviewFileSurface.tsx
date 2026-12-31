@@ -1,3 +1,4 @@
+import { cn } from '@/lib/utils'
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
@@ -16,6 +17,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
+  History,
   Eye,
   ExternalLink,
   FileDiff,
@@ -118,6 +121,11 @@ import { ManagedVersionDiffError } from './ManagedVersionDiffError'
 import { PreviewProvenanceSplit } from './PreviewProvenanceSplit'
 import { ManagedVersionDiffContent } from './ManagedVersionDiffContent'
 import { PreviewActionMenuAdapterProvider } from './preview-actions/preview-action-adapter'
+import {
+  BrowserFileContext,
+  useBrowserFileCommands,
+  type BrowserFileControls
+} from '@/components/browser/browser-file-context'
 import { usePreviewActions } from './preview-actions/preview-action-hooks'
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
@@ -271,6 +279,105 @@ const PreviewViewInContextButton = ({
 
 // The optional callback makes the maximize action available only in the compact workbench panel;
 // the dialog reuses this header without exposing a nested full-screen action.
+const BrowserFileActions = ({
+  item,
+  source
+}: {
+  item: PreviewFileItem
+  source: boolean
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const actions = usePreviewActions()
+  const download = actions.entries.find(
+    (entry) => entry.kind === 'action' && entry.action === 'download'
+  )
+  const kind = item.source ?? 'artifact'
+  return (
+    <>
+      {!source &&
+        item.managedFileId &&
+        item.projectId &&
+        (kind === 'artifact' || kind === 'upload') && (
+          <ProjectFileMentionButton
+            target={{
+              id: item.managedFileId,
+              source: kind,
+              sourceFileId: item.managedFileId,
+              projectId: item.projectId,
+              name: item.name,
+              path: item.path,
+              versionId: item.selectedVersionId,
+              mimeType: item.mimeType
+            }}
+          />
+        )}
+      {download?.kind === 'action' && (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={download.disabled}
+          aria-label={t('Download original')}
+          title={t('Download original')}
+          onClick={() => void actions.execute('download')}
+        >
+          <Download />
+        </Button>
+      )}
+    </>
+  )
+}
+
+const BrowserVersions = ({
+  versions,
+  current,
+  select,
+  more
+}: {
+  versions: { id: string; versionNumber: number }[]
+  current?: string
+  select: (id: string) => void
+  more: React.ReactNode
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const index = versions.findIndex((version) => version.id === current)
+  if (index < 0 || versions.length < 2) return null
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t('Versions')}
+          title={`${t('Versions')} · v${versions[index].versionNumber}`}
+        >
+          <History />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="z-modal max-h-72 overflow-y-auto">
+        <DropdownMenuItem disabled={!index} onSelect={() => select(versions[index - 1].id)}>
+          {t('Previous file version')}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={index === versions.length - 1}
+          onSelect={() => select(versions[index + 1].id)}
+        >
+          {t('Next file version')}
+        </DropdownMenuItem>
+        {versions
+          .slice()
+          .reverse()
+          .map((v) => (
+            <DropdownMenuItem key={v.id} disabled={current === v.id} onSelect={() => select(v.id)}>
+              v{v.versionNumber}
+              {current === v.id && <Check />}
+            </DropdownMenuItem>
+          ))}
+        {more}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 const PreviewFileHeader = ({
   item,
   onClose,
@@ -440,7 +547,7 @@ const PreviewFileHeader = ({
                 {t('In session context')}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="z-[70] min-w-36">
+            <DropdownMenuContent align="end" className="min-w-36">
               <DropdownMenuItem disabled={pdfContextAction.pending} onSelect={pdfContextAction.run}>
                 <Link2Off className="mr-2 size-4" aria-hidden="true" />
                 {pdfContextAction.label}
@@ -606,7 +713,7 @@ const PreviewFileHeader = ({
                       <MoreHorizontal aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="z-[70] min-w-36">
+                  <DropdownMenuContent align="end" className="min-w-36">
                     <ActionMenuItems
                       entries={managedMenuEntries}
                       onSelect={previewActions.execute}
@@ -876,10 +983,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [conflictHead, setConflictHead] = useState<ManagedFileVersionDescriptor>()
     const [activePdfTranslation, setActivePdfTranslation] = useState<ActivePdfTranslation>()
     const [pendingTranslationLeave, setPendingTranslationLeave] = useState<() => boolean | void>()
-    const reportPdfTranslation = useCallback((translation: ActivePdfTranslation | undefined) => {
-      setActivePdfTranslation(translation)
-      if (!translation) setPendingTranslationLeave(undefined)
-    }, [])
+    const reportPdfTranslation = useCallback(
+      (translation: ActivePdfTranslation | undefined) => {
+        setActivePdfTranslation(translation)
+        if (!translation) setPendingTranslationLeave(undefined)
+      },
+      [setPendingTranslationLeave]
+    )
     const [pendingLeaveAction, setPendingLeaveAction] = useState<() => boolean | void>()
     const saveGenerationRef = useRef(0)
     const pendingSaveRef = useRef<ManagedFileVersionSaveTextEditRequest | undefined>(undefined)
@@ -979,7 +1089,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     // Remount resource-owning renderers when the confirmed selection advances. Historical
     // selections keep their lease, and pending inspections retain the last confirmed content.
     const previewContentKey = JSON.stringify([
-      contentKey,
+      previewItem.format === 'html' && previewItem.managedFileId ? itemIdentityKey : contentKey,
       previewItem.selectedVersionId ?? managedNavigationInspect?.selectedVersionId,
       reloadToken
     ])
@@ -1424,7 +1534,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         setPendingLeaveAction((current) => current ?? action)
         return false
       },
-      [isDirty, activePdfTranslation]
+      [isDirty, activePdfTranslation, setPendingLeaveAction, setPendingTranslationLeave]
     )
     const requestLeave = useCallback(
       (action: () => boolean | void): boolean => guardLeave(action) && action() !== false,
@@ -2019,6 +2129,84 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             : MANAGED_PREVIEW_MENU_RECIPE
     const previewActionTargetId = 'preview-file-content'
 
+    const [browserView, setBrowserView] = useState<'file' | 'web'>()
+    const commands = useBrowserFileCommands({
+      bindings: previewActionBindings,
+      close: closePreview,
+      select: managedNavigationInspect ? selectManagedVersion : selectPreviewVersion,
+      identityKey: previewActionIdentityKey
+    })
+    const browserControls = useMemo<BrowserFileControls>(
+      () => ({
+        attach: setBrowserView,
+        bindings: commands.bindings,
+        identityKey: commands.identityKey,
+        close: commands.close,
+        actions: (source) => <BrowserFileActions item={contentItem} source={source} />,
+        versions: managedNavigationInspect ? (
+          <BrowserVersions
+            versions={managedNavigationInspect.versions}
+            current={managedNavigationInspect.selectedVersionId}
+            select={commands.select}
+            more={<VersionHistoryLoadButton history={managedWorkflow.history} />}
+          />
+        ) : lineage ? (
+          <BrowserVersions
+            versions={lineage.versions.map((v) => ({
+              id: v.versionId,
+              versionNumber: v.versionNumber
+            }))}
+            current={selectedVersionId}
+            select={commands.select}
+            more={<VersionHistoryLoadButton history={lineageHistory} />}
+          />
+        ) : undefined
+      }),
+      [
+        commands,
+        contentItem,
+        managedNavigationInspect,
+        managedWorkflow.history,
+        lineage,
+        selectedVersionId,
+        lineageHistory
+      ]
+    )
+    const previewContent = (
+      <BrowserFileContext.Provider value={browserControls}>
+        <PreviewFileContent
+          {...(mode !== 'diff'
+            ? {
+                onImageEditorVersionChange: reportImageEditorVersion,
+                onPinImageSource: () => applyVersionItem(contentItem, true)
+              }
+            : {})}
+          imageEditPresentation={imageEditPresentation}
+          onImageEditActionChange={reportImageEditAction}
+          key={previewContentKey}
+          item={contentItem}
+          downloadVersionContext={managedWorkflow.downloadVersionContext}
+          annotationVersionId={annotationVersionId}
+          annotationBlockedByHistoricalVersion={annotationBlockedByHistoricalVersion}
+          annotationVersionPending={annotationVersionPending}
+          activeAnnotations={activeAnnotations}
+          onAddAnnotation={onAddAnnotation}
+          onUpdateAnnotationNote={onUpdateAnnotationNote}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onUndoAnnotation={onUndoAnnotation}
+          onRedoAnnotation={onRedoAnnotation}
+          onAnnotationError={onAnnotationError}
+          onRetry={retryManagedPreview}
+          onPdfReadingPositionChange={reportPdfReadingPosition}
+          pdfProseRegions={pdfProseRegions}
+          pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
+          onPdfProseRegionsChange={
+            readingContextBindingId && !hidePdfReadingEntry ? reportPdfProseRegions : undefined
+          }
+          onPdfTranslationChange={reportPdfTranslation}
+        />
+      </BrowserFileContext.Provider>
+    )
     return (
       <ActionMenuProvider
         testId="preview-content-context-menu"
@@ -2038,10 +2226,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             identityKey={previewActionIdentityKey}
             catalog={PREVIEW_CAPABILITY_CATALOG}
             recipe={previewActionRecipe}
-            bindings={previewActionBindings}
+            bindings={browserView === 'web' ? {} : previewActionBindings}
             invocation={undefined}
             resolveInvocation={(event) => {
-              if (provenanceFocused || !renderContent || mode === 'edit') return null
+              if (browserView === 'web' || provenanceFocused || !renderContent || mode === 'edit')
+                return null
               if (
                 !(event.target instanceof Element) ||
                 !event.target.closest('[data-preview-action-menu-content]')
@@ -2060,165 +2249,190 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               data-testid="preview-file-root"
               className="relative flex size-full min-h-0 flex-col overflow-hidden"
             >
-              <PreviewFileHeader
-                item={actionItem}
-                attachmentStatus={
-                  attachmentPreview.preview && (
-                    <PackageAttachmentPreviewStatus preview={attachmentPreview.preview} />
-                  )
-                }
-                onClose={closePreview}
-                onOpenFullScreen={
-                  workbenchConnected && contentItem.format === 'video'
-                    ? undefined
-                    : onOpenFullScreen
-                }
-                onReload={() => setReloadToken((token) => token + 1)}
-                pdfContextAction={visiblePdfContextAction}
-                saveAsArtifactState={saveAsArtifactState}
-                managedDownload={managedDownload}
-                imageEditorVersionId={imageEditorItem?.selectedVersionId}
-                imageEditAction={
-                  mode === 'view' && !provenanceFocused ? imageEditAction : undefined
-                }
-                provenanceEntry={provenanceEntry}
-                onOpenProvenance={openProvenance}
-                onViewInContext={canViewInContext ? viewInContext : undefined}
-                viewInContextDisabled={originSessionArchived}
-                tooltipClassName={tooltipClassName}
-                downloadVersionContext={downloadVersionContext}
-                checkingVersion={!provenanceFocused && managedWorkflow.inspectLoading}
-                managedControlsOnly={mode === 'edit'}
-                managedControls={
-                  mode === 'edit' ? (
-                    <div className="flex h-7 shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-text-000 hover:text-text-000"
-                        onClick={() => {
-                          requestLeave(() => {
-                            if (pptxEditing) {
-                              discardPptxEdit()
-                              return
-                            }
-                            invalidateSave()
-                            setMode('view')
-                            setDraft('')
-                            setEditBaseline(undefined)
-                          })
-                        }}
-                      >
-                        {t('Cancel')}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        aria-label={t('Save changes')}
-                        disabled={
-                          pptxEditing
-                            ? (!pptxSession.dirty && !pptxSession.restoring) ||
-                              pptxSession.phase !== 'ready'
-                            : (!isDirty && !restoringHistory) || saving || !managedInspect?.canEdit
-                        }
-                        onClick={() => void (pptxEditing ? savePptxEdit() : saveEdit())}
-                      >
-                        {pptxEditing
-                          ? pptxSession.restoring && !pptxSession.dirty
-                            ? t('Restore as new version')
-                            : t('Save')
-                          : restoringHistory && !isDirty
-                            ? t('Restore as new version')
-                            : t('Save')}
-                      </Button>
-                    </div>
-                  ) : managedWorkflow.showTextTools && managedControlsInspect ? (
-                    <>
-                      {managedInspect?.canEdit ? (
+              {browserView !== 'web' && managedWorkflow.acceptHtmlUpdate && (
+                <Alert
+                  level="info"
+                  variant="inline"
+                  description={t('This file has a newer version.')}
+                  actions={{
+                    primary: { label: t('Reload file'), onClick: managedWorkflow.acceptHtmlUpdate }
+                  }}
+                />
+              )}
+              {!browserView && (
+                <PreviewFileHeader
+                  item={actionItem}
+                  attachmentStatus={
+                    attachmentPreview.preview && (
+                      <PackageAttachmentPreviewStatus preview={attachmentPreview.preview} />
+                    )
+                  }
+                  onClose={closePreview}
+                  onOpenFullScreen={
+                    workbenchConnected && contentItem.format === 'video'
+                      ? undefined
+                      : onOpenFullScreen
+                  }
+                  onReload={() => setReloadToken((token) => token + 1)}
+                  pdfContextAction={visiblePdfContextAction}
+                  saveAsArtifactState={saveAsArtifactState}
+                  managedDownload={managedDownload}
+                  imageEditorVersionId={imageEditorItem?.selectedVersionId}
+                  imageEditAction={
+                    mode === 'view' && !provenanceFocused ? imageEditAction : undefined
+                  }
+                  provenanceEntry={provenanceEntry}
+                  onOpenProvenance={openProvenance}
+                  onViewInContext={canViewInContext ? viewInContext : undefined}
+                  viewInContextDisabled={originSessionArchived}
+                  tooltipClassName={tooltipClassName}
+                  downloadVersionContext={downloadVersionContext}
+                  checkingVersion={!provenanceFocused && managedWorkflow.inspectLoading}
+                  managedControlsOnly={mode === 'edit'}
+                  managedControls={
+                    mode === 'edit' ? (
+                      <div className="flex h-7 shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-text-000 hover:text-text-000"
+                          onClick={() => {
+                            requestLeave(() => {
+                              if (pptxEditing) {
+                                discardPptxEdit()
+                                return
+                              }
+                              invalidateSave()
+                              setMode('view')
+                              setDraft('')
+                              setEditBaseline(undefined)
+                            })
+                          }}
+                        >
+                          {t('Cancel')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          aria-label={t('Save changes')}
+                          disabled={
+                            pptxEditing
+                              ? (!pptxSession.dirty && !pptxSession.restoring) ||
+                                pptxSession.phase !== 'ready'
+                              : (!isDirty && !restoringHistory) ||
+                                saving ||
+                                !managedInspect?.canEdit
+                          }
+                          onClick={() => void (pptxEditing ? savePptxEdit() : saveEdit())}
+                        >
+                          {pptxEditing
+                            ? pptxSession.restoring && !pptxSession.dirty
+                              ? t('Restore as new version')
+                              : t('Save')
+                            : restoringHistory && !isDirty
+                              ? t('Restore as new version')
+                              : t('Save')}
+                        </Button>
+                      </div>
+                    ) : managedWorkflow.showTextTools && managedControlsInspect ? (
+                      <>
+                        {managedInspect?.canEdit ? (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className={previewHeaderActionClassName}
+                                  aria-label={t('Edit {{name}}', {
+                                    name: resolvedPreviewItem.name
+                                  })}
+                                  onClick={beginEdit}
+                                >
+                                  <Pencil aria-hidden="true" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent className={tooltipClassName}>
+                                {t('Edit content')}
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        ) : null}
                         <TooltipProvider>
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
                                 type="button"
-                                variant="ghost"
+                                variant={mode === 'diff' ? 'default' : 'ghost'}
                                 size="icon-xs"
-                                className={previewHeaderActionClassName}
-                                aria-label={t('Edit {{name}}', {
-                                  name: resolvedPreviewItem.name
-                                })}
-                                onClick={beginEdit}
+                                className={
+                                  mode === 'diff'
+                                    ? undefined
+                                    : cn(
+                                        previewHeaderActionClassName,
+                                        'aria-disabled:opacity-50 aria-disabled:cursor-not-allowed'
+                                      )
+                                }
+                                aria-label={
+                                  mode === 'diff'
+                                    ? t('Stop comparing {{name}}', {
+                                        name: resolvedPreviewItem.name
+                                      })
+                                    : t('Compare {{name}} with its source version', {
+                                        name: resolvedPreviewItem.name
+                                      })
+                                }
+                                aria-disabled={mode !== 'diff' && !managedControlsInspect.canDiff}
+                                onClick={
+                                  mode !== 'diff' && !managedControlsInspect.canDiff
+                                    ? undefined
+                                    : toggleDiff
+                                }
                               >
-                                <Pencil aria-hidden="true" />
+                                <FileDiff aria-hidden="true" />
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent className={tooltipClassName}>
-                              {t('Edit content')}
+                              {mode === 'diff'
+                                ? t('Stop comparing {{name}}', { name: resolvedPreviewItem.name })
+                                : managedControlsInspect.canDiff
+                                  ? t('Compare with source version')
+                                  : t('No source version to compare')}
                             </TooltipContent>
                           </Tooltip>
                         </TooltipProvider>
-                      ) : null}
+                      </>
+                    ) : canEditPptx && managedControlsInspect ? (
                       <TooltipProvider>
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
                               type="button"
-                              variant={mode === 'diff' ? 'default' : 'ghost'}
+                              variant="ghost"
                               size="icon-xs"
-                              className={mode === 'diff' ? undefined : previewHeaderActionClassName}
-                              aria-label={
-                                mode === 'diff'
-                                  ? t('Stop comparing {{name}}', {
-                                      name: resolvedPreviewItem.name
-                                    })
-                                  : t('Compare {{name}} with its source version', {
-                                      name: resolvedPreviewItem.name
-                                    })
-                              }
-                              disabled={mode !== 'diff' && !managedControlsInspect.canDiff}
-                              onClick={toggleDiff}
+                              className={previewHeaderActionClassName}
+                              aria-label={t('Edit {{name}}', { name: resolvedPreviewItem.name })}
+                              disabled={pptxSession.phase === 'opening'}
+                              onClick={beginPptxEdit}
                             >
-                              <FileDiff aria-hidden="true" />
+                              <Pencil aria-hidden="true" />
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent className={tooltipClassName}>
-                            {mode === 'diff'
-                              ? t('Stop comparing {{name}}', { name: resolvedPreviewItem.name })
-                              : managedControlsInspect.canDiff
-                                ? t('Compare with source version')
-                                : t('No source version to compare')}
+                            {t('Edit presentation')}
                           </TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
-                    </>
-                  ) : canEditPptx && managedControlsInspect ? (
-                    <TooltipProvider>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            className={previewHeaderActionClassName}
-                            aria-label={t('Edit {{name}}', { name: resolvedPreviewItem.name })}
-                            disabled={pptxSession.phase === 'opening'}
-                            onClick={beginPptxEdit}
-                          >
-                            <Pencil aria-hidden="true" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent className={tooltipClassName}>
-                          {t('Edit presentation')}
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  ) : undefined
-                }
-              />
-              {!provenanceFocused &&
-              !excludedByPackage &&
-              !managedWorkflow.inspectLoading &&
-              managedWorkflow.inspectError ? (
+                    ) : undefined
+                  }
+                />
+              )}
+              {browserView ? null : !provenanceFocused &&
+                !excludedByPackage &&
+                !managedWorkflow.inspectLoading &&
+                managedWorkflow.inspectError ? (
                 <div className="max-h-64 shrink-0 overflow-y-auto border-b border-border-300/50 p-3">
                   <Alert
                     level="warning"
@@ -2455,35 +2669,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                     !managedInspect.canDiff &&
                     managedWorkflow.isSelectedSourceText ? (
                       renderContent ? (
-                        <PreviewFileContent
-                          imageEditPresentation={imageEditPresentation}
-                          onImageEditActionChange={reportImageEditAction}
-                          key={previewContentKey}
-                          item={contentItem}
-                          downloadVersionContext={managedWorkflow.downloadVersionContext}
-                          annotationVersionId={annotationVersionId}
-                          annotationBlockedByHistoricalVersion={
-                            annotationBlockedByHistoricalVersion
-                          }
-                          annotationVersionPending={annotationVersionPending}
-                          activeAnnotations={activeAnnotations}
-                          onAddAnnotation={onAddAnnotation}
-                          onUpdateAnnotationNote={onUpdateAnnotationNote}
-                          onRemoveAnnotation={onRemoveAnnotation}
-                          onUndoAnnotation={onUndoAnnotation}
-                          onRedoAnnotation={onRedoAnnotation}
-                          onAnnotationError={onAnnotationError}
-                          onRetry={retryManagedPreview}
-                          onPdfReadingPositionChange={reportPdfReadingPosition}
-                          pdfProseRegions={pdfProseRegions}
-                          pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
-                          onPdfProseRegionsChange={
-                            readingContextBindingId && !hidePdfReadingEntry
-                              ? reportPdfProseRegions
-                              : undefined
-                          }
-                          onPdfTranslationChange={reportPdfTranslation}
-                        />
+                        previewContent
                       ) : null
                     ) : managedWorkflow.diffResult ? (
                       <ManagedVersionDiffContent
@@ -2510,11 +2696,14 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       onClose={() => setPptxCompare(undefined)}
                     />
                   ) : renderContent &&
-                    managedWorkflow.uploadPublicationPending &&
-                    !managedInspect ? (
-                    // The bytes exist only as a staged draft until send finalizes the managed
-                    // upload. Keep the normal loading treatment instead of a missing-file error.
-                    // A half-published upload already answered inspection, so its content wins.
+                    ((managedWorkflow.uploadPublicationPending && !managedInspect) ||
+                      (previewItem.format === 'html' &&
+                        !previewItem.selectedVersionId &&
+                        !managedNavigationInspect &&
+                        managedWorkflow.inspectLoading)) ? (
+                    // Staged uploads have no published bytes yet. Opening an unversioned HTML
+                    // guest before the initial inspection resolves would discard the user's
+                    // first interactions when the confirmed version replaces that guest.
                     <PreviewRuntimeBoundary item={contentItem}>
                       <PreviewLoadingContent />
                     </PreviewRuntimeBoundary>
@@ -2547,35 +2736,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       onAccept={() => void acceptPptxDraft()}
                       onReject={() => void pptxDraft.reject()}
                     >
-                      <PreviewFileContent
-                        imageEditPresentation={imageEditPresentation}
-                        onImageEditActionChange={reportImageEditAction}
-                        key={previewContentKey}
-                        item={contentItem}
-                        onImageEditorVersionChange={reportImageEditorVersion}
-                        onPinImageSource={() => applyVersionItem(contentItem, true)}
-                        downloadVersionContext={managedWorkflow.downloadVersionContext}
-                        annotationVersionId={annotationVersionId}
-                        annotationBlockedByHistoricalVersion={annotationBlockedByHistoricalVersion}
-                        annotationVersionPending={annotationVersionPending}
-                        activeAnnotations={activeAnnotations}
-                        onAddAnnotation={onAddAnnotation}
-                        onUpdateAnnotationNote={onUpdateAnnotationNote}
-                        onRemoveAnnotation={onRemoveAnnotation}
-                        onUndoAnnotation={onUndoAnnotation}
-                        onRedoAnnotation={onRedoAnnotation}
-                        onAnnotationError={onAnnotationError}
-                        onRetry={retryManagedPreview}
-                        onPdfReadingPositionChange={reportPdfReadingPosition}
-                        pdfProseRegions={pdfProseRegions}
-                        pdfProseRegionIdentityKey={pdfProseRegionIdentityKey}
-                        onPdfProseRegionsChange={
-                          readingContextBindingId && !hidePdfReadingEntry
-                            ? reportPdfProseRegions
-                            : undefined
-                        }
-                        onPdfTranslationChange={reportPdfTranslation}
-                      />
+                      {previewContent}
                     </PptxDraftFrame>
                   ) : null}
                 </div>
@@ -2590,7 +2751,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   variant="outline"
                   size="sm"
                   data-testid="artifact-literature-entry"
-                  className={`absolute right-3 z-40 gap-1.5 whitespace-nowrap border-border-300/50 bg-bg-000/90 shadow-sm backdrop-blur hover:bg-bg-100 active:bg-bg-200 ${resolvedPreviewItem.format === 'pdf' ? 'bottom-14' : 'bottom-3'}`}
+                  className={`absolute right-3 z-40 gap-1.5 whitespace-nowrap border-border-300/50 bg-bg-000/90 shadow-sm backdrop-blur hover:bg-muted active:bg-bg-200 ${resolvedPreviewItem.format === 'pdf' ? 'bottom-14' : 'bottom-3'}`}
                   aria-label={t('Literature')}
                   onClick={() => updateFileView({ provenanceOpen: true, provenanceTab: 'sources' })}
                 >

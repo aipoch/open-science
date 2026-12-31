@@ -13,6 +13,7 @@ import {
   MessageScrollerViewport,
   useMessageScroller
 } from '@/components/ui/message-scroller'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import {
@@ -69,7 +70,7 @@ import {
   createPreviewFileItemFromMention,
   createPreviewFileItemFromUpload
 } from './preview-file-item'
-import { createPreviewRequestScope } from './previews/preview-file-reader'
+import { createPreviewRequestScope } from '@/lib/preview-file-reader'
 
 import { ReviewerCard } from '@/components/ReviewerCard'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -972,6 +973,9 @@ const WorkspaceMessageScrollerImpl = ({
     if (!currentSessionId) return
 
     const onFocus = (): void => {
+      // A closing guest can return focus after the runtime has stopped accepting requests.
+      const { closing, phase } = useDesktopRuntimeRecoveryStore.getState()
+      if (closing || phase !== 'connected') return
       void loadReviewsForSession(currentSessionId, currentProjectId)
     }
     window.addEventListener('focus', onFocus)

@@ -38,6 +38,7 @@
     "src/main/navigation-policy.ts",
     "src/main/source-preview-webview.test.ts",
     "src/main/source-preview-webview.ts",
+    "src/main/source-preview-popups.ts",
     "src/main/window-ipc.ts",
     "src/main/ipc-surfaces/resource-recording.ts",
     "src/main/ipc-surfaces/resource-recording.test.ts"

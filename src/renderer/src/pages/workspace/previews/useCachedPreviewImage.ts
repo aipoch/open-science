@@ -3,7 +3,7 @@ import { IMAGE_PREVIEW_BUSY_MESSAGE } from '../../../../../shared/preview-resour
 
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 
-import { createManagedPreviewRequest } from './preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import { isManagedFilePublicationPendingError } from './preview-errors'
 import { createPreviewResourceKey } from './preview-resource-key'
 import { usePreviewResourceGeneration } from './usePreviewResourceGeneration'

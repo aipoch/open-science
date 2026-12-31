@@ -35,6 +35,8 @@ type Props = {
   contentAttributes?: Record<string, string>
   /** Return false to reject the transaction, including its history and selection. */
   onChange: (text: string, selection: SourceRange, previous: SourceRange) => boolean | void
+  /** Connect document-scoped consumers while the view is alive. */
+  onCreate?: (view: EditorView) => () => void
   onSelectionChange?: (selection: SourceRange) => void
   onKeyDown?: (event: KeyboardEvent) => void
   onBlur?: (event: FocusEvent) => void
@@ -165,6 +167,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
       }
     })
     view.current = editor
+    const dispose = latest.current.onCreate?.(editor)
     reset.current = (doc: string) => {
       const languageExtension = syntax.get(editor.state) ?? []
       editor.setState(EditorState.create({ doc, extensions }))
@@ -177,6 +180,7 @@ export function SourceEditor(props: Props): React.JSX.Element {
       })
     }
     return () => {
+      dispose?.()
       editor.destroy()
       view.current = null
     }

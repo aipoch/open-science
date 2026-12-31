@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readBrowserSession, saveBrowserSession } from '@/lib/browser/browser-session'
 import { openWorkspaceTab, previewTab, useWorkspaceTabs } from '../../stores/workspace-tabs-store'
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { act } from 'react'
@@ -753,6 +754,8 @@ describe('usePreviewPersistence per-project save/restore', () => {
       root.unmount()
     })
     container.remove()
+    localStorage.clear()
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -856,6 +859,85 @@ describe('usePreviewPersistence per-project save/restore', () => {
       expect(useWorkspaceTabs.getState().projects[project].preview.active).toBe(previewTab(file.id))
     }
   )
+
+  it('preserves saved pages across a rapid switch and edits during the next load', async () => {
+    const projectId = 'incoming'
+    const page = {
+      type: 'source' as const,
+      id: 'study',
+      sessionId: 's',
+      projectId,
+      title: 'Study',
+      url: 'https://research.example/study',
+      restored: true
+    }
+    saveBrowserSession(projectId, [page], page.id)
+    const switchTo = async (id: string): Promise<void> => {
+      await act(async () => {
+        usePreviewWorkbenchStore.getState().activateProject(id)
+        root.render(<PersistenceHarness projectId={id} />)
+      })
+    }
+    await switchTo('outgoing')
+    const first = createDeferred<PreviewStateSnapshot | null>()
+    load.mockReturnValueOnce(first.promise)
+    await switchTo(projectId)
+    await switchTo('outgoing')
+    await act(async () => first.resolve(null))
+    expect(readBrowserSession(projectId).items).toEqual([page])
+    expect(save).not.toHaveBeenCalled()
+    const second = createDeferred<PreviewStateSnapshot | null>()
+    load.mockReturnValueOnce(second.promise)
+    await switchTo(projectId)
+    const store = usePreviewWorkbenchStore.getState
+    act(() => store().upsertAndActivateItem({ ...page, id: 'new', url: page.url + '2' }))
+    await act(async () => second.resolve(null))
+    expect(store().items.map((item) => item.id)).toEqual(['study', 'new'])
+    expect(store().activeItemId).toBe('new')
+    act(() => {
+      store().removeItem('new')
+      store().removeItem('study')
+    })
+    await switchTo('outgoing')
+    await switchTo(projectId)
+    expect(store().items).toHaveLength(0)
+    expect(readBrowserSession(projectId).items).toHaveLength(0)
+  })
+
+  it('does not save a collapsed placeholder when the composer syncs before browser restore', async () => {
+    const projectId = 'restore-browser'
+    saveBrowserSession(projectId, [
+      {
+        type: 'source',
+        id: 'study',
+        projectId,
+        sessionId: 'session-1',
+        url: 'https://research.example/review',
+        title: 'Review study',
+        restored: true
+      }
+    ])
+    usePreviewWorkbenchStore.getState().activateProject(projectId)
+    const pending = createDeferred<PreviewStateSnapshot | null>()
+    load.mockReturnValueOnce(pending.promise)
+    await act(async () => root.render(<PersistenceHarness projectId={projectId} />))
+
+    act(() => usePreviewWorkbenchStore.setState({ previewComposerKey: 'session-1' }))
+    await flushPreviewPersistence()
+    expect(save).not.toHaveBeenCalled()
+
+    await act(async () =>
+      pending.resolve({
+        revision: 1,
+        state: { version: PREVIEW_STATE_VERSION, panelState: 'open', items: [] }
+      })
+    )
+    expect(usePreviewWorkbenchStore.getState()).toMatchObject({
+      activeItemId: 'study',
+      panelState: 'open'
+    })
+    saveBrowserSession(projectId, [])
+  })
 
   it('loads the incoming project and activates it from restored persistence', async () => {
     const persisted: PersistedPreviewState = {
@@ -1735,4 +1817,39 @@ describe('usePreviewPersistence per-project save/restore', () => {
     expect(save).not.toHaveBeenCalled()
     expect(usePreviewWorkbenchStore.getState().fileDialogItem).toBeUndefined()
   })
+})
+
+it('restores a legacy HTML version in its project and excludes the live guest and URL from file snapshots', () => {
+  const state = usePreviewWorkbenchStore.getState()
+  const legacy: PersistedPreviewState = {
+    version: 1,
+    activeItemId: 'lesson',
+    panelState: 'open',
+    items: [
+      {
+        id: 'lesson',
+        title: 'Lesson',
+        format: 'html',
+        name: 'lesson.html',
+        path: '/courses/lesson.html',
+        managedFileId: 'm',
+        selectedVersionId: 'v2',
+        sessionId: 's'
+      }
+    ]
+  }
+  state.activateProject('project-course', toRestoredSlice(legacy))
+  state.commitBrowserDocument(
+    'lesson',
+    usePreviewWorkbenchStore.getState().items[0].browser!.generation,
+    { document: { kind: 'web', url: 'https://example.org/?token=secret', method: 'POST' } }
+  )
+  const live = usePreviewWorkbenchStore.getState()
+  expect(live.items[0]).toMatchObject({
+    projectId: 'project-course',
+    browser: { entry: { kind: 'file', version: 'v2' }, current: { document: { method: 'POST' } } }
+  })
+  const snapshot = toPersistedPreviewState(live)
+  expect(snapshot.items[0]).toMatchObject(legacy.items[0])
+  expect(JSON.stringify(snapshot)).not.toMatch(/secret|browser|example\.org/)
 })

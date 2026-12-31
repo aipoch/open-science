@@ -27,25 +27,27 @@ export async function createDesktopPreviewProxy(
       const url = new URL(request.url)
       if (
         url.protocol !== 'open-science-preview:' ||
-        !url.hostname ||
+        !z.regexes.uuid4.test(url.hostname) ||
+        url.pathname.includes('\\') ||
         url.username ||
         url.password ||
         url.port ||
         !['GET', 'HEAD'].includes(request.method)
       )
         throw new Error('Invalid managed preview request.')
+      const prefix = '/preview/' + url.hostname
+      const target = new URL(prefix + url.pathname + url.search, 'http://127.0.0.1:' + state.port)
+      if (target.pathname !== prefix && !target.pathname.startsWith(prefix + '/'))
+        throw new Error('Invalid managed preview request.')
       const headers = new Headers({ authorization: `Bearer ${token}` })
       const range = request.headers.get('range')
       if (range) headers.set('range', range)
-      const response = await fetch(
-        `http://127.0.0.1:${state.port}/preview/${encodeURIComponent(url.hostname)}${url.pathname}`,
-        {
-          method: request.method,
-          headers,
-          redirect: 'error',
-          signal: AbortSignal.any([request.signal, lifetime.signal])
-        }
-      )
+      const response = await fetch(target, {
+        method: request.method,
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.any([request.signal, lifetime.signal])
+      })
       const outgoing = new Headers(response.headers)
       // Only the desktop protocol assigns each player a separate, unguessable origin.
       if (outgoing.get(scenePreviewHeader) === '1') {

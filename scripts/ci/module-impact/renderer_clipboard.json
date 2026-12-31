@@ -1,0 +1,15 @@
+{
+  "ownerPaths": ["src/renderer/src/lib/clipboard.ts", "src/renderer/src/lib/clipboard.test.ts"],
+  "interfacePaths": ["src/renderer/src/lib/clipboard.ts"],
+  "consumerModules": ["renderer_browser", "renderer_session_actions"],
+  "testFiles": {
+    "owner": ["src/renderer/src/lib/clipboard.test.ts"],
+    "contract": [],
+    "consumer": [
+      "src/renderer/src/components/SessionPackageOperation.test.tsx",
+      "src/renderer/src/pages/workspace/previews/HostedBrowser.test.tsx"
+    ]
+  },
+  "capabilityOverlays": [],
+  "fallbackCapability": "renderer_view"
+}

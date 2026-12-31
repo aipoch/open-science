@@ -1147,7 +1147,7 @@ describe('mandatory product glossary', () => {
       variableOther: de.renderer['Variables: {{count}}_other'],
       openSource: de.renderer['Open source in browser'],
       sourcePreview: de.renderer['Source preview: {{title}}'],
-      httpsOnly: de.renderer['Only HTTPS sources can be previewed']
+      invalidAddress: de.renderer['Enter a valid HTTP or HTTPS address.']
     }).toEqual({
       inspectVariables: 'Variablen untersuchen',
       liveNamespace: 'Kein aktiver Namespace',
@@ -1156,7 +1156,7 @@ describe('mandatory product glossary', () => {
       variableOther: '{{count}} Variablen',
       openSource: 'Quelle im Browser öffnen',
       sourcePreview: 'Quellenvorschau: {{title}}',
-      httpsOnly: 'Vorschau nur für HTTPS-Quellen verfügbar'
+      invalidAddress: 'Geben Sie eine gültige HTTP- oder HTTPS-Adresse ein.'
     })
   })
 

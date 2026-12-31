@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { OverlayLayerProvider } from '@/components/ui/overlay-layer'
 import { act, createRef, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -218,7 +219,8 @@ const openMenu = async (trigger: Element | null): Promise<void> => {
   })
 }
 
-const zIndexFromClassName = (element: Element): number => {
+const overlayZIndex = (element: Element): number => {
+  if (element instanceof HTMLElement && element.style.zIndex) return Number(element.style.zIndex)
   const match = element.className.match(/(?:^|\s)z-(?:\[(\d+)\]|(\d+))(?:\s|$)/)
   return Number(match?.[1] ?? match?.[2] ?? Number.NaN)
 }
@@ -1974,8 +1976,10 @@ describe('PreviewFileSurface managed text versions', () => {
       '[aria-label="Compare README.md with its source version"]'
     )
     expect(editButton?.className).toContain('text-text-000')
-    expect(diffButton?.disabled).toBe(true)
-    expect(diffButton?.className).toContain('disabled:opacity-50')
+    expect(diffButton?.getAttribute('aria-disabled')).toBe('true')
+    expect(diffButton?.className).toContain('aria-disabled:opacity-50')
+    await act(async () => diffButton?.click())
+    expect(container.querySelector('[aria-label="Stop comparing README.md"]')).toBeNull()
     expect(diffButton?.className).not.toContain('disabled:opacity-100')
   })
 
@@ -4209,9 +4213,11 @@ describe('PreviewFileSurface Provenance entry', () => {
   it('opens its menu above an expanded preview modal', async () => {
     await act(async () => {
       root.render(
-        <section role="dialog" className="z-[61]">
-          <PreviewFileSurface item={item} onClose={vi.fn()} />
-        </section>
+        <OverlayLayerProvider value={80}>
+          <section role="dialog" style={{ zIndex: 80 }}>
+            <PreviewFileSurface item={item} onClose={vi.fn()} />
+          </section>
+        </OverlayLayerProvider>
       )
     })
 
@@ -4221,7 +4227,7 @@ describe('PreviewFileSurface Provenance entry', () => {
     const menu = document.body.querySelector('[role="menu"]')
     expect(menu).not.toBeNull()
     expect(menu?.textContent).toContain('Provenance')
-    expect(zIndexFromClassName(menu!)).toBeGreaterThan(zIndexFromClassName(dialog!))
+    expect(overlayZIndex(menu!)).toBeGreaterThan(overlayZIndex(dialog!))
   })
 })
 
@@ -5767,9 +5773,11 @@ describe('PreviewFileSurface file header actions', () => {
   it('opens its menu above an expanded preview modal', async () => {
     await act(async () => {
       root.render(
-        <section role="dialog" className="z-[61]">
-          <PreviewFileSurface item={localItem} onClose={vi.fn()} />
-        </section>
+        <OverlayLayerProvider value={80}>
+          <section role="dialog" style={{ zIndex: 80 }}>
+            <PreviewFileSurface item={localItem} onClose={vi.fn()} />
+          </section>
+        </OverlayLayerProvider>
       )
     })
 
@@ -5779,7 +5787,7 @@ describe('PreviewFileSurface file header actions', () => {
     const menu = document.body.querySelector('[role="menu"]')
     expect(menu).not.toBeNull()
     expect(menu?.textContent).toContain('Save as artifact')
-    expect(zIndexFromClassName(menu!)).toBeGreaterThan(zIndexFromClassName(dialog!))
+    expect(overlayZIndex(menu!)).toBeGreaterThan(overlayZIndex(dialog!))
   })
 
   it('shows no tooltip for the More actions trigger', async () => {

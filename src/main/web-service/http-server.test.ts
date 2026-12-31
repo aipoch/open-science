@@ -51,6 +51,8 @@ import {
   type ExternalWebAccessAuthorization,
   type RunningWebServer
 } from './http-server'
+import { HostedProfiles } from './hosted-profiles'
+import { HostedBrowsers } from './hosted-browser'
 import { HeadlessTaskApi, TaskApiError } from './task-api'
 import { createNotebookEnvironmentLifecycle } from '../notebook/environment-lifecycle-workflows'
 import { ManagedPreviewResources } from '../managed-preview-resources'
@@ -7243,3 +7245,139 @@ it('recovers a lost submission response through the real SDK and CLI without sta
     await owner.dispose()
   }
 })
+
+it('only upgrades authenticated same-origin browser clients and never accepts raw browser commands', async () => {
+  const staticRoot = await mkdtemp(join(tmpdir(), 'os-browser-http-'))
+  roots.push(staticRoot)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot,
+    rpc: { channels: () => [], invoke: async () => undefined },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: staticRoot,
+      platform: 'darwin',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const origin = 'http://127.0.0.1:' + server.port
+  const endpoint =
+    'ws://127.0.0.1:' + server.port + '/browser?client=5702c53b-eb56-4af9-892f-44116516b836'
+  const cookie = 'open_science_web_token=test-token'
+  const connect = async (headers: Record<string, string>): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const socket = new WebSocket(endpoint, { headers })
+      socket.on('unexpected-response', (_, res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      socket.on('open', () =>
+        socket.send(JSON.stringify({ type: 'Runtime.evaluate', expression: '1' }))
+      )
+      socket.on('close', (code) => resolve(code))
+      socket.on('error', reject)
+    })
+  expect(await connect({ origin })).toBe(401)
+  expect(await connect({ origin: 'https://other.invalid', cookie })).toBe(401)
+  expect(await connect({ origin, cookie })).toBe(1008)
+  const context = vi
+    .spyOn(HostedProfiles.prototype, 'context')
+    .mockRejectedValue(new Error('Browser unavailable'))
+  try {
+    const socket = new WebSocket(endpoint, { headers: { origin, cookie } })
+    await new Promise<void>((resolve) => socket.once('open', resolve))
+    const observed: string[] = []
+    socket.on('message', (data) => observed.push(data.toString()))
+    applicationEvents.publish('project:created', {
+      id: 'browser-test',
+      name: 'Browser',
+      description: '',
+      isExample: false,
+      createdAt: 1,
+      updatedAt: 1
+    })
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+    socket.send(
+      JSON.stringify({
+        type: 'attach',
+        width: 640,
+        height: 480,
+        id: 'bfc91111-9935-4f0d-b718-8c7eedc5abee',
+        url: 'https://example.invalid'
+      })
+    )
+    await closed
+    expect(observed.map((data) => JSON.parse(data))).toEqual([
+      { type: 'error', reason: 'unavailable' }
+    ])
+    expect(context).toHaveBeenCalledOnce()
+  } finally {
+    context.mockRestore()
+  }
+})
+
+it('does not release hosted browser ownership when its transport disconnects', async () => {
+  const release = vi.spyOn(HostedBrowsers.prototype, 'release')
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: async () => undefined },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/unused',
+      platform: 'darwin',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const origin = 'http://127.0.0.1:' + server.port
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${server.port}/browser?client=browser-reconnect-client`,
+    { headers: { origin, cookie: 'open_science_web_token=test-token' } }
+  )
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', resolve)
+    socket.once('error', reject)
+  })
+  const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()))
+  socket.close()
+  await closed
+  expect(release).not.toHaveBeenCalled()
+})
+
+it.each([true, false])(
+  'retains all browser resources for reconnect, browser first %s',
+  async (browserFirst) => {
+    const { WebClientLeaseRegistry } = await import('./http-server')
+    const release = vi.fn()
+    const registry = new WebClientLeaseRegistry(release)
+    const open = (): ReturnType<typeof registry.acquireSocket> =>
+      registry.acquireSocket('local', 'client', 'client')
+    vi.useFakeTimers()
+    try {
+      const browser = open(),
+        events = open()
+      if (browserFirst) browser.release(true, true)
+      events.release()
+      if (!browserFirst) browser.release(true, true)
+      vi.advanceTimersByTime(14999)
+      expect(release).not.toHaveBeenCalled()
+      const reattached = open()
+      vi.advanceTimersByTime(15000)
+      expect(release).not.toHaveBeenCalled()
+      reattached.release(true, true)
+      vi.advanceTimersByTime(15000)
+      expect(release).toHaveBeenCalledExactlyOnceWith('client', 'local')
+    } finally {
+      registry.dispose()
+      vi.useRealTimers()
+    }
+  }
+)

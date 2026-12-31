@@ -121,6 +121,8 @@ open-science url
 
 Open the printed URL to complete setup, or follow the [terminal setup guide](packages/open-science/CLI.md#first-run-setup). npm supports macOS ARM64/x64, glibc Linux ARM64/x64 and Windows x64; the desktop app is not required. Keep npm optional dependencies enabled and review the [Linux prerequisites and upgrade instructions](docs/standalone-runtime.md#install-from-npm). The URL contains an authentication token; keep it private.
 
+For interactive HTML and website previews in the Web UI, [install Chrome, Edge or Chromium on the backend host](docs/standalone-runtime.md#web-built-in-browser-prerequisites).
+
 Windows reinstalls preserve research data. For a full cleanup, see the [data reset tool](scripts/windows-reset/README.md), which permanently deletes local data after confirmation.
 
 ### 2. Complete first-time setup

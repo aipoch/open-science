@@ -119,7 +119,11 @@ const applyDelta = (before: AgentCheckpoint, delta: Delta): AgentCheckpoint => {
 }
 
 // Match durable-files' backoff while keeping the standalone harness dependency-free.
-const windowsRenameDelaysMs = [25, 50, 100, 200, 400] as const
+const windowsRetryDelaysMs = [25, 50, 100, 200, 400] as const
+const windowsRetryDelay = (code: string | undefined, attempt: number): number | undefined => {
+  if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY'))
+    return windowsRetryDelaysMs[attempt]
+}
 const publishJournalFile = async (temp: string, file: string): Promise<void> => {
   // A Windows reader can briefly block replacement. Keep the lock and the synced temp file.
   for (let attempt = 0; ; attempt++) {
@@ -127,14 +131,8 @@ const publishJournalFile = async (temp: string, file: string): Promise<void> => 
       await rename(temp, file)
       return
     } catch (error) {
-      const delay = windowsRenameDelaysMs[attempt]
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (
-        process.platform !== 'win32' ||
-        delay === undefined ||
-        (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')
-      )
-        throw error
+      const delay = windowsRetryDelay((error as NodeJS.ErrnoException)?.code, attempt)
+      if (delay === undefined) throw error
       await new Promise((resolve) => setTimeout(resolve, delay))
     }
   }
@@ -223,11 +221,16 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
       })
     }
     let handle: Awaited<ReturnType<typeof open>> | undefined
+    let sharingRetries = 0
     while (!handle) {
       try {
         handle = await open(file, 'wx', 0o600)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        // On Windows the previous owner's lock can still be pending deletion.
+        // Retry only exclusive creation, within both the retry and lock budgets.
+        const code = (error as NodeJS.ErrnoException)?.code
+        const delay = code === 'EEXIST' ? 10 : windowsRetryDelay(code, sharingRetries++)
+        if (delay === undefined || (code !== 'EEXIST' && Date.now() - started + delay >= timeout)) {
           finishWait('failed')
           throw error
         }
@@ -240,7 +243,7 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
           finishWait('timed-out')
           throw new Error('Journal-store lock timeout; verify the previous owner before recovery')
         }
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await new Promise((resolve) => setTimeout(resolve, delay))
       }
     }
     try {

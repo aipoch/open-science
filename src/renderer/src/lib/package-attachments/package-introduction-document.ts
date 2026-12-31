@@ -18,6 +18,7 @@ export async function introductionDocumentParts(
   onCount?: (count: number) => void
 ): ReturnType<typeof prepareIntroduction<ImageReference & { id: string }>> {
   const parts = await prepareIntroduction<ImageReference>(content, {
+    browser: true,
     signal,
     readAsset,
     onCount,

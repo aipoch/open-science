@@ -1,9 +1,11 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useId, useMemo, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 import type { PreviewPagination } from '../usePreviewFileContent'
+import { PreviewLoadingContent } from '../PreviewFallback'
+import { registerSourceView } from '../../annotations/text-annotation-range'
 import { HighlightedCodeLines } from '../../HighlightedCodeLines'
 
 type SourcePreviewContentProps = {
@@ -16,6 +18,9 @@ type SourcePreviewContentProps = {
 }
 
 const PREVIEW_SOURCE_MAX_LINES = 2000
+const SourceEditor = lazy(async () => ({
+  default: (await import('@/components/source-editor/SourceEditor')).SourceEditor
+}))
 
 // Shared source renderer for text-like previews so line numbers stay aligned across formats.
 export const SourcePreviewContent = ({
@@ -27,6 +32,7 @@ export const SourcePreviewContent = ({
   language
 }: SourcePreviewContentProps): React.JSX.Element => {
   const { t } = useTranslation()
+  const documentId = useId()
   const lines = useMemo(() => content.replace(/\0/g, '').split(/\r?\n/), [content])
   const lastSlice = Math.floor((lines.length - 1) / PREVIEW_SOURCE_MAX_LINES)
   const pageKey = pagination?.pageKey ?? pagination?.pageNumber
@@ -45,7 +51,8 @@ export const SourcePreviewContent = ({
   const lineNumberWidth = `${Math.max(String(endingLineNumber).length, 2) + 1}ch`
   const hasPrevious = slice > 0 || Boolean(pagination?.hasPrevious)
   const hasNext = slice < lastSlice || Boolean(pagination?.hasNext)
-  const partialContext = lastSlice > 0 || Boolean(pagination?.hasPrevious || pagination?.hasNext)
+  const partialContext =
+    hasPrevious || hasNext || Boolean(pagination?.startsMidLine || pagination?.endsMidLine)
   const previous = (): void => {
     if (slice > 0) setPosition({ ...active, slice: slice - 1 })
     else pagination?.previousPage()
@@ -114,6 +121,21 @@ export const SourcePreviewContent = ({
             firstIndex === 0 ? '' : lines.slice(0, firstIndex).join('\n') + '\n',
             slice === lastSlice && Boolean(pagination?.endsMidLine)
           )}
+        </div>
+      ) : language === 'html' ? (
+        <div className="min-h-0 flex-1">
+          <Suspense fallback={<PreviewLoadingContent />}>
+            <SourceEditor
+              documentId={`${documentId}:${pageKey}:${slice}`}
+              value={visibleLines.join('\n')}
+              firstLine={startingLineNumber}
+              language={partialContext ? 'text' : 'html'}
+              readOnly
+              contentAttributes={{ 'aria-label': t('Source'), tabindex: '0' }}
+              onChange={() => false}
+              onCreate={registerSourceView}
+            />
+          </Suspense>
         </div>
       ) : (
         <pre

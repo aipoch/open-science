@@ -1,3 +1,4 @@
+import { generatedBrowserFiles } from '../browser-generated-files'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
 import { openComputeOutputPreview } from '../compute/job-output-preview'
 import { PptxAgentHandler } from '../pptx-edit/agent-handler'
@@ -23,6 +24,7 @@ import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repositor
 import { LocalFsService } from '../local-fs/service'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createManagedPreviewOwnerRegistry } from '../managed-preview-owner-registry'
+import { extractZipLenient } from '@aipoch/skills/sources'
 import { ManagedPreviewResources, type LocalPreviewFile } from '../managed-preview-resources'
 
 import { NotebookInputRegistry } from '../notebook/input-registry'
@@ -192,6 +194,14 @@ export function composeManagedFiles({
   const pptxDraftReview = new PptxDraftReview(managedFileVersionService, pptxDrafts)
   // One registry owns short-lived capability URLs for both managed artifact repositories.
   const previewResources = new ManagedPreviewResources({
+    browserIdentityRoot: resolveConfigRoot(),
+    extractBrowserZip: extractZipLenient,
+    // The same generation and publication instant form the upper bound.
+    // Never substitute today's latest version for a historical resource.
+    generatedFiles: async (projectId, fileId, versionId) => {
+      const client = await getProjectDbClient(resolveConfigRoot())
+      return generatedBrowserFiles(client, projectId, fileId, versionId)
+    },
     isSceneVideoFile,
     openCaseAttachment,
     openPackageAttachment: async ({ projectId, sessionId, path }) => {

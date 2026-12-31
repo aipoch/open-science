@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { createPackageAttachmentDropControl } from './session-package/package-attachment-drop'
 import {
   packageAttachmentCommandContracts,
@@ -85,7 +86,9 @@ import { preserveSessionSizeLimitCode } from './session-persistence/application-
 
 import {
   ApplicationCommandError,
-  type ApplicationCommandContract
+  type ApplicationCommandContract,
+  defineApplicationCommandContract,
+  validationCodec
 } from '../shared/application-command-contract'
 import * as Artifacts from '../shared/artifacts'
 import type * as ConversationExport from '../shared/conversation-export'
@@ -321,6 +324,29 @@ const uploadCommand = invocationCommandFor<UploadApplicationCommandOwner>()
 
 const caseAttachmentCommand = commandFor<CaseAttachmentApi>()
 
+const previewAcquireSchema = z.tuple([
+  z.looseObject({
+    source: z.enum([
+      'local',
+      'compute-output',
+      'notebook-input',
+      'literature',
+      'artifact',
+      'upload',
+      'caseAttachment',
+      'packageAttachment',
+      'staged-edit',
+      'html-draft-frame'
+    ]),
+    browserZip: z
+      .string()
+      .max(56 * 1024 ** 2)
+      .optional(),
+    browserDocument: z.strictObject({ html: z.string().max(64 * 1024 ** 2) }).optional(),
+    introductionFrame: z.literal(true).optional(),
+    browserAsset: z.never().optional()
+  })
+])
 const dataContentApplicationCommands = Object.freeze({
   caseAttachmentOpen: caseAttachmentCommand(
     'caseAttachments:open',
@@ -557,7 +583,27 @@ const dataContentApplicationCommands = Object.freeze({
     'preview-resources:export-research-video',
     readonly [request: { resourceId: string; resolution?: ResearchVideoResolution }],
     ResearchVideoExportResult
-  >('preview-resources:export-research-video'),
+  >(
+    'preview-resources:export-research-video',
+    defineApplicationCommandContract(
+      validationCodec(
+        z.tuple([
+          z.strictObject({
+            resourceId: z.string().min(1),
+            resolution: z.enum(['720p', '1080p', '4k']).optional()
+          })
+        ])
+      ),
+      validationCodec(
+        z.strictObject({
+          canceled: z.boolean(),
+          needsInstallation: z.strictObject({ downloadBytes: z.number().nonnegative() }).optional(),
+          filePath: z.string().optional(),
+          download: z.strictObject({ url: z.string(), filename: z.string() }).optional()
+        })
+      )
+    )
+  ),
   imageTaskStart: defineApplicationCommand<
     'image-tasks:start',
     readonly [request: ImageTaskStart],
@@ -1369,16 +1415,23 @@ const registerDataContentApplicationCommands = (
           const status = await dependencies.researchVideoPresentation?.status(scope)
           if (!status?.result || status.result.id !== filmId) throw new Error()
           assertFilmCaller(invocation)
-          return await dependencies.managedPreview.acquire(invocation.callerLease, {
-            source: 'local',
-            path: status.result.playerPath,
-            purpose: 'download'
-          })
+          return await dependencies.managedPreview.acquire(
+            invocation.callerLease,
+            {
+              source: 'local',
+              path: status.result.playerPath,
+              projectId: scope.projectId,
+              sessionId: scope.sessionId,
+              maxBytes: 200 * 1024 * 1024
+            },
+            { publishedFilm: true }
+          )
         } catch {
           throw new Error('Research film preview is unavailable.')
         }
       },
       'preview-resources:acquire': (invocation) => {
+        previewAcquireSchema.parse(invocation.args)
         if (invocation.args[0].source === 'html-draft-frame') {
           assertElectronOrLocalWebCaller(invocation, 'preview-resources:acquire')
         }

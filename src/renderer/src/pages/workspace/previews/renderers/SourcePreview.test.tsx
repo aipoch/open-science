@@ -3,6 +3,13 @@ import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-l
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { noteView } from '@/components/source-editor/test-helpers'
+import {
+  quoteOccurrenceForRange,
+  reconcileTextAnnotationRanges,
+  sourceRangeText,
+  textAnnotationAnchorForRange
+} from '../../annotations/text-annotation-range'
 import { usePreviewFileContent } from '../usePreviewFileContent'
 import { SourcePreviewContent } from './SourcePreview'
 import { NotebookCodeBlock } from '../../notebook-code'
@@ -63,6 +70,48 @@ afterEach(() => {
 })
 
 describe('Source preview display bounds and locations', () => {
+  it('anchors multiline HTML selections in source text without gutter or pagination labels', async () => {
+    const quote = 'α</p>\n<p>β'
+    const content = '<p>' + quote + '</p>\n<p>' + quote + '</p>'
+    const { container, findByRole, getByText } = render(
+      <SourcePreviewContent
+        language="html"
+        content={content}
+        pagination={{
+          pageNumber: 2,
+          startingLineNumber: 130,
+          hasPrevious: true,
+          hasNext: true,
+          startsMidLine: true,
+          endsMidLine: true,
+          previousPage: vi.fn(),
+          nextPage: vi.fn()
+        }}
+      />
+    )
+    const view = noteView(await findByRole('textbox', { name: 'Source' }))
+    expect(getByText('First line is continued from the previous page')).toBeTruthy()
+    expect(getByText('Last line continues on the next page')).toBeTruthy()
+    expect(getByText('Lines 130–133')).toBeTruthy()
+    const start = content.lastIndexOf(quote)
+    const a = view.domAtPos(start)
+    const b = view.domAtPos(start + quote.length)
+    const range = document.createRange()
+    range.setStart(a.node, a.offset)
+    range.setEnd(b.node, b.offset)
+    expect(sourceRangeText(container, range)).toBe(quote)
+    expect(quoteOccurrenceForRange(container, quote, range)).toBe(1)
+    const anchor = textAnnotationAnchorForRange(container, range)
+    expect(anchor?.position).toEqual({ start, end: start + quote.length })
+    const restored = reconcileTextAnnotationRanges(
+      container,
+      [{ id: 'note', quote, anchor }],
+      new Map()
+    ).get('note')!
+    expect(view.posAtDOM(restored.startContainer, restored.startOffset)).toBe(start)
+    expect(sourceRangeText(container, restored)).toBe(quote)
+  })
+
   it('bounds rendered rows for dense newlines and offers continued viewing', () => {
     const html = renderToStaticMarkup(<SourcePreviewContent content={'\n'.repeat(65_536)} />)
     const rows = html.match(/data-testid="source-line-number"/g)?.length ?? 0

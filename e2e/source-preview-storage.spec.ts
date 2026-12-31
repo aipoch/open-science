@@ -1,46 +1,20 @@
-import 'reflect-metadata'
-import { webcrypto } from 'node:crypto'
+import { previewTlsCertificate } from './fixtures/preview-source'
 import { createServer } from 'node:https'
 import { once } from 'node:events'
-import { X509CertificateGenerator } from '@peculiar/x509'
 import type { Page } from 'playwright'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
+
+if (process.platform === 'win32') test.use({ windowMode: 'normal' })
 
 // A real HTTPS transport is required: Playwright routing disables the HTTP cache and cannot
 // establish whether Chromium accepts Set-Cookie or persists its on-disk cache across restarts.
 test('retains source cookies, cache and local storage while session storage ends on restart', async ({
   app
 }) => {
-  const keys = await webcrypto.subtle.generateKey(
-    {
-      name: 'RSASSA-PKCS1-v1_5',
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: 'SHA-256'
-    },
-    true,
-    ['sign', 'verify']
-  )
-  const certificate = await X509CertificateGenerator.createSelfSigned(
-    {
-      serialNumber: '01',
-      name: 'CN=127.0.0.1',
-      notBefore: new Date(Date.now() - 60_000),
-      notAfter: new Date(Date.now() + 86_400_000),
-      signingAlgorithm: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      keys
-    },
-    webcrypto as unknown as Crypto
-  )
-  const pem = certificate.toString('pem')
-  const key = Buffer.from(await webcrypto.subtle.exportKey('pkcs8', keys.privateKey))
+  const tls = await previewTlsCertificate()
   let cacheRequests = 0
-  const privateKey = `-----BEGIN PRIVATE KEY-----\n${key
-    .toString('base64')
-    .match(/.{1,64}/g)!
-    .join('\n')}\n-----END PRIVATE KEY-----\n`
-  const server = createServer({ cert: pem, key: privateKey }, (request, response) => {
+  const server = createServer(tls, (request, response) => {
     if (request.url === '/cache') {
       cacheRequests++
       response
@@ -110,7 +84,7 @@ test('retains source cookies, cache and local storage while session storage ends
   }
   try {
     let page = await app.completeOnboarding()
-    await app.trustLoopbackCertificate(pem)
+    await app.trustLoopbackCertificate(tls.cert)
     await app.setDefaultSessionCookie(`${origin}/page`)
     await page.context().route('https://pmc.ncbi.nlm.nih.gov/articles/PMC12345', async (route) => {
       await route.fulfill({
@@ -188,7 +162,7 @@ test('retains source cookies, cache and local storage while session storage ends
     expect(await remote.evaluate(() => window.open('https://example.com') === null)).toBe(true)
     expect(page.context().pages()).toHaveLength(pagesBeforePopup)
     await remote.evaluate(() => {
-      location.href = 'http://127.0.0.1/blocked'
+      location.href = 'open-science-preview://private/blocked'
     })
     expect(remote.url()).toBe(`${origin}/page`)
     const guestId = await page
@@ -247,7 +221,7 @@ test('retains source cookies, cache and local storage while session storage ends
     expect(cacheRequests).toBe(2)
 
     page = await app.restart()
-    await app.trustLoopbackCertificate(pem)
+    await app.trustLoopbackCertificate(tls.cert)
     await mountSource(page)
     const restored = await sourceFrame(page).evaluate(async () => ({
       local: localStorage.getItem('source-persistent'),

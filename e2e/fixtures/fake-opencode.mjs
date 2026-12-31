@@ -1526,7 +1526,12 @@ const verifyNotebookPackageCancellation = async (sessionId) =>
     return `Notebook package cancellation verified; stopped PIDs ${started.pid} and ${started.descendantPid}.`
   })
 
-const createProvenanceArtifact = async (sessionId, markdown = false, withoutExecution = false) => {
+const createProvenanceArtifact = async (
+  sessionId,
+  markdown = false,
+  withoutExecution = false,
+  course = false
+) => {
   const producerRunId = withoutExecution
     ? undefined
     : await withMcpClient(sessionId, 'open-science-notebook', async (client) => {
@@ -1569,13 +1574,19 @@ const createProvenanceArtifact = async (sessionId, markdown = false, withoutExec
       await client.callTool({
         name: 'write_artifact_file',
         arguments: {
-          filename: markdown ? 'publication-policy.md' : 'provenance-evidence.txt',
-          mimeType: markdown ? 'text/markdown' : 'text/plain',
+          filename: course
+            ? 'course.html'
+            : markdown
+              ? 'publication-policy.md'
+              : 'provenance-evidence.txt',
+          mimeType: course ? 'text/html' : markdown ? 'text/markdown' : 'text/plain',
           source: {
             kind: 'inline',
-            content: markdown
-              ? '# Publication report\n\nOriginal result.\n'
-              : 'artifact provenance e2e',
+            content: course
+              ? `<h1>Course edition ${Date.now()}</h1>`
+              : markdown
+                ? '# Publication report\n\nOriginal result.\n'
+                : 'artifact provenance e2e',
             encoding: 'utf8'
           },
           producerRunId
@@ -3326,6 +3337,14 @@ if (process.argv.includes('--version')) {
             }
           })
           reply = ''
+        } else if (prompt.includes('Review these pages: http://127.0.0.1:')) {
+          const urls = prompt.match(/http:\/\/127\.0\.0\.1:\d+\/[\w./-]+/g)
+          reply =
+            'Reading list: ' +
+            urls.map((url) => `[Read ${new URL(url).pathname}](${url})`).join(' · ')
+        } else if (/Cite the journal at http:\/\/127\.0\.0\.1:\d+\/journal\.html/.test(prompt)) {
+          const url = prompt.match(/http:\/\/127\.0\.0\.1:\d+\/journal\.html/)[0]
+          reply = 'Review the evidence in [Journal article](' + url + ').'
         } else if (prompt.includes(CITATION_PREVIEW_PROMPT)) {
           reply =
             'The fixture evidence supports this claim ([Torre et al. 2026](https://citation.example/paper "Fixture study")), with an independent replication ([Chen et al. 2026](https://citation.example/replication "Replication study")).'
@@ -3770,7 +3789,8 @@ if (process.argv.includes('--version')) {
           reply = await createProvenanceArtifact(
             context.params.sessionId,
             prompt.includes('Markdown publication policy'),
-            prompt.includes('Without execution evidence')
+            prompt.includes('Without execution evidence'),
+            prompt.includes('HTML browser course')
           )
         } else if (prompt.includes(PREVIEW_CONTEXT_MENU_ARTIFACTS_PROMPT)) {
           reply = await createPreviewContextMenuArtifacts(context.params.sessionId)

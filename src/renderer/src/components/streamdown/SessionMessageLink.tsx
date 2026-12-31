@@ -1,3 +1,4 @@
+import { openBrowserLink } from '@/lib/browser/browser-library'
 import {
   Children,
   isValidElement,
@@ -130,7 +131,6 @@ const SessionMessageLink = ({
   const isSourcePreviewFocusWithinRef = useRef(false)
   const isSourcePreviewPointerWithinRef = useRef(false)
   const suppressNextFocusOpenRef = useRef(false)
-  const upsertAndActivateItem = usePreviewWorkbenchStore((state) => state.upsertAndActivateItem)
   const notebookNetwork = useSettingsStore((state) => state.notebookNetwork)
   const linkHostname = getSessionLinkHostname(href)
   const isRemoteDomainAllowed = Boolean(
@@ -191,10 +191,10 @@ const SessionMessageLink = ({
     }, 0)
   }
 
-  const activateSource = (restoreFocus = false): void => {
+  const activateSource = (restoreFocus = false, explicit = false, background = false): void => {
     dismissSourcePreview(restoreFocus)
-    if (sourceItem && isRemoteDomainAllowed) {
-      upsertAndActivateItem(sourceItem)
+    if (sourceItem) {
+      openBrowserLink(sourceItem, usePreviewWorkbenchStore.getState(), explicit, background)
       return
     }
     setIsSafetyModalOpen(true)
@@ -284,12 +284,12 @@ const SessionMessageLink = ({
                 openSourcePreview()
                 return
               }
-              activateSource()
+              activateSource(false, event.metaKey || event.ctrlKey, !event.shiftKey)
             }}
             onAuxClick={(event) => {
               if (event.button !== 1) return
               event.preventDefault()
-              activateSource()
+              activateSource(false, true, !event.shiftKey)
             }}
           >
             <SessionLinkFavicon key={faviconUrl ?? 'local'} src={faviconUrl} />
@@ -368,7 +368,7 @@ const SessionMessageLink = ({
                     onClick={(event) => {
                       event.stopPropagation()
                       dismissSourcePreview(true)
-                      window.open(sourceItem.url, '_blank', 'noreferrer')
+                      window.open(sourceItem.url, '_blank', 'noopener,noreferrer')
                     }}
                   >
                     <ExternalLink className="size-3.5" aria-hidden="true" />
@@ -391,7 +391,7 @@ const SessionMessageLink = ({
           url={sourceItem.url}
           isOpen={isSafetyModalOpen}
           onClose={() => setIsSafetyModalOpen(false)}
-          onConfirm={() => window.open(sourceItem.url, '_blank', 'noreferrer')}
+          onConfirm={() => window.open(sourceItem.url, '_blank', 'noopener,noreferrer')}
         />
       </Popover>
     )
@@ -417,7 +417,7 @@ const SessionMessageLink = ({
           url={href}
           isOpen={isSafetyModalOpen}
           onClose={() => setIsSafetyModalOpen(false)}
-          onConfirm={() => window.open(href, '_blank', 'noreferrer')}
+          onConfirm={() => window.open(href, '_blank', 'noopener,noreferrer')}
         />
       ) : null}
     </>

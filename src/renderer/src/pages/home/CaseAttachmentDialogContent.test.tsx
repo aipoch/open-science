@@ -197,7 +197,11 @@ it('opens only the chosen HTML introduction and reuses the second tab for the cu
   vi.stubGlobal('api', {
     ...window.api,
     previewResources: {
-      acquire: vi.fn().mockResolvedValue({ id: 'frame', url: 'about:blank' }),
+      acquire: vi.fn().mockResolvedValue({
+        id: 'frame',
+        url: 'about:blank',
+        application: { id: 'a'.repeat(64), path: 'introduction.html', introduction: true }
+      }),
       release: vi.fn().mockResolvedValue(undefined)
     },
     caseAttachments: { open, read, close: async () => undefined, progress: async () => null }

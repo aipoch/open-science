@@ -615,7 +615,7 @@ export class RemoteSessionPairingManager {
     const authorizationGeneration = this.options.authorizationGeneration?.() ?? 0
     const pairingAuthorizationGeneration = this.authorizationGeneration
     if (
-      !['/events', '/api/v1/events'].includes(url.pathname) ||
+      !['/events', '/api/v1/events', '/browser'].includes(url.pathname) ||
       !this.isExpectedRemoteRequest(request, true)
     ) {
       return undefined

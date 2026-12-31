@@ -1,3 +1,5 @@
+import type { BrowserItem } from '@/lib/browser/browser-places'
+import { saveBrowserSession, readBrowserSession } from '@/lib/browser/browser-session'
 import {
   addMissingPreviewTabs,
   panes,
@@ -644,6 +646,7 @@ export const usePreviewPersistence = (
   activeProjectId: string | undefined,
   isSessionPersistenceReady: boolean
 ): void => {
+  const hydratedProjects = useRef(new Set<string>())
   const previousProjectIdRef = useRef<string | undefined>(undefined)
   const recoveryEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
   const recoveryPhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
@@ -663,6 +666,7 @@ export const usePreviewPersistence = (
     // previousProjectId in that case, so its last saved state stands.
     if (
       previousProjectId &&
+      hydratedProjects.current.has(previousProjectId) &&
       previousProjectId !== activeProjectId &&
       store.activeProjectId === previousProjectId
     ) {
@@ -697,15 +701,32 @@ export const usePreviewPersistence = (
         .getState()
         .sessions.filter((session) => session.projectId === activeProjectId)
 
+      const files = snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined
+      const live = usePreviewWorkbenchStore.getState()
+      const browser = readBrowserSession(activeProjectId)
+      const existing = new Set(
+        [
+          ...(files?.items ?? []),
+          ...(live.activeProjectId === activeProjectId ? live.items : [])
+        ].map((item) => item.id)
+      )
+      const pages = browser.items.filter((item) => !existing.has(item.id))
+      const restored: RestoredPreviewSlice | undefined = pages.length
+        ? {
+            ...files,
+            items: [...(files?.items ?? []), ...pages],
+            activeItemId: browser.activeItemId ?? files?.activeItemId,
+            panelState: files?.panelState ?? 'open'
+          }
+        : files
       usePreviewWorkbenchStore
         .getState()
-        .activateProject(
-          activeProjectId,
-          snapshot ? toRestoredSlice(snapshot.state, projectSessions) : undefined,
-          false,
-          (apply) =>
-            !cancelled && applyPreviewRestore(activeProjectId, apply, snapshot?.state.panelState)
-        )
+        .activateProject(activeProjectId, restored, false, (apply) => {
+          if (cancelled || !applyPreviewRestore(activeProjectId, apply, snapshot?.state.panelState))
+            return false
+          hydratedProjects.current.add(activeProjectId)
+          return true
+        })
     }
 
     void loadLatest().catch(reportPersistenceError)
@@ -718,11 +739,34 @@ export const usePreviewPersistence = (
   // Write through workbench changes so a process-level restart cannot lose the selected Subagent
   // Frame (or another durable preview change) before React gets an unmount opportunity.
   useEffect(() => {
-    const unsubscribe = usePreviewWorkbenchStore.subscribe((state) => {
-      if (!state.activeProjectId) return
-      if (suppressedConflictRestoreSaves.has(state.activeProjectId)) return
+    const hydrated = hydratedProjects.current
+    const unsubscribe = usePreviewWorkbenchStore.subscribe((state, previous) => {
+      const project = state.activeProjectId
+      // Activation swaps in a cached slice or a placeholder, never a tab edit.
+      if (
+        !project ||
+        project !== previous.activeProjectId ||
+        suppressedConflictRestoreSaves.has(project)
+      )
+        return
+      const tabsChanged =
+        state.items !== previous.items || state.activeItemId !== previous.activeItemId
+      // Composer hydration also updates this store. Saving its placeholder panel
+      // before the project loads can overwrite the last open state on restart.
+      if (!tabsChanged && state.panelState === previous.panelState) return
+      if (tabsChanged) {
+        let items: BrowserItem[] = state.items
+        if (!hydrated.has(project)) {
+          // A new tab can open before load returns. Keep unseen pages, excluding
+          // both replacements and tabs that the user has just closed.
+          const known = new Set([...previous.items, ...items].map((item) => item.id))
+          const unseen = readBrowserSession(project).items.filter((item) => !known.has(item.id))
+          items = [...unseen, ...items]
+        }
+        saveBrowserSession(project, items, state.activeItemId)
+      }
       schedulePreviewSave({
-        projectId: state.activeProjectId,
+        projectId: project,
         state: toPersistedPreviewState(state)
       })
     })
@@ -730,7 +774,7 @@ export const usePreviewPersistence = (
     return () => {
       unsubscribe()
       const state = usePreviewWorkbenchStore.getState()
-      if (state.activeProjectId) {
+      if (state.activeProjectId && hydrated.has(state.activeProjectId)) {
         schedulePreviewSave({
           projectId: state.activeProjectId,
           state: toPersistedPreviewState(state)

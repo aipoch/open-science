@@ -774,8 +774,11 @@ describe('Data and content application commands', () => {
       {
         source: 'local',
         path: film.playerPath,
-        purpose: 'download'
-      }
+        projectId: scope.projectId,
+        sessionId: scope.sessionId,
+        maxBytes: 200 * 1024 * 1024
+      },
+      { publishedFilm: true }
     )
   })
 
@@ -1476,7 +1479,7 @@ describe('Data and content application commands', () => {
       { key: 'previewSave', args: [request('preview-save')], owner: deps.preview.save },
       {
         key: 'previewResourceAcquire',
-        args: [request('preview-resource-acquire')],
+        args: [{ source: 'upload', projectId: 'project', fileId: 'file' }],
         owner: deps.managedPreview.acquire,
         passCallerLease: true
       },

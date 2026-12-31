@@ -330,11 +330,52 @@ describe('journal CAS and snapshots', () => {
     expect(await createJournalAgentStore({ directory }).load('session')).toEqual(replaced)
   })
 
-  describe('journal replacement under contention', () => {
+  describe('journal files under contention', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const failureCases = [
+      ['win32', 'EPERM', 6],
+      ['win32', 'EIO', 1],
+      ['linux', 'EPERM', 1]
+    ] as const
     afterEach(() => {
       Object.defineProperty(process, 'platform', platform)
     })
+
+    it('retries a transient Windows lock open without bypassing exclusive creation', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const store = createJournalAgentStore({ directory })
+      vi.mocked(fs.open).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EPERM' }))
+      await expect(store.commit('session', null, seed())).resolves.toBe(true)
+      const lock = file('.journal.lock')
+      expect(vi.mocked(fs.open).mock.calls.filter(([path]) => path === lock)).toEqual([
+        [lock, 'wx', 0o600],
+        [lock, 'wx', 0o600]
+      ])
+      await expect(store.commit('session', null, seed())).resolves.toBe(false)
+    })
+
+    it('does not schedule Windows retries beyond the lock timeout', async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      const failure = Object.assign(new Error('busy'), { code: 'EBUSY' })
+      vi.mocked(fs.open).mockRejectedValue(failure)
+      const store = createJournalAgentStore({ directory, lockTimeoutMs: 100 })
+      await expect(store.load('session')).rejects.toBe(failure)
+      // Only the 25 and 50 ms delays fit, even if none of the file operations take time.
+      expect(vi.mocked(fs.open).mock.calls.length).toBeLessThanOrEqual(3)
+    })
+
+    it.each(failureCases)(
+      'on %s reports %s after %i lock open attempts',
+      async (os, code, count) => {
+        Object.defineProperty(process, 'platform', { value: os })
+        const failure = Object.assign(new Error(code), { code })
+        vi.mocked(fs.open).mockRejectedValue(failure)
+        const store = createJournalAgentStore({ directory })
+        await expect(store.commit('session', null, seed())).rejects.toBe(failure)
+        expect(fs.open).toHaveBeenCalledTimes(count)
+        expect(await fs.readdir(directory)).toEqual([])
+      }
+    )
 
     it('retries the same Windows journal rename without repeating the append', async () => {
       Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -360,23 +401,22 @@ describe('journal CAS and snapshots', () => {
       expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
     })
 
-    it.each([
-      ['win32', 'EPERM', 6],
-      ['win32', 'EIO', 1],
-      ['linux', 'EPERM', 1]
-    ] as const)('on %s reports %s after %i snapshot rename attempts', async (os, code, count) => {
-      const store = createJournalAgentStore({ directory, snapshotMinRevisions: 1 })
-      await store.commit('session', null, seed())
-      Object.defineProperty(process, 'platform', { value: os })
-      const failure = Object.assign(new Error(code), { code })
-      vi.mocked(fs.rename).mockRejectedValue(failure)
-      const next = append(seed())
-      await expect(store.commit('session', 0, next)).rejects.toBe(failure)
-      expect(fs.rename).toHaveBeenCalledTimes(count)
-      expect((await fs.readdir(directory)).some((name) => name.endsWith('.tmp'))).toBe(false)
-      expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
-      expect(await store.commit('session', 0, next)).toBe(false)
-    })
+    it.each(failureCases)(
+      'on %s reports %s after %i snapshot rename attempts',
+      async (os, code, count) => {
+        const store = createJournalAgentStore({ directory, snapshotMinRevisions: 1 })
+        await store.commit('session', null, seed())
+        Object.defineProperty(process, 'platform', { value: os })
+        const failure = Object.assign(new Error(code), { code })
+        vi.mocked(fs.rename).mockRejectedValue(failure)
+        const next = append(seed())
+        await expect(store.commit('session', 0, next)).rejects.toBe(failure)
+        expect(fs.rename).toHaveBeenCalledTimes(count)
+        expect((await fs.readdir(directory)).some((name) => name.endsWith('.tmp'))).toBe(false)
+        expect(await createJournalAgentStore({ directory }).load('session')).toEqual(next)
+        expect(await store.commit('session', 0, next)).toBe(false)
+      }
+    )
   })
 
   it.each(['snapshot', 'journal'])(

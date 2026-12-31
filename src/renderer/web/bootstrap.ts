@@ -121,6 +121,7 @@ if (!crypto.randomUUID) {
 
 // Duplicated tabs inherit sessionStorage, but must acquire independent host leases.
 const clientId = crypto.randomUUID()
+document.documentElement.dataset.browserClient = clientId
 // Keep the dictation operation scoped to this page, independently of transport reconnects.
 let dictationPage: string | undefined
 
@@ -393,7 +394,7 @@ const rewritePreviewUrls = (value: unknown): unknown => {
   }
   if (typeof value === 'string' && value.startsWith('open-science-preview://')) {
     const url = new URL(value)
-    return `/preview/${encodeURIComponent(url.hostname)}${url.pathname}`
+    return `/preview/${encodeURIComponent(url.hostname)}${url.pathname}${url.search}`
   }
   return value
 }

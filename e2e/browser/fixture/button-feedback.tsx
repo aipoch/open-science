@@ -97,7 +97,12 @@ export function Fixture(): React.JSX.Element {
             path="/fixture/report.txt"
             suggestedName="report.txt"
             appearance="primary"
-            download={{ status, sizeLimitError: false, execute: async () => {} }}
+            download={{
+              status,
+              dismissError: () => {},
+              sizeLimitError: false,
+              execute: async () => {}
+            }}
           />
         ))}
       </section>

@@ -15,7 +15,12 @@ export default defineConfig({
   testDir: './browser',
   testIgnore: [],
   outputDir: '../test-results/browser',
-  projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
+  projects: [
+    {
+      name: 'chromium',
+      use: { browserName: 'chromium', channel: process.env.OPEN_SCIENCE_E2E_BROWSER_CHANNEL }
+    }
+  ],
   fullyParallel: true,
   workers: 2,
   timeout: 60_000,

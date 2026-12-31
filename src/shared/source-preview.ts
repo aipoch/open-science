@@ -1,8 +1,4 @@
-const SOURCE_PREVIEW_FRAME_NAME = 'open-science-source-preview'
 const SOURCE_PREVIEW_PARTITION = 'persist:open-science-source-preview-v1'
-// Retain ordinary origin-scoped storage and let a user gesture request unpartitioned cookies.
-const SOURCE_PREVIEW_SANDBOX =
-  'allow-same-origin allow-scripts allow-forms allow-storage-access-by-user-activation'
 const SOURCE_PREVIEW_NAVIGATION_BLOCKED_CHANNEL = 'source-preview:navigation-blocked'
 const SOURCE_PREVIEW_CONTEXT_MENU_CHANNEL = 'source-preview:context-menu'
 
@@ -37,9 +33,7 @@ const parseHttpsSourceUrl = (value: string): URL | undefined => {
 }
 
 export {
-  SOURCE_PREVIEW_FRAME_NAME,
   SOURCE_PREVIEW_PARTITION,
-  SOURCE_PREVIEW_SANDBOX,
   SOURCE_PREVIEW_CONTEXT_MENU_CHANNEL,
   SOURCE_PREVIEW_NAVIGATION_BLOCKED_CHANNEL,
   parseHttpsSourceUrl
@@ -51,3 +45,46 @@ export type {
 }
 
 export type SourceLinkMetadata = { title?: string; description?: string; imageUrl?: string }
+
+export const BROWSER_DATA_CHANNEL = 'source-preview:data'
+export const BROWSER_EVENT_CHANNEL = 'source-preview:browser'
+type HostedEvent = import('./browser-event').BrowserEvent
+export type FrameImageMessage = Extract<
+  HostedEvent,
+  { type: 'package-asset-request' | 'package-image-request' | 'package-image-release' }
+>
+export type ApplicationEvent =
+  | FrameImageMessage
+  | Extract<
+      HostedEvent,
+      {
+        type: 'directory-failed' | 'file-drag' | 'branch' | 'chapter' | 'attachment' | 'film-ready'
+      }
+    >
+export type BrowserGuestEvent = { guestId: number } & (
+  | ApplicationEvent
+  | Extract<
+      HostedEvent,
+      {
+        type:
+          'missing-resource' | 'open-web' | 'page-menu' | 'link-menu' | 'new-tab' | 'child-closed'
+      }
+    >
+  | {
+      type: 'history'
+      index: number
+      entries: Omit<Extract<HostedEvent, { type: 'history' }>['entries'][number], 'id'>[]
+    }
+  | { type: 'exit-fullscreen' }
+  | { type: 'download-failed' | 'download-ended' }
+  | { type: 'traverse'; offset: -1 | 1 }
+)
+// Chromium repeats the origin below the profile in its IndexedDB filenames.
+// Keep every bit of the fixed-width id in the case-insensitive Windows directory.
+export const compactBrowserId = (hex: string): string => BigInt('0x' + hex).toString(36)
+
+export const applicationOrigin = (id: string, platform: string): string =>
+  'open-science-preview://app-' + (platform === 'win32' ? id.slice(0, 32) : id)
+
+export const applicationPartition = (id: string, platform: string): string =>
+  platform === 'win32' ? 'persist:p-' + compactBrowserId(id) : 'persist:open-science-app-' + id

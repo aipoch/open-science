@@ -99,6 +99,32 @@ describe('ManagedPreviewResources', () => {
     owner.release(2, { resourceId: next.id })
   })
 
+  const htmlNames = [['report #50%.html', 'report%20%2350%25.html']]
+  // Windows reserves colon and treats backslash as a directory separator.
+  if (process.platform !== 'win32') {
+    htmlNames.push(['report:chapter\\preview.html', 'report%3Achapter%5Cpreview.html'])
+  }
+  it.each(htmlNames)('preserves HTML basename %s', async (name, encoded) => {
+    const filePath = await createFile(Buffer.from('<h1>notes</h1>'), name)
+    const resources = new ManagedPreviewResources({
+      resolvePath: async () => filePath,
+      createId: () => 'encoded-html-resource'
+    })
+
+    const resource = await resources.acquire(17, {
+      source: 'local',
+      path: filePath,
+      mimeType: 'text/html'
+    })
+
+    const { pathname } = new URL(resource.url)
+    expect(pathname).toBe('/' + encoded)
+    const protocolResource = await resources.resolveProtocolResource(resource.id, false, pathname)
+    expect('fileHandle' in protocolResource).toBe(true)
+    if (!('fileHandle' in protocolResource)) throw new Error('Expected a verified handle')
+    await protocolResource.fileHandle.close()
+  })
+
   it('registers the preview scheme for streaming and cross-scheme capability fetches', () => {
     expect(MANAGED_PREVIEW_SCHEME).toEqual({
       scheme: 'open-science-preview',

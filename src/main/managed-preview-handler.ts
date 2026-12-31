@@ -1,4 +1,8 @@
-import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
+import {
+  browserApplicationHeader,
+  scenePlayerPolicy,
+  scenePreviewHeader
+} from './managed-preview-policy'
 import { open } from 'node:fs/promises'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../shared/preview-resources'
 import type { ManagedPreviewResources } from './managed-preview-resources'
@@ -188,9 +192,11 @@ const createManagedPreviewProtocolHandler = (
       if (options.isResourceAllowed && !options.isResourceAllowed(url.hostname)) {
         throw new Error('Managed preview resource is not assigned to this session.')
       }
-      const resource = remote
-        ? await resources.resolveProtocolResource(url.hostname, true)
-        : await resources.resolveProtocolResource(url.hostname)
+      const resource = await resources.resolveProtocolResource(
+        url.hostname,
+        Boolean(remote),
+        url.pathname
+      )
       fileResponse =
         'fileHandle' in resource
           ? await createStrictFileResponse(resource, request)
@@ -199,6 +205,8 @@ const createManagedPreviewProtocolHandler = (
 
       // Preserve the streaming body and byte-range status while enforcing app-owned headers.
       headers.delete(scenePreviewHeader)
+      headers.delete(browserApplicationHeader)
+      if (resource.application) headers.set(browserApplicationHeader, resource.application.id)
       headers.set('content-type', resource.mimeType)
       if ('introductionDownload' in resource && resource.introductionDownload)
         headers.set('content-disposition', 'attachment; filename="introduction.html"')
@@ -210,7 +218,7 @@ const createManagedPreviewProtocolHandler = (
         ('sandboxedAttachment' in resource && resource.sandboxedAttachment)
       const html = resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'
       if (html) {
-        const introduction = 'draftFrame' in resource && !!resource.draftFrame
+        const introduction = Boolean(resource.application?.introduction)
         const policy = resource.sceneFilmPlayer
           ? scenePlayerPolicy
           : htmlPreviewPolicy(introduction)

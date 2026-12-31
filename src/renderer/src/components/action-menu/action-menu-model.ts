@@ -9,6 +9,7 @@ export type ActionMenuDefinition = {
 export type ActionMenuRecipeEntry<ActionId extends string> =
   | { kind: 'action'; action: ActionId }
   | { kind: 'separator' }
+  | { kind: 'row'; actions: readonly ActionId[] }
   | { kind: 'submenu'; labelKey: string; icon: LucideIcon; actions: readonly ActionId[] }
 
 export type DynamicValue<Value, Invocation> = Value | ((invocation: Invocation) => Value)
@@ -36,6 +37,7 @@ export type ResolvedActionMenuAction<ActionId extends string = string> = {
   kind: 'action'
   // Presentation grouping only: the owner still resolves and executes each child action.
   submenu?: { labelKey: string; icon: LucideIcon }
+  row?: readonly ActionId[]
   action: ActionId
   labelKey: string
   icon: LucideIcon
@@ -74,7 +76,7 @@ export const resolveActionMenuEntries = <ActionId extends string, Invocation>(
       continue
     }
 
-    if (recipeEntry.kind === 'submenu') {
+    if (recipeEntry.kind === 'submenu' || recipeEntry.kind === 'row') {
       const children = resolveActionMenuEntries(
         {
           ...spec,
@@ -82,9 +84,12 @@ export const resolveActionMenuEntries = <ActionId extends string, Invocation>(
         },
         invocation
       )
-      const submenu = { labelKey: recipeEntry.labelKey, icon: recipeEntry.icon }
+      const group =
+        recipeEntry.kind === 'row'
+          ? { row: recipeEntry.actions }
+          : { submenu: { labelKey: recipeEntry.labelKey, icon: recipeEntry.icon } }
       for (const child of children) {
-        if (child.kind === 'action') resolved.push({ ...child, submenu })
+        if (child.kind === 'action') resolved.push({ ...child, ...group })
       }
       continue
     }

@@ -1453,6 +1453,7 @@ describe('SettingsPage layout', () => {
       'General',
       'Appearance',
       'Notifications',
+      'Built-in browser',
       'Model',
       'Agent',
       'Skills',

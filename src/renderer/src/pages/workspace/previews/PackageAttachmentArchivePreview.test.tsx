@@ -14,6 +14,29 @@ import {
 } from './PackageAttachmentArchivePreview'
 import { usePackageAttachmentPreview } from './use-package-attachment-preview'
 
+vi.mock('./PreviewFileContent', () => ({
+  PreviewFileContent: ({ item }: { item: PreviewFileItem }) => (
+    <div data-format={item.format}>{item.path}</div>
+  )
+}))
+it('keeps archive HTML as an interactive, scoped member', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn()
+      disconnect = vi.fn()
+    }
+  )
+  preparePreview.mockResolvedValueOnce({
+    status: 'archive',
+    kind: 'skill',
+    entry: 'site/index.html',
+    reused: false,
+    members: [{ path: 'site/index.html', size: 23 }]
+  })
+  await render({ attachmentIsZip: true })
+  expect(container.querySelector('[data-format=html]')?.textContent).toContain('site/index.html')
+})
 const preparePreview = vi.fn<() => Promise<PackageAttachmentPreview>>()
 const file: PreviewFileItem = {
   id: 'a',

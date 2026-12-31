@@ -586,6 +586,29 @@ describe('GlobalSearchDialog', () => {
     }
   )
 
+  it('routes only the chosen HTML match through the browser at the matched version', async () => {
+    vi.mocked(window.api.projectFiles.searchArtifacts).mockResolvedValue({
+      primary: {
+        items: ['report.html', 'extra.html'].map((name, index) => ({
+          ...upload,
+          id: 'match-' + index,
+          name,
+          mimeType: 'text/html',
+          contentMatch: { offset: 19, startingLineNumber: 2 }
+        })),
+        totalCount: 2
+      },
+      other: [],
+      isIndexComplete: true
+    })
+    await renderSearch()
+    clickRow('uploads')
+    const chosen = detail().querySelectorAll('[data-testid="file-content"]')
+    expect(chosen).toHaveLength(1)
+    expect(chosen[0].textContent).toContain('report.html')
+    expect(chosen[0].getAttribute('data-version-id')).toBe('version-1')
+  })
+
   it('keeps a body match pinned to the searched file Version', async () => {
     vi.mocked(window.api.projectFiles.searchArtifacts).mockResolvedValue({
       primary: {

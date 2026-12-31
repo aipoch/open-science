@@ -10,7 +10,7 @@ import {
   type DecodedTiffPage
 } from '../tiff-preview-types'
 import { createTiffDecodeSession } from '../tiff-preview-worker-client'
-import { createManagedPreviewRequest } from '../preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import { TiffCanvas } from './TiffCanvas'
 
 type TiffThumbnailResult = { status: 'ready'; page: DecodedTiffPage } | { status: 'error' }

@@ -16,6 +16,7 @@ describe('SettingsPage loading boundaries', () => {
       'AppearancePanel',
       'NotificationsPanel',
       'NetworkPanel',
+      'BrowserPanel',
       'StoragePanel',
       'RuntimesPanel',
       'RemoteControlPanel',

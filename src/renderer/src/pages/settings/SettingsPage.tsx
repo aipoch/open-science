@@ -33,6 +33,7 @@ import {
   ChartNoAxesCombined,
   Cloud,
   Globe,
+  PanelsTopLeft,
   Handshake,
   KeyRound,
   LockKeyhole,
@@ -164,6 +165,7 @@ const RuntimesPanel = lazy(async () => {
   )
   return { default: panelModule.RuntimesPanel }
 })
+const BrowserPanel = lazy(() => import('./BrowserPanel'))
 const RemoteControlPanel = lazy(async () => {
   const panelModule = await import('./RemoteControlPanel')
   await panelModule.RemoteControlPanel.preload().catch(() => undefined)
@@ -365,7 +367,8 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     panels: [
       { id: 'general', labelKey: 'General', Icon: Settings2 },
       { id: 'appearance', labelKey: 'Appearance', Icon: Palette },
-      { id: 'notifications', labelKey: 'Notifications', Icon: Bell }
+      { id: 'notifications', labelKey: 'Notifications', Icon: Bell },
+      { id: 'browser', labelKey: 'Built-in browser', Icon: PanelsTopLeft }
     ]
   },
   {
@@ -1898,7 +1901,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                 data-slot="settings-content-scroll"
                 data-settings-active-panel={activePanel}
                 className={cn(
-                  'min-h-0 flex-1 overflow-y-auto',
+                  'min-h-0 flex-1',
+                  activePanel === 'browser' ? 'overflow-hidden' : 'overflow-y-auto',
                   activePanel === 'network' && networkView.kind === 'domains' && 'scroll-pb-32'
                 )}
               >
@@ -1912,6 +1916,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                         modelView.kind === 'speech-service-edit' ||
                         modelView.kind === 'image-service-create' ||
                         modelView.kind === 'image-service-edit')) ||
+                      activePanel === 'browser' ||
                       activePanel === 'memory' ||
                       activePanel === 'tags'
                       ? 'h-full'
@@ -2104,6 +2109,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <AppearancePanel />
                     ) : activePanel === 'notifications' ? (
                       <NotificationsPanel />
+                    ) : activePanel === 'browser' ? (
+                      <BrowserPanel key={currentRoute.target} target={currentRoute.target} />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
                     ) : activePanel === 'team' ? (

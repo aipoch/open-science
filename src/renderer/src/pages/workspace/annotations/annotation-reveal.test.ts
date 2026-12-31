@@ -22,7 +22,7 @@ import { createLiteratureAttachmentVersionReference } from '../../../../../share
 import type { Annotation } from '../../../../../shared/annotations'
 import { createUploadVersionReference } from '../../../../../shared/uploads'
 import { replayAnnotationId } from '../../../../../shared/replay-reference'
-import { createManagedPreviewRequest } from '../previews/preview-file-reader'
+import { createManagedPreviewRequest } from '@/lib/preview-file-reader'
 import type { Bookmark } from '../../../../../shared/bookmarks'
 import type { PdfAnnotation as SavedPdfAnnotation } from '../../../../../shared/pdf-annotations'
 
