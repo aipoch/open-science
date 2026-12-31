@@ -3333,7 +3333,7 @@ const PdfReaderContent = ({
     setSearchedDocument(searchDocument)
     setSearchResults([])
     setSearchResultCount(0)
-    setSearchScanning(false)
+    setSearchScanning(Boolean(searchQuery.trim()))
     setSearchIncomplete(false)
     setSelectedSearchIndex(0)
   }

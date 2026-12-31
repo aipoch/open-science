@@ -103,6 +103,8 @@ export function pdfFigureSearchAlternatives(reference: string): readonly string[
 }
 
 export function isPdfFigureSearchMatch(text: string, index: number, query: string): boolean {
+  if (/[\p{L}\p{N}]$/u.test(text.slice(0, index))) return false
+
   const end = index + query.length
   const next = text[end]
   return !/\d/u.test(next) && !(next === '.' && /\d/u.test(text[end + 1]))

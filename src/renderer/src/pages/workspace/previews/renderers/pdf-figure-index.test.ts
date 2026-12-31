@@ -79,9 +79,12 @@ describe('figure reference identity', () => {
     ['Fig. 30', 'Fig. 3', false],
     ['Figure 3a', 'Figure 3', true],
     ['Figure 3(b)', 'Figure 3', true],
-    ['Figure 3.2', 'Figure 3', false]
+    ['Figure 3.2', 'Figure 3', false],
+    ['Subfigure 3', 'figure 3', false],
+    ['config. 3', 'fig. 3', false],
+    ['2figure 3', 'figure 3', false]
   ])('applies figure-number boundaries to %s', (text, query, expected) => {
-    expect(isPdfFigureSearchMatch(text, 0, query)).toBe(expected)
+    expect(isPdfFigureSearchMatch(text, text.indexOf(query), query)).toBe(expected)
   })
 
   it.each([
