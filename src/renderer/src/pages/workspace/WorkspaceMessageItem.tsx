@@ -229,6 +229,9 @@ type WorkspaceMessageItemProps = {
   // A trailing buffered reply can reserve the loading-row geometry it replaces. When another
   // live row remains below it, the message keeps only its natural text-line height.
   reserveLoadingRowHeight?: boolean
+  // Keep the OCR guidance with the assistant response so it remains visible after a long prompt
+  // has scrolled away.
+  pdfOcrRequired?: boolean
   // Whole-window find owns scroll positioning while it is open.
   skipScrollAnchorOnMount?: boolean
   disableScrollAnchor?: boolean
@@ -1235,13 +1238,9 @@ const MessageUploadAttachmentList = ({
                 />
               ) : null}
             </button>
-            <PdfOcrRequiredIndicator required={attachment.pdfOcrRequired === true} />
           </div>
         )
       })}
-      {attachments.some((attachment) => attachment.pdfOcrRequired === true) ? (
-        <PdfOcrRequiredIndicator required display="notice" className="basis-full" />
-      ) : null}
     </div>
   )
 }
@@ -1541,6 +1540,7 @@ const WorkspaceMessageItemImpl = ({
   reserveLoadingRowHeight = true,
   skipScrollAnchorOnMount = false,
   disableScrollAnchor: suppressScrollAnchor = false,
+  pdfOcrRequired = false,
   reviewerCorrectionState = 'failed'
 }: WorkspaceMessageItemProps): React.JSX.Element => {
   const { t } = useTranslation()
@@ -2182,6 +2182,11 @@ const WorkspaceMessageItemImpl = ({
                 isAssistantPresenting && (reserveLoadingRowHeight ? 'min-h-14' : 'min-h-5')
               )}
             >
+              <PdfOcrRequiredIndicator
+                required={pdfOcrRequired}
+                display="notice"
+                className="mb-3 max-w-[56rem]"
+              />
               {liveMessageContent ? (
                 annotationPort || bookmarks.scoped ? (
                   <TextAnnotationSurface

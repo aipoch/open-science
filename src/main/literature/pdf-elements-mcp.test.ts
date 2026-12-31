@@ -111,6 +111,22 @@ it('returns actionable reference errors without leaking image bytes or duplicate
   })
 })
 
+it('settles unexpected structure failures as MCP errors instead of leaving an unknown outcome', async () => {
+  const { client, elements } = await setup()
+  vi.mocked(elements.list).mockRejectedValueOnce(new Error('Structure parser crashed'))
+  await expect(
+    client.callTool({ name: 'list_pdf_elements', arguments: {} })
+  ).resolves.toMatchObject({
+    isError: true,
+    content: [
+      {
+        type: 'text',
+        text: expect.stringContaining('LITERATURE_TOOL_FAILED')
+      }
+    ]
+  })
+})
+
 it('propagates MCP cancellation to the pending read', async () => {
   const { client, elements } = await setup()
   let started!: () => void

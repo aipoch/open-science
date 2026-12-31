@@ -41,6 +41,14 @@ const literatureError = (code: string, message: string): { code: string; message
   return { code, message: next && !message.includes(next) ? `${message} ${next}` : message }
 }
 
+// A tool handler must settle with an MCP error result even when an unexpected application error
+// escapes. Throwing here leaves the Agent journal with a started invocation and surfaces the
+// internal "outcome is unknown" recovery message instead of a useful tool failure.
+const unexpectedLiteratureError = (operation: string): { code: string; message: string } => ({
+  code: 'LITERATURE_TOOL_FAILED',
+  message: `The ${operation} operation failed before it produced a result. Do not retry this call automatically; tell the user that the linked PDF could not be processed.`
+})
+
 const createPresentationBlock = (result: unknown): Record<string, unknown> | undefined => {
   const presentation = literatureReadPresentation(result)
   return presentation ? { openScienceLiteraturePresentation: presentation } : undefined
@@ -123,8 +131,11 @@ const createLiteratureMcpServer = (handler: LiteratureMcpHandler): ModelContextP
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const known = /^([A-Z][A-Z_]+):\s*(.+)$/.exec(message)
-          if (!known) throw error
-          const result = { error: literatureError(known[1], known[2]) }
+          const result = {
+            error: known
+              ? literatureError(known[1], known[2])
+              : unexpectedLiteratureError('PDF reading')
+          }
           return {
             isError: true,
             structuredContent: result,
@@ -157,15 +168,14 @@ const createLiteratureMcpServer = (handler: LiteratureMcpHandler): ModelContextP
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const known = /^([A-Z][A-Z_]+):\s*(.+)$/.exec(message)
-          if (!known) throw error
+          const result = {
+            error: known
+              ? literatureError(known[1], known[2])
+              : unexpectedLiteratureError('PDF element discovery')
+          }
           return {
             isError: true,
-            content: [
-              {
-                type: 'text' as const,
-                text: JSON.stringify({ error: literatureError(known[1], known[2]) })
-              }
-            ]
+            content: [{ type: 'text' as const, text: JSON.stringify(result) }]
           }
         }
       })

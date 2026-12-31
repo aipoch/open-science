@@ -275,4 +275,32 @@ describe('Literature MCP server', () => {
       await server.close()
     }
   })
+
+  it('settles unexpected PDF reader failures as MCP errors instead of leaving an unknown outcome', async () => {
+    const server = createLiteratureMcpServer({
+      readDocument: vi.fn(async () => {
+        throw new Error('PDF parser crashed')
+      })
+    })
+    const client = new Client({ name: 'literature-unexpected-error-test', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
+
+    try {
+      await expect(
+        client.callTool({ name: LITERATURE_READ_DOCUMENT_TOOL_NAME, arguments: {} })
+      ).resolves.toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            code: 'LITERATURE_TOOL_FAILED',
+            message: expect.stringContaining('linked PDF could not be processed')
+          }
+        }
+      })
+    } finally {
+      await client.close()
+      await server.close()
+    }
+  })
 })

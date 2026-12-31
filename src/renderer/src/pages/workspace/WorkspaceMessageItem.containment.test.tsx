@@ -100,6 +100,36 @@ afterEach(() => {
 })
 
 describe('WorkspaceMessageItem content-visibility containment', () => {
+  it('keeps OCR guidance in the assistant response surface', async () => {
+    window.api = {
+      localModels: {
+        getSnapshot: vi.fn().mockResolvedValue({ availability: 'notInstalled' })
+      }
+    } as never
+
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageItem
+          message={createMessage()}
+          pdfOcrRequired
+          projectId="project-1"
+          onPreviewArtifact={noop}
+          onPreviewUploadAttachment={noop}
+          onOpenSkillMention={noop}
+          onPreviewMentionArtifact={noop}
+        />
+      )
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain('OCR required')
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (button) => button.textContent === 'Install now'
+      )
+    ).toBe(true)
+  })
+
   it('keeps containment disabled after a streamed one-line Agent reply completes', async () => {
     await renderItem(createMessage({ status: 'streaming' }))
     expect(containmentDisabled()).toBe(true)

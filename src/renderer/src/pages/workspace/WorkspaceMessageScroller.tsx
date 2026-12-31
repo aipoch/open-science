@@ -2756,6 +2756,9 @@ const WorkspaceMessageScrollerImpl = ({
                     const revisionIndex = revisions.findIndex(
                       (message) => message.id === item.message.id
                     )
+                    const linkedPromptMessage = item.message.responseToMessageId
+                      ? transcriptMessageById.get(item.message.responseToMessageId)
+                      : undefined
                     const activateRevision = (index: number): (() => void) | undefined => {
                       if (packageLocked) return undefined
                       const revision = revisions[index]
@@ -2825,6 +2828,11 @@ const WorkspaceMessageScrollerImpl = ({
                       artifacts,
                       fileReferences:
                         fileReferencesByMessage.get(item.message.id) ?? EMPTY_FILE_REFERENCES,
+                      pdfOcrRequired:
+                        item.message.role === 'agent' &&
+                        linkedPromptMessage?.uploads?.some(
+                          (upload) => upload.pdfOcrRequired === true
+                        ) === true,
                       reviewerCorrectionState: (() => {
                         const response = responseByPromptMessageId.get(item.message.id)
                         if (response?.status === 'complete') return 'completed'

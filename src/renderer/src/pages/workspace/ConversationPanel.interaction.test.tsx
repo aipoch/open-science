@@ -10677,6 +10677,28 @@ describe('ConversationPanel unified failure notices', () => {
     }
   )
 
+  it('keeps the raw unknown tool outcome in details instead of the session status line', () => {
+    const raw =
+      'Built-in Agent tool outcome is unknown: mcp__open_science_literature__read_document (call-1)'
+    renderPanel({
+      view: {
+        activeSession: {
+          ...errorSession,
+          error: raw,
+          failure: {
+            category: 'session',
+            reason: 'session/tool-outcome-unknown',
+            diagnostics: { raw }
+          }
+        }
+      }
+    })
+    expect(slot()?.querySelector('[role="status"]')?.textContent).not.toContain(raw)
+    expect(slot()?.querySelector('[role="status"]')?.textContent).toContain(
+      'Check the interrupted tool result'
+    )
+  })
+
   it('dismisses only the current failure and retains that choice through unrelated updates', () => {
     renderPanel({
       view: { activeSession: errorSession, actionError: 'An independent operation failed' }
