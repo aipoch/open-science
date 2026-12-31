@@ -738,6 +738,12 @@ export const agentErrorDetails = (
                 ? 'invalid_request'
                 : 'request_failed'
   const details = new AgentError(code).details
+  // Preserve recovery facts supplied by a real service error. These fields are the
+  // existing error owner contract and let the caller query the original operation
+  // without inventing a new request after an uncertain write.
+  for (const key of ['completionStatus', 'retryable', 'requiresUser', 'next']) {
+    if (error?.[key] !== undefined) details[key] = error[key]
+  }
   if (
     [
       'daemon_unavailable',

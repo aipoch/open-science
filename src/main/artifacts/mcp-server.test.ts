@@ -108,6 +108,14 @@ afterEach(async () => {
 })
 
 describe('artifact MCP server', () => {
+  it('describes producer identity and safe republishing', () => {
+    expect(writeArtifactFileToolDefinition.description).toContain('active Artifact run context')
+    expect(writeArtifactFileToolDefinition.description).toContain('same producerRunId')
+    expect(writeArtifactFileToolDefinition.inputSchema.producerRunId.description).toContain(
+      'not the Artifact run'
+    )
+  })
+
   it('explains how to republish existing files after authorization expiry and subsequent retries', async () => {
     let now = Date.now()
     vi.spyOn(Date, 'now').mockImplementation(() => now)

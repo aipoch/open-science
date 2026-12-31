@@ -4,7 +4,13 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { agentInputSchema, listMcpCapabilities, saveProviderInTerminal } from './agent-adapter.mjs'
+import {
+  agentErrorDetails,
+  agentInputSchema,
+  listMcpCapabilities,
+  saveProviderInTerminal
+} from './agent-adapter.mjs'
+import { existingMcpCapabilities } from './agent-capabilities.mjs'
 import { openBrowser } from './agent-setup-action.mjs'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
 import { createResearchMcpServer } from './mcp.mjs'
@@ -56,6 +62,18 @@ it('uses the five-minute Artifact listing deadline for MCP callers by default', 
 
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((close) => close()))
+})
+
+it('keeps file identity and recovery guidance aligned across research capabilities', () => {
+  const description = (name: string): string =>
+    existingMcpCapabilities.find((capability) => capability.name === name)?.description ?? ''
+
+  expect(description('upload_project_file')).toContain('sourceVersionId')
+  expect(description('get_project_file_upload')).toContain('original requestId')
+  expect(description('read_project_file')).toContain('exact Project file Version')
+  expect(description('start_run')).toContain('does not accept a local path here')
+  expect(description('execute_notebook')).toContain('workingFiles.relativePath')
+  expect(description('get_notebook_run')).toContain('producerRunId')
 })
 
 async function harness(
@@ -315,6 +333,28 @@ it('recovers an uncertain upload through its upload receipt rather than a resear
       retryable: false,
       next: [{ action: 'get_project_file_upload', arguments: { requestId: 'original-upload' } }]
     }
+  })
+})
+
+it('preserves a service-provided uncertain-write recovery envelope', () => {
+  const error = Object.assign(new OpenScienceApiError('Upload admission lost.', { code: 'timeout' }), {
+    completionStatus: 'unconfirmed',
+    retryable: false,
+    next: [{ action: 'get_project_file_upload', arguments: { requestId: 'upload-2' } }]
+  })
+
+  expect(
+    agentErrorDetails(error, {
+      capability: 'upload_project_file',
+      connected: true,
+      args: { requestId: 'upload-2' }
+    })
+  ).toMatchObject({
+    code: 'timeout',
+    completionStatus: 'unconfirmed',
+    retryable: false,
+    requestId: 'upload-2',
+    next: [{ action: 'get_project_file_upload', arguments: { requestId: 'upload-2' } }]
   })
 })
 
