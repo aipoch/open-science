@@ -3689,7 +3689,6 @@ const PdfReaderContent = ({
   )
   useEffect(() => {
     if (!searchDocument || !searchQuery.trim()) {
-      setSearchScanning(false)
       updatePdfSearchHighlights(scrollRef.current, '', [], undefined)
       return
     }
