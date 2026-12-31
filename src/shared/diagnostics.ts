@@ -13,6 +13,8 @@ export const RENDERER_FAILURE_CONTEXTS = [
   'settings-load',
   'settings-capability',
   'network-check',
+  'speech-pull',
+  'speech-playback',
   'session-load',
   'session-serialize',
   'session-serialize-create',

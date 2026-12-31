@@ -1017,9 +1017,15 @@ const isManagePackagesActivity = (activity: ToolActivity): boolean => {
 
 const isManagePackagesResult = (value: unknown): value is Record<string, unknown> =>
   isRecord(value) &&
-  ['ok', 'needsRestart', 'method', 'environmentName', 'packageChanges', 'error'].some(
-    (key) => key in value
-  )
+  [
+    'ok',
+    'installerStarted',
+    'needsRestart',
+    'method',
+    'environmentName',
+    'packageChanges',
+    'error'
+  ].some((key) => key in value)
 
 // ACP providers retain MCP results in different envelopes. Unwrap only the known result/content
 // fields so the renderer can use the compact verified package versions without reading installer logs.
@@ -1037,6 +1043,8 @@ const parseManagePackagesResultValue = (
     }
   }
 
+  // CodeBuddy returns the MCP content array directly, sometimes JSON encoded.
+  if (Array.isArray(value)) value = { content: value }
   if (!isRecord(value)) return undefined
   for (const key of ['structuredContent', 'result'] as const) {
     const nested = parseManagePackagesResultValue(value[key], depth + 1)

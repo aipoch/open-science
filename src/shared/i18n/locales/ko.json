@@ -261,6 +261,23 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "Installer failed": "설치 프로그램 실패",
+    "Removal unconfirmed": "제거 여부를 확인할 수 없습니다",
+    "Installation has not started": "설치가 시작되지 않았습니다",
+    "Removal has not started": "제거가 시작되지 않았습니다",
+    "Installation unconfirmed": "설치 여부를 확인할 수 없습니다",
+    "Installation failed": "설치 실패",
+    "Removal failed": "제거 실패",
+    "The kernel record could not be read.": "커널 기록을 읽을 수 없습니다.",
+    "A task is using this environment. Check again when it finishes.": "작업에서 이 환경을 사용 중입니다. 작업이 끝나면 다시 확인하세요.",
+    "Could not verify whether the kernel released this environment.": "커널이 이 환경을 해제했는지 확인할 수 없습니다.",
+    "Choose a runtime to draft a request for review.": "런타임을 선택해 검토할 요청 초안을 작성하세요.",
+    "Switching may restart the kernel and clear in-memory variables.": "전환하면 커널이 다시 시작되고 메모리의 변수가 삭제될 수 있습니다.",
+    "Please retry installing {{specs}} in {{runtime}} once and verify the result.": "{{runtime}}에서 {{specs}} 설치를 한 번 더 시도하고 결과를 확인해 주세요.",
+    "Please retry removing {{specs}} from {{runtime}} once and verify the result.": "{{runtime}}에서 {{specs}} 제거를 한 번 더 시도하고 결과를 확인해 주세요.",
+    "Switch to {{runtime}}.": "{{runtime}}(으)로 전환해 주세요.",
+    "Only if this session still uses {{runtime}}, recheck with {{manager}} once and verify the result. Request: {{request}}": "이 세션에서 여전히 {{runtime}} 사용하는 경우에만 {{manager}}로 한 번 다시 확인하고 결과를 검증하세요. 요청: {{request}}",
+    "Only if this session still uses {{current}}, use {{tool}} for {{language}} with runtimeId {{runtime}}. After confirming the new binding, run {{manager}} once and verify the result. Request: {{request}}": "이 세션에서 여전히 {{current}} 사용하는 경우에만 {{language}}에 runtimeId {{runtime}}으로 {{tool}} 사용하세요. 새 바인딩을 확인한 후 {{manager}} 한 번 실행하고 결과를 검증하세요. 요청: {{request}}",
     "Fetching models…": "모델 가져오는 중…",
     "Could not fetch the model list.": "모델 목록을 가져올 수 없습니다.",
     "You can still add models manually.": "모델을 직접 추가할 수 있습니다.",
@@ -299,6 +316,11 @@
     "Upload local file": "로컬 파일 업로드",
     "Some folders were skipped. Check their names and the category limit.": "일부 폴더를 건너뛰었습니다. 폴더 이름과 카테고리 개수 제한을 확인하세요.",
     "Add up to {{limit}} files to the package, including the introduction.": "패키지에 소개 파일을 포함하여 최대 {{limit}}개의 파일을 추가할 수 있습니다.",
+    "The name “introduction” is reserved. Rename the file and try again.": "“introduction”은 예약된 이름입니다. 파일 이름을 변경하고 다시 시도하세요.",
+    "Check the path, type and size of “{{path}}”. Keep assets in subfolders.": "“{{path}}”의 경로, 유형 및 크기를 확인하세요. 자료는 하위 폴더에 넣으세요.",
+    "Choose a folder with exactly one nonempty introduction.md or introduction.html at its root.": "최상위에 비어 있지 않은 introduction.md 또는 introduction.html 중 하나만 있는 폴더를 선택하세요.",
+    "Introduction options": "소개 파일 옵션",
+    "Upload introduction folder": "소개 폴더 업로드",
     "Choose an HTML file encoded in UTF-8.": "UTF-8로 인코딩된 HTML 파일을 선택하세요.",
     "The HTML introduction exceeds the {{limit}} MiB limit. Shorten it before exporting.": "HTML 소개가 {{limit}} MiB 한도를 초과했습니다. 내보내기 전에 내용을 줄이세요.",
     "This saved HTML introduction exceeds the {{limit}} MiB editing limit. Download a copy to edit it externally.": "저장된 HTML 소개가 편집 한도인 {{limit}} MiB를 초과했습니다. 사본을 다운로드하여 외부 편집기에서 편집하세요.",
@@ -9824,6 +9846,8 @@
     "Capture work experience as a reusable capability": "업무 경험을 재사용 가능한 역량으로 기록",
     "Weekly paper color palette": "주간 논문 색상 팔레트",
     "Find recurring, stable, effective work in this week’s project conversations and tasks. Reuse an existing capability when possible, otherwise create and save a new personal capability, then report its name, use cases, and a reusable command.": "이번 주 프로젝트 대화와 작업에서 반복적이고 안정적이며 효과적인 업무를 찾으세요. 가능하면 기존 기능을 재사용하고, 그렇지 않으면 새로운 개인 기능을 만들어 저장한 뒤 이름, 사용 사례와 재사용 가능한 명령을 보고하세요.",
-    "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}"
+    "Every {{weekday}} at {{time}}": "매주 {{weekday}} {{time}}",
+    "Some files won't be included in this session package.": "이 세션 패키지에 포함되지 않는 파일이 있습니다.",
+    "To access this file’s contents, export a new session package with the file included.": "이 파일의 내용에 액세스하려면 이 파일을 포함한 새 세션 패키지를 내보내세요."
   }
 }

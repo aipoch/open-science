@@ -1,7 +1,21 @@
-import type { SpeechSegmentRequest, SpeechSegmentResult } from '../speech-answer'
+import type {
+  SpeechPcmChunkRequest,
+  SpeechPcmChunkResult,
+  SpeechSegmentRequest,
+  SpeechSegmentResult
+} from '../speech-answer'
 import { callable, LOCAL_METHOD, RUNTIME_VALIDATED } from './definition'
 
 export const contracts = {
+  'speech.readAnswerPcmChunk': callable<
+    (request: SpeechPcmChunkRequest) => Promise<SpeechPcmChunkResult>
+  >()('speech', [
+    'speech:read-answer-pcm-chunk',
+    LOCAL_METHOD,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
   'speech.readAnswerSegment': callable<
     (request: SpeechSegmentRequest) => Promise<SpeechSegmentResult>
   >()('speech', [

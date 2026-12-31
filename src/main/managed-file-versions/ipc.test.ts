@@ -224,6 +224,7 @@ describe('managed file version IPC', () => {
   it('registers the exact typed channels and forwards requests', async () => {
     const handlers = {
       inspect: vi.fn(async () => ({ ok: true as const, value: inspectResult })),
+      resolveMetadata: vi.fn(async () => ({ ok: true as const, value: inspectResult.versions[0] })),
       diffText: vi.fn(async () => ({ ok: true as const, value: diffResult })),
       cancelDiff: vi.fn(() => ({ ok: true as const, value: { cancelled: true } })),
       saveTextEdit: vi.fn(async () => ({ ok: true as const, value: saveResult })),
@@ -235,10 +236,12 @@ describe('managed file version IPC', () => {
       'managed-file-versions:cancel-diff',
       'managed-file-versions:diff-text',
       'managed-file-versions:inspect',
+      'managed-file-versions:resolve-metadata',
       'managed-file-versions:save-binary-edit',
       'managed-file-versions:save-text-edit'
     ])
     await registered.get('managed-file-versions:inspect')?.({}, inspectRequest as never)
+    await registered.get('managed-file-versions:resolve-metadata')?.({}, inspectRequest as never)
     const sender = { id: 1, once: vi.fn() }
     await registered.get('managed-file-versions:diff-text')?.({ sender }, diffRequest as never)
     await registered.get('managed-file-versions:cancel-diff')?.(
@@ -247,6 +250,7 @@ describe('managed file version IPC', () => {
     )
     await registered.get('managed-file-versions:save-text-edit')?.({}, saveRequest as never)
     expect(handlers.inspect).toHaveBeenCalledWith(inspectRequest)
+    expect(handlers.resolveMetadata).toHaveBeenCalledWith(inspectRequest)
     expect(handlers.diffText).toHaveBeenCalledWith(diffRequest)
     expect(handlers.cancelDiff).not.toHaveBeenCalled()
     expect(handlers.saveTextEdit).toHaveBeenCalledWith(saveRequest)

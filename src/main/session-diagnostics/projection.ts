@@ -482,6 +482,18 @@ export function projectDiagnosticLog(
     return result
   }
   const diagnostic = fields(data, options)
+  if (source.scope === 'codex' && source.msg === 'MCP proxy environment') {
+    if (data.proxyEnvironmentMode === 'inherit' || data.proxyEnvironmentMode === 'replace')
+      diagnostic.proxyEnvironmentMode = data.proxyEnvironmentMode
+    for (const key of ['hasProxyEnvironment', 'loopbackBypassEnabled'])
+      if (typeof data[key] === 'boolean') diagnostic[key] = data[key]
+  }
+  if (
+    source.scope === 'mcp-http-host' &&
+    source.msg === 'MCP HTTP initialize' &&
+    data.initializeReceived === true
+  )
+    diagnostic.initializeReceived = true
   if (source.scope === 'session-persistence' && source.msg === 'projection transaction failed') {
     const { prismaCode, transactionStarted, admissionMs } = data
     if (typeof prismaCode === 'string' && /^P[0-9]{4}$/.test(prismaCode))

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { useSessionStore } from '@/stores/session-store'
 import type { ChatSession } from '@/stores/session-store-contract'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
@@ -25,8 +26,7 @@ import {
 import {
   openPackageGuide,
   openPackageAttachment,
-  packageGuideId,
-  packagePreviewId
+  packageGuideId
 } from '@/lib/package-attachments/package-attachment-actions'
 import { PackageAttachmentContents } from '../PackageAttachmentBanner'
 import { ImportedSessionControls } from '../ImportedSessionActions'

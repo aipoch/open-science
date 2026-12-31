@@ -528,8 +528,15 @@ describe('Project Compute inbox', () => {
     expect(jobDetails.open).toBe(false)
     act(() => jobDetails.querySelector('summary')!.click())
     expect(jobDetails.open).toBe(true)
-    act(() => within(kernels).getByRole('button', { name: 'Go to Session' }).click())
-    act(() => within(jobs).getByRole('button', { name: 'Go to Session' }).click())
+    const kernelButton = within(kernels).getByRole('button', { name: 'Go to Session' })
+    const jobButton = within(jobs).getByRole('button', { name: 'Go to Session' })
+    for (const button of [kernelButton, jobButton]) {
+      expect(button.className).toContain('@3xl/compute:inset-y-0')
+      expect(button.className).toContain('@3xl/compute:my-auto')
+      expect(button.className).not.toContain('@3xl/compute:-translate-y-1/2')
+    }
+    act(() => kernelButton.click())
+    act(() => jobButton.click())
     expect(openSession).toHaveBeenNthCalledWith(1, 'project-1', 'session-current', 'user')
     expect(openSession).toHaveBeenNthCalledWith(2, 'project-1', 'session-attention', 'user')
     expect(jobsList).toHaveBeenCalledWith({

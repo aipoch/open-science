@@ -232,8 +232,16 @@ describe('Auto operation completeness against real tool registrations', () => {
         // The Auto operation classifier, input schemas and RPC dispatch remain unchanged.
         // Reviewed: MCP and OpenCode share the input definitions below. Background query/cancel
         // and environment listing retain their existing RPC methods and Auto classifications.
+        // Reviewed: the managed route forwards a per-call proof through internal metadata.
+        // RPC checks approved input before dispatch. State exposes the public execution ID for recovery.
+        // Reviewed: missing or incomplete receipts and ambiguous 5xx responses require lookup.
+        // Auto classifications, accepted inputs and execution permissions are unchanged.
+        // Reviewed: package guidance and refusal receipts use the existing legacy package tools.
+        // Only the compact result exposes installer state, reason and verification failure stage.
+        // Reviewed: foreground Shell exit receipts are classified after dispatch. bash_execute
+        // still requires the legacy permission decision before the RPC can run.
         'notebook/mcp-server.ts':
-          'e6980b51a833b2306494ebf4fc8a85f4b955aee8f0f5d969a53a6389d1152c36',
+          '6be6c1ff9acb569315c7b4099ee816fc71d15a5c8bde565b0e84c0e313b9f491',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

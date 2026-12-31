@@ -2522,7 +2522,8 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 {candidateUpdateUncertain || candidateCountsFailed ? (
                   <div className="mt-2">
                     <LiteratureAlert
-                      className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
+                      density="compact"
+                      className="w-fit max-w-full"
                       description={
                         candidateUpdateUncertain
                           ? t(
@@ -2595,7 +2596,8 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 ) ? (
                   <div className="mt-2">
                     <LiteratureAlert
-                      className="w-fit max-w-full rounded-md px-3 py-1.5 [&>div]:items-center"
+                      density="compact"
+                      className="w-fit max-w-full"
                       description={linkedItemError || error || undefined}
                       actions={{
                         primary:
@@ -2683,6 +2685,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       <LiteratureInboxList
                         selectionStore={selectionStore}
                         candidates={candidates}
+                        query={query}
                         isBatching={isBatching}
                         pendingCandidateId={pendingCandidateId}
                         clearSelection={clearSelection}
@@ -2742,6 +2745,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       selectedCollection={selectedCollection}
                       smartTableBlocked={selectionBlocked}
                       items={items}
+                      query={query}
                       selectionStore={selectionStore}
                       visibleOrderedTableColumns={visibleOrderedTableColumns}
                       tableColumnLabels={tableColumnLabels}

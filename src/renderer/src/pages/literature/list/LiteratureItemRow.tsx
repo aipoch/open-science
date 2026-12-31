@@ -58,6 +58,7 @@ import {
   LiteratureRatingControl,
   LiteratureTypeControl
 } from './LiteratureInlineEditors'
+import { LiteratureSearchHighlight } from './LiteratureSearchHighlight'
 
 import {
   creatorLabel,
@@ -259,6 +260,7 @@ function LiteratureRowNumber({ itemId }: { itemId: string }): React.JSX.Element 
 // Render inputs are explicit; event handlers read the latest owner guards at interaction time.
 export const LiteratureItemRow = memo(function LiteratureItemRow({
   entry,
+  query,
   trash,
   smart,
   smartTableBlocked,
@@ -276,6 +278,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   actions
 }: {
   entry: LiteratureItemView
+  query?: string
   trash: boolean
   smart: boolean
   smartTableBlocked: boolean
@@ -293,6 +296,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   actions: React.RefObject<LiteratureRowActions>
 }): React.JSX.Element {
   const host = useLiteratureHost()
+  const searchQuery = query ?? ''
 
   const { t } = useTranslation()
   const { pdfs, tables, images, others } = rowAttachments(entry.attachments, (file) =>
@@ -338,7 +342,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
   const title = (
     <>
       <span className="min-w-0 line-clamp-2 break-words font-medium text-foreground">
-        {entry.item.title}
+        <LiteratureSearchHighlight text={entry.item.title} query={searchQuery} />
       </span>
       {entry.mergedIntoItemId ? (
         <span className="shrink-0 text-xs text-muted-foreground">{t('Merged duplicate')}</span>
@@ -441,7 +445,13 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                   tabIndex={entry.item.abstract ? 0 : undefined}
                   className="px-3 py-2 align-middle text-muted-foreground"
                 >
-                  <span className="line-clamp-2 leading-5">{entry.item.abstract || '—'}</span>
+                  <span className="line-clamp-2 leading-5">
+                    {entry.item.abstract ? (
+                      <LiteratureSearchHighlight text={entry.item.abstract} query={searchQuery} />
+                    ) : (
+                      '—'
+                    )}
+                  </span>
                 </td>
               </LiteratureTextTooltip>
             )
@@ -542,6 +552,7 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
                   disabled={trash || smartTableBlocked}
                   key={entry.id}
                   entry={entry}
+                  query={searchQuery}
                   onCommit={(base, personalNote, onPersisted) =>
                     actions.current.persistInlineItem(base, { personalNote }, onPersisted)
                   }

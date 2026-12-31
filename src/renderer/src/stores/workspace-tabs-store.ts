@@ -162,12 +162,30 @@ function readLayout(project: string): WorkspaceTabs {
     return emptyWorkspaceTabs
   }
 }
+// Transient panel commands are consumed after React commits the target tab.
+export type PanelRequest = {
+  projectId: string
+  tab: WorkspaceTab
+  revision: number
+  action: 'collapse-sidebar' | 'narrow-preview'
+}
 type Store = {
+  panelRequest?: PanelRequest
+  requestPanelAction: (request: PanelRequest) => void
+  clearPanelRequest: (request: PanelRequest) => void
+  previewResizeRevision: number
+  recordPreviewResize: () => void
   projects: Record<string, WorkspaceTabs>
   update: (project: string, edit: (layout: WorkspaceTabs) => WorkspaceTabs) => void
 }
 export const useWorkspaceTabs = create<Store>((set) => ({
   projects: {},
+  requestPanelAction: (panelRequest) => set({ panelRequest }),
+  clearPanelRequest: (request) =>
+    set((state) => (state.panelRequest === request ? { panelRequest: undefined } : state)),
+  previewResizeRevision: 0,
+  recordPreviewResize: () =>
+    set((state) => ({ previewResizeRevision: state.previewResizeRevision + 1 })),
   update: (project, edit) =>
     set((state) => {
       const current = state.projects[project] ?? readLayout(project),

@@ -343,6 +343,7 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       webToolOperationFor: (sessionId, identity) =>
         base.sessionCapabilities.webToolOperationFor(sessionId, identity),
       piPermissionContextFor,
+      blocksPackageRecovery: options.notebook?.blocksPackageRecovery,
       authorizeRuntimeBindingAdmission: options.notebook?.authorizeRuntimeBindingAdmission,
       canOwnRuntimeBindingDecision: options.notebook?.canOwnRuntimeBindingDecision,
       shellRuntimeBindingFor: (sessionId) =>
@@ -418,15 +419,19 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
       })
     },
     onNotebookExecutionAuthorized: (authorization) => {
-      const executionInvocationId = options.notebook?.authorizeExecution?.({
-        sessionId: authorization.sessionId,
-        toolCallId: authorization.toolCallId,
-        promptMessageId: authorization.promptMessageId,
-        method: authorization.method,
-        rawInput: authorization.executionInput
-      })
+      const managed = options.mcpHttpHost?.openCodeNotebookRoute?.authorizeManaged(authorization)
+      if (managed?.status === 'rejected') return
+      const executionInvocationId =
+        managed?.status === 'authorized'
+          ? managed.executionInvocationId
+          : options.notebook?.authorizeExecution?.({
+              sessionId: authorization.sessionId,
+              toolCallId: authorization.toolCallId,
+              promptMessageId: authorization.promptMessageId,
+              method: authorization.method,
+              rawInput: authorization.executionInput
+            })
       if (!executionInvocationId) return
-      options.mcpHttpHost?.openCodeNotebookRoute?.authorize(authorization, executionInvocationId)
       publication.pushEvent({
         kind: 'tool',
         level: 'info',
@@ -521,7 +526,9 @@ const composeAcpRuntimeSessionOwners = (options: AcpRuntimeOptions, base: AcpRun
         tool: effect.tool,
         toolCallId: effect.toolCallId,
         sessionId: effect.sessionId,
-        reason: effect.reason
+        reason: effect.reason,
+        httpStatus: effect.httpStatus,
+        errorCode: effect.errorCode
       })
       toolFailureObserver?.(effect)
     }

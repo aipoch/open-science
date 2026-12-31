@@ -348,14 +348,14 @@ test('independent schedules start new conversations in an empty project and reco
       host.page.getByRole('heading', { name: 'Create your first scheduled task' })
     ).toBeVisible()
     await host.page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
-    await expect(host.page.getByRole('button', { name: /回顾本周文献/ })).toBeVisible()
+    await expect(host.page.getByRole('button', { name: /整理本周文献/ })).toBeVisible()
     await host.page.screenshot({ path: testInfo.outputPath('schedule-examples.png') })
     expect(
       await host.page.evaluate((projectId) => window.api.schedules.list({ projectId }), projectId)
     ).toEqual([])
-    await host.page.getByRole('button', { name: /回顾本周文献/ }).click()
+    await host.page.getByRole('button', { name: /整理本周文献/ }).click()
     await expect(editor.getByRole('textbox', { name: '名称', exact: true })).toHaveValue(
-      '回顾本周文献'
+      '整理本周文献'
     )
     await expect(editor.getByRole('textbox', { name: '说明' })).toHaveValue(/PubMed/)
     await expect(editor.getByRole('combobox', { name: '重复' })).toHaveText('每周')

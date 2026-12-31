@@ -155,6 +155,9 @@ export type OpenArtifactInBrowserRequest = {
   versionNumber?: number
 }
 
+// Maximum bytes for one managed preview read or an asset buffered in full by the renderer.
+export const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
+
 // Renderer request for a bounded text preview of one managed artifact.
 export type ReadArtifactPreviewRequest = {
   path: string

@@ -734,6 +734,10 @@ const definitions: readonly OfficialVendor[] = [
         contextWindow: 1_000_000,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
       },
+      // MiniMax lists DeepSeek-Flash as a third-party model with the same 1M-token context.
+      // Keep the lowercase API id returned by existing MiniMax account catalogs.
+      // https://platform.minimax.io/docs/guides/text-generation
+      { id: 'deepseek-flash', contextWindow: 1_000_000 },
       { id: 'MiniMax-M2.7', contextWindow: 204_800 },
       { id: 'MiniMax-M2.5', contextWindow: 204_800 }
     ],

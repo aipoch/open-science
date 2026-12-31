@@ -1,6 +1,8 @@
+import { packagePreviewId } from '@/pages/workspace/preview-file-item'
 import { parseReferences } from './package-note-references'
 import { changeNote, noteText, noteView } from './source-editor/test-helpers'
 import { ImportedSessionControls } from '@/pages/workspace/ImportedSessionActions'
+import { previewLeaveGuards } from '@/stores/preview-leave-guard'
 import { useSessionStore } from '@/stores/session-store'
 import {
   emptyWorkspaceTabs,
@@ -11,10 +13,7 @@ import {
   useWorkspaceTabs,
   type WorkspaceTabs
 } from '@/stores/workspace-tabs-store'
-import {
-  packageGuideId,
-  packagePreviewId
-} from '@/lib/package-attachments/package-attachment-actions'
+import { packageGuideId } from '@/lib/package-attachments/package-attachment-actions'
 import { PreviewToolContent } from '@/pages/workspace/previews/PreviewToolContent'
 import type { PackageAttachmentGroup } from '../../../shared/package-attachment'
 import { ApplicationStartup } from './ApplicationStartup'
@@ -310,10 +309,9 @@ it('offers full and compact export without exposing customization and preserves 
   await act(async () => preset('Essential export').click())
   expect(usePackageOperationStore.getState().excludedStorageKeys).toEqual(['artifacts/p/s/large'])
   await act(async () => button('Customize contents').click())
-  const required = document.querySelector<HTMLButtonElement>(
-    '[role="checkbox"][aria-label="plot.png"]'
-  )!
-  expect(required.disabled).toBe(true)
+  await act(async () => button('Required files').click())
+  expect(document.querySelector('[role="checkbox"][aria-label="plot.png"]')).toBeNull()
+  expect(document.body.textContent).toContain('plot.png')
   await act(async () => button('Choose save location…').click())
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'select',
@@ -1164,6 +1162,22 @@ it('does not relock the source Session while retrying temporary cleanup', () => 
   ).toBe(false)
 })
 
+it.each(['import', 'export', 'fork'] as const)(
+  'uses the Science package icon only for cancelled package transfers (%s)',
+  async (kind) => {
+    const operation: PackageOperationSnapshot = {
+      id: 'cancelled-operation',
+      kind,
+      state: 'cancelled',
+      progress: { phase: 'cleaning' }
+    }
+    usePackageOperationStore.setState({ operation, open: true })
+    await act(async () => root.render(<SessionPackageOperation />))
+    const dialog = getByRole(document.body, 'dialog')
+    expect(dialog.querySelector('.lucide-science-package') !== null).toBe(kind !== 'fork')
+  }
+)
+
 it.each(['succeeded', 'failed', 'cancelled'] as const)(
   'retries only cleanup for a %s import',
   async (state) => {
@@ -1548,8 +1562,14 @@ it('shows a matching renamed version beyond the initial version page without cha
       </>
     )
   )
+  expect(document.body.textContent).toContain(
+    "Some files won't be included in this session package."
+  )
   act(() => button('Customize contents').click())
   act(() => button('Select all').click())
+  expect(document.body.textContent).not.toContain(
+    "Some files won't be included in this session package."
+  )
   const search = document.querySelector('input:not([type])') as HTMLInputElement
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'final')
@@ -2791,27 +2811,24 @@ it('shows the Desktop handoff without an approval control in the local Web UI', 
 })
 
 const imported = { projectId: 'target', sessionId: 'imported' }
-const controls = (
-  <ImportedSessionControls
-    session={{
-      projectId: imported.projectId,
-      id: imported.sessionId,
-      title: 'Study',
-      cwd: '',
-      messages: [],
-      status: 'idle',
-      createdAt: 1,
-      updatedAt: 1,
-      packageOrigin: {
-        importId: 'operation',
-        sourceProjectId: 'src',
-        sourceSessionId: 's',
-        importedAt: 1,
-        manifestChecksum: 'a'.repeat(64)
-      }
-    }}
-  />
-)
+const importedSession = {
+  projectId: imported.projectId,
+  id: imported.sessionId,
+  title: 'Study',
+  cwd: '',
+  messages: [],
+  status: 'idle' as const,
+  createdAt: 1,
+  updatedAt: 1,
+  packageOrigin: {
+    importId: 'operation',
+    sourceProjectId: 'src',
+    sourceSessionId: 's',
+    importedAt: 1,
+    manifestChecksum: 'a'.repeat(64)
+  }
+}
+const controls = <ImportedSessionControls session={importedSession} />
 const guideKey = previewTab(packageGuideId(imported.projectId, imported.sessionId))
 const introduction = {
   id: 'att_note',
@@ -2839,14 +2856,14 @@ const receipt: PackageOperationSnapshot = {
 function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
   vi.clearAllMocks()
   useNavigationStore.setState({ view: 'workspace', activeProjectId: 'target' })
-  useSessionStore.setState({ selectedSessionId: 'imported' })
+  useSessionStore.setState({ selectedSessionId: 'imported', sessions: [importedSession] })
   usePreviewWorkbenchStore.setState({
     activeProjectId: 'target',
     items: [],
     panelState: 'collapsed',
     activeItemId: undefined
   })
-  useWorkspaceTabs.setState({ projects: { target: emptyWorkspaceTabs } })
+  useWorkspaceTabs.setState({ projects: { target: emptyWorkspaceTabs }, panelRequest: undefined })
   openWorkspaceTab('target', sessionTab('imported'), 'conversation')
   const list = vi.fn<() => Promise<PackageAttachmentGroup[]>>().mockResolvedValue([study])
   vi.stubGlobal('api', {
@@ -2861,6 +2878,73 @@ function prepareImport(): Mock<() => Promise<PackageAttachmentGroup[]>> {
   })
   return list
 }
+
+async function openImportReceipt(): Promise<void> {
+  const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
+  usePackageOperationStore.setState({ operation: receipt, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Open imported Session').click())
+  await act(async () => navigate.mock.calls[0][3]!())
+  await act(async () => root.render(<StrictMode>{controls}</StrictMode>))
+}
+
+it('opens the guide without resizing when session history contains a previous import', async () => {
+  prepareImport()
+  useSessionStore.setState({ sessions: [importedSession, { ...importedSession, id: 'previous' }] })
+  await openImportReceipt()
+  expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
+  expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+})
+
+it.each(['ready', 'resized', 'unmounted'])(
+  'keeps a loading guide through StrictMode replay until %s',
+  async (state) => {
+    const list = prepareImport()
+    const attachments = Promise.withResolvers<PackageAttachmentGroup[]>()
+    list.mockReturnValue(attachments.promise)
+    if (state === 'resized') usePreviewWorkbenchStore.setState({ panelState: 'open' })
+    await openImportReceipt()
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
+    expect(usePackageOperationStore.getState().pendingGuide).toBeDefined()
+    if (state === 'unmounted') await act(async () => root.render(null))
+    if (state === 'resized') {
+      const tabs = useWorkspaceTabs.getState()
+      tabs.clearPanelRequest(tabs.panelRequest!)
+      tabs.recordPreviewResize()
+    }
+    await act(async () => attachments.resolve([study]))
+    expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
+    if (state === 'unmounted') {
+      expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+      expect(usePreviewWorkbenchStore.getState().items).toEqual([])
+      return
+    }
+    expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
+      state === 'ready' ? 'narrow-preview' : undefined
+    )
+  }
+)
+
+it('does not resize on a manual open after cancelling a deferred guide', async () => {
+  prepareImport()
+  openWorkspaceTab('target', previewTab('notes'), 'preview')
+  usePreviewWorkbenchStore.setState({ panelState: 'open', activeItemId: 'notes' })
+  const cancel = vi.fn(() => false)
+  const unregister = previewLeaveGuards.register('workbench:target:notes', cancel)
+  try {
+    await openImportReceipt()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(previewTab('notes'))
+    expect(useWorkspaceTabs.getState().panelRequest?.action).toBe('collapse-sidebar')
+  } finally {
+    unregister()
+  }
+  useWorkspaceTabs.setState({ panelRequest: undefined })
+  await act(async () => button('Session package guide').click())
+  expect(useWorkspaceTabs.getState().projects.target.preview.active).toBe(guideKey)
+  expect(useWorkspaceTabs.getState().panelRequest).toBeUndefined()
+})
 
 it('opens a fork without scheduling an imported guide', async () => {
   prepareImport()
@@ -2974,6 +3058,10 @@ it.each([
         )
       )
     if (['empty', 'left', 'switched', 'preview', 'collapsed while loading'].includes(state)) {
+      expect(usePackageOperationStore.getState().pendingGuide).toBeUndefined()
+      expect(useWorkspaceTabs.getState().panelRequest?.action).toBe(
+        state === 'empty' ? 'collapse-sidebar' : undefined
+      )
       expect(usePreviewWorkbenchStore.getState().items).toEqual([])
       expect(tabs().conversation.active).toBe(
         state === 'switched' ? previewTab('another') : sessionTab('imported')
@@ -3010,6 +3098,7 @@ it.each([
 
 it.each([
   'inline',
+  'loading',
   'other selected',
   'visible',
   'collapsed',
@@ -3021,6 +3110,8 @@ it.each([
   async (state) => {
     const list = prepareImport()
     const inline = state === 'inline' || state === 'other selected'
+    const loading = Promise.withResolvers<PackageAttachmentGroup[]>()
+    if (state === 'loading') list.mockReturnValue(loading.promise)
     if (inline) list.mockResolvedValue([])
     const navigate = vi
       .spyOn(useNavigationStore.getState(), 'openSession')
@@ -3045,7 +3136,8 @@ it.each([
     const pane = state === 'moved' ? 'conversation' : 'preview'
     const tabs = (): WorkspaceTabs => useWorkspaceTabs.getState().projects.target
     const calls = list.mock.calls.length
-    if (!inline) expect(tabs().preview.active).toBe(guideKey)
+    if (state === 'loading') expect(tabs().preview.active).toBeUndefined()
+    else if (!inline) expect(tabs().preview.active).toBe(guideKey)
     else expect(button('View replay')).toBeDefined()
     if (state === 'other selected') {
       openWorkspaceTab('target', sessionTab('other'), 'preview')
@@ -3073,8 +3165,11 @@ it.each([
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(list).toHaveBeenCalledTimes(calls)
     if (state === 'inline') return
+    if (state === 'loading') await act(async () => loading.resolve([study]))
     expect(tabs()[pane].active).toBe(guideKey)
-    expect(tabs()[pane].tabs).toEqual(state === 'closed' ? [guideKey] : before[pane].tabs)
+    expect(tabs()[pane].tabs).toEqual(
+      state === 'closed' || state === 'loading' ? [guideKey] : before[pane].tabs
+    )
     if (pane === 'preview') expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
     if (state === 'visible') expect(tabs()).toBe(before)
   }

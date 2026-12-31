@@ -346,6 +346,13 @@ describe('NotebookInputRegistry', () => {
               expect((await call(previousNonce, legacyPath)).status).toBe(403)
             } else {
               expect((await call(undefined, legacyPath)).status).toBe(403)
+              const absolute = join(request.dataRoot, legacyPath)
+              if (process.platform !== 'win32') {
+                const literal = join(request.dataRoot, legacyPath.replace('/', '\\'))
+                await writeFile(literal, 'distinct native file')
+                const native = await call(request.controlInvocationNonce, literal)
+                expect((await native.json()).error).toMatch(/not registered/)
+              }
               const invalidPage = await call(
                 request.controlInvocationNonce,
                 restored[1].notebookPath,
@@ -355,8 +362,8 @@ describe('NotebookInputRegistry', () => {
               expect(await invalidPage.json()).toMatchObject({
                 error: 'Requested PDF page must be between 1 and 1.'
               })
-              for (let attempt = 0; attempt < 2; attempt += 1) {
-                const response = await call(request.controlInvocationNonce, legacyPath)
+              for (const path of [legacyPath, absolute]) {
+                const response = await call(request.controlInvocationNonce, path)
                 expect(response.status).toBe(200)
                 expect(await response.json()).toMatchObject({ result: { text: 'ORIGINAL' } })
               }
@@ -378,8 +385,8 @@ describe('NotebookInputRegistry', () => {
         transport: 'tcp',
         inputRegistry: registry
       })
-      service.setMcpRpcConnectionResolver(({ sessionId, projectId, agentFrameId }) =>
-        server.issueControlConnection(sessionId, projectId, agentFrameId)
+      service.setMcpRpcConnectionResolver(({ sessionId, projectId, agentFrameId, executionCwd }) =>
+        server.issueControlConnection(sessionId, projectId, agentFrameId, undefined, executionCwd)
       )
       try {
         const runs: string[] = []

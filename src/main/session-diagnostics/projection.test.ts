@@ -367,6 +367,29 @@ describe('diagnostic log projection', () => {
     expect(projectDiagnosticLog({ data: { payload: 'secret', rawOutput: 'secret' } })).toEqual({})
   })
 
+  it('exports MCP proxy and handshake evidence without credentials or request URLs', () => {
+    const proxy = {
+      proxyEnvironmentMode: 'inherit',
+      hasProxyEnvironment: false,
+      loopbackBypassEnabled: true
+    }
+    const handshake = { operation: 'skills', initializeReceived: true, httpStatus: 200 }
+    expect(
+      projectDiagnosticLog({
+        scope: 'codex',
+        msg: 'MCP proxy environment',
+        data: { ...proxy, NO_PROXY: 'private.internal' }
+      }).diagnostics
+    ).toEqual(proxy)
+    expect(
+      projectDiagnosticLog({
+        scope: 'mcp-http-host',
+        msg: 'MCP HTTP initialize',
+        data: { ...handshake, url: '?token=private' }
+      }).diagnostics
+    ).toEqual(handshake)
+  })
+
   it('retains failed tool identity without exporting tool payloads', () => {
     const projected = projectDiagnosticLog({
       msg: 'tool call failed',

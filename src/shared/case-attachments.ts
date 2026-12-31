@@ -22,11 +22,15 @@ const fileRequest = identity.extend({
   expectedSha256: digest
 })
 const readRequest = fileRequest.extend({
+  relativePath: packageAttachmentReadSchema.shape.relativePath,
   offset: packageAttachmentReadSchema.shape.offset,
   maxBytes: packageAttachmentReadSchema.shape.maxBytes,
   encoding: packageAttachmentReadSchema.shape.encoding
 })
-const openResult = z.strictObject({ index: packageAttachmentIndexSchema.nullable() })
+const openResult = z.strictObject({
+  hasIntroductionDirectory: z.boolean().optional(),
+  index: packageAttachmentIndexSchema.nullable()
+})
 const readResult = z.strictObject({
   content: z.string(),
   encoding: z.enum(['utf8', 'base64']),

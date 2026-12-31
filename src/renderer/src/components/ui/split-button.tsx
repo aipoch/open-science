@@ -121,6 +121,10 @@ const useBoundRef = <T,>(
     [ref, attach]
   )
 
+const splitShape = 'data-[connected=true]:rounded-(--split-corners)'
+const segment =
+  'rounded-[inherit] border-0 transition-transform pointer-coarse:min-h-11 pointer-coarse:min-w-11'
+
 export const SplitButtonGroup = ({
   ref,
   className,
@@ -137,13 +141,20 @@ export const SplitButtonGroup = ({
       data-split-group=""
       data-open={open}
       data-single={hideMenu}
-      className={cn('split-button-group', className)}
+      className={cn(
+        'group/split relative inline-flex max-w-full shrink-0 items-stretch rounded-lg border-0 pointer-coarse:min-w-fit [&>span]:rounded-[inherit]',
+        className,
+        splitShape,
+        open &&
+          'shadow-[0_1px_4px_rgb(24_36_32/9%),0_5px_16px_rgb(24_36_32/8.5%)] dark:shadow-[0_1px_4px_rgb(0_0_0/27%),0_5px_16px_rgb(0_0_0/25%)]'
+      )}
     />
   )
   return kind === 'popover' ? <PopoverAnchor asChild>{group}</PopoverAnchor> : group
 }
 
 export const SplitButtonPrimary = ({
+  className,
   disabled,
   ...props
 }: ComponentProps<typeof Button>): React.JSX.Element => {
@@ -153,13 +164,24 @@ export const SplitButtonPrimary = ({
       type="button"
       {...props}
       data-split-primary=""
+      className={cn('min-w-0', className, segment, !context.hideMenu && 'rounded-r-none')}
       disabled={disabled || context.disabled || context.busy}
     />
   )
 }
 
+const neutralTrigger = [
+  'aria-expanded:bg-bg-400 aria-expanded:text-foreground',
+  'aria-expanded:hover:not-active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_6%)]',
+  'aria-expanded:active:bg-[color-mix(in_srgb,var(--bg-400),var(--foreground)_12%)]',
+  // A ghost trigger can sit on a filled group, as in the composer.
+  'group-[.bg-primary]/split:aria-expanded:bg-black/15 group-[.bg-primary]/split:aria-expanded:text-primary-foreground',
+  'group-[.bg-primary]/split:aria-expanded:hover:bg-black/20 group-[.bg-primary]/split:aria-expanded:active:bg-black/30'
+]
+
 export const SplitButtonTrigger = ({
   ref,
+  className,
   disabled,
   ...props
 }: ComponentProps<typeof Button>): React.JSX.Element | null => {
@@ -175,6 +197,17 @@ export const SplitButtonTrigger = ({
         {...props}
         ref={bind}
         data-split-trigger=""
+        className={cn(
+          props.variant === 'ghost' || props.variant === 'secondary'
+            ? neutralTrigger
+            : 'aria-expanded:brightness-85 aria-expanded:hover:brightness-80 aria-expanded:active:brightness-75',
+          className,
+          segment,
+          'relative rounded-l-none',
+          'after:pointer-events-none after:absolute after:inset-y-[28%] after:left-0 after:w-px after:bg-current after:opacity-16 group-hover/split:after:opacity-0 aria-expanded:after:opacity-0',
+          '[&>svg]:transition-transform [&>svg]:duration-160 [&>svg]:ease-in motion-reduce:[&>svg]:transition-none',
+          'aria-expanded:[&>svg]:rotate-180 aria-expanded:[&>svg]:duration-240 aria-expanded:[&>svg]:ease-[cubic-bezier(.16,1,.3,1)]'
+        )}
         data-state={open ? 'open' : 'closed'}
         disabled={disabled || groupDisabled || busy}
       />
@@ -187,7 +220,7 @@ type ContentProps = PopoverSurfaceProps & {
 }
 
 // Read the final floating geometry, including collision shifts, instead of assuming the preferred side.
-const connectEdges = (group: HTMLElement, panel: HTMLElement): void => {
+const connectEdges = (group: HTMLElement, panel: HTMLElement, groupRadius: string): void => {
   const anchor = group.getBoundingClientRect()
   const floating = panel.getBoundingClientRect()
   const side = panel.dataset.side
@@ -200,30 +233,28 @@ const connectEdges = (group: HTMLElement, panel: HTMLElement): void => {
   group.dataset.side = side
   group.dataset.connected = String(touches)
   panel.dataset.connected = String(touches)
-  const edge = side === 'top' ? 'top' : 'bottom'
-  const opposite = side === 'top' ? 'bottom' : 'top'
-  for (const vertical of ['top', 'bottom']) {
-    for (const horizontal of ['left', 'right']) {
-      const groupTouch =
-        touches &&
-        vertical === edge &&
-        (horizontal === 'left' ? start <= anchor.left + 1 : end >= anchor.right - 1)
-      const panelTouch =
-        touches &&
-        vertical === opposite &&
-        (horizontal === 'left' ? start <= floating.left + 1 : end >= floating.right - 1)
-      group.style.setProperty(
-        `--split-${vertical}-${horizontal}`,
-        groupTouch ? '0px' : 'var(--radius-lg)'
-      )
-      panel.style.setProperty(
-        `--split-${vertical}-${horizontal}`,
-        panelTouch ? '0px' : 'var(--radius-lg)'
-      )
-    }
+  const corners = (rect: DOMRect, joinTop: boolean, radius: string): string => {
+    const left = start <= rect.left + 1 ? '0px' : radius
+    const right = end >= rect.right - 1 ? '0px' : radius
+    return joinTop ? `${left} ${right} ${radius} ${radius}` : `${radius} ${radius} ${right} ${left}`
   }
-  panel.style.setProperty('--split-contact-left', `${Math.max(0, start - floating.left)}px`)
-  panel.style.setProperty('--split-contact-width', `${Math.max(0, end - start)}px`)
+  group.style.setProperty('--split-corners', corners(anchor, side === 'top', groupRadius))
+  panel.style.setProperty(
+    '--split-corners',
+    corners(floating, side === 'bottom', 'calc(var(--radius-lg) + 2px)')
+  )
+  // The panel's reveal clips its own shadow. Cast from the Radix positioner and
+  // exclude only the contact span so a wider panel still shades its exposed edge.
+  const positioner = panel.parentElement
+  if (!positioner?.hasAttribute('data-radix-popper-content-wrapper')) return
+  // Changes to this style also notify the positioning observer.
+  const setContact = (property: string, value: number): void => {
+    const offset = `${value}px`
+    if (positioner.style.getPropertyValue(property) !== offset)
+      positioner.style.setProperty(property, offset)
+  }
+  setContact('--split-contact-left', start - floating.left)
+  setContact('--split-contact-right', end - floating.left)
 }
 
 // The attached panel takes its name from the trigger unless the caller names it.
@@ -254,6 +285,7 @@ export const SplitButtonContent = ({
   const { kind, open, group, trigger, hideMenu } = useSplit()
   const [panel, setPanel] = useState<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
+  const [menuOffset, setMenuOffset] = useState(0)
   const [resolvedSide, setResolvedSide] = useState<string>()
   const motion = useRef<Animation | null>(null)
   const bind = useBoundRef(ref, setPanel)
@@ -314,17 +346,31 @@ export const SplitButtonContent = ({
 
   useLayoutEffect(() => {
     if (!group) return
-    const update = (): void => setWidth(group.getBoundingClientRect().width)
+    const update = (): void => {
+      const anchor = group.getBoundingClientRect()
+      setWidth(anchor.width)
+      // Radix menus anchor to the arrow. Include any group border in the alignment.
+      if (kind !== 'menu' || !trigger) return
+      const arrow = trigger.getBoundingClientRect()
+      const left = anchor.left - arrow.left
+      const right = arrow.right - anchor.right
+      const rtl = getComputedStyle(group).direction === 'rtl'
+      const start = rtl ? right : left
+      const end = rtl ? left : right
+      setMenuOffset(align === 'start' ? start : align === 'end' ? end : (start + end) / 2)
+    }
     update()
     const observer = new ResizeObserver(update)
     observer.observe(group)
+    if (trigger && kind === 'menu') observer.observe(trigger)
     return () => observer.disconnect()
-  }, [group])
+  }, [group, trigger, kind, align])
 
   useLayoutEffect(() => {
     if (!panel || !group) return
+    const groupRadius = getComputedStyle(group).borderTopLeftRadius
     const update = (): void => {
-      connectEdges(group, panel)
+      connectEdges(group, panel, groupRadius)
       setResolvedSide(panel.dataset.side)
     }
     update()
@@ -343,6 +389,7 @@ export const SplitButtonContent = ({
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', update, true)
       group.dataset.connected = 'false'
+      group.style.removeProperty('--split-corners')
     }
   }, [group, panel])
 
@@ -385,19 +432,14 @@ export const SplitButtonContent = ({
 
   if (hideMenu) return null
   const Content = kind === 'menu' ? DropdownMenuContent : SplitPopoverPanel
-  const offset =
-    kind === 'menu' && align !== 'end' && group && trigger
-      ? -(group.getBoundingClientRect().width - trigger.getBoundingClientRect().width) /
-        (align === 'center' ? 2 : 1)
-      : 0
   return (
     <Content
       {...props}
       ref={bind}
       side={side}
       align={align}
-      alignOffset={alignOffset + offset}
-      sideOffset={-1}
+      alignOffset={alignOffset + (kind === 'menu' ? menuOffset : 0)}
+      sideOffset={0}
       onInteractOutside={(event) => {
         onInteractOutside?.(event)
         // The retained closing layer must not dismiss a reopen from its own trigger.
@@ -431,7 +473,15 @@ export const SplitButtonContent = ({
       inert={!open || undefined}
       data-split-panel=""
       aria-hidden={!open || undefined}
-      className={cn('split-button-panel', className)}
+      className={cn(
+        'max-h-(--radix-popper-available-height) max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain',
+        className,
+        splitShape,
+        'rounded-[calc(var(--radius-lg)+2px)] border-0 shadow-none dark:shadow-none',
+        kind === 'menu' &&
+          'dark:bg-[color-mix(in_srgb,var(--popover)_92%,var(--popover-foreground))] dark:[&>[data-slot=dropdown-menu-item][data-highlighted]]:bg-bg-400',
+        'data-[state=closed]:pointer-events-none motion-safe:animate-[split-button-present_240ms] motion-safe:data-[state=closed]:animate-[split-button-dismiss_160ms]'
+      )}
       style={{ ...style, ...(matchWidth && width ? { width, minWidth: width } : {}) }}
     />
   )

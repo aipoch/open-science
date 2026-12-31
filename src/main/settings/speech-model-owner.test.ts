@@ -143,7 +143,11 @@ it('never posts answers with film-only consent, even without Kokoro, until the u
   const acquireUse = vi.fn(async (): Promise<never> => {
     throw new Error('Kokoro not installed')
   })
-  const owner = new AnswerSpeechOwner(models, { acquireUse }, transport)
+  const owner = new AnswerSpeechOwner(
+    models,
+    { acquireUse, getSnapshot: vi.fn(async () => ({ installedRevision: 'test' }) as never) },
+    transport
+  )
   const content = 'A 组 p < 0.05，B 组 p > 0.10。'
   const client = {}
   const read = (): ReturnType<AnswerSpeechOwner['readSegment']> =>

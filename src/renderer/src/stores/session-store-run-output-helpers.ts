@@ -133,7 +133,9 @@ const arePersistedUploadsEqual = (
         item.originalName === next.originalName &&
         item.path === next.path &&
         item.mimeType === next.mimeType &&
-        item.size === next.size
+        item.size === next.size &&
+        item.versionId === next.versionId &&
+        item.versionNumber === next.versionNumber
       )
     })
   )
@@ -159,6 +161,9 @@ const areChatArtifactsEqual = (
         item.createdAt === next.createdAt &&
         item.mtimeMs === next.mtimeMs &&
         item.sha256 === next.sha256 &&
+        item.artifactId === next.artifactId &&
+        item.versionId === next.versionId &&
+        item.versionNumber === next.versionNumber &&
         item.isPublished === next.isPublished
       )
     })

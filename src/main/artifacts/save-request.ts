@@ -8,6 +8,7 @@ export const artifactSaveRequestSchema = z.object({
   artifactStorageSessionId: z.string().min(1),
   artifactRunId: z.string().min(1),
   writeOperationId: z.string().min(1),
+  legacyWriteOperationId: z.string().min(1).optional(),
   rootFrameId: z.string().min(1),
   agentFrameId: z.string().min(1),
   messageBranchId: z.string().min(1),

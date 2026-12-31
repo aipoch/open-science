@@ -11,10 +11,12 @@ import {
   LiteratureSelectionCheckbox,
   LiteratureSelectPageCheckbox
 } from './LiteratureSelection'
+import { LiteratureSearchHighlight } from './LiteratureSearchHighlight'
 
 export function LiteratureInboxList({
   selectionStore,
   candidates,
+  query,
   isBatching,
   pendingCandidateId,
   clearSelection,
@@ -29,6 +31,7 @@ export function LiteratureInboxList({
 }: {
   selectionStore: LiteratureSelectionStore
   candidates: LiteratureInboxCandidateView[]
+  query?: string
   isBatching: boolean
   pendingCandidateId: string | undefined
   clearSelection: () => void
@@ -47,6 +50,7 @@ export function LiteratureInboxList({
   entriesPagination: React.JSX.Element | null
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const searchQuery = query ?? ''
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <LiteratureSelectionBoundary store={selectionStore}>
@@ -150,7 +154,7 @@ export function LiteratureInboxList({
               />
               <div className="pointer-events-none relative min-w-0">
                 <h3 className="line-clamp-2 text-base font-semibold leading-6 text-foreground">
-                  {item.title}
+                  <LiteratureSearchHighlight text={item.title} query={searchQuery} />
                 </h3>
                 <p className="mt-1 text-sm leading-5 text-foreground/70">
                   {authors || itemTypeLabels[item.itemType]}
@@ -177,7 +181,7 @@ export function LiteratureInboxList({
                 ) : null}
                 {item.abstract ? (
                   <p className="mt-3 line-clamp-2 text-[0.8125rem] leading-5 text-muted-foreground">
-                    {item.abstract}
+                    <LiteratureSearchHighlight text={item.abstract} query={searchQuery} />
                   </p>
                 ) : null}
               </div>

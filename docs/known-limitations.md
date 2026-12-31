@@ -8,8 +8,8 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The register below was reviewed against source and documentation at [`v1.4.6`](https://github.com/aipoch/open-science/tree/v1.4.6)
-(commit `db12b23d1`, application version **1.4.6**) on **2026-12-22**. Each entry's scope applies to that
+The register below was reviewed against source and documentation at [`v1.4.7`](https://github.com/aipoch/open-science/tree/v1.4.7)
+(commit `e7efccfbd`, application version **1.4.7**) on **2026-12-28**. Each entry's scope applies to that
 baseline unless it records its own; historical affected ranges and later fixes must be established
 separately. Independent packages retain their own versions. This review does not constitute new
 runtime testing, a security certification, or a claim that every release/platform combination has
@@ -21,7 +21,7 @@ entry that covers a feature added after that baseline names the release it was r
 links that release's notes. **Documented boundary** means the limitation remains relevant at this
 baseline, not that a fix is scheduled. **Verification gap** means the stated assurance has not been
 established by this review. Release-specific changes belong in the
-[release notes](../release-notes/1.4.6/en.md).
+[release notes](../release-notes/1.4.8/en.md).
 
 ## Source risk detection is bounded
 
@@ -130,7 +130,7 @@ established by this review. Release-specific changes belong in the
 
 - **Scope / status:** Research film generation, 3D scene videos, local and external speech services,
   web export, paired-browser playback, and film generation started by a script or an external agent,
-  reviewed against the **v1.4.7** sources on **2026-12-22**; documented boundary.
+  reviewed against the **v1.4.8** sources on **2026-12-28**; documented boundary.
 - **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
   re-execute the work and it adds no new evidence. The scene is taken from the conversation that is
   visible at that moment, so the branch that ends up in the film is the one you were looking at
@@ -145,7 +145,7 @@ established by this review. Release-specific changes belong in the
   region automatically. The **Bailian** presets (Qwen Audio 3.1 TTS) send narration to the selected
   China (Beijing), Singapore, or Germany (Frankfurt) workspace endpoint, and **Volcengine** (Seed
   TTS 3.0) sends it to the Beijing Doubao Speech endpoint; each provider's voice list is region- or
-  endpoint-specific, and a private voice ID applies only where it was created. Language detection and bilingual subtitles depend on the writing model.
+  endpoint-specific, and a private voice ID applies only where it was created. The same external services receive the answer text when you play a completed AI answer aloud; synthesized answer audio is cached only in the desktop's memory for a few minutes and is never written to disk. Language detection and bilingual subtitles depend on the writing model.
   Changing the voice later does not re-narrate existing films. A script or an external agent can
   start a film for a branch and export the finished player or video, so the branch it names and the
   export it writes matter as much as they do in the desktop app. Playback in a paired browser runs
@@ -160,7 +160,7 @@ established by this review. Release-specific changes belong in the
   its endpoint, region, account policy, and pricing.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
   [data recipients](security.md#data-recipients), and the
-  [v1.4.7 release notes](../release-notes/1.4.7/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## An imported session package is material, not authority
 
@@ -168,7 +168,7 @@ established by this review. Release-specific changes belong in the
   line and MCP, the supplemental attachments a package can carry, the resource folders a package can
   carry, Markdown or sandboxed HTML introductions — including the export editor's local link
   checker — and a package pasted from the clipboard, reviewed
-  against the **v1.4.7** sources on **2026-12-22**; documented boundary.
+  against the **v1.4.8** sources on **2026-12-28**; documented boundary.
 - **Trigger and impact:** An agent can now import a package into a profile on your request. The
   package text is research material: receiving it does not authorize installing software, signing
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
@@ -177,7 +177,7 @@ established by this review. Release-specific changes belong in the
   Treat supplemental files and the Markdown or HTML introduction as research material too. An HTML
   introduction is capped at 8 MiB and runs in an isolated preview; a package that selects an HTML
   introduction requires a reader that supports it, and older clients prompt for an update.
-  Anyone who receives a re-export or fork also receives these files.
+  Anyone who receives a re-export or fork also receives these files. The export draft previews saved and newly uploaded attachments — including nested folders and ZIP members — in a read-only dialog before export, and an exported introduction can carry its own asset folder whose images load on demand.
   A package can also carry a resource folder — a Skill, a Connector or a Specialist —
   and an attached resource can be installed straight from its preview. Installing a Connector
   installs a server definition, so the import asks for an explicit trust gesture before it writes
@@ -197,7 +197,7 @@ established by this review. Release-specific changes belong in the
   any other extension you install, and check the compatibility policy when a package is meant for an
   older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
-  [v1.4.7 release notes](../release-notes/1.4.7/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Extensions and remote work retain their granted authority
 
@@ -347,7 +347,7 @@ established by this review. Release-specific changes belong in the
   workers shared across permission profiles, the reviewer workers that are shared, runtime capability
   probes for OpenCode, CodeBuddy, and Codex, the managed OpenCode tool-input binding, and the side
   chats that release their process while idle,
-  reviewed against the **v1.4.7** sources on **2026-12-22**; documented boundary.
+  reviewed against the **v1.4.8** sources on **2026-12-28**; documented boundary.
 - **Trigger and impact:** Conversations in the same project can run on one agent process when their
   setup matches; compatible OpenCode main sessions can share one worker even when their permission
   profiles differ. Before sharing an OpenCode worker, launching an external CodeBuddy CLI, or
@@ -366,13 +366,13 @@ established by this review. Release-specific changes belong in the
   provider-internal tool call passes through the desktop broker. Credentials stay in the desktop app
   and are re-selected for each turn, so one conversation does not receive another conversation's
   credentials. A side chat that has been idle for ten minutes releases its process and comes back
-  with its conversation intact.
+  with its conversation intact. Codex launches merge the platform's loopback bypass spellings so local MCP services stay reachable under a Windows proxy, and startup failure diagnostics record only bounded outcome codes — raw transport messages, URLs, headers, and request content are never logged.
 - **Precautions:** Treat the conversations that share a process as one trust boundary: keep them
   in the same project, review that project's permissions, and expect a conversation to report its
   access differently once it moves to a project of its own.
 - **Details:** [Agent actions and permissions](security.md#agent-actions-and-permissions),
   [local data and credentials](security.md#local-data-and-credentials), and the
-  [v1.4.7 release notes](../release-notes/1.4.7/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Sharing with a team uploads to the team server
 
@@ -398,8 +398,7 @@ established by this review. Release-specific changes belong in the
 ## Revoking a folder grant does not stop running kernels
 
 - **Scope / status:** Shared folder grants in the desktop app, switching a grant to read-only, and
-  revoking a grant while Notebooks are running, reviewed against the **v1.4.7** sources on
-  **2026-12-22**; documented boundary.
+  revoking a grant while Notebooks are running, reviewed against the **v1.4.8** sources on **2026-12-28**; documented boundary.
 - **Trigger and impact:** Revoking a shared folder or narrowing it to read-only saves immediately
   and applies to new kernels, Shell commands, and package jobs, including queued work that starts a
   new environment. A cell that reuses an already-running kernel keeps that kernel's permissions, so
@@ -411,12 +410,12 @@ established by this review. Release-specific changes belong in the
   off and the old interpreter binding retires, so subsequent Shell commands start a new session
   instead of waiting on the old cleanup fence; that handoff does not revoke anything a running
   kernel already holds. The app warns you when a Notebook may
-  retain write access and offers **Restart this Notebook** when it is idle.
+  retain write access and offers **Restart this Notebook** when it is idle. A stale Windows process record no longer blocks package installation after a verified exit — including across reboots that reuse a boot identifier; missing or conflicting evidence keeps writes blocked with a specific reason instead of retrying.
 - **Precautions:** Restart each affected idle Notebook from the Notebook toolbar after revoking or
   narrowing a folder grant; restarting clears live variables and loaded packages while preserving
   saved files and outputs. Do not rely on revocation alone to stop an active write.
 - **Details:** [Code and Notebook execution](security.md#code-and-notebook-execution) and the
-  [v1.4.7 release notes](../release-notes/1.4.7/en.md).
+  [v1.4.8 release notes](../release-notes/1.4.8/en.md).
 
 ## Team announcements and resource notices come from your team server
 

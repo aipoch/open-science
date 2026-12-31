@@ -1051,13 +1051,37 @@ describe('ProjectFilesView', () => {
     expect(clearButton?.className).not.toContain('hover:text-text-000')
     expect(clearButton?.className).toContain('focus-visible:keyboard-focus')
     expect(clearButton?.className).not.toContain('focus-visible:ring-2')
+    expect(clearButton?.className).toContain('inset-y-0')
+    expect(clearButton?.className).toContain('my-auto')
+    expect(clearButton?.className).not.toContain('-translate-y-1/2')
 
     await act(async () => clearButton?.focus())
     expect(document.body.textContent).toContain('Clear file search')
 
-    await act(async () => clearButton?.click())
+    const mouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      search?.focus()
+      clearButton?.dispatchEvent(mouseDown)
+      clearButton?.click()
+    })
+    expect(mouseDown.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(search)
     expect(search?.value).toBe('')
     expect(container.querySelector('[aria-label="Clear file search"]')).toBeNull()
+
+    await act(async () => {
+      setter?.call(search, 'query')
+      search?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const keyboardClearButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Clear file search"]'
+    )
+    await act(async () => keyboardClearButton?.focus())
+    expect(document.activeElement).toBe(keyboardClearButton)
+    await act(async () => keyboardClearButton?.click())
+    expect(search?.value).toBe('')
+    expect(container.querySelector('[aria-label="Clear file search"]')).toBeNull()
+    expect(document.activeElement).toBe(search)
   })
 
   it('does not read thumbnail bytes for files updated while list view is active', async () => {

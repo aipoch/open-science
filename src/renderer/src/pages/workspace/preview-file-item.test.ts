@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import type { ChatSession } from '@/stores/session-store'
+import { pendingAttachmentPreviewId } from '../../../../shared/package-attachment'
 import type { MessagePart } from '../../../../shared/session-persistence'
 
 import {
+  createPackageAttachmentPreview,
   createPreviewFileItem,
   createPreviewFileItemFromArtifact,
   createPreviewFileItemFromMention,
@@ -249,6 +251,29 @@ describe('preview file item helpers', () => {
     expect(item).toHaveProperty('selectedVersionId', 'artifact-version-2')
   })
 
+  it('pins a message text preview to the Version represented by its card', () => {
+    const item = createPreviewFileItemFromArtifact(
+      createManagedArtifact({
+        artifactId: 'artifact-lineage-1',
+        versionId: 'artifact-version-2',
+        versionNumber: 2,
+        name: 'report.md',
+        path: '/workspace/results/report.md',
+        mimeType: 'text/markdown'
+      }),
+      'session-1',
+      'project-1'
+    )
+
+    expect(item).toMatchObject({
+      id: 'artifact-lineage-1',
+      artifactId: 'artifact-lineage-1',
+      selectedVersionId: 'artifact-version-2',
+      versionNumber: 2,
+      path: 'artifact-version:project-1/session-1/artifact-lineage-1/artifact-version-2'
+    })
+  })
+
   it('keeps an explicit Artifact history selection pinned', () => {
     const item = createPreviewFileItem({
       id: 'artifact-lineage-1',
@@ -451,6 +476,23 @@ describe('preview file item helpers', () => {
       name: 'rendered-report',
       format: 'html'
     })
+  })
+
+  it('previews a pending package attachment by extension when MIME metadata is absent', () => {
+    const item = createPackageAttachmentPreview(
+      { projectId: 'project-1', sessionId: 'session-1' },
+      {
+        id: pendingAttachmentPreviewId(crypto.randomUUID(), crypto.randomUUID()),
+        name: 'measurements.csv',
+        originalName: 'measurements.csv',
+        sha256: 'a'.repeat(64),
+        size: 16
+      },
+      false
+    )
+
+    expect(item.format).toBe('csv')
+    expect(item.mimeType).toBeUndefined()
   })
 
   it('uses the same preview format list for generated files and uploads', () => {

@@ -147,6 +147,10 @@ const ensureWorkspaceSessionReady = async (
   return resumed?.contextReset === true
 }
 
+// Restoring an interrupted turn can require replaying a long Session journal before
+// Main acknowledges each write. Only the two pre-dispatch recovery writes need this budget.
+const RECOVERY_WRITE_DEADLINE_MS = 90_000
+
 const waitForRecoveryStorage = <Result>(
   session: Pick<ChatSession, 'projectId' | 'id'>,
   promptMessageId: string | undefined,
@@ -156,7 +160,11 @@ const waitForRecoveryStorage = <Result>(
   promptMessageId
     ? waitForWorkspaceSendStorage(
         { operation, sessionId: session.id, projectId: session.projectId, promptMessageId },
-        work
+        work,
+        undefined,
+        operation === 'prepare-prompt' || operation === 'flush-before-dispatch'
+          ? RECOVERY_WRITE_DEADLINE_MS
+          : undefined
       )
     : work
 

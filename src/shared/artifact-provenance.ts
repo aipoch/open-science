@@ -103,6 +103,9 @@ export type SaveArtifactVersionRequest = Omit<
   | 'resourceChecksum'
 > & {
   source: ArtifactWriteSource
+  // Previous MCP adapters derived the operation identity without the filename. This is supplied
+  // only during the compatibility window so an interrupted pre-upgrade retry can be recovered.
+  legacyWriteOperationId?: string
 }
 
 export type ReserveArtifactWriteRequest = {

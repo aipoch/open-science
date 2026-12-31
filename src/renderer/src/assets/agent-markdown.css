@@ -673,6 +673,7 @@
       [data-streamdown='mermaid-block-actions'] *,
       [data-streamdown='table-wrapper'] *,
       [data-streamdown='mermaid'] *,
+      .katex *,
       aside[data-agent-alert] *,
       figure *,
       video *,

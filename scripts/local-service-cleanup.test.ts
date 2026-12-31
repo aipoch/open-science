@@ -135,7 +135,7 @@ describe('captured fixture root permission repair', () => {
     const link = join(container, 'root-link')
     await symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(captureFixtureRoot(link)).rejects.toThrow('not a symbolic link')
-    expect((await lstat(root)).ino).toBe(captured.ino)
+    expect((await lstat(root, { bigint: true })).ino).toBe(captured.ino)
   })
 })
 

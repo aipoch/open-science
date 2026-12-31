@@ -19,11 +19,13 @@ These promises apply on the documented supported platforms and with the required
 credentials available. They do not guarantee identical model responses, third-party service
 availability, scientific conclusions or byte-for-byte reproduction of an analysis.
 
-A `.science` package can include either `introduction.md` or `introduction.html`.
-The `introductionFormat` field in `attachment/attachment.json` defaults to `md`.
-Only a selected, present HTML introduction requires `attachment-introduction-html-v1`.
-Older clients prompt for an update. For an unmarked HTML preview build, keep the original
-and re-export from its source session with an updated client. HTML runs in a sandbox up to 8 MiB.
+In the v1 attachment index, `introductionFormat` defaults to `md` (`introduction.md`).
+A selected `introduction.html` requires `attachment-introduction-html-v1` and runs
+in a sandbox (8 MiB limit).
+
+Directory packages declare `attachment-introduction-directory-v1` and store the entry
+only in `attachment/introduction/`, even without assets. Flat packages keep it in
+`attachment/`. Both use one filename in the v1 index.
 
 ## Version and deprecation rules
 

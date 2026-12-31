@@ -12,7 +12,7 @@ import {
 } from './contracts.js'
 import { bailianBody, bailianFrame } from './bailian.js'
 import { volcengineBody, volcengineFrame } from './volcengine.js'
-import { streamPcm } from './streaming-audio.js'
+import { streamPcm, streamPcmChunks, type SpeechPcmChunk } from './streaming-audio.js'
 import { decodeWav, MAX_WAV_BYTES } from './wav.js'
 
 /**
@@ -158,7 +158,8 @@ export const remoteSpeechIdentity = (config: RemoteSpeechConfig): string => {
 const buildRequest = (
   config: RemoteSpeechConfig,
   text: string,
-  cancel?: AbortSignal
+  cancel?: AbortSignal,
+  requestSignal?: AbortSignal
 ): { url: string; init: RequestInit & { signal: AbortSignal } } => {
   const body =
     config.style === 'bailian'
@@ -197,9 +198,11 @@ const buildRequest = (
       body: JSON.stringify(body),
       // The caller's cancellation (generation abort/cleanup) and the per-request timeout
       // both abort the in-flight fetch, so a cancelled generation never keeps talking.
-      signal: cancel
-        ? AbortSignal.any([AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS), cancel])
-        : AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+      signal:
+        requestSignal ??
+        (cancel
+          ? AbortSignal.any([AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS), cancel])
+          : AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS))
     }
   }
 }
@@ -208,11 +211,13 @@ const buildRequest = (
 async function* readBounded(
   response: Response,
   limit: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  readDeadline?: <T>(operation: () => Promise<T>) => Promise<T>
 ): AsyncGenerator<Uint8Array> {
   const declared = response.headers.get('content-length')
   if (declared !== null && Number(declared) > limit) {
     void response.body?.cancel().catch(() => undefined)
+    if (readDeadline) throw new RemoteSpeechStreamError('invalid_audio')
     throw new Error('Remote speech response is too large')
   }
   const reader = response.body?.getReader()
@@ -228,13 +233,19 @@ async function* readBounded(
     signal.throwIfAborted()
     let total = 0
     for (;;) {
-      const { done, value } = await reader.read().catch(() => {
-        throw new Error('Remote speech request failed')
-      })
+      const read = (): Promise<ReadableStreamReadResult<Uint8Array>> =>
+        reader.read().catch(() => {
+          if (readDeadline) throw new RemoteSpeechStreamError('network')
+          throw new Error('Remote speech request failed')
+        })
+      const { done, value } = await (readDeadline ? readDeadline(read) : read())
       signal.throwIfAborted()
       if (done) break
       total += value.byteLength
-      if (total > limit) throw new Error('Remote speech response is too large')
+      if (total > limit) {
+        if (readDeadline) throw new RemoteSpeechStreamError('invalid_audio')
+        throw new Error('Remote speech response is too large')
+      }
       yield value
     }
   } finally {
@@ -245,13 +256,112 @@ async function* readBounded(
   }
 }
 
-/**
- * Remote narration aligns captions against the duration of the returned PCM.
- *
- * `deps.fetch` lets the host inject a proxy-aware transport (the default is the platform
- * fetch), so remote requests follow the host's network policy instead of bypassing it.
- * `deps.signal` cancels in-flight requests when the owning generation aborts or settles.
- */
+export type RemoteSpeechStreamFailure =
+  'configuration' | 'network' | 'timeout' | 'provider' | 'invalid_audio' | 'cancelled'
+
+/** Safe fields for clients and diagnostics. Do not retain transport errors or response bodies. */
+export class RemoteSpeechStreamError extends Error {
+  constructor(
+    readonly category: RemoteSpeechStreamFailure,
+    readonly httpStatus?: number
+  ) {
+    super(`Remote speech stream: ${category}`)
+  }
+}
+
+export type RemoteSpeechPcmStream = Readonly<{
+  identity: string
+  stream(text: string): AsyncGenerator<SpeechPcmChunk>
+}>
+
+/** Provider-specific answer playback; full-audio synthesis remains available to narration. */
+export const createRemoteSpeechPcmStream = (
+  input: RemoteSpeechConfig,
+  deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }
+): RemoteSpeechPcmStream => {
+  const { style } = input
+  const config: RemoteSpeechConfig = { ...input }
+  const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  if (
+    (style !== 'bailian' && style !== 'volcengine') ||
+    !config.apiKey?.trim() ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0
+  )
+    throw new RemoteSpeechStreamError('configuration')
+  let identity: string
+  try {
+    identity = remoteSpeechIdentity(config)
+  } catch {
+    throw new RemoteSpeechStreamError('configuration')
+  }
+  const { fetch: transport = fetch, signal, maxResponseBytes = MAX_WAV_BYTES } = deps ?? {}
+  const stream = async function* (text: string): AsyncGenerator<SpeechPcmChunk> {
+    const deadline = new AbortController()
+    const requestSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    const check = (): void => {
+      if (signal?.aborted) throw new RemoteSpeechStreamError('cancelled')
+      if (deadline.signal.aborted) throw new RemoteSpeechStreamError('timeout')
+    }
+    // Count time awaiting the network, not time the player spends draining its buffer.
+    const waitForNetwork = async <T>(operation: () => Promise<T>): Promise<T> => {
+      check()
+      const timer = setTimeout(() => deadline.abort(), timeoutMs)
+      try {
+        const value = await operation()
+        check()
+        return value
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    const { url, init } = buildRequest(config, text, undefined, requestSignal)
+    let response: Response | undefined
+    try {
+      response = await waitForNetwork(async () => {
+        response = await transport(url, init)
+        return response
+      })
+    } catch {
+      void response?.body?.cancel().catch(() => undefined)
+      check()
+      throw new RemoteSpeechStreamError('network')
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new RemoteSpeechStreamError(
+        response.status === 401 || response.status === 403 ? 'configuration' : 'provider',
+        response.status
+      )
+    }
+    try {
+      const chunks = readBounded(
+        response,
+        Math.min(MAX_WAV_BYTES, maxResponseBytes),
+        requestSignal,
+        waitForNetwork
+      )
+      const parse = style === 'bailian' ? bailianFrame : volcengineFrame
+      for await (const chunk of streamPcmChunks(chunks, style === 'bailian', (value) => {
+        try {
+          return parse(value)
+        } catch {
+          throw new RemoteSpeechStreamError('provider')
+        }
+      })) {
+        check()
+        yield chunk
+      }
+    } catch (error) {
+      check()
+      if (error instanceof RemoteSpeechStreamError) throw error
+      throw new RemoteSpeechStreamError('invalid_audio')
+    }
+  }
+  return { identity, stream }
+}
+
+/** Remote narration aligns captions against the duration of the returned PCM. */
 export const createRemoteSpeechSynthesizer = (
   input: RemoteSpeechConfig,
   deps?: { fetch?: typeof fetch; signal?: AbortSignal; maxResponseBytes?: number }

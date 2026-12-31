@@ -1,126 +1,44 @@
-/* Geometry belongs to the group; each segment retains its business tone and size. */
-.split-button-group {
-  display: inline-flex;
-  position: relative;
-  flex-shrink: 0;
-  align-items: stretch;
-  max-width: 100%;
-  border-radius: var(--radius-lg);
-  --split-top-left: var(--radius-lg);
-  --split-top-right: var(--radius-lg);
-  --split-bottom-left: var(--radius-lg);
-  --split-bottom-right: var(--radius-lg);
-}
-.split-button-group[data-connected='true'] {
-  border-radius: var(--split-top-left) var(--split-top-right) var(--split-bottom-right)
-    var(--split-bottom-left);
-}
-.split-button-group [data-split-primary] {
-  border-radius: var(--radius-lg) 0 0 var(--radius-lg);
-  min-width: 0;
-}
-.split-button-group [data-split-trigger] {
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  position: relative;
-}
-.split-button-group[data-connected='true'] [data-split-primary] {
-  border-radius: var(--split-top-left) 0 0 var(--split-bottom-left);
-}
-.split-button-group[data-connected='true'] [data-split-trigger] {
-  border-radius: 0 var(--split-top-right) var(--split-bottom-right) 0;
-}
-.split-button-group[data-single='true'] [data-split-primary] {
-  border-radius: inherit;
-}
-.split-button-group [data-split-trigger]::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 20%;
-  bottom: 20%;
-  width: 1px;
-  background: currentColor;
-  opacity: 0.2;
-  pointer-events: none;
-}
-.split-button-group [data-split-trigger] > svg {
-  transition: transform 160ms cubic-bezier(0.4, 0, 1, 1);
-}
-.split-button-group [data-split-trigger][aria-expanded='true'] > svg {
-  transform: rotate(180deg);
-  transition-duration: 240ms;
-  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-}
-.split-button-panel[data-split-panel] {
-  --split-top-left: var(--radius-lg);
-  --split-top-right: var(--radius-lg);
-  --split-bottom-left: var(--radius-lg);
-  --split-bottom-right: var(--radius-lg);
-  border-radius: var(--split-top-left) var(--split-top-right) var(--split-bottom-right)
-    var(--split-bottom-left);
-  background: var(--popover-panel-surface, var(--popover));
-  color: var(--popover-foreground);
-  max-width: calc(100vw - 16px);
-  max-height: var(--radix-popper-available-height);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  transform: none;
-  animation: split-button-present 240ms;
-}
-.split-button-panel[data-split-panel]:not([data-popover-panel]) {
-  box-shadow: none;
-}
-.split-button-panel[data-connected='true']::before {
-  content: '';
-  position: absolute;
-  left: var(--split-contact-left);
-  width: var(--split-contact-width);
-  height: 1px;
-  background: var(--popover-panel-surface, var(--popover));
-  pointer-events: none;
-}
-.split-button-panel[data-side='bottom']::before {
-  top: -1px;
-}
-.split-button-panel[data-side='top']::before {
-  bottom: -1px;
-}
-.split-button-panel[data-state='closed'] {
-  pointer-events: none;
-  animation: split-button-dismiss 160ms;
-}
-/* Presence watches these names; the reveal itself is interruptible and never scales text. */
-@keyframes split-button-present {
-  from {
-    outline-offset: 0;
+/* Radix owns this wrapper. The panel's animated clip would cut off its own shadow. */
+[data-radix-popper-content-wrapper]:has(> [data-split-panel][data-state='open']) {
+  filter: drop-shadow(0 1px 2px rgb(24 36 32 / 9%)) drop-shadow(0 5px 8px rgb(24 36 32 / 8.5%));
+
+  .dark & {
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 27%)) drop-shadow(0 5px 8px rgb(0 0 0 / 25%));
   }
+}
+/* Cut a notch out of the shadow where the two surfaces touch. The 24px
+   allowance keeps three blur radii clear on every exposed edge. */
+[data-radix-popper-content-wrapper]:has(> [data-split-panel][data-connected='true']) {
+  --split-near: -24px;
+  --split-seam: 0%;
+  --split-far: calc(100% + 24px);
+  &:has(> [data-side='top']) {
+    --split-near: calc(100% + 24px);
+    --split-seam: 100%;
+    --split-far: -24px;
+  }
+  clip-path: polygon(
+    -24px var(--split-near),
+    var(--split-contact-left) var(--split-near),
+    var(--split-contact-left) var(--split-seam),
+    var(--split-contact-right) var(--split-seam),
+    var(--split-contact-right) var(--split-near),
+    calc(100% + 24px) var(--split-near),
+    calc(100% + 24px) var(--split-far),
+    -24px var(--split-far)
+  );
+}
+
+/* Radix Presence tracks these names. The reveal runs via the Web Animations API. */
+@keyframes split-button-present {
+  from,
   to {
     outline-offset: 0;
   }
 }
 @keyframes split-button-dismiss {
-  from {
-    outline-offset: 0;
-  }
+  from,
   to {
     outline-offset: 0;
-  }
-}
-@media (pointer: coarse) {
-  .split-button-group {
-    min-width: fit-content;
-  }
-  .split-button-group [data-split-primary],
-  .split-button-group [data-split-trigger] {
-    min-height: 44px;
-    min-width: 44px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .split-button-panel[data-split-panel] {
-    animation-duration: 0ms;
-  }
-  .split-button-group [data-split-trigger] > svg {
-    transition: none;
   }
 }

@@ -118,6 +118,28 @@ const applyDelta = (before: AgentCheckpoint, delta: Delta): AgentCheckpoint => {
   return seal(next)
 }
 
+// Match durable-files' backoff while keeping the standalone harness dependency-free.
+const windowsRenameDelaysMs = [25, 50, 100, 200, 400] as const
+const publishJournalFile = async (temp: string, file: string): Promise<void> => {
+  // A Windows reader can briefly block replacement. Keep the lock and the synced temp file.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(temp, file)
+      return
+    } catch (error) {
+      const delay = windowsRenameDelaysMs[attempt]
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (
+        process.platform !== 'win32' ||
+        delay === undefined ||
+        (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')
+      )
+        throw error
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
 /** Optional local CAS journal. A stale lock or damaged tail requires explicit host recovery. */
 export function createJournalAgentStore(options: JournalAgentStoreOptions): AgentStore & {
   /** Permanently fences this identity. The host must stop its workers before deleting. */
@@ -343,7 +365,7 @@ export function createJournalAgentStore(options: JournalAgentStoreOptions): Agen
       } finally {
         await handle.close()
       }
-      await rename(temp, file)
+      await publishJournalFile(temp, file)
       await syncDirectory()
     } finally {
       await unlink(temp).catch((error: NodeJS.ErrnoException) => {
