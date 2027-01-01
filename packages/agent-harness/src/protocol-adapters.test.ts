@@ -285,6 +285,186 @@ describe('independent protocol adapter subpaths', () => {
     expect(JSON.stringify(failure)).not.toMatch(/private account|unknown_private_code/)
     expect((failure as Error).message).not.toContain('private account')
   })
+  const streaming = (
+    events: unknown[],
+    end: 'reset' | 'eof' | 'open' = 'eof'
+  ): ReturnType<typeof createResponsesModel> =>
+    createResponsesModel({
+      endpoint: 'https://fixture.example/responses',
+      model: 'fixture',
+      apiKey: () => 'key',
+      fetch: async () => {
+        let sent = false
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent) {
+                if (end === 'reset') controller.error(new Error('stream reset'))
+                else if (end === 'eof') controller.close()
+                return
+              }
+              sent = true
+              controller.enqueue(new TextEncoder().encode(sse(events)))
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+      }
+    })
+  const completed = { type: 'response.completed', response: { status: 'completed' } }
+  const delta = { type: 'response.output_text.delta', delta: 'hello' }
+  const fullText = { type: 'output_text', text: 'hello world' }
+  const finalMessage = { type: 'message', role: 'assistant', content: [fullText] }
+  const withOutput = (item: object): object => ({
+    type: 'response.completed',
+    response: { status: 'completed', output: [item] }
+  })
+  it.each(['reset', 'open'] as const)(
+    'finishes a completed Responses stream when the socket remains %s',
+    async (end) => {
+      await expect(finish(streaming([delta, completed], end))).resolves.toMatchObject({
+        type: 'finish',
+        reason: 'complete',
+        content: [{ text: 'hello' }]
+      })
+    },
+    1500
+  )
+  it('rejects a stream reset without a completion even after [DONE]', async () => {
+    await expect(finish(streaming([delta], 'reset'))).rejects.toMatchObject({ code: 'network' })
+  })
+  it('preserves caller cancellation while awaiting a Responses tail', async () => {
+    const controller = new AbortController()
+    const run = async (): Promise<void> => {
+      for await (const event of streaming([completed], 'open').stream(request, controller.signal))
+        throw new Error('unexpected ' + event.type)
+    }
+    const pending = run()
+    const cancelled = new Error('cancelled')
+    await new Promise<void>((resolve) => setTimeout(resolve, 5))
+    controller.abort(cancelled)
+    await expect(pending).rejects.toBe(cancelled)
+  })
+  it.each([
+    {
+      frames: [
+        delta,
+        { type: 'response.output_text.done', text: fullText.text },
+        withOutput(finalMessage)
+      ]
+    },
+    { frames: [withOutput(finalMessage)] },
+    { frames: [delta, withOutput(finalMessage)] },
+    { frames: [delta, { type: 'response.output_item.done', item: finalMessage }, completed] },
+    {
+      frames: [{ type: 'response.output_item.done', item: finalMessage }, withOutput(finalMessage)]
+    },
+    { frames: [{ type: 'response.output_text.done', text: fullText.text }, completed] }
+  ])('recovers only the missing text once from Responses output %#', async ({ frames }) => {
+    const events = []
+    for await (const e of streaming(frames).stream(request, new AbortController().signal))
+      events.push(e)
+    expect(events.map((e) => (e.type === 'text-delta' ? e.text : '')).join('')).toBe(fullText.text)
+    expect(events.at(-1)).toMatchObject({ type: 'finish', content: [{ text: fullText.text }] })
+  })
+  it('rejects conflicting final text instead of persisting partial output', async () => {
+    await expect(
+      finish(streaming([{ ...delta, delta: 'wrong' }, withOutput(finalMessage)]))
+    ).rejects.toMatchObject({ code: 'protocol' })
+  })
+  it('keeps multipart text in order without repeating snapshots', async () => {
+    const first = { ...delta, output_index: 0, content_index: 0 }
+    const part = {
+      type: 'response.output_text.done',
+      output_index: 0,
+      content_index: 0,
+      text: 'hello'
+    }
+    const next = { ...part, content_index: 1, text: ' world' }
+    const result = await finish(streaming([first, part, next, withOutput(finalMessage)]))
+    expect(result).toMatchObject({ content: [{ text: fullText.text }] })
+  })
+  const call = { type: 'function_call', id: 'fc_1', call_id: 'c', name: 'sum', arguments: '' }
+  const added = { type: 'response.output_item.added', output_index: 0, item: call }
+  const argDelta = {
+    type: 'response.function_call_arguments.delta',
+    item_id: call.id,
+    output_index: 0,
+    delta: '{"x":2}'
+  }
+  const argDone = {
+    type: 'response.function_call_arguments.done',
+    item_id: call.id,
+    output_index: 0,
+    arguments: argDelta.delta
+  }
+  const done = { type: 'response.output_item.done', output_index: 0, item: call }
+  it('keeps confirmed tool arguments across an empty final item and a reset', async () => {
+    await expect(
+      finish(streaming([added, argDelta, argDone, done, withOutput(call)], 'reset'))
+    ).resolves.toMatchObject({
+      type: 'finish',
+      reason: 'tools',
+      calls: [{ id: 'c', name: 'sum', arguments: { x: 2 } }]
+    })
+  })
+  it('rejects a malformed tool payload even when a reset follows completion', async () => {
+    await expect(
+      finish(streaming([added, { ...argDelta, delta: '{"x":' }, done, completed], 'reset'))
+    ).rejects.toMatchObject({ code: 'protocol', diagnostics: { phase: 'tool-arguments' } })
+  })
+  it('does not dispatch or validate incomplete calls truncated by the output limit', async () => {
+    const stop = {
+      type: 'response.incomplete',
+      response: { incomplete_details: { reason: 'max_output_tokens' } }
+    }
+    const result = await finish(
+      streaming([
+        added,
+        { ...argDelta, delta: '{"x":' },
+        { ...done, item: { ...call, status: 'incomplete' } },
+        stop
+      ])
+    )
+    expect(result).toMatchObject({ reason: 'length' })
+    expect(result).not.toHaveProperty('calls')
+  })
+  it('does not mix concurrent calls with interleaved argument events', async () => {
+    const second = { ...call, id: 'fc_2', call_id: 'c2' }
+    const result = await finish(
+      streaming([
+        added,
+        { ...added, output_index: 1, item: second },
+        { ...argDelta, item_id: second.id, output_index: 1, delta: '{"x":3}' },
+        argDelta,
+        { ...done, output_index: 1, item: second },
+        done,
+        completed
+      ])
+    )
+    expect(result).toMatchObject({
+      calls: [
+        { id: 'c', arguments: { x: 2 } },
+        { id: 'c2', arguments: { x: 3 } }
+      ]
+    })
+  })
+  it.each([
+    { frames: [added, argDelta, { ...argDone, arguments: '{"x":3}' }, done, completed] },
+    { frames: [added, argDelta, { ...done, item: { ...call, name: 'another' } }, completed] },
+    { frames: [added, argDelta, { ...done, output_index: 1 }, completed] },
+    { frames: [added, { ...argDelta, item_id: call.call_id }, done, completed] },
+    { frames: [added, { ...argDelta, namespace: 'wrong' }, done, completed] },
+    { frames: [added, { ...argDelta, delta: '{"x":' }, done, completed] },
+    { frames: [added, { ...argDelta, delta: 'null' }, done, completed] },
+    { frames: [added, argDelta, done, withOutput({ ...call, call_id: 'wrong' })] },
+    { frames: [added, argDelta, done, withOutput(finalMessage)] },
+    { frames: [added, argDelta, done, { ...completed, response: { output: null } }] },
+    { frames: [added, argDelta, done, { ...completed, response: { status: 'failed' } }] }
+  ])('rejects ambiguous or incomplete Responses calls %#', async ({ frames }) => {
+    await expect(finish(streaming(frames))).rejects.toMatchObject({ code: 'protocol' })
+  })
+
   it('maps Anthropic Messages SSE thinking, tool use and stop reason', async () => {
     const fetch = vi.fn(async () =>
       response(
