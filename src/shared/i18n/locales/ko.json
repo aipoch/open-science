@@ -6222,6 +6222,7 @@
     "PDF extraction progress": "PDF 추출 진행률",
     "PDF parsing results cleared.": "PDF 분석 결과를 지웠습니다.",
     "Show in PDF": "PDF에서 보기",
+    "Find {{reference}} in the text": "본문에서 {{reference}} 찾기",
     "Some unrecognized files were retained.": "인식할 수 없는 일부 파일을 보존했습니다.",
     "Clear Notebook caches": "Notebook 캐시 지우기",
     "Clearing Notebook caches…": "Notebook 캐시 지우는 중…",

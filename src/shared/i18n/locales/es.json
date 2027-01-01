@@ -6552,6 +6552,7 @@
     "PDF extraction progress": "Progreso de la extracción de PDF",
     "PDF parsing results cleared.": "Se han borrado los resultados del análisis de PDF.",
     "Show in PDF": "Mostrar en el PDF",
+    "Find {{reference}} in the text": "Buscar {{reference}} en el texto",
     "Some unrecognized files were retained.": "Se conservaron algunos archivos no reconocidos.",
     "Clear Notebook caches": "Borrar cachés de Notebook",
     "Clearing Notebook caches…": "Borrando cachés de Notebook…",

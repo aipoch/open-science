@@ -52,6 +52,73 @@ export function pdfReferenceKey(reference: string): string | undefined {
   return match ? `figure:${match[1].toLowerCase()}` : undefined
 }
 
+export function pdfFigureSearchReference(caption: string | undefined): string | undefined {
+  if (!caption) return undefined
+  const match =
+    /^(?:(Supplementary|Supplemental|Suppl\.?|Extended Data)\s+)?(Fig(?:ure)?\.?|图|圖)\s*(S?\d+)(?:[a-z]|\s*\([a-z]\))?([\s\S]*)$/iu.exec(
+      caption.trim()
+    )
+  if (!match) return undefined
+  const tail = match[4]
+  if (/^\s*[.．]\d/u.test(tail)) return undefined
+  if (/^\s*[-‐–—]\s*\d/u.test(tail)) return undefined
+  if (tail && !/^\s*(?:[.:：．。|\-‐–—]|\([a-z]\))/iu.test(tail)) return undefined
+  const label = match[2].replace(/^(Figure)\.$/iu, '$1')
+  const prefix = `${label} ${match[3]}`
+  return match[1] ? `${match[1]} ${prefix}` : prefix
+}
+
+export function pdfFigureSearchAlternatives(reference: string): readonly string[] {
+  const match =
+    /^(?:(Supplementary|Supplemental|Suppl\.?|Extended Data)\s+)?(Fig(?:ure)?s?\.?|图|圖)\s*(S?\d+)$/iu.exec(
+      reference.trim()
+    )
+  if (!match) return []
+
+  const qualifiers = match[1]
+    ? Array.from(
+        new Set(
+          [
+            match[1],
+            /^(?:Suppl\.?)$/iu.test(match[1]) ? 'Supplementary' : undefined,
+            /^(?:Suppl\.?)$/iu.test(match[1]) ? 'Supplemental' : undefined,
+            /^S/iu.test(match[3]) && !/^Extended Data$/iu.test(match[1]) ? '' : undefined
+          ].filter((value): value is string => value !== undefined)
+        )
+      )
+    : ['']
+  const labels = /^(?:图|圖)$/u.test(match[2])
+    ? ['图', '圖']
+    : ['Fig.', 'Fig', 'Figs.', 'Figs', 'Figure', 'Figures']
+  const variants = qualifiers.flatMap((qualifier) =>
+    labels.flatMap((label) => {
+      const prefix = qualifier ? `${qualifier} ` : ''
+      return [`${prefix}${label} ${match[3]}`, `${prefix}${label}${match[3]}`]
+    })
+  )
+  const normalizedReference = reference.toLocaleLowerCase()
+  return Array.from(
+    new Set(variants.filter((value) => value.toLocaleLowerCase() !== normalizedReference))
+  )
+}
+
+export function isPdfFigureSearchMatch(text: string, index: number, query: string): boolean {
+  if (/[\p{L}\p{N}]$/u.test(text.slice(0, index))) return false
+
+  const end = index + query.length
+  const next = text[end]
+  return !/\d/u.test(next) && !(next === '.' && /\d/u.test(text[end + 1]))
+}
+
+/** Keep figure-caption labels out of body-reference navigation when the label starts a line. */
+export function isPdfFigureBodySearchMatch(text: string, index: number, query: string): boolean {
+  if (!isPdfFigureSearchMatch(text, index, query)) return false
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1
+  if (text.slice(lineStart, index).trim()) return true
+  const remainder = text.slice(index + query.length)
+  return !/^\s*(?:[a-z]|\([a-z]\))?\s*(?:[.．:：。|]|[-‐–—])\s*\S/iu.test(remainder)
+}
+
 export function endsWithFigureSeriesQualifier(text: string): boolean {
   return /(?:\bSupplementary|\bSupplemental|\bExtended[ \t]+Data|\bSupporting(?:[ \t]+Information)?|\bAppendix|\bAnnex|附录|附錄|补充|補充|扩展数据|擴展資料)[ \t]*$/iu.test(
     text

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, Profiler } from 'react'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { i18next } from '@/i18n'
@@ -87,17 +87,21 @@ it('groups adjacent figure pages with shared caption provenance and renders both
     ])
   ).toHaveLength(2)
   api.pdfStructure.readCached.mockResolvedValueOnce(batches[0]).mockResolvedValueOnce(batches[1])
+  const onFindInText = vi.fn()
   await act(async () =>
     root.render(
       <PdfFiguresView
         source={{ attachmentVersionId: 'version' }}
         pageCount={2}
         onNavigate={navigate}
+        onFindInText={onFindInText}
       />
     )
   )
   expect(container.querySelectorAll('[data-pdf-image-frame]')).toHaveLength(2)
   expect(container.querySelectorAll('[data-pdf-caption]')).toHaveLength(1)
+  // The desktop and narrow layouts each render one responsive copy of the same action.
+  expect(screen.getAllByRole('button', { name: 'Find Figure 2 in the text' })).toHaveLength(2)
   expect(api.pdfStructure.readThumbnail).toHaveBeenCalledWith(
     expect.objectContaining({ page: 1, extractionId: 'result-1', thumbnailId: 'figure-1' })
   )
@@ -175,7 +179,11 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const showFigures = async (count = 1, firstNumber = 1): Promise<void> => {
+const showFigures = async (
+  count = 1,
+  firstNumber = 1,
+  onFindInText?: (reference: string) => void
+): Promise<void> => {
   api.pdfStructure.parse.mockResolvedValue({
     ...result,
     elements: Array.from({ length: count }, (_, index) => ({
@@ -201,6 +209,7 @@ const showFigures = async (count = 1, firstNumber = 1): Promise<void> => {
         source={{ attachmentVersionId: 'version-1' }}
         pageCount={1}
         onNavigate={navigate}
+        onFindInText={onFindInText}
       />
     )
   )
@@ -770,6 +779,18 @@ it('preserves source figure numbers when earlier figures were not extracted', as
   expect(
     container.querySelector('[aria-label="Figure and table index"]')?.textContent
   ).not.toContain('Figure 1')
+})
+
+it('offers a body-search action for figure captions', async () => {
+  const onFindInText = vi.fn()
+  await showFigures(1, 1, onFindInText)
+  await click('Find Figure 1 in the text')
+  expect(onFindInText).toHaveBeenCalledWith('Figure 1')
+})
+
+it('does not expose the body-search action when its navigation callback is absent', async () => {
+  await showFigures()
+  expect(screen.queryByRole('button', { name: 'Find Figure 1 in the text' })).toBeNull()
 })
 
 it('shows previously loaded figures immediately without another thumbnail read', async () => {

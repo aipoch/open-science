@@ -164,14 +164,20 @@ import { useNearViewport } from '../useNearViewport'
 import { usePreviewResourceGeneration } from '../usePreviewResourceGeneration'
 import { PdfFigurePreviewPanel } from './PdfFigurePreviewPanel'
 import { PdfFiguresView } from './PdfFiguresView'
-import { buildPdfFigureIndex } from './pdf-figure-index'
+import {
+  buildPdfFigureIndex,
+  isPdfFigureBodySearchMatch,
+  pdfFigureSearchAlternatives
+} from './pdf-figure-index'
 import { createPdfPagePreviewCache, loadPdfFigurePreview } from './pdf-figure-selections'
 import { PdfNotebookView } from './PdfNotebookView'
 import { PdfOutlineSidebar, type PdfOutlineItem } from './PdfOutlineSidebar'
 import {
   countPdfSearchOccurrences,
+  findPdfSearchOccurrences,
   resolvePdfSearchMatch,
   type PdfSearchMatch,
+  type PdfSearchMatchPredicate,
   type PdfSearchPageMatches
 } from './pdf-search-matches'
 
@@ -349,6 +355,8 @@ const isEditableTarget = (target: EventTarget | null): boolean =>
 type PdfFindSelection = { layer: HTMLElement; page: number; start: number; end: number }
 type PdfFindTerm = {
   text?: string
+  alternatives?: readonly string[]
+  figureReference?: boolean
   selection?: PdfFindSelection
   scope: 'original' | 'translated-pdf' | 'translated-paragraph'
 }
@@ -472,7 +480,12 @@ const projectPdfText = (
   return { nodes, starts, domOffsets, cursor }
 }
 
-const textRangesForQuery = (root: HTMLElement, query: string, source: PdfSearchText): Range[] => {
+const textRangesForQuery = (
+  root: HTMLElement,
+  query: string,
+  source: PdfSearchText,
+  isMatch?: PdfSearchMatchPredicate
+): Range[] => {
   const { text, normalized: normalizedText } = source
   const projection = projectPdfText(root, text)
   if (!projection) return []
@@ -496,6 +509,10 @@ const textRangesForQuery = (root: HTMLElement, query: string, source: PdfSearchT
   let index = 0
   while ((index = normalizedText.indexOf(normalizedQuery, index)) >= 0) {
     const end = index + normalizedQuery.length
+    if (isMatch && !isMatch(normalizedText, index, query)) {
+      index += Math.max(end, index + 1)
+      continue
+    }
     // PDF.js can cap the text layer before the page ends. Later occurrences
     // still count, but only complete matches in the rendered prefix have ranges.
     if (originalEnds[end - 1] > cursor) break
@@ -524,9 +541,11 @@ const textRangesForQuery = (root: HTMLElement, query: string, source: PdfSearchT
 const updatePdfSearchHighlights = (
   scroll: HTMLElement | null,
   query: string,
+  alternatives: readonly string[],
   selected?: PdfSearchMatch,
   translated = false,
-  sources?: WeakMap<HTMLElement, PdfSearchText>
+  sources?: WeakMap<HTMLElement, PdfSearchText>,
+  isMatch?: PdfSearchMatchPredicate
 ): Range | undefined => {
   const registry = (globalThis as unknown as { CSS?: { highlights?: HighlightRegistry } }).CSS
     ?.highlights
@@ -535,16 +554,21 @@ const updatePdfSearchHighlights = (
   registry?.delete('pdf-search-current')
   if (!scroll || !query) return
   const allRanges: Range[] = []
+  const queries = Array.from(
+    new Map([query, ...alternatives].map((value) => [value.toLocaleLowerCase(), value])).values()
+  )
   let selectedRange: Range | undefined
   for (const layer of scroll.querySelectorAll<HTMLElement>('[data-pdf-text-layer]')) {
     if (Boolean(layer.closest('[data-pdf-translated-page]')) !== translated) continue
     const page = layer.closest<HTMLElement>('[data-pdf-page-number]')
     const source = sources?.get(layer)
     if (!source) continue
-    const pageRanges = textRangesForQuery(layer, query, source)
-    allRanges.push(...pageRanges)
+    for (const searchQuery of queries) {
+      allRanges.push(...textRangesForQuery(layer, searchQuery, source, isMatch))
+    }
     if (Number(page?.dataset.pdfPageNumber) === selected?.pageNumber) {
-      selectedRange = pageRanges[selected.occurrence]
+      const selectedQuery = selected?.query ?? query
+      selectedRange = textRangesForQuery(layer, selectedQuery, source, isMatch)[selected.occurrence]
     }
   }
   if (registry && HighlightClass) {
@@ -1154,6 +1178,7 @@ const PdfSearchControls = ({
   query,
   current,
   total,
+  searching,
   incomplete,
   onQueryChange,
   onFindAgain,
@@ -1164,6 +1189,7 @@ const PdfSearchControls = ({
   query: string
   current: number
   total: number
+  searching: boolean
   incomplete: boolean
   onQueryChange: (query: string) => void
   onFindAgain: (previous: boolean) => void
@@ -1196,6 +1222,7 @@ const PdfSearchControls = ({
           data-preview-escape-boundary
           value={query}
           aria-label={t('Search document')}
+          aria-busy={searching}
           aria-describedby={incomplete ? coverageNoticeId : undefined}
           placeholder={t('Search document')}
           className="h-7 w-44 min-w-0 bg-transparent px-1 text-xs text-text-000 outline-none placeholder:text-text-400"
@@ -1209,8 +1236,12 @@ const PdfSearchControls = ({
             }
           }}
         />
-        <span className="min-w-10 px-1 text-center text-[11px] tabular-nums text-text-300">
-          {query ? `${current}/${total}` : ''}
+        <span
+          aria-live="polite"
+          aria-busy={searching}
+          className="min-w-10 px-1 text-center text-[11px] tabular-nums text-text-300"
+        >
+          {searching && total === 0 ? t('Searching…') : query ? `${current}/${total}` : ''}
         </span>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -1220,7 +1251,7 @@ const PdfSearchControls = ({
               size="icon-sm"
               className="text-text-100 hover:text-text-000"
               aria-label={t('Previous match')}
-              disabled={total === 0}
+              disabled={searching || total === 0}
               onClick={() => onFindAgain(true)}
             >
               <ChevronUp aria-hidden="true" />
@@ -1236,7 +1267,7 @@ const PdfSearchControls = ({
               size="icon-sm"
               className="text-text-100 hover:text-text-000"
               aria-label={t('Next match')}
-              disabled={total === 0}
+              disabled={searching || total === 0}
               onClick={() => onFindAgain(false)}
             >
               <ChevronDown aria-hidden="true" />
@@ -2954,8 +2985,11 @@ const PdfReaderContent = ({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchTranslated, setSearchTranslated] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchAlternatives, setSearchAlternatives] = useState<readonly string[]>([])
+  const [searchIsFigureReference, setSearchIsFigureReference] = useState(false)
   const [searchResults, setSearchResults] = useState<readonly PdfSearchPageMatches[]>([])
   const [searchResultCount, setSearchResultCount] = useState(0)
+  const [searchScanning, setSearchScanning] = useState(false)
   const [searchIncomplete, setSearchIncomplete] = useState(false)
   const [selectedSearchIndex, setSelectedSearchIndex] = useState(0)
   const [textLayerEpoch, setTextLayerEpoch] = useState(0)
@@ -3003,6 +3037,8 @@ const PdfReaderContent = ({
     setSelectedBookmarkId(undefined)
     setSearchOpen(false)
     setSearchQuery('')
+    setSearchAlternatives([])
+    setSearchIsFigureReference(false)
     setSearchResults([])
     setSearchResultCount(0)
     setSearchIncomplete(false)
@@ -3297,6 +3333,7 @@ const PdfReaderContent = ({
     setSearchedDocument(searchDocument)
     setSearchResults([])
     setSearchResultCount(0)
+    setSearchScanning(Boolean(searchQuery.trim()))
     setSearchIncomplete(false)
     setSelectedSearchIndex(0)
   }
@@ -3420,9 +3457,11 @@ const PdfReaderContent = ({
       const range = updatePdfSearchHighlights(
         scroll,
         searchQuery,
+        searchAlternatives,
         match,
         searchTranslated,
-        layerSearchTexts.current
+        layerSearchTexts.current,
+        searchIsFigureReference ? isPdfFigureBodySearchMatch : undefined
       )
       pendingSearchRevealRef.current = undefined
       if (revealPdfSearchRange(scroll, range)) return
@@ -3439,6 +3478,8 @@ const PdfReaderContent = ({
       searchTranslated,
       resourceRequestKey,
       searchQuery,
+      searchAlternatives,
+      searchIsFigureReference,
       scrollToPage,
       viewPageForSource
     ]
@@ -3648,7 +3689,7 @@ const PdfReaderContent = ({
   )
   useEffect(() => {
     if (!searchDocument || !searchQuery.trim()) {
-      updatePdfSearchHighlights(scrollRef.current, '', undefined)
+      updatePdfSearchHighlights(scrollRef.current, '', [], undefined)
       return
     }
     let canceled = false
@@ -3672,7 +3713,15 @@ const PdfReaderContent = ({
             continue
           }
           if (canceled) return
-          const pageMatchCount = countPdfSearchOccurrences(source.normalized, normalizedQuery)
+          const pageMatches = searchIsFigureReference
+            ? findPdfSearchOccurrences(
+                source.normalized,
+                [searchQuery, ...searchAlternatives],
+                isPdfFigureBodySearchMatch
+              )
+            : undefined
+          const pageMatchCount =
+            pageMatches?.length ?? countPdfSearchOccurrences(source.normalized, normalizedQuery)
           if (pageMatchCount > 0) {
             if (!revealedFirstMatch) {
               for (const layer of scrollRef.current?.querySelectorAll<HTMLElement>(
@@ -3682,7 +3731,11 @@ const PdfReaderContent = ({
                   layerSearchTexts.current.set(layer, source)
               }
             }
-            matches.push({ pageNumber, count: pageMatchCount })
+            matches.push(
+              pageMatches
+                ? { pageNumber, count: pageMatchCount, matches: pageMatches }
+                : { pageNumber, count: pageMatchCount }
+            )
             matchCount += pageMatchCount
           }
           if (matchCount > publishedMatchCount && (!revealedFirstMatch || pageNumber % 16 === 0)) {
@@ -3692,16 +3745,19 @@ const PdfReaderContent = ({
             if (!revealedFirstMatch && matches[0]) {
               revealedFirstMatch = true
               setSelectedSearchIndex(0)
-              revealSearchMatch({ pageNumber: matches[0].pageNumber, occurrence: 0 })
+              const firstMatch = resolvePdfSearchMatch(matches, 0)
+              if (firstMatch) revealSearchMatch(firstMatch)
             }
           }
         }
         if (canceled) return
         setSearchResults(matches)
         setSearchResultCount(matchCount)
+        setSearchScanning(false)
         if (!revealedFirstMatch && matches[0]) {
           setSelectedSearchIndex(0)
-          revealSearchMatch({ pageNumber: matches[0].pageNumber, occurrence: 0 })
+          const firstMatch = resolvePdfSearchMatch(matches, 0)
+          if (firstMatch) revealSearchMatch(firstMatch)
         }
       })()
     }, debounceMs)
@@ -3710,7 +3766,15 @@ const PdfReaderContent = ({
       clearTimeout(timer)
       pendingSearchRevealRef.current = undefined
     }
-  }, [searchDocument, searchQuery, revealSearchMatch, readSearchPage, searchTranslated])
+  }, [
+    searchAlternatives,
+    searchIsFigureReference,
+    searchDocument,
+    searchQuery,
+    revealSearchMatch,
+    readSearchPage,
+    searchTranslated
+  ])
 
   useEffect(() => {
     const scroll = scrollRef.current
@@ -3749,9 +3813,11 @@ const PdfReaderContent = ({
       const range = updatePdfSearchHighlights(
         scroll,
         searchQuery,
+        searchAlternatives,
         selected,
         searchTranslated,
-        layerSearchTexts.current
+        layerSearchTexts.current,
+        searchIsFigureReference ? isPdfFigureBodySearchMatch : undefined
       )
       const pending = pendingSearchRevealRef.current
       if (!pending) return
@@ -3760,7 +3826,8 @@ const PdfReaderContent = ({
         pending.requestKey !== resourceRequestKey ||
         pending.query !== searchQuery ||
         pending.match.pageNumber !== selected?.pageNumber ||
-        pending.match.occurrence !== selected.occurrence
+        pending.match.occurrence !== selected.occurrence ||
+        pending.match.query !== selected?.query
       ) {
         pendingSearchRevealRef.current = undefined
         return
@@ -3776,6 +3843,8 @@ const PdfReaderContent = ({
     searchTranslated,
     resourceRequestKey,
     searchQuery,
+    searchAlternatives,
+    searchIsFigureReference,
     searchResults,
     selectedSearchIndex,
     textLayerEpoch,
@@ -4021,14 +4090,20 @@ const PdfReaderContent = ({
     setSelectedSearchIndex(nextIndex)
     revealSearchMatch(nextMatch)
   }
-  const changeSearchQuery = useCallback((query: string): void => {
-    setFindSelection(undefined)
-    setSearchQuery(query)
-    setSearchResults([])
-    setSearchResultCount(0)
-    setSearchIncomplete(false)
-    setSelectedSearchIndex(0)
-  }, [])
+  const changeSearchQuery = useCallback(
+    (query: string, alternatives: readonly string[] = [], figureReference = false): void => {
+      setFindSelection(undefined)
+      setSearchQuery(query)
+      setSearchAlternatives(alternatives)
+      setSearchIsFigureReference(figureReference)
+      setSearchResults([])
+      setSearchResultCount(0)
+      setSearchScanning(Boolean(query.trim()))
+      setSearchIncomplete(false)
+      setSelectedSearchIndex(0)
+    },
+    []
+  )
   useEffect(() => {
     if (!findSelection || !searchOpen || !searchDocument) return
     const { layer, page, start, end } = findSelection
@@ -4058,7 +4133,7 @@ const PdfReaderContent = ({
     setSearchOpen(false)
     changeSearchQuery('')
     searchTextCacheRef.current.clear()
-    updatePdfSearchHighlights(scrollRef.current, '', undefined)
+    updatePdfSearchHighlights(scrollRef.current, '', [], undefined)
     scrollRef.current?.focus()
   }
   const scheduleReaderAction = useCallback((action: () => void): void => {
@@ -4068,6 +4143,13 @@ const PdfReaderContent = ({
       action()
     })
   }, [])
+  useLayoutEffect(() => {
+    if (!searchOpen || readingMode !== 'original') return
+    const frame = requestAnimationFrame(() =>
+      readerRef.current?.querySelector<HTMLInputElement>('[data-pdf-document-search]')?.focus()
+    )
+    return () => cancelAnimationFrame(frame)
+  }, [readingMode, searchOpen])
   const changeRendition = (next: PdfRendition): void => {
     pendingLinkRef.current = undefined
     captureViewportAnchor()
@@ -4146,13 +4228,30 @@ const PdfReaderContent = ({
       openTranslationSearch()
       return
     }
-    if (term?.text && term.text !== searchQuery) changeSearchQuery(term.text)
+    if (
+      term?.text &&
+      (term.text !== searchQuery ||
+        term.alternatives !== undefined ||
+        term.figureReference !== searchIsFigureReference)
+    )
+      changeSearchQuery(term.text, term.alternatives, term.figureReference)
     setFindSelection(term?.selection)
     setSearchTranslated(Boolean(pairedDocument && translated))
     setSearchOpen(true)
     if (searchOpen) {
       readerRef.current?.querySelector<HTMLInputElement>('[data-pdf-document-search]')?.focus()
     }
+  }
+  const findFigureInText = (reference: string): void => {
+    setFocusedTranslation(false)
+    setReadingMode('original')
+    setRendition('original')
+    openDocumentSearch({
+      text: reference,
+      alternatives: pdfFigureSearchAlternatives(reference),
+      figureReference: true,
+      scope: 'original'
+    })
   }
   const focusPdfView = useCallback((): void => {
     const view = scrollRef.current
@@ -4435,7 +4534,10 @@ const PdfReaderContent = ({
       value={readingMode}
       onValueChange={(value) => {
         setReadingMode(value === 'figures' ? 'figures' : value === 'notes' ? 'notes' : 'original')
-        if (value !== 'original') setRendition('original')
+        if (value !== 'original') {
+          setRendition('original')
+          setFocusedTranslation(false)
+        }
         if (value === 'figures') setFiguresVisited(true)
       }}
       asChild
@@ -5184,6 +5286,7 @@ const PdfReaderContent = ({
                         query={searchQuery}
                         current={searchResultCount > 0 ? selectedSearchIndex + 1 : 0}
                         total={searchResultCount}
+                        searching={searchScanning}
                         incomplete={searchIncomplete}
                         onQueryChange={changeSearchQuery}
                         onFindAgain={findAgain}
@@ -5276,6 +5379,7 @@ const PdfReaderContent = ({
                   source={figuresSource}
                   pageCount={pageCount}
                   onBusyChange={setFiguresBusy}
+                  onFindInText={findFigureInText}
                   onNavigate={(page) => {
                     setReadingMode('original')
                     requestAnimationFrame(() => navigateToPage(viewPageForSource(page)))
