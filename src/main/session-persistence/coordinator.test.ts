@@ -19,6 +19,7 @@ import {
 } from '../../shared/conversation-graph'
 import {
   getPersistedSideChats,
+  isSessionRevisionConflictError,
   materializeSessionConversationGraph,
   SessionRevisionConflictError,
   type PersistedArtifact,
@@ -2112,6 +2113,15 @@ describe('SessionPersistenceCoordinator', () => {
       plan: createRuntimePlan({ approval: 'approved' })
     })
     expect(SessionRuntimeContextRevisionConflictError).toBeTypeOf('function')
+  })
+
+  it('classifies runtime context revision conflicts for command error mapping', () => {
+    const conflict = new SessionRuntimeContextRevisionConflictError(4, 5)
+    expect(isSessionRevisionConflictError(conflict)).toBe(true)
+    expect(isSessionRevisionConflictError({ code: 'revision-conflict' })).toBe(false)
+    expect(isSessionRevisionConflictError(new Error('Session details changed elsewhere.'))).toBe(
+      false
+    )
   })
 
   it('preserves authoritative runtime context and approval waiting status on a stale renderer save', async () => {

@@ -69,7 +69,7 @@ export const isSessionRevisionConflictError = (
     error !== null &&
     'code' in error &&
     error.code === SESSION_REVISION_CONFLICT_ERROR_CODE) ||
-  (error instanceof Error && error.message.includes('Session revision conflict:'))
+  (error instanceof Error && /Session (?:runtime context )?revision conflict:/.test(error.message))
 
 export class SessionConfigurationBusyError extends Error {
   readonly code = 'session-configuration-busy' as const
