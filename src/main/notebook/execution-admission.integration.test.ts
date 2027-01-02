@@ -123,7 +123,7 @@ it('refuses dispatch on a reused interpreter and preserves its existing variable
   expect(retained.stdout.trim()).toBe('41')
 })
 
-it('refuses a delayed healthy sample before dispatch on a reused interpreter', async () => {
+it('discards a delayed healthy sample and re-samples once before dispatch on a reused interpreter', async () => {
   const root = await mkdtemp(join(tmpdir(), 'notebook-sample-admission-'))
   roots.push(root)
   const executor = new NotebookKernelExecutor({ processSandbox: sandbox({}) })
@@ -144,10 +144,12 @@ it('refuses a delayed healthy sample before dispatch on a reused interpreter', a
   let wall = 10_000
   const started = Promise.withResolvers<void>()
   const deferred = Promise.withResolvers<MemoryPolicySample>()
+  let samples = 0
   const policy = new MemoryPolicyService({
     adapter: {
       platform: 'linux',
       sample: async () => {
+        samples += 1
         started.resolve()
         return deferred.promise
       }
@@ -171,13 +173,11 @@ it('refuses a delayed healthy sample before dispatch on a reused interpreter', a
       facts: { availableBytes: 800, totalBytes: 1000, overcommitMode: 0 }
     })
 
-    await expect(waiting).resolves.toMatchObject({
-      status: 'failed',
-      kernelDispatched: false,
-      recovery: { execution: 'not-started' }
-    })
+    await expect(waiting).resolves.toMatchObject({ status: 'completed', kernelDispatched: true })
+    expect(samples).toBe(2)
+    expect(policy.currentState().status).toBe('healthy')
     const retained = await executor.execute({ ...request, code: 'console.log(globalThis.saved)' })
-    expect(retained.stdout.trim()).toBe('41')
+    expect(retained.stdout.trim()).toBe('0')
   } finally {
     policy.dispose()
   }

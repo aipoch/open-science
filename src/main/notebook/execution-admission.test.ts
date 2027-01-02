@@ -105,6 +105,72 @@ describe('host and original execution-domain admission', () => {
     }
   })
 
+  it('takes one fresh sample when the collected sample expires before admission', async () => {
+    let now = 0
+    const sample = vi.fn(async (): Promise<MemoryPolicySample> => {
+      if (sample.mock.calls.length === 1) now += 3000
+      return healthy('linux', 'linux:host')
+    })
+    const policy = new MemoryPolicyService({
+      adapter: { platform: 'linux', defaultExecutionScope: 'linux:host', sample },
+      now: () => now,
+      wallNow: () => now
+    })
+    const onRejected = vi.fn()
+    const admission = createNotebookExecutionAdmission({ policy: async () => policy, onRejected })
+    try {
+      await admission.prepare('dispatch')
+      expect(sample).toHaveBeenCalledTimes(2)
+      expect(policy.currentState().status).toBe('healthy')
+      admission.assertCurrent('dispatch')
+      expect(onRejected).not.toHaveBeenCalled()
+    } finally {
+      policy.dispose()
+    }
+  })
+
+  it('refuses without looping when the fresh re-check also expires', async () => {
+    let now = 0
+    const sample = vi.fn(async (): Promise<MemoryPolicySample> => {
+      now += 3000
+      return healthy('linux', 'linux:host')
+    })
+    const policy = new MemoryPolicyService({
+      adapter: { platform: 'linux', defaultExecutionScope: 'linux:host', sample },
+      now: () => now,
+      wallNow: () => now
+    })
+    const admission = createNotebookExecutionAdmission({ policy: async () => policy })
+    try {
+      await expect(admission.prepare('dispatch')).rejects.toMatchObject({
+        code: 'NOTEBOOK_MEMORY_UNAVAILABLE',
+        memory: { status: 'unavailable', reason: { code: 'sample-expired' } }
+      })
+      expect(sample).toHaveBeenCalledTimes(2)
+    } finally {
+      policy.dispose()
+    }
+  })
+
+  it('does not re-check a non-transient memory failure', async () => {
+    const sample = vi.fn(async (): Promise<MemoryPolicySample> => {
+      throw new Error('reader failed')
+    })
+    const policy = new MemoryPolicyService({
+      adapter: { platform: 'linux', defaultExecutionScope: 'linux:host', sample }
+    })
+    const admission = createNotebookExecutionAdmission({ policy: async () => policy })
+    try {
+      await expect(admission.prepare('dispatch')).rejects.toMatchObject({
+        code: 'NOTEBOOK_MEMORY_UNAVAILABLE',
+        memory: { status: 'unavailable', reason: { code: 'sample-failed' } }
+      })
+      expect(sample).toHaveBeenCalledTimes(1)
+    } finally {
+      policy.dispose()
+    }
+  })
+
   it('checks host freshness again after awaiting the guest before the final dispatch commit', async () => {
     let now = 0
     const host = new MemoryPolicyService({
