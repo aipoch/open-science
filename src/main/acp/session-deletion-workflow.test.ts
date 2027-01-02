@@ -41,7 +41,8 @@ const snapshot = (registry: AcpSessionRegistry): AcpStateSnapshot =>
 const dependencies = (
   registry: AcpSessionRegistry,
   connection: ClientConnection | undefined,
-  capabilities: Readonly<{ delete: boolean; close: boolean }>
+  capabilities: Readonly<{ delete: boolean; close: boolean }>,
+  overrides: Partial<ConstructorParameters<typeof AcpSessionDeletionWorkflow>[0]> = {}
 ): ConstructorParameters<typeof AcpSessionDeletionWorkflow>[0] => ({
   registry,
   withOperation: (work) => work(),
@@ -55,6 +56,7 @@ const dependencies = (
   appContinuations: { delete: vi.fn() },
   interactions: { supersedeCurrent: vi.fn() },
   capabilities: { revokeSession: vi.fn() },
+  forgetProviderSession: vi.fn(),
   promptContent: { resetSession: vi.fn() },
   releasePromptResourcesForSession: vi.fn(),
   handoff: { clearSession: vi.fn() },
@@ -62,7 +64,8 @@ const dependencies = (
   projector: { clearSession: vi.fn() },
   pushEvent: vi.fn(),
   emitState: vi.fn(),
-  getSnapshot: () => snapshot(registry)
+  getSnapshot: () => snapshot(registry),
+  ...overrides
 })
 
 describe('AcpSessionDeletionWorkflow', () => {
@@ -80,7 +83,13 @@ describe('AcpSessionDeletionWorkflow', () => {
       publishSession(registry, 'peer', 'other', vi.fn(), 'codex')
       const request = vi.fn().mockRejectedValueOnce(archiveError()).mockResolvedValue({})
       const connection = { agent: { request } } as unknown as ClientConnection
-      const deps = dependencies(registry, connection, { delete: true, close: true })
+      const forgetProviderSession = vi.fn()
+      const deps = dependencies(
+        registry,
+        connection,
+        { delete: true, close: true },
+        { forgetProviderSession }
+      )
       const deleting = new AcpSessionDeletionWorkflow(deps).delete('app')
       await vi.advanceTimersByTimeAsync(249)
       expect(request).toHaveBeenCalledOnce()
@@ -93,6 +102,7 @@ describe('AcpSessionDeletionWorkflow', () => {
       expect(request.mock.calls[1]).toEqual(request.mock.calls[0])
       expect(dispose).toHaveBeenCalledOnce()
       expect(deps.capabilities.revokeSession).toHaveBeenCalledOnce()
+      expect(forgetProviderSession).toHaveBeenCalledExactlyOnceWith('app')
     } finally {
       vi.useRealTimers()
     }
@@ -243,6 +253,7 @@ describe('AcpSessionDeletionWorkflow', () => {
       },
       interactions: { supersedeCurrent: vi.fn(() => actions.push('interaction')) },
       capabilities: { revokeSession: vi.fn(() => actions.push('capability')) },
+      forgetProviderSession: vi.fn(() => actions.push('provider-session')),
       promptContent: { resetSession: vi.fn(() => actions.push('prompt-content')) },
       releasePromptResourcesForSession: vi.fn(() => actions.push('prompt-resources')),
       handoff: { clearSession: vi.fn(() => actions.push('handoff')) },
@@ -287,6 +298,7 @@ describe('AcpSessionDeletionWorkflow', () => {
       'permission-clear',
       'interaction',
       'capability',
+      'provider-session',
       'prompt-content',
       'prompt-resources',
       'handoff',

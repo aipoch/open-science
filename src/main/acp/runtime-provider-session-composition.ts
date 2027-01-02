@@ -148,6 +148,7 @@ const composeAcpRuntimeProviderSessionOwners = (
     appContinuations: session.appContinuations,
     interactions: base.sessionInteractions,
     capabilities: base.sessionCapabilities,
+    forgetProviderSession: (sessionId) => providerSessionResumer.forgetSession(sessionId),
     promptContent: base.promptContentOwner,
     releasePromptResourcesForSession: runtime.releasePromptResourcesForSession,
     handoff: base.handoffContinuity,

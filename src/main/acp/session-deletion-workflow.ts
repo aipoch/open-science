@@ -67,6 +67,7 @@ type AcpSessionDeletionWorkflowDependencies = Readonly<{
   interactions: Pick<AcpSessionInteractionOwner, 'supersedeCurrent'>
   capabilities: Pick<AcpSessionCapabilityOwner, 'revokeSession'> &
     Partial<Pick<AcpSessionCapabilityOwner, 'forgetSetupSession'>>
+  forgetProviderSession: (sessionId: string) => void
   promptContent: Pick<AcpPromptContentOwner, 'resetSession'>
   releasePromptResourcesForSession: (sessionId: string) => void
   handoff: Pick<AcpHandoffContinuityOwner, 'clearSession'>
@@ -285,6 +286,7 @@ class AcpSessionDeletionWorkflow {
     this.deps.permission.clearSession(appSessionId)
     this.deps.interactions.supersedeCurrent(appSessionId)
     this.deps.capabilities.revokeSession(appSessionId)
+    this.deps.forgetProviderSession(appSessionId)
     this.deps.promptContent.resetSession(appSessionId)
     this.deps.releasePromptResourcesForSession(appSessionId)
     this.deps.handoff.clearSession(appSessionId)
