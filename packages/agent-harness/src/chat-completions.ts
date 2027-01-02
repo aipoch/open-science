@@ -52,7 +52,9 @@ export class ChatCompletionsError extends Error {
     diagnostics?: ChatCompletionsDiagnostics
   ) {
     super(
-      status === undefined ? `Chat Completions ${code} error` : `Chat Completions HTTP ${status}`
+      status !== undefined && (code === 'http' || status >= 400)
+        ? `Chat Completions HTTP ${status}`
+        : `Chat Completions ${code} error`
     )
     this.name = 'ChatCompletionsError'
     if (diagnostics)
