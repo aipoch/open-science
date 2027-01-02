@@ -78,6 +78,28 @@ describe('literature / DOI metadata', () => {
     expect(result.title).toEqual([expect.stringContaining('RETRACTED ARTICLE')])
   })
 
+  it('separates resolver URL metadata from literal DOI suffix characters', async () => {
+    const { call, fetchImpl } = mockCall(crossref({ DOI: '10.1038/item?x#y' }))
+    for (const doi of [
+      'https://doi.org/10.1038/item%3Fx%23y?ref=mail#abstract',
+      '10.1038/item?x#y'
+    ]) {
+      await call('crossref_get_work', { doi })
+      expect(fetchImpl).toHaveBeenLastCalledWith(
+        'https://api.crossref.org/works/10.1038%2Fitem%3Fx%23y',
+        expect.anything()
+      )
+    }
+  })
+
+  it('rejects malformed percent escapes in a resolver URL before fetching', async () => {
+    const { call, fetchImpl } = mockCall({})
+    await expect(
+      call('crossref_get_work', { doi: 'https://doi.org/10.1038/a%ZZ' })
+    ).rejects.toThrow(/valid DOI/)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('preserves update direction, dates and duplicate notices from independent sources', async () => {
     const { call } = mockCall(
       crossref({

@@ -14,10 +14,17 @@ const DOI_INPUT = {
 }
 
 const normalizeDoi = (value: unknown): string => {
-  const doi = String(value ?? '')
-    .trim()
-    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
-    .replace(/^doi:\s*/i, '')
+  const input = String(value ?? '').trim()
+  let doi = input.replace(/^doi:\s*/i, '')
+  const resolver = /^https?:\/\/(?:dx\.)?doi\.org\/([^?#]*)/i.exec(input)
+  if (resolver) {
+    // Split before decoding: escaped question marks and hashes belong to the DOI.
+    try {
+      doi = decodeURIComponent(resolver[1])
+    } catch {
+      throw new Error('A valid DOI or doi.org URL is required')
+    }
+  }
   if (!/^10\.\d{4,9}\/\S+$/u.test(doi)) throw new Error('A valid DOI or doi.org URL is required')
   return doi
 }
