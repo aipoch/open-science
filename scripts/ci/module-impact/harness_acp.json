@@ -3,6 +3,7 @@
     "src/main/harness-acp/agent.ts",
     "src/main/harness-acp/context-owner-index.ts",
     "src/main/harness-acp/mcp.ts",
+    "src/main/harness-acp/mcp.test.ts",
     "src/main/harness-acp/entry.ts",
     "src/main/harness-acp/node-entry.ts",
     "src/main/harness-acp/tracing.ts",
@@ -23,6 +24,7 @@
   "testFiles": {
     "owner": [
       "src/main/harness-acp/agent.integration.test.ts",
+      "src/main/harness-acp/mcp.test.ts",
       "src/main/harness-acp/tool-receipts.test.ts",
       "src/main/harness-acp/storage-cleanup.test.ts",
       "src/main/harness-acp/context-budget.test.ts"

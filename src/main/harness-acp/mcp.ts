@@ -33,6 +33,140 @@ const ARTIFACT_ARGUMENT_RECOVERY =
 const isJsonObject = (value: Json | undefined): value is Record<string, Json> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
+type ToolArgumentIssue = { path: string; expected: string }
+
+const MAX_ARGUMENT_ISSUES = 8
+const MAX_ARGUMENT_ISSUE_DEPTH = 16
+
+const isJsonScalar = (value: Json): boolean => value === null || typeof value !== 'object'
+
+const declaredTypes = (schema: Record<string, Json>): string[] => {
+  const type = schema.type
+  if (typeof type === 'string') return [type]
+  if (Array.isArray(type)) return type.filter((entry): entry is string => typeof entry === 'string')
+  return []
+}
+
+const matchesJsonType = (value: Json, type: string): boolean => {
+  switch (type) {
+    case 'null':
+      return value === null
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'string':
+      return typeof value === 'string'
+    case 'number':
+      return typeof value === 'number'
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value)
+    case 'array':
+      return Array.isArray(value)
+    case 'object':
+      return isJsonObject(value)
+    default:
+      return true
+  }
+}
+
+const enumLabel = (values: readonly Json[]): string =>
+  values
+    .slice(0, 6)
+    .map((value) => JSON.stringify(value))
+    .join(', ') + (values.length > 6 ? ', ...' : '')
+
+/**
+ * Collect model-facing diagnostics for arguments that failed validation.
+ *
+ * Only schema-owned field names and schema vocabulary are reported — never
+ * raw validator text or argument values. `hostSupplied` names schema fields
+ * the host strips from the model-facing copy because it injects them through
+ * trusted tool context instead.
+ */
+export function collectToolArgumentIssues(
+  schema: Json,
+  input: Json,
+  hostSupplied: readonly string[] = []
+): ToolArgumentIssue[] {
+  const issues: ToolArgumentIssue[] = []
+  const push = (path: string, expected: string): void => {
+    if (issues.length < MAX_ARGUMENT_ISSUES) issues.push({ path, expected })
+  }
+  // Returns false when a reported violation makes shape recursion unreliable.
+  const checkNode = (node: Json, value: Json, path: string): boolean => {
+    if (!isJsonObject(node)) return true
+    const allowed = node.enum
+    if (Array.isArray(allowed) && isJsonScalar(value) && allowed.every(isJsonScalar)) {
+      if (!allowed.includes(value)) {
+        push(path, `one of ${enumLabel(allowed)}`)
+        return false
+      }
+    }
+    if (Object.hasOwn(node, 'const') && isJsonScalar(node.const) && isJsonScalar(value)) {
+      if (node.const !== value) {
+        push(path, `the value ${JSON.stringify(node.const)}`)
+        return false
+      }
+    }
+    const types = declaredTypes(node)
+    if (types.length && !types.some((type) => matchesJsonType(value, type))) {
+      push(path, types.join(' or '))
+      return false
+    }
+    return true
+  }
+  const walk = (node: Json, value: Json, path: string, depth: number): void => {
+    if (
+      depth > MAX_ARGUMENT_ISSUE_DEPTH ||
+      issues.length >= MAX_ARGUMENT_ISSUES ||
+      !isJsonObject(node)
+    )
+      return
+    if (!isJsonObject(value) && depth === 0 && declaredTypes(node).includes('object')) {
+      push(path, 'a JSON object of tool arguments')
+      return
+    }
+    if (isJsonObject(value)) {
+      if (Array.isArray(node.required))
+        for (const key of node.required)
+          if (typeof key === 'string' && !Object.hasOwn(value, key))
+            push(`${path}.${key}`, 'required field')
+      const hostKeys = depth === 0 ? hostSupplied : []
+      for (const key of hostKeys)
+        if (Object.hasOwn(value, key))
+          push(`${path}.${key}`, 'to be omitted (the host supplies it automatically)')
+      const properties = node.properties
+      if (isJsonObject(properties)) {
+        for (const [key, child] of Object.entries(properties)) {
+          if (issues.length >= MAX_ARGUMENT_ISSUES) break
+          if (!Object.hasOwn(value, key)) continue
+          const fieldPath = `${path}.${key}`
+          if (checkNode(child, value[key], fieldPath)) walk(child, value[key], fieldPath, depth + 1)
+        }
+        if (
+          node.additionalProperties === false &&
+          Object.keys(value).some(
+            (key) => !Object.hasOwn(properties, key) && !hostKeys.includes(key)
+          )
+        )
+          push(path, 'only fields defined by the tool schema')
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      const items = node.items
+      if (declaredTypes(node).includes('array') && isJsonObject(items)) {
+        for (const [index, entry] of value.entries()) {
+          if (issues.length >= MAX_ARGUMENT_ISSUES) break
+          const itemPath = `${path}[${index}]`
+          if (checkNode(items, entry, itemPath)) walk(items, entry, itemPath, depth + 1)
+        }
+      }
+    }
+  }
+  walk(schema, input, '$', 0)
+  return issues
+}
+
 // Explain the app's artifact input using public schema fields and fixed copy only.
 function artifactArgumentIssues(value: Json): { path: string; expected: string }[] {
   if (!isJsonObject(value)) return []
@@ -198,13 +332,15 @@ export async function connectHarnessMcp(input: {
           const parameters = structuredClone(definition.inputSchema) as Record<string, Json>
           const artifactWrite =
             server.name === 'open-science-artifacts' && definition.name === 'write_artifact_file'
+          // Stripped from the model-facing copy because the host supplies them through
+          // trusted tool context; their names stay schema-owned for diagnostics.
+          const hostSupplied = schedule ? ['turnRef', 'requestId'] : []
           if (schedule) {
             const properties = parameters.properties as Record<string, Json>
-            delete properties.turnRef
-            delete properties.requestId
+            for (const key of hostSupplied) delete properties[key]
             if (Array.isArray(parameters.required))
               parameters.required = parameters.required.filter(
-                (key) => key !== 'turnRef' && key !== 'requestId'
+                (key) => !hostSupplied.some((name) => name === key)
               )
           }
           const validate = validator.getValidator<Json>(parameters)
@@ -230,36 +366,10 @@ export async function connectHarnessMcp(input: {
               if (!result.valid) {
                 // Expose schema-owned field names only, never raw validator text or argument values.
                 const issues = artifactWrite ? artifactArgumentIssues(value) : []
-                const collectMissing = (
-                  schema: Json,
-                  input: Json,
-                  path: string,
-                  depth: number
-                ): void => {
-                  if (
-                    depth > 16 ||
-                    issues.length >= 8 ||
-                    !isJsonObject(schema) ||
-                    !isJsonObject(input)
-                  )
-                    return
-                  if (Array.isArray(schema.required)) {
-                    for (const key of schema.required) {
-                      if (typeof key !== 'string' || Object.hasOwn(input, key)) continue
-                      const fieldPath = `${path}.${key}`
-                      if (issues.length < 8 && !issues.some(({ path }) => path === fieldPath))
-                        issues.push({ path: fieldPath, expected: 'required field' })
-                    }
-                  }
-                  const properties = schema.properties
-                  if (isJsonObject(properties)) {
-                    for (const [key, child] of Object.entries(properties)) {
-                      if (Object.hasOwn(input, key))
-                        collectMissing(child, input[key], `${path}.${key}`, depth + 1)
-                    }
-                  }
+                for (const issue of collectToolArgumentIssues(parameters, value, hostSupplied)) {
+                  if (issues.length >= 8) break
+                  if (!issues.some(({ path }) => path === issue.path)) issues.push(issue)
                 }
-                collectMissing(parameters, value, '$', 0)
                 throw new ToolValidationError(
                   issues.length
                     ? issues
