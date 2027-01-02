@@ -11774,6 +11774,7 @@
         "src/main/harness-acp/mcp.ts",
         "src/main/harness-acp/entry.ts",
         "src/main/harness-acp/node-entry.ts",
+        "src/main/harness-acp/helper-log.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts"
       ],
@@ -11792,6 +11793,7 @@
         "@aipoch/agent-harness",
         "@aipoch/agent-harness/chat-completions",
         "@aipoch/agent-harness/mcp",
+        "@aipoch/diagnostics/node",
         "@modelcontextprotocol/sdk/client/index.js",
         "@modelcontextprotocol/sdk/client/streamableHttp.js",
         "@modelcontextprotocol/sdk/validation/ajv",
@@ -11799,6 +11801,7 @@
         "zod",
         "node:crypto",
         "node:fs/promises",
+        "node:os",
         "node:path",
         "node:stream"
       ]

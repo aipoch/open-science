@@ -4,6 +4,7 @@ import {
   readRasterImageDimensions
 } from '../raster-image-safety'
 import { z } from 'zod'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   normalizeProviderError,
   normalizeUpstreamError,
@@ -68,6 +69,8 @@ import { openContextOwnerIndex } from './context-owner-index'
 import { connectHarnessMcp } from './mcp'
 import type { HarnessSessionTracing, HarnessTracing } from './tracing'
 import { classifyFailure } from '../../shared/failure/classify'
+
+const log = createLogger('acp:harness')
 
 // Built-in Agent context accounting. The provider's reported input tokens are the authority; this
 // meter only predicts the next request before dispatch:
@@ -1223,7 +1226,20 @@ export function createHarnessAcpAgent(
                   return 'budget' as const
                 }
                 await entry.flush()
-                if (!entry.cancelled) assertKnown(await entry.session.inspect())
+                if (!entry.cancelled) {
+                  const checkpoint = await entry.session.inspect()
+                  const unknown = checkpoint.pending.filter((tool) => tool.status === 'unknown')
+                  if (unknown.length)
+                    log.error('Built-in Agent tool execution failed with an unknown outcome', {
+                      sessionId: context.params.sessionId,
+                      tools: unknown.map((tool) => ({
+                        name: tool.call.name,
+                        invocationId: tool.invocationId
+                      })),
+                      ...errorLogFields(error)
+                    })
+                  assertKnown(checkpoint)
+                }
                 if (error instanceof CompactionSummaryError)
                   throw new acp.RequestError(-32603, error.message, {
                     phase: 'compaction',

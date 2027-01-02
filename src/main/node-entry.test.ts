@@ -49,6 +49,8 @@ const f = vi.hoisted(() => ({
   mainAgentOwnership: { recover: vi.fn(async () => {}), spawn: vi.fn() },
   disposeCipher: vi.fn(),
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  flushLogs: vi.fn(async () => ({ failed: false })),
+  harnessHelper: false,
   spawn: vi.fn(() => ({ once: vi.fn(), unref: vi.fn() })),
   lifecycle: vi.fn<typeof import('./runtime-lifecycle').configureRuntimeLifecycle>(),
   startDesktop: vi.fn<typeof import('./desktop-runtime-transport').startDesktopRuntimeTransport>(),
@@ -202,8 +204,11 @@ vi.mock('./runtime-ownership', () => ({
 }))
 vi.mock('./runtime-metadata', () => ({ configureRuntimeMetadata: vi.fn() }))
 vi.mock('./runtime-helper', () => ({
-  isRuntimeHelper: () => false,
-  runRuntimeHelper: async () => false
+  isRuntimeHelper: () => f.harnessHelper,
+  runRuntimeHelper: async () => {
+    if (f.harnessHelper) throw new Error('fatal helper error')
+    return false
+  }
 }))
 vi.mock('./runtime-lifecycle', () => ({ configureRuntimeLifecycle: f.lifecycle }))
 vi.mock('./runtime-network', () => ({ configureRuntimeNetwork: vi.fn() }))
@@ -270,7 +275,7 @@ vi.mock('@aipoch/diagnostics/node', async (original) => ({
   ...(await original<typeof import('@aipoch/diagnostics/node')>()),
   createLogger: () => f.log,
   initLogger: f.initLogs,
-  flushLogs: async () => {}
+  flushLogs: f.flushLogs
 }))
 
 // Exercise the entry's real composition and database readiness gate without opening services.
@@ -337,6 +342,7 @@ beforeEach(async () => {
   f.bindLaunchLogReader.mockReset().mockResolvedValue(undefined)
   f.captureUpdateProcesses.mockReturnValue(f.reapUpdateProcesses)
   f.healthyCredentials = false
+  f.harnessHelper = false
   f.inventoryFailure = undefined
   f.startupFailure = false
   f.storageFailure = undefined
@@ -368,6 +374,32 @@ afterEach(() => {
     for (const listener of process.listeners(signal)) {
       if (!previous.has(listener)) process.removeListener(signal, listener)
     }
+  }
+})
+
+it('drains unbundled built-in Agent helper diagnostics before a fatal exit', async () => {
+  f.harnessHelper = true
+  vi.stubEnv('OPEN_SCIENCE_HOST_HOME', join(tmpdir(), 'unbundled-helper-home'))
+  vi.stubEnv('OPEN_SCIENCE_HOST_PACKAGED', '0')
+  const argv = process.argv
+  process.argv = [...argv, '--internal-agent-acp', 'session']
+  const order: string[] = []
+  f.flushLogs.mockImplementation(async () => {
+    order.push('flush')
+    return { failed: false }
+  })
+  vi.spyOn(process, 'exit').mockImplementation((code) => {
+    order.push(`exit:${code ?? 0}`)
+    process.exitCode = code ?? 0
+    return undefined as never
+  })
+  try {
+    await import('./node-entry')
+    await vi.waitFor(() => expect(process.exit).toHaveBeenCalledWith(1))
+    expect(order).toEqual(['flush', 'exit:1'])
+  } finally {
+    process.argv = argv
+    f.flushLogs.mockImplementation(async () => ({ failed: false }))
   }
 })
 

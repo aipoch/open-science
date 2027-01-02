@@ -7153,6 +7153,7 @@
     "Desktop logs": "Журналы настольного приложения",
     "Earlier desktop logs": "Журналы предыдущих версий приложения",
     "Backend startup logs": "Журналы запуска серверной части",
+    "Built-in Agent logs": "Журналы встроенного агента",
     "Current log": "Текущий журнал",
     "Historical log 1": "Предыдущий журнал 1",
     "Historical log 2": "Предыдущий журнал 2",

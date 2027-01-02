@@ -322,16 +322,26 @@ async function discover(input: SessionDiagnosticWorkerInput): Promise<Source[]> 
     await checkPath(input.configRoot, backendLogsRoot)
     const directory = await opendir(backendLogsRoot)
     const recent: { name: string; timestamp: number }[] = []
+    const recentHarness: { name: string; timestamp: number }[] = []
     let visited = 0
     let found = 0
+    let foundHarness = 0
     for await (const entry of directory) {
       if (++visited > 10_000) break
-      const match = /^desktop-backend-\d{1,10}-(\d{13})\.log$/.exec(entry.name)
-      if (!entry.isFile() || !match) continue
-      found++
-      recent.push({ name: entry.name, timestamp: Number(match[1]) })
-      recent.sort((a, b) => b.timestamp - a.timestamp || b.name.localeCompare(a.name))
-      if (recent.length > 20) recent.pop()
+      if (!entry.isFile()) continue
+      const backendMatch = /^desktop-backend-\d{1,10}-(\d{13})\.log$/.exec(entry.name)
+      const harnessMatch = /^harness-\d{1,10}-(\d{13})\.log$/.exec(entry.name)
+      if (backendMatch) {
+        found++
+        recent.push({ name: entry.name, timestamp: Number(backendMatch[1]) })
+        recent.sort((a, b) => b.timestamp - a.timestamp || b.name.localeCompare(a.name))
+        if (recent.length > 20) recent.pop()
+      } else if (harnessMatch) {
+        foundHarness++
+        recentHarness.push({ name: entry.name, timestamp: Number(harnessMatch[1]) })
+        recentHarness.sort((a, b) => b.timestamp - a.timestamp || b.name.localeCompare(a.name))
+        if (recentHarness.length > 20) recentHarness.pop()
+      }
     }
     for (const { name } of recent)
       sources.push({
@@ -344,6 +354,17 @@ async function discover(input: SessionDiagnosticWorkerInput): Promise<Source[]> 
         output: `logs/backend/${name}`,
         tailBytes: BACKEND_LOG_TAIL_BYTES
       })
+    for (const { name } of recentHarness)
+      sources.push({
+        id: `harness-log:${name}`,
+        name,
+        kind: 'log',
+        available: false,
+        root: input.configRoot,
+        path: join(backendLogsRoot, name),
+        output: `logs/harness/${name}`,
+        tailBytes: BACKEND_LOG_TAIL_BYTES
+      })
     if (found > recent.length || visited > 10_000)
       sources.push({
         id: 'backend-log:limited',
@@ -353,6 +374,16 @@ async function discover(input: SessionDiagnosticWorkerInput): Promise<Source[]> 
         reason: `Backend log discovery limited: ${found - recent.length} older files omitted${visited > 10_000 ? '; directory scan limit reached' : ''}`,
         root: input.configRoot,
         output: 'logs/backend'
+      })
+    if (foundHarness > recentHarness.length || visited > 10_000)
+      sources.push({
+        id: 'harness-log:limited',
+        name: 'harness-…',
+        kind: 'log',
+        available: false,
+        reason: `Built-in Agent helper log discovery limited: ${foundHarness - recentHarness.length} older files omitted${visited > 10_000 ? '; directory scan limit reached' : ''}`,
+        root: input.configRoot,
+        output: 'logs/harness'
       })
   } catch (error) {
     // Missing/inaccessible startup logs stay observable in the diagnostic manifest.
