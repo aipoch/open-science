@@ -201,6 +201,49 @@ describe('Literature Library MCP server', () => {
     await server.close()
   })
 
+  it('attaches a workspace PDF to an existing Library record', async () => {
+    const attachPdf = vi.fn(async () => ({
+      itemId: 'item-1',
+      title: 'Research paper',
+      attachmentId: 'attachment-1',
+      versionId: 'version-1',
+      filename: 'paper.pdf',
+      checksum: 'a'.repeat(64),
+      sizeBytes: 12,
+      pageCount: 3
+    }))
+    const server = createLiteratureLibraryMcpServer({
+      searchLibrary: vi.fn(),
+      readAbstract: vi.fn(),
+      readPdf: vi.fn(),
+      saveToInbox: vi.fn(),
+      attachPdf
+    })
+    const client = await connect(server)
+    expect((await client.listTools()).tools.map(({ name }) => name)).toContain('attach_library_pdf')
+    const result = await client.callTool({
+      name: 'attach_library_pdf',
+      arguments: { itemId: 'item-1', path: 'inputs/paper.pdf' }
+    })
+    expect(result.structuredContent).toMatchObject({
+      itemId: 'item-1',
+      attachmentId: 'attachment-1',
+      filename: 'paper.pdf'
+    })
+    expect(attachPdf).toHaveBeenCalledWith({
+      itemId: 'item-1',
+      path: 'inputs/paper.pdf',
+      signal: expect.any(AbortSignal)
+    })
+    const missingPath = await client.callTool({
+      name: 'attach_library_pdf',
+      arguments: { itemId: 'item-1' }
+    })
+    expect(missingPath.isError).toBe(true)
+    await client.close()
+    await server.close()
+  })
+
   it('defaults browse requests to the current Project without a text query', async () => {
     const searchLibrary = vi.fn(async () => ({ items: [], totalCount: 0, hasMore: false }))
     const server = createLiteratureLibraryMcpServer({
@@ -220,6 +263,73 @@ describe('Literature Library MCP server', () => {
       arguments: { limit: 20, scope: 'library' }
     })
     expect(searchLibrary).toHaveBeenLastCalledWith({ limit: 20, scope: 'library' })
+    await client.close()
+    await server.close()
+  })
+
+  it('reports a missing record when a single abstract read resolves to nothing', async () => {
+    const server = createLiteratureLibraryMcpServer({
+      searchLibrary: vi.fn(),
+      readAbstract: vi.fn(async () => undefined),
+      readPdf: vi.fn(async () => undefined),
+      saveToInbox: vi.fn()
+    })
+    const client = await connect(server)
+
+    const result = await client.callTool({
+      name: 'read_library_abstract',
+      arguments: { itemId: 'item-missing' }
+    })
+
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('LITERATURE_ITEM_NOT_FOUND')
+    await client.close()
+    await server.close()
+  })
+
+  it('reports full-text availability from the stored PDF attachment', async () => {
+    const withPdf: LiteratureItemView = {
+      ...searchItem('item-1', 'Abstract'),
+      attachments: [
+        {
+          id: 'attachment-1',
+          kind: 'fullText',
+          title: 'paper.pdf',
+          sortOrder: 0,
+          versions: [
+            {
+              id: 'version-1',
+              versionNumber: 1,
+              filename: 'paper.pdf',
+              contentType: 'application/pdf',
+              sizeBytes: 12,
+              checksum: 'a'.repeat(64),
+              pageCount: 3,
+              createdAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    }
+    const server = createLiteratureLibraryMcpServer({
+      searchLibrary: vi.fn(async () => ({ items: [withPdf], totalCount: 1, hasMore: false })),
+      readAbstract: vi.fn(async () => undefined),
+      readPdf: vi.fn(async () => undefined),
+      saveToInbox: vi.fn(async () => ({ results: [] }))
+    })
+    const client = await connect(server)
+
+    const result = await client.callTool({ name: 'search_library', arguments: {} })
+    const items = (
+      result.structuredContent as {
+        items: Array<{ id: string; hasPdf: boolean; attachmentCount: number }>
+      }
+    ).items
+
+    expect(result.isError).not.toBe(true)
+    expect(items[0]).toMatchObject({ id: 'item-1', hasPdf: true, attachmentCount: 1 })
     await client.close()
     await server.close()
   })

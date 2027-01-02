@@ -8,6 +8,15 @@ type PdfAttachmentOptions = Readonly<{
   catalog: Pick<LiteratureCatalog, 'attachContent'>
 }>
 
+type AttachedLiteraturePdf = Readonly<{
+  attachmentId: string
+  versionId: string
+  filename: string
+  checksum: string
+  sizeBytes: number
+  pageCount?: number
+}>
+
 export const assertPdfHeader = async (path: string): Promise<void> => {
   const handle = await open(path, 'r')
   try {
@@ -43,7 +52,7 @@ export async function attachLiteraturePdf(
     expectedMetadataRevision?: number
   }>,
   signal?: AbortSignal
-): Promise<void> {
+): Promise<AttachedLiteraturePdf> {
   signal?.throwIfAborted()
   const { sourcePath, filename } = request
   const source = await stat(sourcePath)
@@ -54,7 +63,7 @@ export async function attachLiteraturePdf(
   await assertPdfHeader(sourcePath)
   signal?.throwIfAborted()
   let publishedId: string | undefined
-  let attached = false
+  let attached: AttachedLiteraturePdf | undefined
   try {
     await options.content.withPublishedContent(
       {
@@ -95,10 +104,17 @@ export async function attachLiteraturePdf(
             ? {}
             : { expectedMetadataRevision: request.expectedMetadataRevision })
         }
-        if (signal)
-          await options.catalog.attachContent(attachment, async () => signal.throwIfAborted())
-        else await options.catalog.attachContent(attachment)
-        attached = true
+        const contentAttachment = signal
+          ? await options.catalog.attachContent(attachment, async () => signal.throwIfAborted())
+          : await options.catalog.attachContent(attachment)
+        attached = {
+          attachmentId: contentAttachment.attachmentId,
+          versionId: contentAttachment.versionId,
+          filename,
+          checksum: content.checksum,
+          sizeBytes: Number(content.sizeBytes),
+          ...(pageCount === undefined ? {} : { pageCount })
+        }
       }
     )
   } finally {
@@ -107,4 +123,8 @@ export async function attachLiteraturePdf(
         .sweep({ contentIds: [publishedId], createdBefore: new Date(Date.now() + 1) })
         .catch(() => undefined)
   }
+  if (!attached) throw new Error('Literature PDF attachment did not complete.')
+  return attached
 }
+
+export type { AttachedLiteraturePdf }

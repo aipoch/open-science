@@ -27,6 +27,7 @@ const registrations: Record<
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_READ_ABSTRACT_TOOL_NAME': 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_READ_PDF_TOOL_NAME': 'allow_once',
   'literature/library-mcp-server.ts:LITERATURE_LIBRARY_SAVE_TOOL_NAME': 'allow_once',
+  'literature/library-mcp-server.ts:LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME': 'allow_once',
   "literature/library-mcp-server.ts:'acquire_pdf'": 'allow_once',
   'literature/mcp-server.ts:LITERATURE_READ_DOCUMENT_TOOL_NAME': 'allow_once',
   "literature/mcp-server.ts:'list_pdf_elements'": 'allow_once',
@@ -185,11 +186,13 @@ describe('Auto operation completeness against real tool registrations', () => {
           '3180d42edc23362f62482bab2e68c4388aed399d33cf129a379822f89a631a08',
         // Reviewed: save_to_inbox/acquire_pdf advertise candidates as objects; the same strict
         // candidate schema now validates inline records in the handler before any save or download.
+        // attach_library_pdf adds one workspace path input and reuses the existing verified content
+        // authority; its allow-once disposition matches the other Library write tools.
         // Citation tool descriptions are shortened only. Trusted origin, permission inputs and
         // allow-once disposition are unchanged. Shared contracts were extracted from the runtime
         // handlers without changing the automatically handled operation branches.
         'literature/library-mcp-server.ts':
-          'a243f2ab289a861466bb203213f8ee747224345c52220aacfe758a3f119ee3ef',
+          'a83866435e93180edc9dee48eef5fb274b9c8307e1d042b63153a38032c3926e',
         // Reviewed: errors keep specific codes with a next step and annotation cursors are opaque
         // strings. Strict inputs, mounted-server checks and single-use authorization are unchanged.
         // Presentation helpers and contracts were extracted without changing handler branches.

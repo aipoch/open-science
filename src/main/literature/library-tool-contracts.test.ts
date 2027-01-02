@@ -47,14 +47,16 @@ vi.mock('../acp/runtime-session-composition', () => ({
   composeAcpRuntimeSessionOwners: () => ({})
 }))
 vi.mock('../acp/runtime', () => ({ AcpRuntime: class {} }))
-const production = <K extends 'saveToInbox' | 'searchLibrary' | 'readCandidateFile'>(
+const production = <K extends 'saveToInbox' | 'searchLibrary' | 'readCandidateFile' | 'attachPdf'>(
   name: K,
-  catalog: LiteratureCatalog
+  catalog: LiteratureCatalog,
+  extra: Partial<AcpRuntimeCompositionOptions> = {}
 ): NonNullable<AcpRuntimeOptions['literatureLibrary']>[K] => {
   createAcpRuntime({
     literatureCatalog: catalog,
     fixedBackend: {},
-    settingsService: {}
+    settingsService: {},
+    ...extra
   } as unknown as AcpRuntimeCompositionOptions)
   return capture.options!.literatureLibrary![name]
 }
@@ -522,6 +524,47 @@ it('reports the production candidate-file size limit as a read failure, without 
     } finally {
       await api.close()
       await rm(root, { recursive: true, force: true })
+    }
+  }))
+
+it('wires attach_library_pdf through the production Library composition', () =>
+  db(async (catalog) => {
+    const workspaceCwd = await mkdtemp(join(tmpdir(), 'literature-attach-wiring-'))
+    try {
+      await writeFile(join(workspaceCwd, 'paper.pdf'), '%PDF-1.7\n%%EOF\n')
+      const attachWorkspacePdf = vi.fn(async (request: { itemId: string; sourcePath: string }) => ({
+        attachmentId: 'attachment-1',
+        versionId: 'version-1',
+        filename: 'paper.pdf',
+        checksum: 'a'.repeat(64),
+        sizeBytes: 12,
+        pageCount: 3,
+        item: view(item('Research paper'), request.itemId)
+      }))
+      const attach = production('attachPdf', catalog, {
+        literaturePdfImporter: { attachWorkspacePdf }
+      })
+
+      const result = await attach!({
+        itemId: 'item-1',
+        path: 'paper.pdf',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        workspaceCwd
+      })
+
+      expect(attachWorkspacePdf).toHaveBeenCalledWith(
+        { itemId: 'item-1', sourcePath: join(workspaceCwd, 'paper.pdf') },
+        undefined
+      )
+      expect(result).toMatchObject({
+        itemId: 'item-1',
+        title: 'Research paper',
+        attachmentId: 'attachment-1',
+        pageCount: 3
+      })
+    } finally {
+      await rm(workspaceCwd, { recursive: true, force: true })
     }
   }))
 

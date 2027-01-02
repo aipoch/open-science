@@ -99,6 +99,7 @@ const APP_MCP_SERVERS: readonly AppMcpServerDefinition[] = [
       'format_citation_document',
       'prepare_latex_bundle',
       'save_to_inbox',
+      'attach_library_pdf',
       'acquire_pdf'
     ]
   },

@@ -20,6 +20,7 @@ import {
 import type { AgentPdfAcquisitionResult } from './agent-pdf-acquisition'
 import { literatureReadPresentation } from './mcp-contract'
 import {
+  LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_DOCUMENT_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_REFERENCES_TOOL_NAME,
   LITERATURE_LIBRARY_MCP_SERVER_NAME,
@@ -175,6 +176,11 @@ type LiteratureLibraryPrepareLatexResult = Readonly<{
 }>
 
 type LiteratureLibraryMcpHandler = Readonly<{
+  attachPdf?: (request: {
+    itemId: string
+    path: string
+    signal?: AbortSignal
+  }) => Promise<LiteratureLibraryAttachPdfResult>
   acquirePdf?: (request: {
     candidate: LiteratureLibraryDiscovery
     pdfUrl?: string
@@ -202,6 +208,17 @@ type LiteratureLibraryMcpHandler = Readonly<{
     request: LiteratureLibraryPrepareLatexRequest
   ) => Promise<LiteratureLibraryPrepareLatexResult>
   saveToInbox: (request: LiteratureLibrarySaveRequest) => Promise<LiteratureLibrarySaveResult>
+}>
+
+type LiteratureLibraryAttachPdfResult = Readonly<{
+  itemId: string
+  title: string
+  attachmentId: string
+  versionId: string
+  filename: string
+  checksum: string
+  sizeBytes: number
+  pageCount?: number
 }>
 
 type LiteratureLibraryPresentation = Readonly<{
@@ -831,6 +848,41 @@ const createLiteratureLibraryMcpServer = (
       })
   )
 
+  if (handler.attachPdf)
+    server.registerTool(
+      LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME,
+      {
+        title: 'Attach a workspace PDF to a Library record',
+        description:
+          'Attach a PDF that already exists in the current session workspace or Notebook data to one existing Literature Library record as a full-text attachment. Use this when the user asks to add a local or workspace PDF to a Library record that has no full text: find the record with search_library, confirm the itemId (and hasPdf is false or the expected PDF is missing), then pass that itemId and the PDF path. The server validates the file, preserves its checksum as an immutable attachment version, and returns the attachment. It never creates a new Library record or edits bibliographic metadata. It cannot fetch URLs or read files outside the current session workspace and Notebook data. Use acquire_pdf instead to retrieve a publicly available PDF into Inbox for review.',
+        inputSchema: {
+          itemId: z
+            .string()
+            .trim()
+            .min(1)
+            .max(512)
+            .describe('The existing Literature Library itemId returned by search_library.'),
+          path: z
+            .string()
+            .trim()
+            .min(1)
+            .max(4_096)
+            .describe(
+              'Path to a PDF in the current session workspace or Notebook data, for example "inputs/paper.pdf". Relative paths resolve against the session workspace and Notebook data directory.'
+            )
+        }
+      },
+      async ({ itemId, path }, { signal }) =>
+        withDataRootWrite(async () => {
+          signal.throwIfAborted()
+          const result = await handler.attachPdf!({ itemId, path, signal })
+          return {
+            structuredContent: result,
+            content: [{ type: 'text' as const, text: JSON.stringify(result) }]
+          }
+        })
+    )
+
   if (handler.acquirePdf)
     server.registerTool(
       'acquire_pdf',
@@ -899,6 +951,7 @@ const createLiteratureLibraryMcpServer = (
 
 export {
   createLiteratureLibraryMcpServer,
+  LITERATURE_LIBRARY_ATTACH_PDF_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_DOCUMENT_TOOL_NAME,
   LITERATURE_LIBRARY_FORMAT_REFERENCES_TOOL_NAME,
   LITERATURE_LIBRARY_MCP_SERVER_NAME,
@@ -909,6 +962,8 @@ export {
   LITERATURE_LIBRARY_SEARCH_DEFAULT_LIMIT,
   LITERATURE_LIBRARY_SEARCH_TOOL_NAME
 }
+
+export type { LiteratureLibraryAttachPdfResult }
 export { LITERATURE_LIBRARY_READ_SCOPES, LITERATURE_LIBRARY_SCOPES } from './library-mcp-contract'
 export type { LiteratureLibraryScope } from './library-mcp-contract'
 export type {
