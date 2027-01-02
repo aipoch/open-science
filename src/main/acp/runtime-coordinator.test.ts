@@ -2051,6 +2051,52 @@ describe('AcpRuntimeCoordinator', () => {
     ).toHaveBeenCalledOnce()
   })
 
+  it('migrates a desktop OpenCode Session to Literature for a context-only linked PDF reference before dispatch', async () => {
+    const { coordinator, created, request } = createDesktopOpenCodeCoordinator()
+    const session = await coordinator.createSession(request)
+    const owner = created.find((f) => f.createSession.mock.calls.length === 1)!
+    const capture = vi.fn(() => undefined)
+    owner.runtime.captureOpenCodeLiteratureMigration = capture
+
+    await coordinator.sendPrompt({
+      sessionId: session.sessionId,
+      text: '继续读取这篇文献',
+      referencedArtifacts: [
+        {
+          id: 'pdf-1',
+          name: 'paper.pdf',
+          source: 'upload',
+          path: 'upload-version:project/source-session/version-1',
+          versionId: 'version-1',
+          mimeType: 'application/pdf',
+          pdfContextDocumentId: 'binding-1',
+          pdfContextDocumentCount: 1,
+          pdfContextActive: true
+        }
+      ]
+    })
+    expect(capture).toHaveBeenCalledExactlyOnceWith(session.sessionId, true)
+    expect(owner.sendPrompt).toHaveBeenCalledOnce()
+
+    capture.mockClear()
+    await coordinator.sendPrompt({
+      sessionId: session.sessionId,
+      text: '普通消息',
+      referencedArtifacts: [
+        {
+          id: 'file-1',
+          name: 'notes.txt',
+          source: 'upload',
+          path: 'upload-version:project/source-session/version-2',
+          versionId: 'version-2',
+          mimeType: 'text/plain',
+          pdfContextDocumentId: ''
+        }
+      ]
+    })
+    expect(capture).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])(
     'isolates same-directory OpenCode tool connections across sibling Sessions (concurrent=%s)',
     async (concurrent) => {

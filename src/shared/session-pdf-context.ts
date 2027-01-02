@@ -156,6 +156,16 @@ export const sessionPdfContextToFileReferences = (
     )
   )
 
+/** True when references carry a linked-PDF signal: a reading position or a PDF context document. */
+export const hasLinkedPdfReference = (references: readonly FileReference[] | undefined): boolean =>
+  references?.some(
+    (reference) =>
+      ('pdfReadingPosition' in reference && reference.pdfReadingPosition !== undefined) ||
+      ('pdfContextDocumentId' in reference &&
+        typeof reference.pdfContextDocumentId === 'string' &&
+        reference.pdfContextDocumentId.length > 0)
+  ) ?? false
+
 export const withPdfContext = (
   projectId: string | undefined,
   references: FileReference[] | undefined,
